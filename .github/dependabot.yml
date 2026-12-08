@@ -1,0 +1,28 @@
+# Keeps the actions these workflows pin by commit current, as Dependency Management sets. It
+# cannot see the tools pinned inside run steps (Gitleaks, actionlint, zizmor, typos, lychee,
+# markdownlint-cli2, Prettier): those are raised by hand, with the new checksum, in a pull request
+# of their own.
+version: 2
+updates:
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    # A release must be a week old before Dependabot proposes it.
+    cooldown:
+      default-days: 7
+    # Titles read build(deps): and become the squash commit.
+    commit-message:
+      prefix: 'build'
+      include: 'scope'
+    # Branches start with build/, in lowercase with hyphens.
+    pull-request-branch-name:
+      prefix: 'build'
+      word-separator: '-'
+      branch-name-case: 'lowercase'
+    # Minor and patch updates arrive together; each major update arrives alone. The group's
+    # name is one short word, since Dependabot builds the title from it.
+    groups:
+      actions:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
