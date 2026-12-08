@@ -194,9 +194,8 @@ Run it after a change to one of the three standards lands here, after creating a
 whenever a repository may have drifted. A repository with nothing to change or report reads
 "Already in line"; one with only ⚠️ notes needs no change either.
 
-A second run after the first apply finishes two settings that wait on the first: the code scanning
-rule, added once CodeQL default setup reports the languages it found, and any check a repository
-adds to its workflows.
+A second run after the first apply finishes the code scanning rule: default setup finds a
+repository's languages after the first run turns it on, and the rule waits for them.
 
 ---
 
@@ -258,9 +257,10 @@ The run changes only what the standards set, and reports what it finds beside it
   nothing there and reports an error, rather than replace the list with only what it found.
 - **A setting the run cannot read** is listed (⚠️), never passed over, so "Already in line" means
   every setting was read and matched.
-- **What GitHub offers no API for** is listed at the end of each summary, for the owner to set by
-  hand: Dependabot malware alerts, the account's own **Code security** settings, the default branch
-  and each repository's **About** box.
+- **What the run leaves to the owner** is listed at the end of each summary, to set by hand:
+  Dependabot malware alerts, the account's own **Code security** settings and push protection,
+  which have no API; each repository's **About** box; and the default branch, which moves only with
+  the repository's phase, as [Branching Strategy & Workflow][branching] sets out.
 - **Rulesets without GitHub Pro, secret scanning, CodeQL and dependency review are skipped** on a
   private repository, which cannot have them on a personal account.
 
@@ -271,7 +271,8 @@ The run changes only what the standards set, and reports what it finds beside it
 This repository is public, so its workflow logs are too. The run names a private repository only
 by a number, such as `private repository 2`, in its log and its summary, and masks each private
 repository's name before it prints anything, in case an error message repeats one. The numbers
-follow the order the repositories were created in, so they stay the same from run to run.
+follow the order the private repositories were created in, so they stay the same from run to run
+until one is deleted or made public, which moves the numbers after it.
 
 Never add a step that prints a repository's name, and never turn on debug logging for this
 workflow.
@@ -290,6 +291,7 @@ The summary lists each repository with what it changed, what it noticed (⚠️)
 | A setting fails with 403                                       | The token lacks a permission, or the plan lacks the feature             | Check the token's permissions against the table; a plan limit stays as it is |
 | GitHub did not return a setting, so it was set                 | The token cannot write contents, so GitHub withholds the merge settings | Grant **Contents: Read and write**                                           |
 | A ruleset requires a check no workflow reports                 | A job was renamed or removed                                            | Rename or remove the check in the ruleset, as Branch Protection sets out     |
+| One repository reads `could not read it`                       | GitHub or the network failed on its first read                          | Run it again; the run carries on with every other repository                 |
 
 ---
 
@@ -307,6 +309,7 @@ The summary lists each repository with what it changed, what it noticed (⚠️)
 [labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [secrets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
+[branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 
 ---
 

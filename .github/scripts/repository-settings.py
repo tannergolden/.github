@@ -332,6 +332,7 @@ BY_HAND = [
     "The account's Code security settings: dependency graph, Dependabot alerts and security updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
     "Each repository's About box: description, website, topics and social preview.",
+    "Push protection for your own account: Settings > Code security > Push protection, kept on (Security & Secrets).",
 ]
 
 
@@ -504,19 +505,18 @@ class Repository:
         """Whether the repository uses its wiki, projects and discussions; None where unknown."""
         found = {}
         owner, name = self.repo["full_name"].split("/", 1)
-        try:
-            data = self.api.graphql(
-                """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
-                  discussions { totalCount } projectsV2 { totalCount } } }""",
-                owner=owner,
-                name=name,
-            )["repository"]
-            found["discussions"] = data["discussions"]["totalCount"] > 0
-            found["projects"] = data["projectsV2"]["totalCount"] > 0
-        except RuntimeError as error:
-            self.note(
-                f"could not count its discussions and projects, so they stay as they are: {error}"
-            )
+        # Counted apart, so a token that cannot see projects still counts discussions.
+        for feature, field in (("discussions", "discussions"), ("projects", "projectsV2")):
+            try:
+                data = self.api.graphql(
+                    f"""query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{
+                      {field} {{ totalCount }} }} }}""",
+                    owner=owner,
+                    name=name,
+                )["repository"]
+                found[feature] = data[field]["totalCount"] > 0
+            except (RuntimeError, KeyError, TypeError) as error:
+                self.note(f"could not count its {feature}, so the setting stays as it is: {error}")
         if self.repo.get("has_wiki"):
             # A wiki with no pages has no Git repository behind it.
             url = f"https://github.com/{self.repo['full_name']}.wiki.git"
@@ -1281,9 +1281,13 @@ def main():
             out.write(f"### {name}\n\nSkipped: {why}.\n\n")
             continue
         # The list omits settings only a single repository's answer carries, such as the merge messages.
-        status, full = api.get(f"repos/{repo['full_name']}")
+        try:
+            status, full = api.get(f"repos/{repo['full_name']}")
+        except RuntimeError as error:  # one repository failing never stops the rest
+            status, full = 0, str(error)
         if status != 200:
             failed = True
+            out.write(f"### {name}\n\n- ❌ could not read it ({status})\n\n")
             print(
                 f"::error title=Repository settings::{name}: could not read it ({status})"
             )
@@ -1304,7 +1308,8 @@ def main():
         out.write("\n")
         failed = failed or bool(run.errors)
     out.write(
-        "### Set by hand\n\nGitHub offers no API for these, so they stay by hand:\n\n"
+        "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
+        "branch moves only when the repository's phase does:\n\n"
     )
     for line in BY_HAND:
         out.write(f"- {line}\n")
