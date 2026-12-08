@@ -86,7 +86,7 @@ token's name is only a label for you.
 | **Token**       | **Token name**             | `repository-settings`                                               |
 |                 | **Description**            | The paragraph in [Description To Paste](#description-to-paste)      |
 |                 | **Resource owner**         | Your account, `tannergolden`                                        |
-|                 | **Expiration**             | **90 days**, never **No expiration**                                |
+|                 | **Expiration**             | **30 days**, GitHub's default; never **No expiration**              |
 |                 | **Repository access**      | **All repositories**                                                |
 |                 | **Repository permissions** | Administration, Contents and Issues: **Read and write**             |
 |                 |                            | Discussions and Metadata: **Read-only**                             |
@@ -119,9 +119,9 @@ environment's purpose is written here and in the workflow's opening comment.
    - **Token name**: `repository-settings`, so you can tell it from your other tokens.
    - **Description**: paste the paragraph from [Description To Paste](#description-to-paste).
    - **Resource owner**: your account, `tannergolden`.
-   - **Expiration**: **90 days**. Never choose **No expiration**: a token that never expires stays
-     dangerous long after anyone remembers it. Note the date, and replace the token before it, as
-     [Replacing The Token](#replacing-the-token) says.
+   - **Expiration**: **30 days**, the default GitHub offers. Never choose **No expiration**: a
+     token that never expires stays dangerous long after anyone remembers it. Note the date, and
+     replace the token before it, as [Replacing The Token](#replacing-the-token) says.
    - **Repository access**: **All repositories**, so the token also reaches a repository created
      later.
    - **Repository permissions**: set these five, and leave every other one at **No access**:
