@@ -1,0 +1,165 @@
+name: ⚡ Performance Report
+description: Something slow, or using more memory, processor time or battery than it should.
+labels: ['type: performance', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for something slow, or using more memory, processor time, battery or data than it should. Report one slow thing per issue: a report with steps and numbers someone can compare against gets fixed fastest.
+
+        **Something else? Another form fits better:**
+
+        - It crashes or gives a wrong result: **🐛 Bug Report**
+        - Works at a fair speed, but takes too many steps: **💡 Feedback Report**
+        - A new capability, or a change to how something works: **✨ Feature Request**
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
+          required: true
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a performance report is the right place for this.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🐢 What Is Slow
+
+        Say what you were doing, what you noticed and how fast you expected it to be.
+  - type: textarea
+    id: slow
+    attributes:
+      label: What Is Slow?
+      description: The action, page or command, and what you notice.
+      placeholder: Opening a project with about 2,000 files takes around 40 seconds before I can type.
+    validations:
+      required: true
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: What Do You Notice?
+      multiple: true
+      options:
+        - A long wait or delay
+        - A slow start
+        - Stutter, lag or dropped frames
+        - High memory use
+        - High processor use
+        - Battery drain or heat
+        - Large downloads or data use
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What Did You Expect?
+      description: How fast or light it should be, and why you expect that, such as an earlier version or a similar tool.
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How Much Does It Affect You?
+      options:
+        - It stops me completely, and I have no workaround
+        - It stops me, but I have a workaround
+        - It gets in the way, but I can carry on
+        - It's minor
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### 🔁 Reproducing It
+
+        Steps from a fresh start, with the size of any data, let someone measure the same thing you did.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How Can It Be Reproduced?
+      description: Numbered steps from a fresh start, with the size of any data involved.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How Often Is It Slow?
+      options:
+        - Every time
+        - Most times
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which Version?
+      description: The release, tag or commit you used, or the page's address for a website, and whether the latest one is slow too.
+      placeholder: 2.4.1, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Was It Faster Before?
+      description: If it was, name the last fast version under Anything Else.
+      options:
+        - Yes, in an earlier version
+        - No, it has always been this slow
+        - I don't know
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### 📏 Measurements & Setup
+
+        Numbers make a slowdown possible to compare and to confirm fixed. Rough timings are fine.
+  - type: textarea
+    id: measurements
+    attributes:
+      label: What Did You Measure?
+      description: Timings, memory or processor readings, or a profile or trace, and how you took them.
+      placeholder: |
+        Time taken:
+        Memory or processor use:
+        How I measured it, and how many times:
+  - type: textarea
+    id: environment
+    attributes:
+      label: What Are You Running It On?
+      description: Your device, operating system, browser or runtime, with versions, your network if it matters, and whether it's still slow with extensions or plugins turned off.
+      placeholder: |
+        Device and operating system:
+        Browser, runtime or app, and version:
+        Network, if it matters:
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: The last version that was fast, what you think could be causing it, or related issues and links.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would You Like To Help?
+      options:
+        - label: I'd like to work on a fix myself once it's agreed.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every report needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, profiles, traces and logs included.
+          required: true
+        - label: This report covers one slow thing, and I gave steps someone else can measure.
+        - label: My numbers say how I measured them, and I measured more than once.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.
