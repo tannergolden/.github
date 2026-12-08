@@ -1,0 +1,24 @@
+name: .github Release
+
+# Checks each version tag against Semantic Versioning and drafts its release.
+# Callers pin a release, so each one is checked before anyone can use it.
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    permissions:
+      contents: write # draft the release, or fill in its notes
+    uses: ./.github/workflows/release.yml
+    with:
+      release-branch: Release
+      prerelease-branch: Preview
