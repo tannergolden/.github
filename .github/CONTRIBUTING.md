@@ -87,11 +87,13 @@ Every commit and pull request title follows [Conventional Commits](https://www.c
 Where this repository automates releases, its tools read the titles to set the next version and
 write the changelog, so the format matters.
 
-- **Title**: `type(scope): subject`, at most 72 characters. One emoji may come before the subject.
+- **Title**: `type(scope): emoji subject`, at most 72 characters. One emoji, chosen for what the
+  change does, comes before the subject.
 - **Type**: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
   `revert` or `security`.
 - **Scope**: always present, a kebab-case noun naming the area changed, such as `auth` or `readme`.
-- **Subject**: lowercase and imperative, with no full stop: `fix(auth): reject expired reset tokens`.
+- **Subject**: lowercase and imperative, with no full stop:
+  `fix(auth): 🐛 reject expired reset tokens`.
 - **Body**: always present, after a blank line, wrapped at 72 characters. It says why the change
   was made, not only what it does.
 - **Breaking change**: a `!` before the title's colon, and a `BREAKING CHANGE:` footer saying what

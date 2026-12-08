@@ -9,8 +9,8 @@ answer.
 
 - Answer every section in prose. Where one does not apply, write "None" and say why, rather than
   deleting it. Footers is the one exception: delete it when it holds no line.
-- The title follows Conventional Commits: `type(scope): subject`, with a `!` right before the
-  colon for a breaking change. It names the change in the labels, the history and the release
+- The title follows Conventional Commits: `type(scope): emoji subject`, with a `!` right before
+  the colon for a breaking change. It names the change in the labels, the history and the release
   notes, so make it accurate.
 - Hold one change, sized and titled as Pull Requests & Code Reviews sets out:
   https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request
@@ -19,7 +19,7 @@ answer.
 
 Before you ask for review, check that:
 
-- it holds one change, with a commit per task, each titled `type(scope): subject`;
+- it holds one change, with a commit per task, each titled `type(scope): emoji subject`;
 - the whole diff is reviewed and holds no accidental change;
 - the checks CI runs pass, and tests cover each change in behavior;
 - docs change along with what they describe;
