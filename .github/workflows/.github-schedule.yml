@@ -1,8 +1,10 @@
 name: .github Schedule
 
 # The daily sweeps: scans the whole history for secrets and the workflows and root files for
-# drift, and catches up the labels and bot pull request descriptions that runs with a read-only
-# token, as Dependabot's and a fork's are, left alone.
+# drift, hands an item back to triage once its author answers, then closes what is left waiting,
+# and catches up the labels and issue statuses that runs with a read-only token, as Dependabot's
+# and a fork's are, left alone. The sweeps run on a schedule, since a comment trigger would run
+# with the commenter's input.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -30,6 +32,31 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/hygiene.yml
+
+  needs-info:
+    name: needs-info
+    permissions:
+      issues: write # swap an issue's labels
+      pull-requests: write # swap a pull request's labels
+    uses: ./.github/workflows/needs-info.yml
+
+  stale:
+    name: stale
+    # After the Needs Info sweep, so an item whose author has just answered is not marked stale.
+    needs: needs-info
+    if: always()
+    permissions:
+      issues: write # mark and close stale issues
+      pull-requests: write # mark and close stale pull requests
+    uses: ./.github/workflows/stale.yml
+
+  issue-status:
+    name: issue-status
+    permissions:
+      contents: read # read the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
 
   pr-size:
     name: pr-size

@@ -1,0 +1,79 @@
+name: Stale
+
+# Warns about, then closes, issues and pull requests that wait on their author and see no
+# activity, as Repository Hygiene and Repository Labels set: stale after 30 quiet days, closed 14
+# days after the warning, and only items labeled as waiting on their author. Items the owner means
+# to work on are exempt. Touches only issues and pull requests. Call it from a schedule.
+
+on:
+  workflow_call:
+    inputs:
+      days-before-stale:
+        description: Quiet days before an item waiting on its author is marked stale.
+        type: number
+        required: false
+        default: 30
+      days-before-close:
+        description: Days after the stale warning before the item closes.
+        type: number
+        required: false
+        default: 14
+      waiting-label:
+        description: The label that says an item waits on its author. Only items carrying it can go stale.
+        type: string
+        required: false
+        default: 'status: needs info'
+      stale-label:
+        description: The label a stale item takes, and loses once its author answers.
+        type: string
+        required: false
+        default: 'status: stale'
+      exempt-labels:
+        description: Comma-separated labels that keep an item from going stale.
+        type: string
+        required: false
+        default: 'pinned,status: blocked,status: on hold,priority: critical,priority: high'
+      operations-per-run:
+        description: The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.
+        type: number
+        required: false
+        default: 100
+
+permissions: {}
+
+jobs:
+  stale:
+    name: Stale
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write # label, comment on and close stale issues
+      pull-requests: write # label, comment on and close stale pull requests
+    steps:
+      - name: Warn about and close stale items
+        uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-stale: ${{ inputs.days-before-stale }}
+          days-before-close: ${{ inputs.days-before-close }}
+          only-labels: ${{ inputs.waiting-label }}
+          stale-issue-label: ${{ inputs.stale-label }}
+          stale-pr-label: ${{ inputs.stale-label }}
+          exempt-issue-labels: ${{ inputs.exempt-labels }}
+          exempt-pr-labels: ${{ inputs.exempt-labels }}
+          remove-stale-when-updated: true
+          close-issue-reason: not_planned
+          operations-per-run: ${{ inputs.operations-per-run }}
+          stale-issue-message: >-
+            This issue waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
+            unless someone answers the question above.
+          stale-pr-message: >-
+            This pull request waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
+            unless someone makes the change asked for or replies.
+          close-issue-message: >-
+            Closed as not planned: it waited on its author with no answer. Reply with the details
+            asked for and it can be reopened.
+          close-pr-message: >-
+            Closed: it waited on its author with no change or reply. Its branch is kept, so it can
+            be reopened when the work returns.

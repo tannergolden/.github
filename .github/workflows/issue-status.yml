@@ -1,0 +1,208 @@
+name: Issue Status
+
+# Keeps each issue's status label true as its pull request moves, as Repository Labels sets:
+# 'status: needs review' while a pull request that closes it is open for review, 'status: in
+# progress' while that pull request is a draft or after it closes unmerged, 'status: awaiting
+# release' once a merged change closes it, and no status label once a published release holds that
+# change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
+# issue and release events, and on a schedule catches up every open pull request's
+# issues, since a pull request from a fork or Dependabot runs with a read-only token.
+
+on:
+  workflow_call:
+    inputs:
+      review-label:
+        description: The label of an issue whose pull request is open and waiting for review.
+        type: string
+        required: false
+        default: 'status: needs review'
+      progress-label:
+        description: The label of an issue someone is working on.
+        type: string
+        required: false
+        default: 'status: in progress'
+      release-label:
+        description: The label of a closed issue whose fix merged but has not shipped.
+        type: string
+        required: false
+        default: 'status: awaiting release'
+      status-prefix:
+        description: The prefix every status label shares; an issue carries one at a time.
+        type: string
+        required: false
+        default: 'status: '
+
+permissions: {}
+
+jobs:
+  status:
+    name: Issue status
+    if: >-
+      (github.event_name == 'pull_request'
+        && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
+      || (github.event_name == 'issues' && github.event.action == 'closed' && github.event.issue.state_reason == 'completed')
+      || (github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease)
+      || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    steps:
+      - name: Check out the history
+        if: github.event_name == 'release'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set the status labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          TAG: ${{ github.event.release.tag_name }}
+          REVIEW: ${{ inputs.review-label }}
+          PROGRESS: ${{ inputs.progress-label }}
+          RELEASE: ${{ inputs.release-label }}
+          PREFIX: ${{ inputs.status-prefix }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse
+
+          repo = os.environ["REPOSITORY"]
+          owner, name = repo.split("/", 1)
+          prefix = os.environ["PREFIX"]
+          event, action = os.environ["EVENT"], os.environ["ACTION"]
+          summary = []
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          def graphql(query, **variables):
+              args = ["graphql", "-f", f"query={query}"]
+              for key, value in variables.items():
+                  args += ["-F", f"{key}={value}"]
+              return json.loads(gh(*args).stdout)["data"]
+
+          existing = {}
+          def exists(label):
+              if label not in existing:
+                  existing[label] = gh(f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", check=False).returncode == 0
+              return existing[label]
+
+          def set_status(number, labels, wanted):
+              """Give one issue the status label wanted, or none, removing every other status label."""
+              for label in labels:
+                  if label.startswith(prefix) and label != wanted:
+                      gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
+              if wanted and wanted not in labels:
+                  if exists(wanted):
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
+                  else:
+                      print(f"::warning title=Issue status::The label '{wanted}' does not exist here, so none was added.")
+              summary.append(f"#{number}: {wanted or 'no status label'}")
+
+          def closer_commit(number):
+              """The commit that closed an issue: a merged pull request's merge commit, or a commit."""
+              data = graphql("""query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) { issue(number: $number) {
+                  timelineItems(last: 20, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent {
+                    closer { __typename ... on PullRequest { merged mergeCommit { oid } } ... on Commit { oid } }
+                  } } } } } }""", owner=owner, name=name, number=number)
+              events = data["repository"]["issue"]["timelineItems"]["nodes"]
+              closer = events[-1].get("closer") if events else None
+              if not closer:
+                  return None
+              if closer["__typename"] == "PullRequest":
+                  return closer["mergeCommit"]["oid"] if closer.get("merged") and closer.get("mergeCommit") else None
+              return closer.get("oid")
+
+          if event == "pull_request":
+              if os.environ["READ_ONLY"] == "true":
+                  print("::notice title=Issue status::This run's token is read-only, as for a fork or Dependabot, so the issues' labels stay.")
+                  sys.exit(0)
+              if action == "closed" and os.environ["PR_MERGED"] == "true":
+                  sys.exit(0)  # the merge closes the issues, and their own event labels them
+              data = graphql("""query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+                  closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner }
+                    labels(first: 100) { nodes { name } } } } } } }""",
+                             owner=owner, name=name, number=os.environ["PR_NUMBER"])
+              issues = data["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+              if action == "closed" or os.environ["PR_DRAFT"] == "true":
+                  wanted = os.environ["PROGRESS"]
+              else:
+                  wanted = os.environ["REVIEW"]
+              for issue in issues:
+                  if issue["state"] == "OPEN" and issue["repository"]["nameWithOwner"] == repo:
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]["nodes"]], wanted)
+
+          elif event == "issues":
+              number = os.environ["ISSUE_NUMBER"]
+              if closer_commit(number):
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  set_status(number, labels, os.environ["RELEASE"])
+              else:
+                  print(f"#{number} was closed by hand, not by a merged change, so its labels stay.")
+
+          elif event == "release":
+              tag, label = os.environ["TAG"], os.environ["RELEASE"]
+              pages = json.loads(gh("--paginate", "--slurp",
+                                    f"repos/{repo}/issues?state=closed&labels={urllib.parse.quote(label, safe='')}&per_page=100").stdout)
+              for issue in (i for page in pages for i in page if "pull_request" not in i):
+                  commit = closer_commit(issue["number"])
+                  shipped = commit and subprocess.run(["git", "merge-base", "--is-ancestor", commit, f"refs/tags/{tag}"],
+                                                      capture_output=True).returncode == 0
+                  if shipped:
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]], None)
+
+          else:
+              # The catch-up: each open pull request's issues, as its own events would have set them.
+              if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+                  print("This repository has pull requests turned off, so no issue waits on one.")
+                  sys.exit(0)
+              wanted_for, labels_of, cursor = {}, {}, None
+              while True:
+                  data = graphql("""query($owner: String!, $name: String!, $cursor: String) {
+                    repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 50, after: $cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { isDraft closingIssuesReferences(first: 50) { nodes { number state
+                        repository { nameWithOwner } labels(first: 100) { nodes { name } } } } } } } }""",
+                                 owner=owner, name=name, **({"cursor": cursor} if cursor else {}))
+                  pulls = data["repository"]["pullRequests"]
+                  for pull in pulls["nodes"]:
+                      for issue in pull["closingIssuesReferences"]["nodes"]:
+                          if issue["state"] != "OPEN" or issue["repository"]["nameWithOwner"] != repo:
+                              continue
+                          number = issue["number"]
+                          labels_of[number] = [l["name"] for l in issue["labels"]["nodes"]]
+                          # One pull request open for review is enough to put its issue in review.
+                          if not pull["isDraft"] or wanted_for.get(number) == os.environ["REVIEW"]:
+                              wanted_for[number] = os.environ["REVIEW"]
+                          else:
+                              wanted_for[number] = os.environ["PROGRESS"]
+                  if not pulls["pageInfo"]["hasNextPage"]:
+                      break
+                  cursor = pulls["pageInfo"]["endCursor"]
+              for number, wanted in sorted(wanted_for.items()):
+                  labels = labels_of[number]
+                  if wanted not in labels or any(l.startswith(prefix) and l != wanted for l in labels):
+                      set_status(number, labels, wanted)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Issue status: {len(summary)} issues updated\n\n")
+              for line in summary:
+                  out.write(f"- {line}\n")
+          PY
