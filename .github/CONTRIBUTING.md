@@ -176,7 +176,8 @@ that follow from that:
   unset, or set to an AI, asks whose identity to use rather than guessing.
 - **The AI is credited as a co-author.** Each commit an AI shaped carries a `Co-Authored-By:`
   trailer naming the model and its vendor's no-reply address, above the sign-off. A commit the
-  person wrote alone carries none.
+  person wrote alone carries none. That line is the only credit: no line links the agent's
+  session, chat or run, such as a `Claude-Session:` trailer or a session URL.
 - **The pull request says what the AI did.** Name each AI in the description's Footers, as the
   pull request template asks, and say in its Summary, in a sentence or two, what the AI wrote,
   changed or checked.
