@@ -1,0 +1,82 @@
+name: License Check
+
+# Checks that the repository's own license is the one its owner chose: the SPDX identifier GitHub
+# detects in the license file, or no license file at all for an all-rights-reserved repository,
+# whose README must then say so. Dependency licenses belong to Dependency Review. Reads the
+# license through the API and the README from the checkout.
+
+on:
+  workflow_call:
+    inputs:
+      expected-license:
+        description: >-
+          The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or
+          none for a repository that grants no license.
+        type: string
+        required: true
+      rights-statement:
+        description: >-
+          With expected-license none, words the README must contain, matched in any case, that
+          tell readers no license is granted.
+        type: string
+        required: false
+        default: all rights reserved
+
+permissions: {}
+
+jobs:
+  license:
+    name: License check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the license
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED: ${{ inputs.expected-license }}
+          STATEMENT: ${{ inputs.rights-statement }}
+          REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        run: |
+          set -euo pipefail
+          # A 404 means GitHub detects no license file; gh writes its error body to stdout, so the
+          # answer is kept only when the call succeeds.
+          detected=""
+          if answer="$(gh api "repos/${REPOSITORY}/license?ref=${REF}" --jq '.license.spdx_id' 2>/dev/null)"; then
+            detected="$answer"
+          fi
+          mapfile -t files < <(find . -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) -printf '%f\n')
+          if [ "${EXPECTED,,}" = none ]; then
+            if [ "${#files[@]}" -gt 0 ] || [ -n "$detected" ]; then
+              echo "::error title=License check::This repository grants no license, yet it holds ${files[*]:-a license file GitHub detects as ${detected}}."
+              exit 1
+            fi
+            # GitHub shows the first README it finds in .github, the root, then docs.
+            readme=""
+            for dir in .github . docs; do
+              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' -print -quit 2>/dev/null || true)"
+              if [ -n "$found" ]; then readme="$found"; break; fi
+            done
+            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" "$readme"; then
+              echo "::error title=License check::The README must say '${STATEMENT}', so readers know no license is granted."
+              exit 1
+            fi
+            echo "### License check: no license, and the README says so" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$detected" ]; then
+            echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            exit 1
+          fi
+          if [ "$detected" != "$EXPECTED" ]; then
+            echo "::error title=License check::GitHub detects the license as ${detected}, but the repository's license is ${EXPECTED}."
+            exit 1
+          fi
+          echo "### License check: ${detected}" >> "$GITHUB_STEP_SUMMARY"
