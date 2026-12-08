@@ -1,0 +1,172 @@
+<!--
+title: '⚖️ PULL REQUEST WORKFLOWS'
+description: 'Each reusable workflow that holds pull requests to the rules: commit and branch rules, size and type labels, and bot descriptions, with inputs, permissions, events and read-only behavior. Look it up before you call or configure one.'
+type: reference
+keywords: [commit lint, conventional commits, branch flow, pull request size, semver labels, dependabot, bot pull requests]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# ⚖️ PULL REQUEST WORKFLOWS
+
+<a name="top"></a>
+
+**The pull request rules and labels: what each workflow checks or sets, and its inputs.**
+
+_What a read-only run cannot label, the daily sweep labels._
+
+</div>
+
+---
+
+## 💡 What It Covers
+
+These workflows hold every pull request to the account's commit, branch and review rules, and keep
+its labels true, as [Caller Layout](../distribution/Caller-Layout.md) sets out. The Pull Request
+caller runs them on each change to a pull request's commits, title, base or labels, and the
+Schedule caller runs the label and bot sweeps once a day.
+
+| Workflow                | Check name                              | Acts on                    | Calling job grants                                       |
+| :---------------------- | :-------------------------------------- | :------------------------- | :------------------------------------------------------- |
+| `commit-lint.yml`       | `commit-lint / Conventional commits`    | `pull_request`             | `contents: read`, `pull-requests: read`                  |
+| `branch-flow.yml`       | `branch-flow / Branch flow`             | `pull_request`             | Nothing                                                  |
+| `pr-size.yml`           | `pr-size / Size label`                  | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
+| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `pull-requests: write`                                   |
+| `bot-pull-requests.yml` | `bot-pull-requests / Bot pull requests` | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
+
+A run for a pull request from a fork, or one Dependabot starts, holds a read-only token. The two
+checks only read, so they behave the same. The labeling workflows report what they would set, and
+the daily sweep sets it on every open pull request. With pull requests turned off, a sweep stops at
+once.
+
+---
+
+## 🔍 The Workflows
+
+### Commit Lint
+
+Checks a pull request's title and description, and every commit it adds, against [Conventional
+Commits][commits] and [Pull Requests & Code Reviews][prs]: a known type, a kebab-case scope, a
+lowercase subject with no full stop, a body, and a breaking change marked by both `!` and a first
+`BREAKING CHANGE:` footer. The squash merge makes the title the whole commit, linked to the
+description, so both meet the same rules, with a shorter title so the merge's `(#123)` still fits. A
+promotion's commits were checked when they merged, so only its title and description are. Merge
+commits are skipped; over 250 commits fail, as the API lists no more. Bots meet the same rules.
+
+| Input                           | Default                                       | Sets                                            |
+| :------------------------------ | :-------------------------------------------- | :---------------------------------------------- |
+| `types`                         | The standard's twelve types                   | The commit types a title may use                |
+| `require-scope`                 | `true`                                        | Every title names a scope                       |
+| `max-title-length`              | `72`                                          | The longest commit title, emoji included        |
+| `max-pull-request-title-length` | `65`                                          | The longest pull request title                  |
+| `require-body`                  | `true`                                        | Every commit, and the description, has a body   |
+| `exempt-authors`                | Empty                                         | Logins whose commits are left out               |
+| `long-lived-branches`           | `Experimental, Development, Preview, Release` | The branches whose pull requests are promotions |
+
+### Branch Flow
+
+Checks that a pull request moves work along a path [Branching Strategy & Workflow][branching]
+allows, reading only the head and base branch names. A topic branch is `<type>/<topic>` in
+lowercase words joined by hyphens, and merges into the default branch or stacks on another topic
+branch. A `hotfix/` branch merges into `Release`, until `Release` is the default branch. A
+promotion goes one tier up, and only `Release` merges back, into `Development`. No branch takes a
+long-lived branch's name in another letter case, and `Archived` takes no pull requests. The
+long-lived branches are fixed in the workflow.
+
+| Input                 | Default                     | Sets                                                                                     |
+| :-------------------- | :-------------------------- | :--------------------------------------------------------------------------------------- |
+| `types`               | The standard's twelve types | The types a topic branch may start with                                                  |
+| `tool-branch-authors` | `dependabot[bot]`           | Tools that name their own branches; theirs need only start `<type>/` and be in lowercase |
+
+### Pull Request Size
+
+Labels a topic branch's pull request by the lines a person reads, for
+[Pull Requests & Code Reviews][prs] and [Repository Labels][labels]: lines added plus lines removed,
+leaving out lockfiles, files `.gitattributes` marks `linguist-generated`, and files deleted whole.
+It replaces any other size label. A promotion is not sized.
+
+| Input                 | Default                                       | Sets                                               |
+| :-------------------- | :-------------------------------------------- | :------------------------------------------------- |
+| `small-at`            | `10`                                          | The fewest counted lines that make it small        |
+| `medium-at`           | `50`                                          | The fewest that make it medium                     |
+| `large-at`            | `200`                                         | The fewest that make it large                      |
+| `extra-large-above`   | `1000`                                        | The most one pull request may hold                 |
+| `fail-on-extra-large` | `false`                                       | Fail the check on an extra large pull request      |
+| `labels`              | The five `size:` labels                       | The size labels, smallest first                    |
+| `lockfiles`           | Common lockfiles                              | File names left out of the count wherever they sit |
+| `long-lived-branches` | `Experimental, Development, Preview, Release` | The branches whose pull requests are promotions    |
+
+Output: `size-label`, the label a pull request's counted lines call for.
+
+### Pull Request Labels
+
+Sets the `type:` label a pull request's title names and the one `semver:` label it calls for, for
+[Repository Labels][labels]: `semver: major` for a `!` or a `BREAKING CHANGE:` footer,
+`semver: minor` for `feat` or a `type: deprecation` label, `semver: none` for a type that ships
+nothing, and `semver: patch` otherwise. A changed title swaps the type label it set. A title that is
+not a Conventional Commit gets no labels, and Commit Lint says why. A promotion is not labeled.
+
+| Input                 | Default                                        | Sets                                               |
+| :-------------------- | :--------------------------------------------- | :------------------------------------------------- |
+| `type-labels`         | One `type:` label for each of the twelve types | `type=label` pairs: the label each title type adds |
+| `no-release-types`    | `docs, test, ci`                               | The types that take `semver: none`                 |
+| `long-lived-branches` | `Experimental, Development, Preview, Release`  | The branches whose pull requests are promotions    |
+
+### Bot Pull Requests
+
+Lays out each open bot pull request in the pull request template's sections, for
+[Pull Requests & Code Reviews][prs], since a bot has no setting for its description. It finds each
+section by heading and fills it from facts about the change, so each reads like a person's:
+
+| Section         | Filled from                                                                                                                              |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| Summary         | The bot's first paragraph, or else the title; the files it changes; why the bot opened it                                                |
+| Linked Work     | The issues its commits name in `Refs:` and `Closes:`, or None with the reason                                                            |
+| Validation      | The checks that run on it, and the release notes, changelog and commits the bot links                                                    |
+| Risk & Rollback | The workflows, dependencies, ownership and secret files it changes; the version jump; any breaking change; how to undo it                |
+| Footers         | The `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and `Signed-off-by:` lines its commits carry, each once, last, or left out |
+
+It keeps a checklist a repository's own template may have, says why any other section is empty,
+and folds the bot's own notes after the sections. It leaves out the template's guidance comments
+and wraps its own prose at 72 characters, as a commit body is wrapped. The
+template is the repository's own, or else the owner's default from its `.github` repository; with
+neither, it does nothing.
+
+A marker holding the head commit keeps it from laying out a pull request twice; when new commits
+arrive, it lays it out again from the bot's own notes. It leaves alone a bot that filled in every
+section itself, and a pull request with no check started in its first hour waits for the next
+run. It runs only on a schedule, since a bot's own runs hold a read-only token.
+
+| Input  | Default              | Sets                                                    |
+| :----- | :------------------- | :------------------------------------------------------ |
+| `bots` | Empty, for every bot | The logins of the bots whose pull requests are laid out |
+
+---
+
+## 🔗 See Also
+
+- [Caller Layout](../distribution/Caller-Layout.md): the callers that run these.
+- [Forms & Templates](../distribution/Forms-&-Templates.md#-pull-request-template): the template
+  Bot Pull Requests fills in.
+- [Triage Workflows](Triage-Workflows.md): what keeps issues and pull requests true to their state.
+
+[commits]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
+[prs]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md
+[branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
+[labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+
+---
+
+<div align="center">
+
+**Every pull request read the same way, and labeled the same way.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
