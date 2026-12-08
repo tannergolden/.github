@@ -1,0 +1,79 @@
+name: .github Pull Request
+
+# Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
+# the shared checks, its commits and title, and the path its branch takes. It runs on 'edited'
+# too, so a title or base changed after the last push is checked again before the squash merge.
+# Every job runs on every event here, so no check shows as skipped.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  # One group per pull request, so its next event cancels the run it supersedes.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: secret-scan
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/secret-scan.yml
+
+  dependency-review:
+    name: dependency-review
+    permissions:
+      contents: read # compare the dependency manifests
+    uses: ./.github/workflows/dependency-review.yml
+
+  sign-off:
+    name: sign-off
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    uses: ./.github/workflows/sign-off.yml
+
+  workflow-lint:
+    name: workflow-lint
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/workflow-lint.yml
+
+  prose-lint:
+    name: prose-lint
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/prose-lint.yml
+    with:
+      check-external-links: false
+
+  license-check:
+    name: license-check
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/license-check.yml
+    with:
+      expected-license: none
+
+  hygiene:
+    name: hygiene
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/hygiene.yml
+
+  commit-lint:
+    name: commit-lint
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    uses: ./.github/workflows/commit-lint.yml
+
+  branch-flow:
+    name: branch-flow
+    permissions: {}
+    uses: ./.github/workflows/branch-flow.yml
