@@ -681,7 +681,9 @@ class Repository:
             "default_workflow_permissions": "read",
             "can_approve_pull_request_reviews": False,
         }
-        if status == 200 and any(flow.get(k) != v for k, v in want.items()):
+        if status != 200:
+            self.note(f"could not read the workflow token's permissions: {status} {message(flow)}")
+        elif any(flow.get(k) != v for k, v in want.items()):
             self.change(
                 "give the workflow token read access, never approving pull requests",
                 "PUT",
@@ -692,7 +694,11 @@ class Repository:
             path = f"{self.path}/actions/permissions/fork-pr-contributor-approval"
             status, fork = self.api.get(path)
             want = {"approval_policy": "all_external_contributors"}
-            if status == 200 and fork.get("approval_policy") != want["approval_policy"]:
+            if status != 200:
+                self.note(
+                    f"could not read who needs approval to run workflows: {status} {message(fork)}"
+                )
+            elif fork.get("approval_policy") != want["approval_policy"]:
                 self.change(
                     "require approval for every outside contributor's run",
                     "PUT",
@@ -700,6 +706,21 @@ class Repository:
                     want,
                 )
             self.event_policies()
+        self.retention()
+
+    def retention(self):
+        # GitHub's default; a shorter window deletes older pull requests' checks with their logs.
+        path = f"{self.path}/actions/permissions/artifact-and-log-retention"
+        status, have = self.api.get(path)
+        if status != 200:
+            self.note(f"could not read the retention window: {status} {message(have)}")
+        elif have.get("days") != RETENTION_DAYS:
+            self.change(
+                f"keep checks, runs, statuses, artifacts and logs for GitHub's default {RETENTION_DAYS} days",
+                "PUT",
+                path,
+                {"days": RETENTION_DAYS},
+            )
 
     def selected_actions(self, was_selected):
         status, have = (
@@ -708,19 +729,31 @@ class Repository:
             else (200, {})
         )
         if status != 200:
-            have = {}
+            # Writing now would replace the patterns already set with only the computed ones.
+            self.errors.append(
+                f"could not read the allowed actions, so they stay as they are: {status} {message(have)}"
+            )
+            return
         patterns = set(have.get("patterns_allowed") or [])
         wanted = {f"{OWNER}/*"}
-        # Every outside action the default branch already runs was chosen in review: name each one.
+        # Every outside action and reusable workflow the default branch already runs was chosen in
+        # review: name each one.
         for _, wf in self.default_branch_workflows():
             for job in (wf.get("jobs") or {}).values():
-                for step in (job.get("steps") or []) if isinstance(job, dict) else []:
-                    uses = step.get("uses", "") if isinstance(step, dict) else ""
+                if not isinstance(job, dict):
+                    continue
+                steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+                # A reusable workflow is listed by its file, OWNER/REPOSITORY/PATH/FILENAME@ref, and
+                # an action by OWNER/REPOSITORY@ref.
+                called = [(str(job.get("uses") or ""), True)]
+                called += [(str(s.get("uses") or ""), False) for s in steps]
+                for uses, workflow in called:
                     action = uses.split("@", 1)[0]
                     if "@" in uses and not uses.startswith(("./", "docker://")):
                         owner = action.split("/", 1)[0].lower()
                         if owner not in ("actions", "github", OWNER.lower()):
-                            wanted.add("/".join(action.split("/")[:2]) + "@*")
+                            name = action if workflow else "/".join(action.split("/")[:2])
+                            wanted.add(name + "@*")
         missing = sorted(p for p in wanted if p not in patterns)
         want = {
             "github_owned_allowed": True,
@@ -740,12 +773,25 @@ class Repository:
             )
 
     def event_policies(self):
-        status, policies = self.api.get(f"{self.path}/actions/policies")
-        if status != 200:
-            return
-        items = policies if isinstance(policies, list) else policies.get("policies", [])
+        # GitHub's default rule blocks pull_request_target; only an active policy can allow it.
+        items, page = [], 1
+        while True:
+            status, data = self.api.get(f"{self.path}/actions/policies?per_page=100&page={page}")
+            if status != 200:
+                self.note(
+                    f"could not read the Actions policies, so pull_request_target was not checked: "
+                    f"{status} {message(data)}"
+                )
+                return
+            batch = data if isinstance(data, list) else (data or {}).get("policies", [])
+            items += batch
+            if len(batch) < 100:
+                break
+            page += 1
         for policy in items:
-            if "pull_request_target" in json.dumps(policy.get("rules", [])):
+            if policy.get("enforcement", "active") == "active" and "pull_request_target" in json.dumps(
+                policy.get("rules", [])
+            ):
                 self.note(
                     f"Actions policy '{policy.get('name')}' allows pull_request_target: check that one "
                     "workflow truly needs it (Repository Settings)"

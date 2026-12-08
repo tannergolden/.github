@@ -204,14 +204,14 @@ adds to its workflows.
 
 Each repository the account owns, except an archived repository or a fork, gets the following:
 
-| Area                  | What the run sets                                                                                                                                                                                                                                                                                            |
-| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                               |
-| **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                                    |
-| **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, or default setup off where the repository runs CodeQL from a workflow of its own |
-| **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action the default branch already runs. The workflow token reads only and never approves. On a public repository, every outside contributor's run waits for approval                                         |
-| **Labels**            | Every shared label, created where missing, and corrected where its name, color or description differs. A repository's own labels stay                                                                                                                                                                        |
-| **Rulesets**          | The Integration, Preview, Release, Experimental and Release tags rulesets, created where missing and corrected where they differ                                                                                                                                                                             |
+| Area                  | What the run sets                                                                                                                                                                                                                                                                                                                                                        |
+| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                                                                                           |
+| **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                                                                                                |
+| **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, or default setup off where the repository runs CodeQL from a workflow of its own                                                             |
+| **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action and reusable workflow the default branch already runs. The workflow token reads only and never approves. Checks, runs, statuses, artifacts and logs kept for GitHub's default 90 days. On a public repository, every outside contributor's run waits for approval |
+| **Labels**            | Every shared label, created where missing, and corrected where its name, color or description differs. A repository's own labels stay                                                                                                                                                                                                                                    |
+| **Rulesets**          | The Integration, Preview, Release, Experimental and Release tags rulesets, created where missing and corrected where they differ                                                                                                                                                                                                                                         |
 
 Some values come from the repository itself:
 
@@ -252,9 +252,12 @@ The run changes only what the standards set, and reports what it finds beside it
   that every bot opening pull requests in the repository makes Verified commits first.
 - **Classic branch protection is reported, never deleted.** Convert it to a ruleset, then delete
   it, as [Branch Protection][protection] sets out.
-- **On a public repository, an Actions policy allowing `pull_request_target`** is reported, so
-  someone confirms a workflow needs it.
-- **An allowed-actions pattern already set** stays.
+- **On a public repository, an active Actions policy allowing `pull_request_target`** is reported,
+  so someone confirms a workflow needs it. GitHub's default rule blocks the event everywhere else.
+- **An allowed-actions pattern already set** stays. If the run cannot read the list, it changes
+  nothing there and reports an error, rather than replace the list with only what it found.
+- **A setting the run cannot read** is listed (⚠️), never passed over, so "Already in line" means
+  every setting was read and matched.
 - **What GitHub offers no API for** is listed at the end of each summary, for the owner to set by
   hand: Dependabot malware alerts, the account's own **Code security** settings, the default branch
   and each repository's **About** box.
