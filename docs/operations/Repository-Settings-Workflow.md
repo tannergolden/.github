@@ -64,31 +64,107 @@ The token needs these repository permissions, on all of the account's repositori
 | **Administration** | Read and write | Features, merging, security features, Actions settings and rulesets                                                                                 |
 | **Contents**       | Read and write | Reading the workflows that name the required checks. GitHub returns the merge settings only to a token that can write contents. The run writes none |
 | **Issues**         | Read and write | Creating and correcting labels                                                                                                                      |
-| **Discussions**    | Read           | Counting discussions, to keep the tab on where a repository uses it                                                                                 |
-| **Metadata**       | Read           | Required by every token                                                                                                                             |
+| **Discussions**    | Read-only      | Counting discussions, to keep the tab on where a repository uses it                                                                                 |
+| **Metadata**       | Read-only      | Required by every token                                                                                                                             |
 
 ---
 
 ## 🧰 Setting It Up
 
-The account's owner does this once, and again when the token expires.
+The account's owner sets this up once, before the first run, in three parts: the token, the
+environment, then the secret that joins them. GitHub Free offers environments only in a public
+repository, so this one stays public: in a private repository on Free, GitHub ignores the
+environment's secrets.
 
-1. **Create the token** in **Settings > Developer settings > Personal access tokens > Fine-grained
-   tokens**. Set the account as its resource owner, give it access to **All repositories**, grant
-   the permissions in the table above, and set an expiry date.
-2. **Create the environment** in this repository's **Settings > Environments**, named
-   `repository-settings`. Under **Deployment branches and tags**, choose **Selected branches and
-   tags** and add `Experimental`, `Development`, `Preview` and `Release`, so it follows the default
-   branch through each phase, whichever of these it is.
-3. **Add the token** to that environment as the secret `REPOSITORY_SETTINGS_TOKEN`. Paste it into
-   the form, or set it with `gh`, which asks for the value rather than taking it as an argument:
+### Names And Settings
 
-   ```bash
-   gh secret set REPOSITORY_SETTINGS_TOKEN --env repository-settings --repo tannergolden/.github
-   ```
+Spell the environment and the secret exactly as below: the workflow finds each by its name. The
+token's name is only a label for you.
 
-Before the token expires, replace it and set the secret again. An expired token stops a run at its
-first read, changing nothing.
+| Where           | Field                      | Use                                                                 |
+| :-------------- | :------------------------- | :------------------------------------------------------------------ |
+| **Token**       | **Token name**             | `repository-settings`                                               |
+|                 | **Resource owner**         | Your account, `tannergolden`                                        |
+|                 | **Expiration**             | **90 days**, never **No expiration**                                |
+|                 | **Repository access**      | **All repositories**                                                |
+|                 | **Repository permissions** | Administration, Contents and Issues: **Read and write**             |
+|                 |                            | Discussions and Metadata: **Read-only**                             |
+|                 | **Account permissions**    | None                                                                |
+| **Environment** | Name                       | `repository-settings`                                               |
+|                 | **Deployment branches**    | **Selected branches and tags**                                      |
+|                 | Branch rules               | `Experimental`, `Development`, `Preview` and `Release`, each a rule |
+|                 | **Required reviewers**     | Off                                                                 |
+|                 | **Wait timer**             | Off                                                                 |
+| **Secret**      | Name, in the environment   | `REPOSITORY_SETTINGS_TOKEN`                                         |
+|                 | Value                      | The token                                                           |
+
+### 1. Create The Token
+
+1. From your profile picture, open **Settings > Developer settings > Personal access tokens >
+   Fine-grained tokens**, and choose **Generate new token**.
+2. Fill in the form:
+   - **Token name**: `repository-settings`, so you can tell it from your other tokens.
+   - **Description**: `Applies the settings standards from tannergolden/.github`.
+   - **Resource owner**: your account, `tannergolden`.
+   - **Expiration**: **90 days**. Never choose **No expiration**: a token that never expires stays
+     dangerous long after anyone remembers it. Note the date, and replace the token before it, as
+     [Replacing The Token](#replacing-the-token) says.
+   - **Repository access**: **All repositories**, so the token also reaches a repository created
+     later.
+   - **Repository permissions**: set these five, and leave every other one at **No access**:
+     - **Administration**: **Read and write**
+     - **Contents**: **Read and write**
+     - **Issues**: **Read and write**
+     - **Discussions**: **Read-only**
+     - **Metadata**: **Read-only**, which GitHub sets for every token
+   - **Account permissions**: none.
+3. Choose **Generate token**, then copy it. GitHub shows it only this once, so go straight on to
+   [step 3](#3-add-the-token-as-a-secret), and never paste it into a file, a chat or a message.
+
+[Why It Needs A Token](#-why-it-needs-a-token) says what each permission is for.
+
+### 2. Create The Environment
+
+1. In this repository, open **Settings > Environments**, and choose **New environment**.
+2. Name it `repository-settings`, and choose **Configure environment**.
+3. Leave **Required reviewers** and **Wait timer** off. You start every run yourself, and a dry run
+   changes nothing, so neither adds a check.
+4. Under **Deployment branches and tags**, choose **Selected branches and tags**. Then add a rule for
+   each of the four long-lived branches, `Experimental`, `Development`, `Preview` and `Release`:
+   choose **Add deployment branch or tag rule**, set **Ref type** to **Branch**, enter the branch's
+   name exactly, and choose **Add rule**.
+
+The job runs only from the default branch, and the four rules follow it through each phase of the
+repository, whichever branch it is. No topic branch can reach the token.
+
+### 3. Add The Token As A Secret
+
+1. On the same page, under **Environment secrets**, choose **Add secret**.
+2. Name it `REPOSITORY_SETTINGS_TOKEN`, paste the token as its value, and choose **Add secret**.
+
+Add it under **Environment secrets**, not **Environment variables** or the repository's own secrets:
+a variable's value shows to anyone who can open the settings, and the job reads the secret only
+from this environment.
+
+Or set it from a terminal with `gh`, which asks for the value rather than taking it as an argument,
+so it stays out of your shell history:
+
+```bash
+gh secret set REPOSITORY_SETTINGS_TOKEN --env repository-settings --repo tannergolden/.github
+```
+
+### 4. Check It
+
+Run the workflow with **apply** off, as Running It below sets out. A run whose summary
+lists every repository on the account can read with the token. If it stops,
+[When A Run Fails](#-when-a-run-fails) says why.
+
+### Replacing The Token
+
+Before the token expires, create a new one with the same settings, set it as the secret again, then
+delete the old one in **Fine-grained tokens**. An expired token stops a run at its first read,
+changing nothing. If the token leaks, delete it at once and create another, as
+[Security & Secrets][secrets] sets out.
 
 ---
 
