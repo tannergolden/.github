@@ -1,0 +1,95 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Talk an idea through before it becomes a feature request. Start from the problem rather than the solution, and search these discussions first, since someone may have raised the idea already.
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your idea, and if these discussions are public, anything from a private repository.
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: If the idea is about a repository, its name or link. If it covers more than one, list them.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What Kind Of Idea Is It?
+      options:
+        - A new capability
+        - A change to something that exists
+        - Usability or design
+        - Accessibility
+        - Languages, translation or regional formats
+        - Performance or reliability
+        - Docs or examples
+        - Tools, builds or automation
+        - How the project is run
+        - Something else
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### 🎯 The Problem
+
+        Say what is hard or missing today, and for whom.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or missing today, who runs into it and how often.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Who It Would Help
+      description: Who would notice the change, and what it would save or make possible for them.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds & Alternatives
+      description: How you get by today, and other ways to solve it that you considered.
+  - type: markdown
+    attributes:
+      value: |
+        ### 💡 The Idea
+
+        A rough direction is enough: the discussion is where it takes shape.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: What you would change, as someone using it would see it.
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: How You'd Know It Worked
+      description: What people could do, or do faster, once it's done.
+  - type: textarea
+    id: links
+    attributes:
+      label: Links & Examples
+      description: Sketches, similar features elsewhere, or related issues and discussions.
+  - type: checkboxes
+    id: looking
+    attributes:
+      label: What Are You Looking For?
+      options:
+        - label: Feedback on the idea
+        - label: Others who have the same problem
+        - label: A decision on whether it fits
+        - label: I'd like to help build it
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Post
+      description: The required boxes are what every idea needs. Tick the other one if it is true.
+      options:
+        - label: I searched these discussions and the issues, and this idea isn't raised yet.
+          required: true
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.
