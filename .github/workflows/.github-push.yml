@@ -3,7 +3,8 @@ name: .github Push
 # Checks every commit that lands on a long-lived branch, and tracks a failure there in an issue.
 # A topic branch is checked through its pull request, so its pushes run nothing here and its
 # pull request shows each check once. A promotion's head is a long-lived branch's tip, so its
-# pull request also lists the checks this push ran.
+# pull request also lists the checks this push ran. Pushes also relabel the open pull requests
+# a change to their base puts in conflict.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -52,6 +53,12 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/hygiene.yml
+
+  merge-conflict:
+    name: merge-conflict
+    permissions:
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/merge-conflict.yml
 
   ci-failure:
     name: ci-failure

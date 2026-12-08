@@ -1,9 +1,10 @@
 name: .github Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
-# the shared checks, its commits and title, and the path its branch takes. It runs on 'edited'
-# too, so a title or base changed after the last push is checked again before the squash merge.
-# Every job runs on every event here, so no check shows as skipped.
+# the shared checks, its commits and title, the path its branch takes, and whether it conflicts
+# with its base. It runs on 'edited' too, so a title or base changed after the last push is
+# checked again before the squash merge. Every job runs on every event here, so no check shows
+# as skipped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -77,3 +78,9 @@ jobs:
     name: branch-flow
     permissions: {}
     uses: ./.github/workflows/branch-flow.yml
+
+  merge-conflict:
+    name: merge-conflict
+    permissions:
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/merge-conflict.yml
