@@ -1,0 +1,214 @@
+<!--
+title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
+description: 'How the one workflow started by hand brings every repository on the account in line with the settings standards: the token it needs, setting it up, running it, and what it changes and leaves alone. Read it before you set it up or run it.'
+type: guide
+keywords: [repository settings, rulesets, labels, administration token, fine-grained token, environment secret, workflow_dispatch, dry run]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# ⚙️ REPOSITORY SETTINGS WORKFLOW
+
+<a name="top"></a>
+
+**How one workflow, started by hand, holds every repository to the settings standards.**
+
+_Set once in the standards, applied everywhere from here._
+
+</div>
+
+---
+
+## 💡 What It Covers
+
+`.github/workflows/.github-settings.yml` brings every repository the account owns in line with three
+standards: [Repository Settings][settings], [Branch Protection][protection] and
+[Repository Labels][labels]. Its script, `.github/scripts/repository-settings.py`, reads each
+repository's settings, rulesets and labels, reports what differs, and changes it when the run is
+told to.
+
+- **It is the one workflow on the account started by hand.** Every other workflow runs on an event
+  or a schedule, so nothing depends on someone remembering it. This one changes settings
+  account-wide, so a person runs it after reading what it would change.
+- **Nothing calls it.** It has no `workflow_call` trigger, and no caller names it. It runs here, on
+  this repository's default branch, and reaches the other repositories through the API.
+- **It is the one workflow here that holds a secret.** The shared workflows take none, as
+  [Universal Workflows][universal] sets out, because they run in every repository. This one runs
+  only here, and [Why It Needs A Token](#-why-it-needs-a-token) says why it cannot work without one.
+
+The standards say what each setting is and why. This page says how the workflow applies them.
+
+---
+
+## 🔑 Why It Needs A Token
+
+`GITHUB_TOKEN` can never change a repository's settings: it has no administration permission, and
+reaches only its own repository. So the workflow reads a fine-grained personal access token,
+`REPOSITORY_SETTINGS_TOKEN`, from the `repository-settings` environment.
+
+- **The environment keeps the token from every other workflow.** Only a job naming it, on a branch
+  it allows, can read the token.
+- **Only the reviewed workflow uses it.** The job runs only on the default branch, so a workflow
+  edited on a topic branch never reads the token. A change to the workflow or its script lands by
+  pull request first.
+- **The token can do what the account's owner can do in every repository**, so it is treated like
+  that owner's password: kept in the environment alone, never in a file, a log or a message, and
+  revoked at once if it leaks, as [Security & Secrets][secrets] sets out.
+
+The token needs these repository permissions, on all of the account's repositories:
+
+| Permission         | Access         | What it is for                                                                                                                                      |
+| :----------------- | :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Administration** | Read and write | Features, merging, security features, Actions settings and rulesets                                                                                 |
+| **Contents**       | Read and write | Reading the workflows that name the required checks. GitHub returns the merge settings only to a token that can write contents. The run writes none |
+| **Issues**         | Read and write | Creating and correcting labels                                                                                                                      |
+| **Discussions**    | Read           | Counting discussions, to keep the tab on where a repository uses it                                                                                 |
+| **Metadata**       | Read           | Required by every token                                                                                                                             |
+
+---
+
+## 🧰 Setting It Up
+
+The account's owner does this once, and again when the token expires.
+
+1. **Create the token** in **Settings > Developer settings > Personal access tokens > Fine-grained
+   tokens**. Set the account as its resource owner, give it access to **All repositories**, grant
+   the permissions in the table above, and set an expiry date.
+2. **Create the environment** in this repository's **Settings > Environments**, named
+   `repository-settings`. Under **Deployment branches and tags**, choose **Selected branches and
+   tags** and add `Experimental`, `Development`, `Preview` and `Release`, so it follows the default
+   branch through each phase, whichever of these it is.
+3. **Add the token** to that environment as the secret `REPOSITORY_SETTINGS_TOKEN`. Paste it into
+   the form, or set it with `gh`, which asks for the value rather than taking it as an argument:
+
+   ```bash
+   gh secret set REPOSITORY_SETTINGS_TOKEN --env repository-settings --repo tannergolden/.github
+   ```
+
+Before the token expires, replace it and set the secret again. An expired token stops a run at its
+first read, changing nothing.
+
+---
+
+## ▶️ Running It
+
+1. Open this repository's **Actions** tab, choose **.github Settings**, then **Run workflow**, on
+   the default branch.
+2. Leave **apply** off. The run reads every repository and lists what it would change in its
+   summary, changing nothing.
+3. Read the summary. Where a change looks wrong, fix the standard or the repository first.
+4. Run it again with **apply** on. The summary then lists what it changed.
+
+Run it after a change to one of the three standards lands here, after creating a repository, and
+whenever a repository may have drifted. A repository with nothing to change or report reads
+"Already in line"; one with only ⚠️ notes needs no change either.
+
+A second run after the first apply finishes two settings that wait on the first: the code scanning
+rule, added once CodeQL default setup reports the languages it found, and any check a repository
+adds to its workflows.
+
+---
+
+## 🔧 What It Sets
+
+Each repository the account owns, except an archived repository or a fork, gets the following:
+
+| Area                  | What the run sets                                                                                                                                                                                                                                                                        |
+| :-------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum           |
+| **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                |
+| **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, unless the repository runs CodeQL from a workflow of its own |
+| **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action the default branch already runs. The workflow token reads only and never approves. On a public repository, every outside contributor's run waits for approval                     |
+| **Labels**            | Every shared label, created where missing, and corrected where its name, color or description differs. A repository's own labels stay                                                                                                                                                    |
+| **Rulesets**          | The Integration, Preview, Release, Experimental and Release tags rulesets, created where missing and corrected where they differ                                                                                                                                                         |
+
+Some values come from the repository itself:
+
+- **The required checks** are the ones its default branch's workflows report on a pull request:
+  the shared secret scan, sign-off and, on a public repository, dependency review, named as its
+  callers report them, and its own `lint`, `test` and `build` jobs. A repository with none gets
+  rulesets without the status checks rule.
+- **The reviews** follow its maintainers: with one, no approval is required; with two or more, one
+  approval, code owner review and approval of the last push by someone other than its pusher.
+- **The code scanning rule** joins the Integration ruleset on a public repository once CodeQL
+  default setup has found a language.
+
+---
+
+## 🧱 What It Leaves Alone
+
+The run changes only what the standards set, and reports what it finds beside it:
+
+- **A repository's own additions stay.** A label, a ruleset, an extra rule in a ruleset, or an extra
+  required check is kept. A required check no workflow reports is listed, since a pull request
+  would wait on it.
+- **Classic branch protection is reported, never deleted.** Convert it to a ruleset, then delete
+  it, as [Branch Protection][protection] sets out.
+- **On a public repository, an Actions policy allowing `pull_request_target`** is reported, so
+  someone confirms a workflow needs it.
+- **An allowed-actions pattern, or a higher required approval count, already set** stays.
+- **What GitHub offers no API for** is listed at the end of each summary, for the owner to set by
+  hand: Dependabot malware alerts, the account's own **Code security** settings, the default branch
+  and each repository's **About** box.
+- **Rulesets without GitHub Pro, secret scanning, CodeQL and dependency review are skipped** on a
+  private repository, which cannot have them on a personal account.
+
+---
+
+## 🔒 Private Repositories In The Log
+
+This repository is public, so its workflow logs are too. The run names a private repository only
+by a number, such as `private repository 2`, in its log and its summary, and masks each private
+repository's name before it prints anything, in case an error message repeats one. The numbers
+follow the order the repositories were created in, so they stay the same from run to run.
+
+Never add a step that prints a repository's name, and never turn on debug logging for this
+workflow.
+
+---
+
+## 🧯 When A Run Fails
+
+The summary lists each repository with what it changed, what it noticed (⚠️) and what failed (❌).
+
+| Symptom                                                        | Why                                                                     | What to do                                                                   |
+| :------------------------------------------------------------- | :---------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
+| The job is skipped                                             | It ran from a branch other than the default                             | Run it from the default branch                                               |
+| The run stops at once, naming the missing secret               | The environment holds no `REPOSITORY_SETTINGS_TOKEN`                    | Set it up as [Setting It Up](#-setting-it-up) describes                      |
+| The run stops at its first read with `listing failed with 401` | The token expired or was revoked                                        | Create a token and set the secret again                                      |
+| A setting fails with 403                                       | The token lacks a permission, or the plan lacks the feature             | Check the token's permissions against the table; a plan limit stays as it is |
+| GitHub did not return a setting, so it was set                 | The token cannot write contents, so GitHub withholds the merge settings | Grant **Contents: Read and write**                                           |
+| A ruleset requires a check no workflow reports                 | A job was renamed or removed                                            | Rename or remove the check in the ruleset, as Branch Protection sets out     |
+
+---
+
+## 🔗 See Also
+
+- [Maintaining This Repository](Maintaining-This-Repository.md): the labels and settings this
+  repository's workflows rely on.
+- [Repository Settings][settings]: each setting, and why.
+- [Branch Protection][protection]: each ruleset, and why.
+- [Repository Labels][labels]: each shared label, and when it applies.
+- [Security & Secrets][secrets]: how a secret is kept, and what to do when one leaks.
+
+[settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
+[protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
+[labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[secrets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
+
+---
+
+<div align="center">
+
+**One run, started by hand, and every repository matches its standards.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
