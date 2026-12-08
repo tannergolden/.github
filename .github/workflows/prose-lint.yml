@@ -1,0 +1,420 @@
+name: Prose Lint
+
+# Checks the caller's Markdown against Document Styling & Formatting: structure with
+# markdownlint, layout with Prettier, spelling with typos, links and anchors with lychee, and the
+# writing rules no linter knows: no em dash, and none of the stock, minimizing or non-inclusive
+# phrases the standard bans. Reads text files, and fetches the links they hold. It runs none of the
+# caller's code: a markdownlint or Prettier configuration that would load code fails the check. Each
+# tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos and
+# lychee downloads by SHA-256.
+
+on:
+  workflow_call:
+    inputs:
+      include:
+        description: Newline-separated globs of the Markdown files to check.
+        type: string
+        required: false
+        default: '**/*.md'
+      exclude:
+        description: >-
+          Newline-separated globs to leave out, such as vendored or generated files. node_modules
+          is always left out.
+        type: string
+        required: false
+        default: ''
+      markdownlint-config:
+        description: >-
+          Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
+          when it has one at its root, and otherwise Document Styling's: markdownlint's rules with
+          line length (MD013), inline HTML (MD033) and first-line heading (MD041) off.
+        type: string
+        required: false
+        default: ''
+      check-spelling:
+        description: >-
+          Check spelling with typos. A _typos.toml, typos.toml or .typos.toml in the repository
+          adds words and paths to leave alone.
+        type: boolean
+        required: false
+        default: true
+      check-links:
+        description: >-
+          Check every link and anchor with lychee, resolving '/' from the repository root. A
+          lychee.toml or .lycheeignore at the root narrows it.
+        type: boolean
+        required: false
+        default: true
+      check-external-links:
+        description: Also fetch links to other sites. False checks only links within the repository.
+        type: boolean
+        required: false
+        default: true
+      prettier-single-quote:
+        description: Check with Prettier's --single-quote, as Document Styling sets.
+        type: boolean
+        required: false
+        default: true
+      forbidden-characters:
+        description: >-
+          Characters that may not appear anywhere in the checked files. The default is the em dash
+          (U+2014), which Document Styling forbids.
+        type: string
+        required: false
+        default: "\u2014"
+      banned-phrases:
+        description: >-
+          Newline-separated words and phrases that may not appear outside code and link targets,
+          matched whole and in any case. Empty turns the check off. The default is Document
+          Styling's Plain Words and Inclusive Words lists. 'Leverage' as a noun, and 'simple',
+          'easy' and 'quick', need a reader's judgment, so review checks them.
+        type: string
+        required: false
+        default: |-
+          delve
+          delves
+          delved
+          delving
+          leverages
+          leveraged
+          leveraging
+          utilize
+          utilizes
+          utilized
+          utilizing
+          utilization
+          robust
+          comprehensive
+          streamlined
+          cutting-edge
+          synergy
+          paradigm
+          holistic
+          actionable
+          empower
+          empowers
+          empowered
+          empowering
+          foster
+          fosters
+          fostered
+          fostering
+          harness
+          harnesses
+          harnessed
+          harnessing
+          elevate
+          elevates
+          elevated
+          elevating
+          underscore
+          underscores
+          underscored
+          underscoring
+          crucial
+          vital
+          notable
+          importantly
+          furthermore
+          moreover
+          additionally
+          in conclusion
+          it's worth noting
+          it is worth noting
+          it's important to remember
+          it is important to remember
+          great question
+          certainly
+          absolutely
+          of course
+          i'd be happy to
+          whitelist
+          whitelists
+          blacklist
+          blacklists
+          master
+          slave
+          slaves
+          dummy
+          sanity check
+          sanity checks
+          guys
+          simply
+          easily
+          quickly
+
+permissions: {}
+
+jobs:
+  lint:
+    name: Prose lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: List the files
+        id: files
+        env:
+          INCLUDE: ${{ inputs.include }}
+          EXCLUDE: ${{ inputs.exclude }}
+        run: |
+          set -euo pipefail
+          specs=()
+          while IFS= read -r glob; do
+            [ -n "$glob" ] && specs+=(":(glob)${glob}")
+          done <<< "$INCLUDE"
+          while IFS= read -r glob; do
+            [ -n "$glob" ] && specs+=(":(glob,exclude)${glob}")
+          done <<< "$EXCLUDE"
+          specs+=(":(glob,exclude)**/node_modules/**")
+          git ls-files -z -- "${specs[@]}" > "${RUNNER_TEMP}/files.bin"
+          count="$(tr -cd '\0' < "${RUNNER_TEMP}/files.bin" | wc -c)"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          echo "Checking ${count} files."
+
+      - name: Refuse configuration that runs code
+        if: steps.files.outputs.count != '0'
+        env:
+          CONFIG: ${{ inputs.markdownlint-config }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          # markdownlint-cli2 and Prettier read configuration from any folder, and some of it loads
+          # code: a JavaScript or TypeScript file, a plugin, a custom rule, a formatter, or a shared
+          # package or file it extends.
+          code_file = re.compile(r"(^|/)(\.markdownlint(-cli2)?\.(c|m)js"
+                                 r"|(\.prettierrc|prettier\.config)\.(js|cjs|mjs|ts|cts|mts))$")
+          data_file = re.compile(r"(^|/)(\.markdownlint(-cli2)?\.(jsonc?|ya?ml)|\.prettierrc(\.(json5?|ya?ml|toml))?)$")
+          module_keys = re.compile(r"customRules|markdownItPlugins|outputFormatters|plugins")
+          extends = re.compile(r"""extends["']?\s*[:=]\s*["']?([^"'\s,}]+)""")
+          data_target = re.compile(r"\.(jsonc?|ya?ml)$")
+
+          def loads_code(text):
+              if module_keys.search(text):
+                  return "loads plugins, custom rules or formatters"
+              for target in extends.findall(text):
+                  if not data_target.search(target):
+                      return f"extends {target}, which is not a JSON or YAML file"
+              return None
+
+          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
+          if os.environ["CONFIG"]:
+              files.append(os.environ["CONFIG"])
+          problems = []
+          for path in filter(None, files):
+              name = path.rsplit("/", 1)[-1]
+              if "node_modules/" in path or not os.path.isfile(path):
+                  continue
+              if code_file.search(path):
+                  problems.append((path, "is a JavaScript or TypeScript configuration"))
+                  continue
+              if data_file.search(path):
+                  text = open(path, encoding="utf-8", errors="replace").read()
+                  why = loads_code(text)
+                  body = text.strip()
+                  # A .prettierrc holding only a string names a shared configuration package.
+                  if not why and name == ".prettierrc" and body and ":" not in body and not body.startswith("{"):
+                      why = "names a shared configuration package"
+                  if why:
+                      problems.append((path, why))
+              elif name == "package.json":
+                  try:
+                      value = json.load(open(path, encoding="utf-8")).get("prettier")
+                  except (ValueError, AttributeError):
+                      continue
+                  if isinstance(value, str):
+                      problems.append((path, "names a shared Prettier configuration package"))
+                  elif isinstance(value, dict) and loads_code(json.dumps(value)):
+                      problems.append((path, "sets a Prettier configuration that loads plugins"))
+          for path, why in problems:
+              print(f"::error file={path},title=Prose lint::{path} {why}. This check runs none of the "
+                    "repository's code, so use a JSON or YAML configuration that sets rules only.")
+          sys.exit(1 if problems else 0)
+          PY
+
+      - name: Run markdownlint
+        if: steps.files.outputs.count != '0'
+        env:
+          CONFIG: ${{ inputs.markdownlint-config }}
+          # markdownlint-cli2 v0.24.2, pinned by the digest of its multi-platform image.
+          IMAGE: davidanson/markdownlint-cli2:v0.24.2@sha256:c768e94d8bb161c449bde28f60656929ca1f02c3010a405f65c9cac71563a889
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
+          args=()
+          # The image runs as an unprivileged user, sees the checkout read-only, and has no network.
+          docker_args=(--rm --network none --volume "${PWD}:/workdir:ro")
+          if [ -n "$CONFIG" ]; then
+            args+=(--config "$CONFIG")
+          else
+            shopt -s nullglob
+            own=(.markdownlint-cli2.* .markdownlint.*)
+            if [ "${#own[@]}" -eq 0 ]; then
+              mkdir -p "${RUNNER_TEMP}/markdownlint"
+              printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
+                > "${RUNNER_TEMP}/markdownlint/.markdownlint.jsonc"
+              docker_args+=(--volume "${RUNNER_TEMP}/markdownlint:/config:ro")
+              args+=(--config /config/.markdownlint.jsonc)
+            fi
+          fi
+          # Each path is passed as a literal glob, so a bracket or star in a file name is escaped.
+          for file in "${files[@]}"; do
+            args+=(":${file}")
+          done
+          docker run "${docker_args[@]}" "$IMAGE" "${args[@]}"
+
+      - name: Run Prettier
+        if: steps.files.outputs.count != '0'
+        env:
+          SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
+          PRETTIER_VERSION: 3.10.2
+          PRETTIER_SHA256: 1b5f00bec9340b1f41217c4a094f418c6a1401f1549b640f15404fab6a1953bb
+        run: |
+          set -euo pipefail
+          # Prettier has no dependencies, so its one package is all there is to check.
+          archive="${RUNNER_TEMP}/prettier.tgz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://registry.npmjs.org/prettier/-/prettier-${PRETTIER_VERSION}.tgz"
+          echo "${PRETTIER_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/prettier"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/prettier" --strip-components 1
+          args=(--check)
+          if [ "$SINGLE_QUOTE" = true ]; then
+            args+=(--single-quote)
+          fi
+          xargs -0 node "${RUNNER_TEMP}/prettier/bin/prettier.cjs" "${args[@]}" -- < "${RUNNER_TEMP}/files.bin"
+
+      - name: Check spelling
+        if: steps.files.outputs.count != '0' && inputs.check-spelling
+        env:
+          TYPOS_REQUIREMENT: >-
+            typos==1.52.2
+            --hash=sha256:b49520a7b8daaec6956441c841bbf53bc1b221877db3891a363e32c5d4be48a1
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/typos"
+          echo "$TYPOS_REQUIREMENT" > "${RUNNER_TEMP}/typos-requirements.txt"
+          "${RUNNER_TEMP}/typos/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+            --requirement "${RUNNER_TEMP}/typos-requirements.txt"
+          mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
+          status=0
+          "${RUNNER_TEMP}/typos/bin/typos" --format json --force-exclude -- "${files[@]}" \
+            > "${RUNNER_TEMP}/typos.jsonl" || status=$?
+          # typos exits 2 when it finds a misspelling; any other failure, such as a broken
+          # configuration, fails the step.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            echo "::error title=Spelling::typos failed with exit code ${status}."
+            exit "$status"
+          fi
+          python3 - "${RUNNER_TEMP}/typos.jsonl" <<'PY'
+          import json, os, sys
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          found = 0
+          for line in open(sys.argv[1], encoding="utf-8"):
+              item = json.loads(line)
+              if item.get("type") != "typo":
+                  continue
+              found += 1
+              fixes = ", ".join(item.get("corrections") or []) or "no suggestion"
+              print(f"::error file={esc(item['path'])},line={item['line_num']},title=Spelling::'{item['typo']}' should be {fixes}.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Spelling: {found} misspellings\n")
+          sys.exit(1 if found else 0)
+          PY
+
+      - name: Check links
+        if: steps.files.outputs.count != '0' && inputs.check-links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXTERNAL: ${{ inputs.check-external-links }}
+          LYCHEE_VERSION: 0.24.2
+          LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/lychee.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${LYCHEE_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/lychee"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/lychee" --strip-components 1 lychee-x86_64-unknown-linux-gnu/lychee
+          mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
+          # GITHUB_TOKEN lets lychee check links to GitHub without hitting its rate limit.
+          args=(--no-progress --root-dir "$PWD" --include-fragments --format markdown --output "${RUNNER_TEMP}/links.md")
+          if [ "$EXTERNAL" != true ]; then
+            args+=(--offline)
+          fi
+          status=0
+          "${RUNNER_TEMP}/lychee/lychee" "${args[@]}" -- "${files[@]}" || status=$?
+          if [ -f "${RUNNER_TEMP}/links.md" ]; then
+            cat "${RUNNER_TEMP}/links.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # lychee exits 2 when a link is broken and 1 when it cannot run, such as on a bad config.
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Links::lychee exited with ${status}; the run summary lists each broken link."
+            exit "$status"
+          fi
+
+      - name: Check characters and phrases
+        if: steps.files.outputs.count != '0'
+        env:
+          FORBIDDEN: ${{ inputs.forbidden-characters }}
+          BANNED: ${{ inputs.banned-phrases }}
+        run: |
+          set -euo pipefail
+          python3 - "${RUNNER_TEMP}/files.bin" <<'PY'
+          import os, re, sys
+          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8").split("\0") if f]
+          forbidden = os.environ.get("FORBIDDEN", "")
+          phrases = [p.strip().lower() for p in os.environ.get("BANNED", "").splitlines() if p.strip()]
+          patterns = [(p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])")) for p in phrases]
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          problems = 0
+          for path in files:
+              try:
+                  lines = open(path, encoding="utf-8").read().split("\n")
+              except (UnicodeDecodeError, FileNotFoundError):
+                  continue
+              fence = None
+              for number, line in enumerate(lines, 1):
+                  for ch in sorted(set(line) & set(forbidden)):
+                      problems += 1
+                      print(f"::error file={esc(path)},line={number},title=Forbidden character::U+{ord(ch):04X} is not allowed; use a comma, colon, parentheses or a spaced hyphen.")
+                  stripped = line.lstrip()
+                  marker = re.match(r"(`{3,}|~{3,})", stripped)
+                  if marker:
+                      if fence is None:
+                          fence = marker.group(1)[0] * len(marker.group(1))
+                          continue
+                      if stripped.startswith(fence):
+                          fence = None
+                          continue
+                  if fence is not None:
+                      continue
+                  text = re.sub(r"`[^`]*`", "", line)
+                  text = re.sub(r"\]\([^)]*\)", "]", text)
+                  text = re.sub(r"<[^>]+>", "", text)
+                  text = re.sub(r"https?://\S+", "", text).lower().replace("’", "'")
+                  for phrase, pattern in patterns:
+                      if pattern.search(text):
+                          problems += 1
+                          print(f"::error file={esc(path)},line={number},title=Banned phrase::'{phrase}': say it plainly.")
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary, "a", encoding="utf-8") as out:
+              out.write(f"### Prose lint: {problems} problems in {len(files)} files\n")
+          sys.exit(1 if problems else 0)
+          PY
