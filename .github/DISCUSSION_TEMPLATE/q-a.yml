@@ -1,0 +1,106 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask how to do something, or get help with something that isn't working. Search these discussions first, since your question may already have an answer, and when a reply answers it, mark that reply as the answer for the next reader.
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your question, and if these discussions are public, anything from a private repository.
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: If the question is about a repository, its name or link. If it covers more than one, list them.
+  - type: dropdown
+    id: topic
+    attributes:
+      label: What Is It About?
+      options:
+        - How to do something
+        - Installing or setting it up
+        - Configuring it
+        - An error or an unexpected result
+        - Upgrading or moving between versions
+        - Tools, builds or automation
+        - Accessibility
+        - Languages, translation or regional formats
+        - Performance
+        - Security or privacy practices
+        - Docs or examples
+        - Contributing
+        - Something else
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### ❓ Your Question
+
+        Ask one question, then say what you want to achieve: the best answer is sometimes a different route to the same goal.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to know, in a sentence or two.
+      placeholder: How do I run only the tests for one folder?
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What Are You Trying To Do?
+      description: The bigger task behind the question, and what a good result looks like.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### 🔍 What You Tried
+
+        For something that isn't working, these let someone answer without guessing. Skip them for a plain how-to question.
+  - type: textarea
+    id: tried
+    attributes:
+      label: What You Tried
+      description: What you did and what you expected, with any docs you followed.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What Happened Instead?
+      description: What you saw, with any message word for word.
+  - type: textarea
+    id: example
+    attributes:
+      label: Steps Or A Small Example
+      description: Numbered steps, or the smallest example that shows the problem, with nothing private in it.
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: output
+    attributes:
+      label: Error Output
+      description: Any error or log output, in full and without secrets or private information. It's shown as code, so leave out backticks.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version And Setup
+      description: The version or commit you used, and your operating system, browser or runtime if they could matter.
+  - type: textarea
+    id: links
+    attributes:
+      label: Related Links
+      description: Docs, issues or other discussions you've already looked at.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Post
+      description: The required boxes are what every question needs. Tick each other one that is true.
+      options:
+        - label: I searched these discussions and the issues, and found no answer.
+          required: true
+        - label: I left out private information, such as personal details and access keys, output and screenshots included.
+          required: true
+        - label: When a reply answers this, I'll mark it as the answer.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.

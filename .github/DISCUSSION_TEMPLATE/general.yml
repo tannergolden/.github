@@ -1,0 +1,56 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Anything that fits no other category: an introduction, a problem report where issues are off, feedback, an event, or a link worth sharing. Questions go in Q&A and ideas for a change in Ideas, where they're easier to find. Everyone here follows the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md).
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your post, and if these discussions are public, anything from a private repository.
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: If the post is about a repository, its name or link. If it covers more than one, list them.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What Kind Of Post Is It?
+      options:
+        - A general discussion
+        - A problem report
+        - Feedback
+        - An introduction
+        - An event or meeting
+        - Looking for help or collaborators
+        - A link or resource to share
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: Message
+      description: What you want to talk about. Reporting a problem? Say what happened, what you expected, how to reproduce it and the version or page.
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: When & Where
+      description: For an event, the date, the time with its time zone, and the place or link.
+      placeholder: 6 March 2027, 3:30 pm UTC, online
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      description: Related issues, discussions, docs or pages, or for an event, where to sign up.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Post
+      description: The required boxes are what every post needs. Tick the other one if it is true.
+      options:
+        - label: I'll follow the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) here.
+          required: true
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.
