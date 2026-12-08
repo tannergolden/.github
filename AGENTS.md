@@ -89,9 +89,6 @@ mistakes only there, when the file is edited or viewed.
 - Write the owner's handle as `[@tannergolden](https://github.com/tannergolden)`, never bare.
 - If a form or workflow needs a label, list it for the owner: it must exist here and in each
   repository using the forms or workflow.
-- Read each changed document as GitHub renders it before it merges: no paragraph or list item may
-  end on a last line of one to six words, as [Short Last Lines][short-lines] says. Tighten it, or
-  lengthen it a little with a real fact, never with filler.
 
 ### Every Shared Workflow
 
@@ -156,7 +153,6 @@ caller in the blueprint, never a caller of its own and never behind an `if:` tha
 [standards]: https://github.com/tannergolden/standards/blob/HEAD/docs/README.md
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [styling]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md
-[short-lines]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md#short-last-lines
 [labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 [commits]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
