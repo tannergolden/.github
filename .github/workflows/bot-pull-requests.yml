@@ -1,0 +1,294 @@
+name: Bot Pull Requests
+
+# Lays out the description of each open pull request any bot opened in the pull request template's
+# sections, as Pull Requests & Code Reviews asks of every pull request: a bot has no setting for its
+# description, and a person reviews and merges it like any other. Each section is filled from facts
+# about the change: Summary from the bot's own first paragraph or the title, the files and why the
+# bot opened it; Linked Work from the issues its commits name; Validation from the checks that run
+# on it; Risk & Rollback from the kinds of file it changes, the version jump and any breaking
+# change; Footers from the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by lines its
+# commits carry, or left out. A checklist stays for the reviewer, any other section says why it is
+# empty, and the bot's own notes follow, folded. The template's guidance comments are left out and
+# the prose is wrapped at 72 characters, as a commit body is. A pull request is laid out again
+# when new commits arrive, and left alone when the bot filled in the template itself or no check has
+# started in its first hour. The template is the repository's own, or else its owner's default from
+# the owner's .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs
+# hold a read-only token. Reads only pull requests, their checks and the template.
+
+on:
+  workflow_call:
+    inputs:
+      bots:
+        description: Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+jobs:
+  describe:
+    name: Bot pull requests
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      pull-requests: write # rewrite a bot's pull request description
+    steps:
+      - name: Lay out bot pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BOTS: ${{ inputs.bots }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys, textwrap
+          from datetime import datetime, timedelta, timezone
+
+          repo, owner = os.environ["REPOSITORY"], os.environ["OWNER"]
+          bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
+          marker = "<!-- Laid out by the Bot Pull Requests workflow at "
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          def pages(path):
+              return [x for page in json.loads(gh("--paginate", "--slurp", path).stdout) for x in page]
+
+          def template():
+              # GitHub reads .github/, then the root, then docs/, then the owner's .github repository.
+              for source in (repo, f"{owner}/.github"):
+                  for path in (".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md",
+                               "pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
+                               "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md"):
+                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", check=False)
+                      if r.returncode == 0:
+                          print(f"Template: {source}/{path}")
+                          return r.stdout.replace("\r\n", "\n")
+              return None
+
+          def unlink(text):
+              # A link keeps its words: its address would run past the 72-character lines.
+              return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+
+          def first_paragraph(body):
+              # The first paragraph of prose, up to the first line of HTML, a heading or a rule.
+              for block in re.split(r"\n\s*\n", body.strip()):
+                  lines = []
+                  for line in block.strip().splitlines():
+                      if line.lstrip().startswith(("<", "#", "---", "|", "```")):
+                          break
+                      lines.append(line)
+                  if lines:
+                      return unlink("\n".join(lines).strip())
+              return ""
+
+          def listed(items, most=5, code=True):
+              items = [f"`{i}`" if code else i for i in items]
+              if len(items) > most:
+                  items = items[:most] + [f"{len(items) - most} more"]
+              return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+          # The footers and trailers Conventional Commits sets, in its order. The squash commit is
+          # the title alone, so these stay in the description and land nowhere twice.
+          footer_keys = ["breaking change", "refs", "closes", "co-authored-by", "signed-off-by"]
+          def trailers(commits):
+              # The footer lines the pull request's commits carry, each once, in the order above.
+              found = []
+              for c in commits:
+                  last = c["commit"]["message"].replace("\r\n", "\n").strip().split("\n\n")[-1]
+                  for line in last.splitlines():
+                      key = line.split(":", 1)[0].strip().lower()
+                      if ":" in line and key in footer_keys and line.strip() not in found:
+                          found.append(line.strip())
+              return sorted(found, key=lambda l: footer_keys.index(l.split(":", 1)[0].strip().lower()))
+
+          # The files a change to dependencies touches, by name, and the areas the template asks to call out.
+          dependency_files = re.compile(
+              r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
+              r"requirements[\w.-]*\.(txt|in)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
+              r"Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|"
+              r"build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|mix\.(exs|lock)|"
+              r"pubspec\.(yaml|lock)|packages\.lock\.json|Directory\.Packages\.props|[^/]+\.csproj|"
+              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?Dockerfile(\.\w+)?|"
+              r"(docker-)?compose\.ya?ml)$")
+          def areas(files):
+              found = []
+              def add(area):
+                  if area not in found:
+                      found.append(area)
+              for f in files:
+                  if f.startswith(".github/workflows/") or re.search(r"(^|/)action\.ya?ml$", f):
+                      add("workflows that run with this repository's token and secrets")
+                  if dependency_files.search(f):
+                      add("dependencies that run as part of the project")
+                  if re.search(r"(^|/)CODEOWNERS$", f):
+                      add("who reviews which files")
+                  if re.search(r"(^|/)(\.env[\w.-]*|[\w.-]*secrets?[\w.-]*)$", f, re.I):
+                      add("a file that may hold settings or secrets")
+              return found
+
+          def version_jump(title, summary):
+              # A "from 1.2.3 to 2.0.0" in the title or the bot's first paragraph, as dependency bots write it.
+              m = re.search(r"\bfrom v?(\d+)(?:\.(\d+))?\S* to v?(\d+)(?:\.(\d+))?\S*", f"{title}\n{summary}")
+              if not m:
+                  return None
+              old, new = (int(m.group(1)), int(m.group(2) or 0)), (int(m.group(3)), int(m.group(4) or 0))
+              words = re.search(r"from (\S+) to (\S+?)\.?(\s|$)", f"{title}\n{summary}")
+              span = f"from {words.group(1)} to {words.group(2)}"
+              # Semantic Versioning lets a major version, or a minor one before 1.0, break.
+              if new[0] != old[0] or (old[0] == 0 and new[1] != old[1]):
+                  return f"It is a major update, {span}, which can break: read what changed first."
+              return f"It is a minor or patch update, {span}, which should not break anything."
+
+          def checks(sha):
+              runs = json.loads(gh(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout).get("check_runs", [])
+              return sorted({r["name"] for r in runs if r.get("app", {}).get("slug") != "bot-pull-requests"})
+
+          def fill(heading, content, f):
+              h, bot = heading.lower(), f["bot"]
+              if "summary" in h:
+                  subject = re.sub(r"^[^\w`]+", "", f["subject"]).rstrip(".")
+                  what = f["summary"] or (subject[:1].upper() + subject[1:] + ".")
+                  files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
+                  if f["dependency"]:
+                      why = (f"{bot} opened it to keep a dependency current, on the schedule its configuration "
+                             "sets, as Dependency Management sets out.")
+                  else:
+                      why = f"{bot}, a bot, opened it, not a person."
+                  notes = " Its own notes are below." if f["body"] else ""
+                  return f"{what}\n\n{files} {why}{notes}"
+              if "link" in h:
+                  kinds = [k for k, w in (("refs", "relates to"), ("closes", "closes")) if any(l.lower().startswith(k + ":") for l in f["footers"])]
+                  if kinds:
+                      verbs = " and ".join(w for k, w in (("refs", "relates to"), ("closes", "closes")) if k in kinds)
+                      return f"Footers names the issues it {verbs}."
+                  return f"None: {bot} opened it from its configuration, not from an issue or discussion."
+              if "valid" in h or "test" in h:
+                  ran = ((f"These checks run against it on this pull request: {listed(f['checks'], 20)}."
+                          if len(f["checks"]) > 1 else f"This check runs against it on this pull request: `{f['checks'][0]}`.")
+                         if f["checks"] else
+                         "No check ran on it in its first hour, so the evidence is the diff: read all of it.")
+                  links = [k for k in ("release notes", "changelog", "commits") if k in f["body"].lower()]
+                  notes = f" The {listed(links, code=False)} it links are in its notes below." if links else ""
+                  return ran + notes
+              if "risk" in h or "rollback" in h:
+                  lines = []
+                  if f["areas"]:
+                      lines.append(f"It changes {listed(f['areas'], code=False)}.")
+                  else:
+                      lines.append("It changes no dependency, workflow, ownership or secret file.")
+                  if f["jump"]:
+                      lines.append(f["jump"])
+                  if f["breaking"]:
+                      lines.append("It is marked as a breaking change: Footers says what breaks.")
+                  undo = "To undo it, revert the commit it lands as."
+                  if f["dependency"]:
+                      undo += f" {bot} may open the update again; to stop it, ignore that version in its configuration."
+                  return " ".join(lines) + "\n\n" + undo
+              if re.search(r"\bai\b", h):
+                  return f"None: {bot}, a bot, opened it, and its notes below say how it made the change."
+              # A checklist stays for the reviewer. Any other section, such as one the template adds later,
+              # says why it is empty rather than keeping the template's prompts.
+              if re.search(r"(?m)^\s*- \[ \]", content):
+                  return content
+              return f"None: {bot}, a bot, opened it, and this workflow has nothing to put here. A reviewer can add it."
+
+          def wrap(text):
+              # Prose lines stop at 72 characters, as a commit body's do. Lists, HTML and
+              # other structured lines are left as they are.
+              out = []
+              for para in text.split("\n\n"):
+                  if any(l.lstrip().startswith(("-", "*", "<", "#", "|", "```", ">")) for l in para.splitlines()):
+                      out.append(para)
+                  else:
+                      out.append(textwrap.fill(" ".join(para.split()), 72, break_long_words=False, break_on_hyphens=False))
+              return "\n\n".join(out)
+
+          def uncomment(text):
+              # The guidance comments are for a person writing the description, not for the commit.
+              return re.sub(r"\n{3,}", "\n\n", re.sub(r"<!--.*?-->", "", text, flags=re.S))
+
+          def bot_notes(body, bot):
+              # A description this workflow laid out keeps the bot's own in its last folded block.
+              start = body.find(f"<summary>{bot}'s notes</summary>\n\n")
+              end = body.rfind("\n\n</details>")
+              if start < 0 or end < start:
+                  return ""
+              return body[start + len(f"<summary>{bot}'s notes</summary>\n\n"):end].strip()
+
+          names = {"dependabot": "Dependabot", "renovate": "Renovate", "github-actions": "GitHub Actions"}
+
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+              print("This repository has pull requests turned off, so there are none to lay out.")
+              sys.exit(0)
+          text = template()
+          if text is None:
+              print("::notice title=Bot pull requests::Neither this repository nor its owner has a pull request template, so nothing is laid out.")
+              sys.exit(0)
+          parts = re.split(r"(?m)^(## .*)$", text)
+          headings = [parts[i].strip() for i in range(1, len(parts), 2)]
+          now = datetime.now(timezone.utc)
+          done = []
+          for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
+              login, sha = pr["user"]["login"], pr["head"]["sha"]
+              if not (login in bots if bots else pr["user"].get("type") == "Bot"):
+                  continue
+              body = (pr.get("body") or "").replace("\r\n", "\n")
+              bot = names.get(login.removesuffix("[bot]"), login.removesuffix("[bot]"))
+              if marker in body:
+                  if f"{marker}{sha}. -->" in body:
+                      continue  # laid out, and nothing has been pushed since
+                  body = bot_notes(body, bot)  # new commits: lay it out again from the bot's own notes
+              elif all(h in body for h in headings):
+                  continue  # the bot filled in the template itself
+              ran = checks(sha)
+              opened = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
+              if not ran and now - opened < timedelta(hours=1):
+                  print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
+                  continue
+              commits = pages(f"repos/{repo}/pulls/{pr['number']}/commits?per_page=100")
+              files = [x["filename"] for x in pages(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100")]
+              title = pr["title"]
+              subject = re.sub(r"^\w+(\([^)]*\))?!?:\s*", "", title)
+              summary = first_paragraph(body)
+              footers = trailers(commits)
+              facts = {
+                  "bot": bot, "body": body, "subject": subject, "summary": summary, "files": files,
+                  "footers": footers, "checks": ran, "areas": areas(files),
+                  "dependency": bool(re.match(r"^\w+\(deps(-dev)?\)", title)
+                                     or login in ("dependabot[bot]", "renovate[bot]")
+                                     or (files and all(dependency_files.search(x) for x in files))),
+                  "jump": version_jump(title, summary),
+                  "breaking": bool(re.match(r"^\w+(\([^)]*\))?!:", title)
+                                   or any(l.lower().startswith("breaking change") for l in footers)),
+              }
+              preamble = uncomment(parts[0]).strip()
+              out = [f"{marker}{sha}. -->\n\n"] + ([preamble + "\n\n"] if preamble.strip("-\n ") else [])
+              last = []  # Footers, which end the description, as the template has them
+              for i in range(1, len(parts), 2):
+                  heading, content = parts[i], parts[i + 1]
+                  if "footer" in heading.lower():
+                      if footers:  # as the template asks, Footers is left out when it holds no line
+                          last = [heading, "\n\n", "\n".join(footers), "\n"]
+                      continue
+                  # Keep a section's trailing rule, and the blank lines around what fills it.
+                  rule = "\n---\n\n" if re.search(r"\n---\s*$", content) else "\n"
+                  inner = uncomment(re.sub(r"\n---\s*$", "", content)).strip("\n")
+                  out += [heading, "\n\n", wrap(fill(heading, inner, facts)), "\n", rule]
+              if body.strip():
+                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n{body.strip()}\n\n</details>\n"]
+              out += (["\n"] if body.strip() else []) + last
+              gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "-f", "body=" + "".join(out))
+              done.append(pr["number"])
+              print(f"#{pr['number']}: laid out in the template.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+              summary_file.write(f"### Bot pull requests: {len(done)} laid out in the template\n")
+          PY

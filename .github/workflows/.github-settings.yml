@@ -1,0 +1,50 @@
+name: .github Settings
+
+# Brings every repository the account owns in line with the settings standards: Repository
+# Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
+# by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
+# to apply. Changing settings takes an administrator token, which GITHUB_TOKEN can never be, so it
+# reads one fine-grained token from the repository-settings environment, which only the default
+# branch may use. This repository's logs are public, so a private repository appears in them only
+# as a number. docs/operations/Repository-Settings-Workflow.md sets out how it works.
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Change what differs. Leave it off to only report it.
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+concurrency:
+  # One run at a time, and none cancels another midway through a repository.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  settings:
+    name: Repository settings
+    # The token is used only by the reviewed workflow on the default branch.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: repository-settings
+    permissions:
+      contents: read # check out the script
+    steps:
+      - name: Check out the script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Apply the settings
+        env:
+          GH_TOKEN: ${{ secrets.REPOSITORY_SETTINGS_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          DOT_GITHUB_REPOSITORY: ${{ github.repository }}
+          APPLY: ${{ inputs.apply }}
+        run: python3 -I .github/scripts/repository-settings.py
