@@ -84,6 +84,7 @@ token's name is only a label for you.
 | Where           | Field                      | Use                                                                 |
 | :-------------- | :------------------------- | :------------------------------------------------------------------ |
 | **Token**       | **Token name**             | `repository-settings`                                               |
+|                 | **Description**            | The paragraph in [Description To Paste](#description-to-paste)      |
 |                 | **Resource owner**         | Your account, `tannergolden`                                        |
 |                 | **Expiration**             | **90 days**, never **No expiration**                                |
 |                 | **Repository access**      | **All repositories**                                                |
@@ -98,13 +99,25 @@ token's name is only a label for you.
 | **Secret**      | Name, in the environment   | `REPOSITORY_SETTINGS_TOKEN`                                         |
 |                 | Value                      | The token                                                           |
 
+### Description To Paste
+
+Paste this paragraph into the token's **Description** field, so anyone who finds the token later
+knows what it is for:
+
+```text
+Used by the .github Settings workflow in tannergolden/.github to apply the settings standards to every repository. Stored only as REPOSITORY_SETTINGS_TOKEN in its repository-settings environment. Delete it at once if it leaks.
+```
+
+GitHub gives an environment no description field, in its settings page or its API, so the
+environment's purpose is written here and in the workflow's opening comment.
+
 ### 1. Create The Token
 
 1. From your profile picture, open **Settings > Developer settings > Personal access tokens >
    Fine-grained tokens**, and choose **Generate new token**.
 2. Fill in the form:
    - **Token name**: `repository-settings`, so you can tell it from your other tokens.
-   - **Description**: `Applies the settings standards from tannergolden/.github`.
+   - **Description**: paste the paragraph from [Description To Paste](#description-to-paste).
    - **Resource owner**: your account, `tannergolden`.
    - **Expiration**: **90 days**. Never choose **No expiration**: a token that never expires stays
      dangerous long after anyone remembers it. Note the date, and replace the token before it, as
