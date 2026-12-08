@@ -1,0 +1,166 @@
+name: Pull Request Labels
+
+# Labels a topic branch's pull request with the 'type:' its title names and the one 'semver:' label
+# it calls for, as Repository Labels sets: 'semver: major' for a '!' or a 'BREAKING CHANGE:' footer,
+# 'semver: minor' for a feat title or 'type: deprecation', 'semver: none' for a docs, test or ci
+# title, and 'semver: patch' for anything else. A changed title swaps the type label it set. A
+# promotion carries pull requests already labeled, so it is not labeled. A run for a fork's or
+# Dependabot's pull request holds a read-only token, so it reports the labels, and a scheduled run
+# labels every open pull request, theirs included. Reads only titles, bodies and labels.
+on:
+  workflow_call:
+    inputs:
+      type-labels:
+        description: >-
+          Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
+          none.
+        type: string
+        required: false
+        default: |-
+          feat=type: feature
+          fix=type: bug
+          docs=type: documentation
+          style=type: style
+          refactor=type: refactor
+          perf=type: performance
+          test=type: tests
+          build=type: build
+          ci=type: ci
+          chore=type: chore
+          revert=type: revert
+          security=type: security
+      no-release-types:
+        description: >-
+          Comma-separated title types that change nothing that ships, so take 'semver: none'.
+        type: string
+        required: false
+        default: docs, test, ci
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests are promotions, which are not labeled.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+
+permissions: {}
+
+jobs:
+  labels:
+    name: Type and semver labels
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write # add and remove the type and semver labels
+    steps:
+      - name: Label by the title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          TITLE: ${{ github.event.pull_request.title }}
+          OLD_TITLE: ${{ github.event.changes.title.from }}
+          BODY: ${{ github.event.pull_request.body }}
+          TYPE_LABELS: ${{ inputs.type-labels }}
+          NO_RELEASE: ${{ inputs.no-release-types }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys, urllib.parse
+
+          repo = os.environ["REPOSITORY"]
+          header = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: \S")
+          type_labels = {}
+          for line in os.environ["TYPE_LABELS"].splitlines():
+              if "=" in line:
+                  key, value = line.split("=", 1)
+                  type_labels[key.strip()] = value.strip()
+          no_release = {t.strip() for t in os.environ["NO_RELEASE"].split(",") if t.strip()}
+          long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          semver_labels = ["semver: major", "semver: minor", "semver: patch", "semver: none"]
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          def quote(label):
+              return urllib.parse.quote(label, safe="")
+
+          existing = {}
+          def exists(label):
+              if label not in existing:
+                  existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", check=False).returncode == 0
+              return existing[label]
+
+          def plan(title, body, current, old_title=""):
+              """The labels a pull request's title calls for, and the ones to add and remove."""
+              m = header.match(title)
+              if not m:
+                  return None
+              kind = m.group("type")
+              body = (body or "").replace("\r\n", "\n")
+              if m.group("bang") or re.search(r"^BREAKING CHANGE: \S", body, re.M):
+                  semver = "semver: major"
+              elif kind == "feat" or "type: deprecation" in current:
+                  semver = "semver: minor"
+              elif kind in no_release:
+                  semver = "semver: none"
+              else:
+                  semver = "semver: patch"
+              wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set())
+              unwanted = {l for l in semver_labels if l != semver}
+              old = header.match(old_title or "")
+              if old and old.group("type") != kind and old.group("type") in type_labels:
+                  unwanted.add(type_labels[old.group("type")])
+              return wanted, sorted(wanted - current), sorted((unwanted - wanted) & current)
+
+          def apply(number, add, remove):
+              for label in remove:
+                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+              for label in add:
+                  if exists(label):
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
+                  else:
+                      print(f"::warning title=Pull request labels::The label '{label}' does not exist here, so it was not added.")
+
+          summary = []
+          if os.environ["EVENT"] == "pull_request":
+              if os.environ["HEAD_REF"] in long_lived:
+                  print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it is not labeled.")
+                  sys.exit(0)
+              number = os.environ["NUMBER"]
+              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
+              result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"))
+              if result is None:
+                  print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
+                  sys.exit(0)
+              wanted, add, remove = result
+              print(f"Wants {sorted(wanted)}; adds {add}; removes {remove}.")
+              if os.environ["READ_ONLY"] == "true":
+                  if add or remove:
+                      print(f"::notice title=Pull request labels::This run's token is read-only, so the scheduled run sets the labels: {', '.join(sorted(wanted))}.")
+              else:
+                  apply(number, add, remove)
+              summary.append(f"#{number}: {', '.join(sorted(wanted))}")
+          elif json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+              print("This repository has pull requests turned off, so there are none to label.")
+          else:
+              pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
+              for pr in (pr for page in pages for pr in page):
+                  if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                      continue
+                  result = plan(pr["title"], pr.get("body"), {l["name"] for l in pr["labels"]})
+                  if result is None:
+                      continue
+                  wanted, add, remove = result
+                  apply(pr["number"], add, remove)
+                  summary.append(f"#{pr['number']}: {', '.join(sorted(wanted))}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("### Pull request labels\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
+          PY
