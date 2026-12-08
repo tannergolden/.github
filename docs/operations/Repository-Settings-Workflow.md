@@ -204,14 +204,14 @@ adds to its workflows.
 
 Each repository the account owns, except an archived repository or a fork, gets the following:
 
-| Area                  | What the run sets                                                                                                                                                                                                                                                                        |
-| :-------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum           |
-| **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                |
-| **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, unless the repository runs CodeQL from a workflow of its own |
-| **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action the default branch already runs. The workflow token reads only and never approves. On a public repository, every outside contributor's run waits for approval                     |
-| **Labels**            | Every shared label, created where missing, and corrected where its name, color or description differs. A repository's own labels stay                                                                                                                                                    |
-| **Rulesets**          | The Integration, Preview, Release, Experimental and Release tags rulesets, created where missing and corrected where they differ                                                                                                                                                         |
+| Area                  | What the run sets                                                                                                                                                                                                                                                                                            |
+| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                               |
+| **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                                    |
+| **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, or default setup off where the repository runs CodeQL from a workflow of its own |
+| **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action the default branch already runs. The workflow token reads only and never approves. On a public repository, every outside contributor's run waits for approval                                         |
+| **Labels**            | Every shared label, created where missing, and corrected where its name, color or description differs. A repository's own labels stay                                                                                                                                                                        |
+| **Rulesets**          | The Integration, Preview, Release, Experimental and Release tags rulesets, created where missing and corrected where they differ                                                                                                                                                                             |
 
 Some values come from the repository itself:
 
@@ -228,7 +228,11 @@ Some values come from the repository itself:
 - **The phase** follows its default branch. While `Archived` is the default, the Preview, Release
   and Experimental rulesets the owner disabled to archive it stay disabled, and none is created.
 - **The code scanning rule** joins the Integration ruleset on a public repository once CodeQL
-  default setup has found a language.
+  default setup has found a language, or once the repository's own CodeQL workflow runs on pull
+  requests.
+- **Fork pull requests** need a CodeQL workflow. Default setup skips pull requests from forks, so a
+  public repository open to them, one that shows a license, is listed until it runs CodeQL from a
+  workflow of its own (advanced setup), as [Security & Secrets][secrets] sets out.
 
 ---
 

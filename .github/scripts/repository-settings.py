@@ -617,30 +617,44 @@ class Repository:
         if self.public:
             self.code_scanning()
 
+    def advanced_codeql(self):
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup."""
+        # Uploading another tool's results is not CodeQL's analysis.
+        return [
+            path
+            for path, wf in self.default_branch_workflows()
+            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
+        ]
+
     def code_scanning(self):
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         if status != 200:
             self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
             return
-        if setup.get("state") == "configured":
-            return
-        # Advanced setup runs CodeQL's own analysis; uploading another tool's results is not that.
-        advanced = [
-            path
-            for path, wf in self.default_branch_workflows()
-            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
-        ]
+        configured = setup.get("state") == "configured"
+        advanced = self.advanced_codeql()
         if advanced:
-            self.note(
-                f"runs CodeQL from its own workflow ({', '.join(advanced)}), so default setup stays off"
-            )
+            # The two never run side by side, and the workflow is the choice someone made.
+            if configured:
+                self.change(
+                    f"turn off CodeQL default setup, since {', '.join(advanced)} runs CodeQL itself",
+                    "PATCH",
+                    f"{self.path}/code-scanning/default-setup",
+                    {"state": "not-configured"},
+                )
             return
-        self.change(
-            "turn on CodeQL default setup",
-            "PATCH",
-            f"{self.path}/code-scanning/default-setup",
-            {"state": "configured"},
-        )
+        if self.repo.get("license"):  # pull requests are open to everyone, forks included
+            self.note(
+                "accepts pull requests from forks, which CodeQL default setup skips: add a CodeQL "
+                "workflow (advanced setup), as Security & Secrets sets out"
+            )
+        if not configured:
+            self.change(
+                "turn on CodeQL default setup",
+                "PATCH",
+                f"{self.path}/code-scanning/default-setup",
+                {"state": "configured"},
+            )
 
     def actions(self):
         status, perms = self.api.get(f"{self.path}/actions/permissions")
@@ -930,6 +944,13 @@ class Repository:
                 )
 
     def codeql_languages(self):
+        """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull requests, or
+        default setup once it has found a language."""
+        for path, wf in self.default_branch_workflows():
+            if path in self.advanced_codeql():
+                on = wf.get("on", wf.get(True))
+                if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
+                    return True
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         return (
             status == 200
