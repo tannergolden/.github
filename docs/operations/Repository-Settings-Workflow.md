@@ -217,10 +217,16 @@ Some values come from the repository itself:
 
 - **The required checks** are the ones its default branch's workflows report on a pull request:
   the shared secret scan, sign-off and, on a public repository, dependency review, named as its
-  callers report them, and its own `lint`, `test` and `build` jobs. A repository with none gets
-  rulesets without the status checks rule.
-- **The reviews** follow its maintainers: with one, no approval is required; with two or more, one
-  approval, code owner review and approval of the last push by someone other than its pusher.
+  callers report them, and its own `lint`, `test` and `build` jobs. A workflow that filters its
+  `pull_request` trigger by branch or path is left out, and the summary says so: it skips some pull
+  requests, and its check would then wait on them forever. A repository with none gets rulesets
+  without the status checks rule.
+- **The reviews** follow its maintainers: with one, no approval is required, even where a higher
+  count was set, since a lone maintainer cannot approve their own pull request; with two or more,
+  at least one approval, code owner review and approval of the last push by someone other than its
+  pusher.
+- **The phase** follows its default branch. While `Archived` is the default, the Preview, Release
+  and Experimental rulesets the owner disabled to archive it stay disabled, and none is created.
 - **The code scanning rule** joins the Integration ruleset on a public repository once CodeQL
   default setup has found a language.
 
@@ -230,14 +236,21 @@ Some values come from the repository itself:
 
 The run changes only what the standards set, and reports what it finds beside it:
 
-- **A repository's own additions stay.** A label, a ruleset, an extra rule in a ruleset, or an extra
-  required check is kept. A required check no workflow reports is listed, since a pull request
-  would wait on it.
+- **A repository's own additions stay.** A label, a ruleset, an extra rule in a ruleset, an extra
+  required check, or a higher approval count where approvals are required is kept, and listed. A
+  required check no workflow reports is listed too, since a pull request would wait on it.
+- **Except what Branch Protection rules out.** A run removes linear history from any ruleset,
+  since it refuses promotions' merge commits; code scanning from the Preview and Release rulesets,
+  since a missing analysis would hold a promotion or a hotfix; and any rule but deletion from the
+  Experimental ruleset. It also resets each ruleset's bypass list and the branches it targets, which
+  the standard fixes.
+- **New rulesets are listed with a reminder** that they require signed commits, so the owner checks
+  that every bot opening pull requests in the repository makes Verified commits first.
 - **Classic branch protection is reported, never deleted.** Convert it to a ruleset, then delete
   it, as [Branch Protection][protection] sets out.
 - **On a public repository, an Actions policy allowing `pull_request_target`** is reported, so
   someone confirms a workflow needs it.
-- **An allowed-actions pattern, or a higher required approval count, already set** stays.
+- **An allowed-actions pattern already set** stays.
 - **What GitHub offers no API for** is listed at the end of each summary, for the owner to set by
   hand: Dependabot malware alerts, the account's own **Code security** settings, the default branch
   and each repository's **About** box.

@@ -24,12 +24,25 @@ SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the integration ruleset's one bypass
+RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 CHECK_WORKFLOWS = {
     "secret-scan",
     "sign-off",
     "dependency-review",
 }  # shared checks a ruleset requires
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
+# Rules Branch Protection rules out, which a run removes even where a repository added them:
+# linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
+# hotfix, and Experimental is open to force-push once it is not the default.
+RULED_OUT = {
+    "Integration": {"required_linear_history"},
+    "Preview": {"required_linear_history", "code_scanning"},
+    "Release": {"required_linear_history", "code_scanning"},
+    "Experimental": None,  # deletion is its one rule
+}
+# The rulesets the owner disables before archiving, which a run leaves as they are once Archived
+# is the default branch.
+ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
@@ -780,6 +793,19 @@ class Repository:
             events = on if isinstance(on, (list, dict)) else [on]
             if "pull_request" not in events:
                 continue
+            trigger = on.get("pull_request") if isinstance(on, dict) else None
+            filters = sorted(
+                k
+                for k in ("branches", "branches-ignore", "paths", "paths-ignore")
+                if isinstance(trigger, dict) and k in trigger
+            )
+            if filters:
+                # A filtered workflow skips some pull requests, and its check then waits forever.
+                self.note(
+                    f"{path} filters its pull_request trigger by {', '.join(filters)}, so no ruleset "
+                    "requires its checks: every required check runs on every pull request (Branch Protection)"
+                )
+                continue
             for key, job in (wf.get("jobs") or {}).items():
                 if not isinstance(job, dict):
                     continue
@@ -842,9 +868,28 @@ class Repository:
                 "the status checks rule out"
             )
         codeql = self.public and self.codeql_languages()
+        archiving = self.repo["default_branch"] == "Archived"
+        signatures_noted = False
         for want in desired_rulesets(checks, maintainers, codeql):
             have = existing.get(want["name"])
+            if archiving and want["name"] in ARCHIVE_DISABLED:
+                # Branch Protection's archive steps disable these before the default moves.
+                if have is not None and have.get("enforcement") != "active":
+                    self.note(
+                        f"ruleset '{want['name']}' stays disabled while Archived is the default branch"
+                    )
+                    continue
+                if have is None:
+                    continue
             if have is None:
+                if not signatures_noted and any(
+                    r["type"] == "required_signatures" for r in want["rules"]
+                ):
+                    signatures_noted = True
+                    self.note(
+                        "the new rulesets require signed commits: check that every bot opening pull "
+                        "requests here makes Verified commits (Branch Protection)"
+                    )
                 self.change(
                     f"create ruleset '{want['name']}'",
                     "POST",
@@ -853,6 +898,15 @@ class Repository:
                 )
                 continue
             merged = merge_ruleset(have, want)
+            removed = sorted(
+                {r["type"] for r in have.get("rules", [])}
+                - {r["type"] for r in merged["rules"]}
+            )
+            if removed:
+                self.note(
+                    f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection rules "
+                    "out, so the run removes it"
+                )
             stale = stale_checks(have, checks)
             if stale:
                 self.note(
@@ -860,12 +914,12 @@ class Repository:
                     "default branch reports, so a pull request waits on it: rename or remove it"
                 )
             extra = sorted(
-                {r["type"] for r in have.get("rules", [])}
-                - {r["type"] for r in want["rules"]}
+                {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
             )
             if extra:
                 self.note(
-                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which Branch Protection does not set"
+                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which the repository added and "
+                    "the run keeps"
                 )
             if normalize(have) != normalize(merged):
                 self.change(
@@ -1032,7 +1086,8 @@ def desired_rulesets(checks, maintainers, codeql):
 
 
 def merge_ruleset(have, want):
-    """The wanted ruleset, keeping what the repository added: extra required checks and rules."""
+    """The wanted ruleset, keeping what the repository added: extra required checks, a higher approval
+    count where approvals are required, and rules Branch Protection does not rule out."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1054,7 +1109,14 @@ def merge_ruleset(have, want):
                 rule["parameters"]["required_approving_review_count"] = count
         rules.append(rule)
     wanted_types = {r["type"] for r in rules}
-    rules += [r for r in have.get("rules", []) if r["type"] not in wanted_types]
+    ruled_out = RULED_OUT.get(want["name"], set())
+    rules += [
+        r
+        for r in have.get("rules", [])
+        if r["type"] not in wanted_types
+        and ruled_out is not None
+        and r["type"] not in ruled_out
+    ]
     merged["rules"] = rules
     return merged
 
