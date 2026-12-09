@@ -44,6 +44,34 @@ class Applying(unittest.TestCase):
             run.errors, ["turn on Dependabot alerts and the dependency graph: 403 Nope"]
         )
 
+    def test_a_validation_failure_keeps_github_s_detail(self):
+        m = load(apply=True)
+        refused = (
+            422,
+            {
+                "message": "Validation Failed",
+                "errors": [
+                    {"resource": "Repository", "code": "custom", "message": "Not allowed"},
+                    {"resource": "Repository", "field": "merge_commit_title", "code": "invalid"},
+                    "Plain reason",
+                ],
+            },
+        )
+        fake = Fake(write_failures={("PATCH", f"repos/{OWNER}/x"): refused})
+        run = area(m, fake, repo(m, delete_branch_on_merge=False), "features_and_merging")
+        self.assertEqual(
+            run.errors,
+            [
+                "set delete_branch_on_merge = true: 422 Validation Failed: Not allowed; "
+                "merge_commit_title invalid; Plain reason"
+            ],
+        )
+
+    def test_a_reason_with_no_message_is_its_detail_or_body(self):
+        m = load()
+        self.assertEqual(m.message({"errors": [{"field": "name", "code": "missing"}]}), "name missing")
+        self.assertEqual(m.message({"documentation_url": "u"}), '{"documentation_url": "u"}')
+
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
         run = m.Repository(Fake(), repo(m), "x")
@@ -70,6 +98,51 @@ class FeaturesAndMerging(unittest.TestCase):
             if method == "PATCH" and path == f"repos/{OWNER}/x"
         ]
         self.assertEqual(patches, [{"allow_rebase_merge": False, "delete_branch_on_merge": True}])
+
+    def test_default_messages_follow_the_merge_methods_in_a_second_call(self):
+        m = load(apply=True)
+        fake = Fake()
+        run = area(
+            m,
+            fake,
+            repo(
+                m,
+                allow_merge_commit=False,
+                merge_commit_title="MERGE_MESSAGE",
+                merge_commit_message="PR_TITLE",
+                squash_merge_commit_message="PR_BODY",
+                delete_branch_on_merge=False,
+            ),
+            "features_and_merging",
+        )
+        patches = [
+            body
+            for method, path, body in fake.calls
+            if method == "PATCH" and path == f"repos/{OWNER}/x"
+        ]
+        self.assertEqual(
+            patches,
+            [
+                {"allow_merge_commit": True, "delete_branch_on_merge": True},
+                {
+                    "squash_merge_commit_message": "BLANK",
+                    "merge_commit_title": "PR_TITLE",
+                    "merge_commit_message": "BLANK",
+                },
+            ],
+        )
+        self.assertEqual(len(run.changes), 2)
+
+    def test_default_messages_alone_take_one_call(self):
+        m = load(apply=True)
+        fake = Fake()
+        area(m, fake, repo(m, squash_merge_commit_message="PR_BODY"), "features_and_merging")
+        patches = [
+            body
+            for method, path, body in fake.calls
+            if method == "PATCH" and path == f"repos/{OWNER}/x"
+        ]
+        self.assertEqual(patches, [{"squash_merge_commit_message": "BLANK"}])
 
     def test_a_setting_github_did_not_return_is_set_with_a_note(self):
         m = load()
@@ -283,6 +356,49 @@ class CodeScanning(unittest.TestCase):
     def test_collaborator_only_pull_requests_get_no_fork_note(self):
         m = load()
         self.assertEqual(area(m, Fake(), repo(m), "code_scanning").notes, [])
+
+    def test_actions_turned_on_comes_before_default_setup(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        fake = Fake(routes)
+        run = m.Repository(fake, repo(m), "x")
+        run.run()
+        writes = [(method, path) for method, path, _ in fake.calls if method != "GET"]
+        self.assertLess(
+            writes.index(("PUT", f"repos/{OWNER}/x/actions/permissions")),
+            writes.index(("PATCH", f"repos/{OWNER}/x/code-scanning/default-setup")),
+        )
+        self.assertIn("Did turn on CodeQL default setup", run.changes)
+
+    def test_default_setup_waits_while_actions_stays_off(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        fake = Fake(
+            routes,
+            write_failures={("PUT", "actions/permissions"): (409, {"message": "Disabled"})},
+        )
+        run = m.Repository(fake, repo(m), "x")
+        run.run()
+        self.assertFalse(
+            any(v != "GET" and "code-scanning" in path for v, path, _ in fake.calls)
+        )
+        self.assertIn(
+            "Actions is off, so CodeQL default setup stays as it is until a run turns Actions on",
+            run.notes,
+        )
+
+    def test_a_dry_run_shows_default_setup_where_actions_is_off(self):
+        m = load()
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        run = m.Repository(Fake(routes), repo(m), "x")
+        run.run()
+        self.assertIn("Would turn on CodeQL default setup", run.changes)
 
     def test_an_unreadable_default_setup_is_a_note(self):
         m = load()

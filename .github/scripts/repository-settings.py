@@ -75,6 +75,13 @@ MERGE = {
     "delete_branch_on_merge": True,
     "web_commit_signoff_required": True,
 }
+# The default messages, set after the merge methods they belong to.
+MERGE_MESSAGES = (
+    "squash_merge_commit_title",
+    "squash_merge_commit_message",
+    "merge_commit_title",
+    "merge_commit_message",
+)
 
 # Repository Labels: The Shared Labels, as name, color and description.
 LABELS = [
@@ -406,9 +413,24 @@ class Api:
 
 
 def message(data):
-    if isinstance(data, dict):
-        return data.get("message") or json.dumps(data.get("errors", data))[:300]
-    return str(data)[:300]
+    """GitHub's reason for an answer, with the detail a 422 gives under 'errors' beside its bare
+    'Validation Failed'."""
+    if not isinstance(data, dict):
+        return str(data)[:300]
+    details = []
+    for error in data.get("errors") or []:
+        if isinstance(error, dict):
+            detail = error.get("message") or " ".join(
+                str(error[k]) for k in ("field", "code") if error.get(k)
+            )
+        else:
+            detail = str(error)
+        if detail:
+            details.append(detail)
+    text = data.get("message") or ""
+    if details:
+        text = f"{text}: {'; '.join(details)}" if text else "; ".join(details)
+    return (text or json.dumps(data))[:300]
 
 
 class Repository:
@@ -421,6 +443,7 @@ class Repository:
         self.changes, self.notes, self.errors = [], [], []
         self.workflows = None
         self.set_up = None  # whether an earlier run set the repository up
+        self.actions_on = None  # whether Actions is on, once the Actions area has run
         # Pull requests open to everyone take them from anyone's fork.
         self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
 
@@ -512,12 +535,16 @@ class Repository:
                 diff[key] = value
             elif repo[key] != value:
                 diff[key] = value
-        if diff:
-            shown = ", ".join(
-                f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
-                for k, v in diff.items()
-            )
-            self.change(f"set {shown}", "PATCH", self.path, diff)
+        # A call that turned merge commits on and set their default message together was refused,
+        # so the default messages follow in a call of their own, once the merge methods are on.
+        messages = {k: diff.pop(k) for k in MERGE_MESSAGES if k in diff}
+        for body in (diff, messages):
+            if body:
+                shown = ", ".join(
+                    f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
+                    for k, v in body.items()
+                )
+                self.change(f"set {shown}", "PATCH", self.path, body)
         self.discussions(uses.get("discussions"))
         self.issue_creation()
 
@@ -679,6 +706,12 @@ class Repository:
         ]
 
     def code_scanning(self):
+        if self.actions_on is False:
+            # GitHub turns CodeQL default setup on only where Actions is on.
+            self.note(
+                "Actions is off, so CodeQL default setup stays as it is until a run turns Actions on"
+            )
+            return
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         if status != 200:
             self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
@@ -720,13 +753,15 @@ class Repository:
             "allowed_actions": "selected",
             "sha_pinning_required": True,
         }
+        self.actions_on = bool(perms.get("enabled"))
         if any(perms.get(k) != v for k, v in want.items()):
-            self.change(
+            if self.change(
                 "allow selected actions only, pinned by full commit SHA",
                 "PUT",
                 f"{self.path}/actions/permissions",
                 want,
-            )
+            ):
+                self.actions_on = True
         self.selected_actions(perms.get("allowed_actions") == "selected")
         status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
         want = {
@@ -1081,10 +1116,11 @@ class Repository:
         )
 
     def run(self):
+        # Actions comes before security, since CodeQL default setup needs Actions on.
         for area in (
             self.features_and_merging,
-            self.security,
             self.actions,
+            self.security,
             self.labels,
             self.rulesets,
         ):
