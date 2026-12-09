@@ -44,6 +44,34 @@ class Applying(unittest.TestCase):
             run.errors, ["turn on Dependabot alerts and the dependency graph: 403 Nope"]
         )
 
+    def test_a_validation_failure_keeps_github_s_detail(self):
+        m = load(apply=True)
+        refused = (
+            422,
+            {
+                "message": "Validation Failed",
+                "errors": [
+                    {"resource": "Repository", "code": "custom", "message": "Not allowed"},
+                    {"resource": "Repository", "field": "merge_commit_title", "code": "invalid"},
+                    "Plain reason",
+                ],
+            },
+        )
+        fake = Fake(write_failures={("PATCH", f"repos/{OWNER}/x"): refused})
+        run = area(m, fake, repo(m, delete_branch_on_merge=False), "features_and_merging")
+        self.assertEqual(
+            run.errors,
+            [
+                "set delete_branch_on_merge = true: 422 Validation Failed: Not allowed; "
+                "merge_commit_title invalid; Plain reason"
+            ],
+        )
+
+    def test_a_reason_with_no_message_is_its_detail_or_body(self):
+        m = load()
+        self.assertEqual(m.message({"errors": [{"field": "name", "code": "missing"}]}), "name missing")
+        self.assertEqual(m.message({"documentation_url": "u"}), '{"documentation_url": "u"}')
+
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
         run = m.Repository(Fake(), repo(m), "x")

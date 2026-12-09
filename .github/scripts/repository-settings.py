@@ -406,9 +406,24 @@ class Api:
 
 
 def message(data):
-    if isinstance(data, dict):
-        return data.get("message") or json.dumps(data.get("errors", data))[:300]
-    return str(data)[:300]
+    """GitHub's reason for an answer, with the detail a 422 gives under 'errors' beside its bare
+    'Validation Failed'."""
+    if not isinstance(data, dict):
+        return str(data)[:300]
+    details = []
+    for error in data.get("errors") or []:
+        if isinstance(error, dict):
+            detail = error.get("message") or " ".join(
+                str(error[k]) for k in ("field", "code") if error.get(k)
+            )
+        else:
+            detail = str(error)
+        if detail:
+            details.append(detail)
+    text = data.get("message") or ""
+    if details:
+        text = f"{text}: {'; '.join(details)}" if text else "; ".join(details)
+    return (text or json.dumps(data))[:300]
 
 
 class Repository:
