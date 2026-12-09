@@ -1,4 +1,4 @@
-name: .github Push
+name: 📤 Push
 
 # Checks every commit that lands on a long-lived branch, and tracks a failure there in an issue.
 # A topic branch is checked through its pull request, so its pushes run nothing here and its

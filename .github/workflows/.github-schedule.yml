@@ -1,4 +1,4 @@
-name: .github Schedule
+name: ⏰ Schedule
 
 # The daily sweeps: scans the whole history for secrets and the workflows and root files for
 # drift, hands an item back to triage once its author answers, then closes what is left waiting,

@@ -105,7 +105,7 @@ Paste this paragraph into the token's **Description** field, so anyone who finds
 knows what it is for:
 
 ```text
-Used by the .github Settings workflow in tannergolden/.github to apply the settings standards to every repository. Stored only as REPOSITORY_SETTINGS_TOKEN in its repository-settings environment. Delete it at once if it leaks.
+Used by the ⚙️ Settings workflow in tannergolden/.github to apply the settings standards to every repository. Stored only as REPOSITORY_SETTINGS_TOKEN in its repository-settings environment. Delete it at once if it leaks.
 ```
 
 GitHub gives an environment no description field, in its settings page or its API, so the
@@ -183,7 +183,7 @@ changing nothing. If the token leaks, delete it at once and create another, as
 
 ## ▶️ Running It
 
-1. Open this repository's **Actions** tab, choose **.github Settings**, then **Run workflow**, on
+1. Open this repository's **Actions** tab, choose **⚙️ Settings**, then **Run workflow**, on
    the default branch.
 2. Leave **Mode** on **Report what differs**. The run reads every repository and lists what it
    would change in its summary, changing nothing.

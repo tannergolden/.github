@@ -1,0 +1,34 @@
+name: 🔔 Tracking
+
+# Keeps each issue's status label true as its work moves: when a pull request that closes it opens,
+# turns draft or ready, or closes; when the issue closes as completed; and when a published release
+# ships its fix.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  issues:
+    types: [closed]
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft, closed]
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  # One group per event and item, so a pull request's next change of state cancels the run it
+  # supersedes, and an issue's or a release's run never cancels another event's.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number
+    || github.event.issue.number || github.event.release.id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  issue-status:
+    name: issue-status
+    permissions:
+      contents: read # read the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml

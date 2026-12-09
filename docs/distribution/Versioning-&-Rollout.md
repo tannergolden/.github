@@ -37,7 +37,7 @@ repository.
    [Branching Strategy & Workflow][branching], checked by this repository's own callers.
 2. **The owner pushes a signed, annotated `v<major>.<minor>.<patch>` tag** on `Release`, or a
    pre-release tag on `Preview`.
-3. **`.github Release` checks the tag** with [Release](../references/Release-Workflow.md) and
+3. **🏷️ Release Tag checks the tag** with [Release](../references/Release-Workflow.md) and
    drafts the GitHub release with notes from the merged pull requests.
 4. **The owner reads and publishes the draft.** With release immutability on, a published release's
    tag can no longer move or be deleted, so the version in a caller's comment stays true to the

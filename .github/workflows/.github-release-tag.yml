@@ -1,4 +1,4 @@
-name: .github Release
+name: 🏷️ Release Tag
 
 # Checks each version tag against Semantic Versioning and drafts its release.
 # Callers pin a release, so each one is checked before anyone can use it.

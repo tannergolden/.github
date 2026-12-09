@@ -1,4 +1,4 @@
-name: .github Pull Request
+name: 🔀 Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
 # the shared checks, its commits and title, the path its branch takes, its labels, whether it
