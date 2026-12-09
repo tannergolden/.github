@@ -245,8 +245,10 @@ Each repository the account owns, except an archived repository or a fork, gets 
 Some values come from the repository itself:
 
 - **The required checks** are the ones its default branch's workflows report on a pull request:
-  the shared secret scan, sign-off and, on a public repository, dependency review, named as its
-  callers report them, and its own `lint`, `test` and `build` jobs. A workflow that filters its
+  every shared check that judges a change (secret scan, sign-off, commit lint, workflow lint, prose
+  lint, license check, hygiene, branch flow and, on a public repository, dependency review), named
+  as its callers report them, and its own `lint`, `test` and `build` jobs. The shared checks that
+  only set labels are never required. A workflow that filters its
   `pull_request` trigger by branch or path is left out, and the summary says so: it skips some pull
   requests, and its check would then wait on them forever. A repository with none gets rulesets
   without the status checks rule.
@@ -318,8 +320,9 @@ Run them from the root before you push a change to the script:
 python3 -m unittest discover --start-directory tests
 ```
 
-The `settings-tests` check runs them on every pull request that changes `.github/scripts/` or
-`tests/`. Away from a runner, the tests that read workflow files skip without yq; on a runner they
+The `test` check runs them on every pull request that changes `.github/scripts/` or
+`tests/`, and passes without running them on any other, so the rulesets can require it as this
+repository's own `test` job. Away from a runner, the tests that read workflow files skip without yq; on a runner they
 always run. A change in what the script does comes with a test that fails without it.
 
 ## 🧯 When A Run Fails

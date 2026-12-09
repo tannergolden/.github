@@ -102,8 +102,8 @@ jobs:
       pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/merge-conflict.yml
 
-  settings-tests:
-    name: settings-tests
+  test:
+    name: test
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

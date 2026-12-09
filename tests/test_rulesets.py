@@ -54,6 +54,25 @@ class RulesetsInLine(unittest.TestCase):
             types = {rule["type"] for rule in ruleset["rules"]}
             self.assertNotIn("required_status_checks", types, ruleset["name"])
 
+    def test_no_ruleset_requires_a_branch_to_be_up_to_date(self):
+        wanted = self.m.desired_rulesets(["secret-scan / Gitleaks"], 1, True)
+        rules = [
+            (ruleset["name"], rule)
+            for ruleset in wanted
+            for rule in ruleset["rules"]
+            if rule["type"] == "required_status_checks"
+        ]
+        self.assertEqual([name for name, _ in rules], ["Integration", "Preview", "Release"])
+        for name, rule in rules:
+            self.assertFalse(rule["parameters"]["strict_required_status_checks_policy"], name)
+        integration = by_name(wanted)["Integration"]
+        saved = copy.deepcopy(integration)
+        for rule in saved["rules"]:
+            if rule["type"] == "required_status_checks":
+                rule["parameters"]["strict_required_status_checks_policy"] = True
+        merged = self.m.merge_ruleset(saved, integration)
+        self.assertEqual(merged, integration)
+
     def test_unreadable_rulesets_are_a_note_not_a_change(self):
         routes = base_routes()
         routes["rulesets"] = (403, {"message": "Upgrade to GitHub Pro"})
