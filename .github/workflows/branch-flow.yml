@@ -2,8 +2,9 @@ name: Branch Flow
 
 # Checks that a pull request moves work along a path Branching Strategy & Workflow allows, and that
 # a topic branch is named '<type>/<topic>': a topic branch into the default branch, Experimental or
-# the branch it stacks on, a hotfix into Release, and each promotion one tier up. Reads only the
-# pull request's head and base branch names. Runs only on pull requests.
+# the branch it stacks on, never Preview or Release; a hotfix into Release, the one exception; and
+# each promotion one tier up. Reads only the pull request's head and base branch names. Runs only on
+# pull requests.
 
 on:
   workflow_call:
@@ -86,11 +87,12 @@ jobs:
               is_hotfix = head.startswith("hotfix/")
               if is_hotfix and base != "Release":
                   problems.append(f"a hotfix branch merges into Release, not {base}")
-              elif is_hotfix and default == "Release":
-                  problems.append("once Release is the default branch, a fix uses a '<type>/<topic>' branch, not 'hotfix/'")
-              # Experimental takes spikes by pull request once it is no longer the default.
-              elif not is_hotfix and base in long_lived and base not in (default, "Experimental"):
-                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, not into {base}")
+              # Experimental takes spikes by pull request once it is no longer the default. Only a
+              # hotfix reaches Preview or Release, whichever branch is the default.
+              elif not is_hotfix and base in long_lived and (
+                  base not in (default, "Experimental") or base in ("Preview", "Release")
+              ):
+                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, never into {base}: only a hotfix goes into Release")
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Branch flow: {head} into {base}, {len(problems)} problems\n\n")
