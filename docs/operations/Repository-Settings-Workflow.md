@@ -168,7 +168,7 @@ gh secret set REPOSITORY_SETTINGS_TOKEN --env repository-settings --repo tannerg
 
 ### 4. Check It
 
-Run the workflow with **apply** off, as Running It below sets out. A run whose summary
+Run the workflow in **Report what differs** mode, as Running It below sets out. A run whose summary
 lists every repository on the account can read with the token. If it stops,
 [When A Run Fails](#-when-a-run-fails) says why.
 
@@ -185,13 +185,20 @@ changing nothing. If the token leaks, delete it at once and create another, as
 
 1. Open this repository's **Actions** tab, choose **.github Settings**, then **Run workflow**, on
    the default branch.
-2. Leave **apply** off. The run reads every repository and lists what it would change in its
-   summary, changing nothing.
+2. Leave **Mode** on **Report what differs**. The run reads every repository and lists what it
+   would change in its summary, changing nothing.
 3. Read the summary. Where a change looks wrong, fix the standard or the repository first.
-4. Run it again with **apply** on. The summary then lists what it changed.
+4. Run it again in **Apply the settings** mode. The summary then lists what it changed.
+
+| Mode                            | What it does                                                         |
+| :------------------------------ | :------------------------------------------------------------------- |
+| **Report what differs**         | Lists what differs from the standards, changing nothing: the default |
+| **Apply the settings**          | Changes what differs, and lists what it changed                      |
+| **List the rulesets to remove** | Lists the rulesets the next mode would delete, changing nothing      |
+| **Remove the rulesets**         | Deletes the rulesets the workflow creates, as set out below          |
 
 To try a change on one repository before the rest, or to bring one back in line, name it in
-**repositories**, such as `tannergolden/template`. Separate several with commas. Name a private
+**Repositories**, such as `tannergolden/template`. Separate several with commas. Name a private
 repository by its number in an earlier summary, such as `private repository 2`: the run's log shows
 what you type, and the log is public. A name that matches no repository stops the run before it
 reads anything. Leave the field empty to cover every repository.
@@ -206,16 +213,16 @@ repository's languages after the first run turns it on, and the rule waits for t
 ### Removing The Rulesets
 
 To lift the rulesets at once, when a ruleset itself is wrong, such as one that requires a check
-nothing reports, run the workflow with **remove-rulesets** and **apply** on. Never use it to land a
+nothing reports, run the workflow in **Remove the rulesets** mode. Never use it to land a
 pull request a rule rightly blocks: fix what the rule found, as Branch Protection sets out.
 
 It deletes the five rulesets it creates (Integration, Preview, Release, Experimental and Release
 tags) and reads or changes nothing else: merge settings, labels, security and Actions settings stay
 as they are, and so does any other ruleset a repository holds. It finds them by name, so a ruleset
-made by hand under one of those names goes too. With **apply** off it only lists what it would
-delete, and with **repositories** it lifts them in those repositories only.
+made by hand under one of those names goes too. **List the rulesets to remove** shows what it would
+delete first, and **Repositories** limits it to the repositories named.
 
-The next run without **remove-rulesets** creates them again, so correct the standard or the
+The next run in **Apply the settings** mode creates them again, so correct the standard or the
 repository first. Until then, release tags can be moved, though release immutability still locks
 the tag of a published release.
 
