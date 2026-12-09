@@ -190,12 +190,34 @@ changing nothing. If the token leaks, delete it at once and create another, as
 3. Read the summary. Where a change looks wrong, fix the standard or the repository first.
 4. Run it again with **apply** on. The summary then lists what it changed.
 
+To try a change on one repository before the rest, or to bring one back in line, name it in
+**repositories**, such as `tannergolden/template`. Separate several with commas. Name a private
+repository by its number in an earlier summary, such as `private repository 2`: the run's log shows
+what you type, and the log is public. A name that matches no repository stops the run before it
+reads anything. Leave the field empty to cover every repository.
+
 Run it after a change to one of the three standards lands here, after creating a repository, and
 whenever a repository may have drifted. A repository with nothing to change or report reads
 "Already in line"; one with only ⚠️ notes needs no change either.
 
 A second run after the first apply finishes the code scanning rule: default setup finds a
 repository's languages after the first run turns it on, and the rule waits for them.
+
+### Removing The Rulesets
+
+To lift the rulesets at once, when a ruleset itself is wrong, such as one that requires a check
+nothing reports, run the workflow with **remove-rulesets** and **apply** on. Never use it to land a
+pull request a rule rightly blocks: fix what the rule found, as Branch Protection sets out.
+
+It deletes the five rulesets it creates (Integration, Preview, Release, Experimental and Release
+tags) and reads or changes nothing else: merge settings, labels, security and Actions settings stay
+as they are, and so does any other ruleset a repository holds. It finds them by name, so a ruleset
+made by hand under one of those names goes too. With **apply** off it only lists what it would
+delete, and with **repositories** it lifts them in those repositories only.
+
+The next run without **remove-rulesets** creates them again, so correct the standard or the
+repository first. Until then, release tags can be moved, though release immutability still locks
+the tag of a published release.
 
 ---
 
