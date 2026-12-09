@@ -1,12 +1,16 @@
 """What the default branch's workflow files decide: the checks rulesets require, whether CodeQL runs
 as a workflow, and which outside actions are allowed."""
 
+import json
+import subprocess
 import unittest
+from pathlib import Path
 
 from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, load, needs_yq, repo
 
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 SHARED_SECRET_SCAN = (
-    "jobs:\n  gitleaks:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
+    "jobs:\n  scan:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
 )
 SHARED_DEPENDENCY_REVIEW = (
     "jobs:\n  review:\n    name: Review\n    runs-on: ubuntu-24.04\n    steps: []\n"
@@ -49,27 +53,33 @@ class RequiredChecks(unittest.TestCase):
         self.assertEqual(found, ["secret-scan / Gitleaks"])
 
     def test_every_shared_check_that_judges_a_change_is_required_and_no_labeler(self):
-        judges = [
-            "commit-lint",
-            "workflow-lint",
-            "prose-lint",
-            "license-check",
-            "hygiene",
-            "branch-flow",
-        ]
-        labelers = ["pr-labels", "pr-size", "merge-conflict"]
         workflows = files()
-        jobs = []
-        for name in judges + labelers:
+        jobs, judged = [], []
+        for name, judges in self.m.CHECK_JOBS.items():
+            body = "".join(
+                f"  {job}:\n    name: Run {job}\n    runs-on: ubuntu-24.04\n    steps: []\n"
+                for job in sorted(judges)
+            )
+            workflows[f".github/workflows/{name}.yml"] = "jobs:\n" + body
+            jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
+            judged += [f"{name} / Run {job}" for job in judges]
+        for name in ("pr-labels", "pr-size", "merge-conflict"):
             workflows[f".github/workflows/{name}.yml"] = (
-                f"jobs:\n  run:\n    name: Run {name}\n    runs-on: ubuntu-24.04\n    steps: []\n"
+                "jobs:\n  label:\n    name: Label\n    runs-on: ubuntu-24.04\n    steps: []\n"
             )
-            jobs.append(
-                f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n"
-            )
+            jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
         workflows[".github/workflows/pr.yml"] = "on:\n  pull_request:\njobs:\n" + "".join(jobs)
         found, _ = self.checks(workflows)
-        self.assertEqual(found, sorted(f"{name} / Run {name}" for name in judges))
+        self.assertEqual(found, sorted(judged))
+
+    def test_a_labeler_beside_a_check_in_one_workflow_is_not_required(self):
+        name, (job,) = next((n, j) for n, j in self.m.CHECK_JOBS.items() if len(j) == 1)
+        workflows = files(pr=caller(name, f"{OWNER}/.github/.github/workflows/{name}.yml"))
+        workflows[f".github/workflows/{name}.yml"] = (
+            f"jobs:\n  {job}:\n    name: Judge\n    runs-on: x\n    steps: []\n"
+            "  label:\n    name: Label\n    runs-on: x\n    steps: []\n"
+        )
+        self.assertEqual(self.checks(workflows)[0], [f"{name} / Judge"])
 
     def test_a_workflow_filtered_by_path_is_not_required(self):
         filtered = (
@@ -157,6 +167,22 @@ jobs:
     steps:
       - uses: github/codeql-action/upload-sarif@abc
 """
+
+
+@needs_yq
+class SharedCheckJobs(unittest.TestCase):
+    def test_each_required_job_is_in_its_shared_workflow(self):
+        for name, judges in load().CHECK_JOBS.items():
+            path = WORKFLOWS / f"{name}.yml"
+            self.assertTrue(path.is_file(), f"{path.name} is missing")
+            parsed = subprocess.run(
+                ["yq", "--output-format=json", ".", str(path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            jobs = json.loads(parsed.stdout).get("jobs") or {}
+            self.assertLessEqual(judges, set(jobs), f"{path.name} lacks a required job")
 
 
 @needs_yq

@@ -35,17 +35,19 @@ SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the integration ruleset's one bypass
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
-CHECK_WORKFLOWS = {
-    "secret-scan",
-    "sign-off",
-    "dependency-review",
-    "commit-lint",
-    "workflow-lint",
-    "prose-lint",
-    "license-check",
-    "hygiene",
-    "branch-flow",
-}  # shared checks a ruleset requires: every one that judges a change, none that only labels it
+# The shared checks a ruleset requires, as each shared workflow's jobs: every one that judges a
+# change, none that only labels it, since one workflow can hold both.
+CHECK_JOBS = {
+    "secret-scan": {"scan"},
+    "sign-off": {"sign-off"},
+    "dependency-review": {"review"},
+    "commit-lint": {"lint"},
+    "workflow-lint": {"lint"},
+    "prose-lint": {"lint"},
+    "license-check": {"license"},
+    "hygiene": {"hygiene"},
+    "branch-flow": {"flow"},
+}
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # Rules Branch Protection rules out, which a run removes even where a repository added them:
 # linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
@@ -967,7 +969,7 @@ class Repository:
                     uses,
                     re.I,
                 )
-                if called and called.group(1) in CHECK_WORKFLOWS:
+                if called and called.group(1) in CHECK_JOBS:
                     if called.group(1) == "dependency-review" and not self.public:
                         continue  # a personal account's private repository cannot run it
                     if uses.startswith("./") and self.repo["full_name"] != DOT_GITHUB_REPOSITORY:
@@ -976,9 +978,10 @@ class Repository:
                     source = f"repos/{DOT_GITHUB_REPOSITORY}/contents/.github/workflows/{called.group(1)}.yml?ref={urllib.parse.quote(ref, safe='')}"
                     hub_wf = read_yaml(self.api, source)
                     for hub_key, hub_job in ((hub_wf or {}).get("jobs") or {}).items():
-                        checks.add(
-                            f"{caller} / {(hub_job or {}).get('name') or hub_key}"
-                        )
+                        if hub_key in CHECK_JOBS[called.group(1)]:
+                            checks.add(
+                                f"{caller} / {(hub_job or {}).get('name') or hub_key}"
+                            )
                 elif not uses and (
                     key in OWN_CHECKS or caller in OWN_CHECKS or "matrix" in caller
                 ):
