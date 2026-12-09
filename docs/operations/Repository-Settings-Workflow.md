@@ -320,8 +320,9 @@ Run them from the root before you push a change to the script:
 python3 -m unittest discover --start-directory tests
 ```
 
-The `settings-tests` check runs them on every pull request that changes `.github/scripts/` or
-`tests/`. Away from a runner, the tests that read workflow files skip without yq; on a runner they
+The `test` check runs them on every pull request that changes `.github/scripts/` or
+`tests/`, and passes without running them on any other, so the rulesets can require it as this
+repository's own `test` job. Away from a runner, the tests that read workflow files skip without yq; on a runner they
 always run. A change in what the script does comes with a test that fails without it.
 
 ## 🧯 When A Run Fails

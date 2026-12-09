@@ -69,7 +69,7 @@ uvx check-jsonschema --builtin-schema vendor.github-discussion <form.yml>
 actionlint
 uvx zizmor --offline .
 
-# A change to the settings script or its tests, as the settings-tests check runs them
+# A change to the settings script or its tests, as the test check runs them
 python3 -m unittest discover --start-directory tests
 ```
 
