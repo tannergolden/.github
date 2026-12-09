@@ -443,6 +443,7 @@ class Repository:
         self.changes, self.notes, self.errors = [], [], []
         self.workflows = None
         self.set_up = None  # whether an earlier run set the repository up
+        self.actions_on = None  # whether Actions is on, once the Actions area has run
         # Pull requests open to everyone take them from anyone's fork.
         self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
 
@@ -705,6 +706,12 @@ class Repository:
         ]
 
     def code_scanning(self):
+        if self.actions_on is False:
+            # GitHub turns CodeQL default setup on only where Actions is on.
+            self.note(
+                "Actions is off, so CodeQL default setup stays as it is until a run turns Actions on"
+            )
+            return
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         if status != 200:
             self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
@@ -746,13 +753,15 @@ class Repository:
             "allowed_actions": "selected",
             "sha_pinning_required": True,
         }
+        self.actions_on = bool(perms.get("enabled"))
         if any(perms.get(k) != v for k, v in want.items()):
-            self.change(
+            if self.change(
                 "allow selected actions only, pinned by full commit SHA",
                 "PUT",
                 f"{self.path}/actions/permissions",
                 want,
-            )
+            ):
+                self.actions_on = True
         self.selected_actions(perms.get("allowed_actions") == "selected")
         status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
         want = {
@@ -1107,10 +1116,11 @@ class Repository:
         )
 
     def run(self):
+        # Actions comes before security, since CodeQL default setup needs Actions on.
         for area in (
             self.features_and_merging,
-            self.security,
             self.actions,
+            self.security,
             self.labels,
             self.rulesets,
         ):

@@ -357,6 +357,49 @@ class CodeScanning(unittest.TestCase):
         m = load()
         self.assertEqual(area(m, Fake(), repo(m), "code_scanning").notes, [])
 
+    def test_actions_turned_on_comes_before_default_setup(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        fake = Fake(routes)
+        run = m.Repository(fake, repo(m), "x")
+        run.run()
+        writes = [(method, path) for method, path, _ in fake.calls if method != "GET"]
+        self.assertLess(
+            writes.index(("PUT", f"repos/{OWNER}/x/actions/permissions")),
+            writes.index(("PATCH", f"repos/{OWNER}/x/code-scanning/default-setup")),
+        )
+        self.assertIn("Did turn on CodeQL default setup", run.changes)
+
+    def test_default_setup_waits_while_actions_stays_off(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        fake = Fake(
+            routes,
+            write_failures={("PUT", "actions/permissions"): (409, {"message": "Disabled"})},
+        )
+        run = m.Repository(fake, repo(m), "x")
+        run.run()
+        self.assertFalse(
+            any(v != "GET" and "code-scanning" in path for v, path, _ in fake.calls)
+        )
+        self.assertIn(
+            "Actions is off, so CodeQL default setup stays as it is until a run turns Actions on",
+            run.notes,
+        )
+
+    def test_a_dry_run_shows_default_setup_where_actions_is_off(self):
+        m = load()
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": False})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        run = m.Repository(Fake(routes), repo(m), "x")
+        run.run()
+        self.assertIn("Would turn on CodeQL default setup", run.changes)
+
     def test_an_unreadable_default_setup_is_a_note(self):
         m = load()
         routes = base_routes()
