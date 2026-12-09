@@ -68,6 +68,9 @@ uvx check-jsonschema --builtin-schema vendor.github-discussion <form.yml>
 # Each changed workflow, as Workflow Lint runs them; workflow-lint.yml pins the versions
 actionlint
 uvx zizmor --offline .
+
+# A change to the settings script or its tests, as the settings-tests check runs them
+python3 -m unittest discover --start-directory tests
 ```
 
 A change is done when these pass on its branch, this repository's own callers pass on its push, and
@@ -123,8 +126,8 @@ caller in the blueprint, never a caller of its own and never behind an `if:` tha
   rely on some of them.
 - Running the [Repository Settings Workflow][settings-workflow], or changing its token or
   environment: a run changes every repository on the account.
-- Adding a file GitHub does not serve as a default, or anything outside `.github/` and `docs/`
-  besides this page and the README.
+- Adding a file GitHub does not serve as a default, or anything outside `.github/`, `docs/` and
+  `tests/` besides this page and the README.
 
 ---
 

@@ -117,6 +117,7 @@ tannergolden/.github
 │       ├── .github-settings.yml              this repository's own: every repository's settings, by hand
 │       └── <name>.yml                        one reusable workflow each
 ├── docs/                                     these pages
+├── tests/                                    the settings script's tests
 ├── .editorconfig                             with .gitattributes, .gitignore, CODEOWNERS and
 ├── .gitattributes                            README.md, the root files Repository Hygiene
 ├── .gitignore                                requires

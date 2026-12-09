@@ -309,6 +309,19 @@ workflow.
 
 ---
 
+## 🧪 Changing The Script
+
+The tests in `tests/` drive the script against a fake GitHub API, with no network and no token.
+Run them from the root before you push a change to the script:
+
+```bash
+python3 -m unittest discover --start-directory tests
+```
+
+The `settings-tests` check runs them on every pull request that changes `.github/scripts/` or
+`tests/`. Away from a runner, the tests that read workflow files skip without yq; on a runner they
+always run. A change in what the script does comes with a test that fails without it.
+
 ## 🧯 When A Run Fails
 
 The summary lists each repository with what it changed, what it noticed (⚠️) and what failed (❌).
