@@ -1,12 +1,28 @@
-name: Prose Lint
+name: Content Checks
 
-# Checks the caller's Markdown against Document Styling & Formatting: structure with
+# The shared jobs a caller runs on every pull request and push, held in one file so the Actions list
+# stays short. Each job runs every time a caller calls this, so none lists as skipped, and each
+# keeps its own permissions and inputs. What each one does:
+#
+# Prose Lint: Checks the caller's Markdown against Document Styling & Formatting: structure with
 # markdownlint, layout with Prettier, spelling with typos, links and anchors with lychee, and the
 # writing rules no linter knows: no em dash, and none of the stock, minimizing or non-inclusive
 # phrases the standard bans. Reads text files, and fetches the links they hold. It runs none of the
 # caller's code: a markdownlint or Prettier configuration that would load code fails the check. Each
 # tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos and
 # lychee downloads by SHA-256.
+#
+# License Check: Checks that the repository's own license is the one its owner chose: the SPDX
+# identifier GitHub detects in the license file, or no license file at all for an
+# all-rights-reserved repository, whose README must then say so. Dependency licenses belong to
+# Dependency Review. Reads the license through the API and the README from the checkout.
+#
+# Merge Conflict: Keeps the conflict label true, as Repository Labels sets: a pull request whose
+# branch conflicts with its base carries it, and loses it once the author resolves the conflict. A
+# push to a branch rechecks every open pull request into that branch, since moving the base is what
+# makes most conflicts; a pull request event rechecks that pull request. A pull request from a fork
+# or Dependabot is labeled on the next push to its base, since runs Dependabot or a fork starts
+# carry a read-only token. Reads only what GitHub reports about each pull request.
 
 on:
   workflow_call:
@@ -142,11 +158,29 @@ on:
           simply
           easily
           quickly
+      expected-license:
+        description: >-
+          The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or
+          none for a repository that grants no license.
+        type: string
+        required: true
+      rights-statement:
+        description: >-
+          With expected-license none, words the README must contain, matched in any case, that
+          tell readers no license is granted.
+        type: string
+        required: false
+        default: all rights reserved
+      conflict-label:
+        description: The label a conflicting pull request carries. It must already exist in the repository.
+        type: string
+        required: false
+        default: 'status: conflict'
 
 permissions: {}
 
 jobs:
-  lint:
+  prose-lint:
     name: Prose lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -417,4 +451,143 @@ jobs:
           with open(summary, "a", encoding="utf-8") as out:
               out.write(f"### Prose lint: {problems} problems in {len(files)} files\n")
           sys.exit(1 if problems else 0)
+          PY
+
+  license-check:
+    name: License check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the license
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED: ${{ inputs.expected-license }}
+          STATEMENT: ${{ inputs.rights-statement }}
+          REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        run: |
+          set -euo pipefail
+          # A 404 means GitHub detects no license file; gh writes its error body to stdout, so the
+          # answer is kept only when the call succeeds.
+          detected=""
+          if answer="$(gh api "repos/${REPOSITORY}/license?ref=${REF}" --jq '.license.spdx_id' 2>/dev/null)"; then
+            detected="$answer"
+          fi
+          mapfile -t files < <(find . -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) -printf '%f\n')
+          if [ "${EXPECTED,,}" = none ]; then
+            if [ "${#files[@]}" -gt 0 ] || [ -n "$detected" ]; then
+              echo "::error title=License check::This repository grants no license, yet it holds ${files[*]:-a license file GitHub detects as ${detected}}."
+              exit 1
+            fi
+            # GitHub shows the first README it finds in .github, the root, then docs.
+            readme=""
+            for dir in .github . docs; do
+              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' -print -quit 2>/dev/null || true)"
+              if [ -n "$found" ]; then readme="$found"; break; fi
+            done
+            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" "$readme"; then
+              echo "::error title=License check::The README must say '${STATEMENT}', so readers know no license is granted."
+              exit 1
+            fi
+            echo "### License check: no license, and the README says so" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$detected" ]; then
+            echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            exit 1
+          fi
+          if [ "$detected" != "$EXPECTED" ]; then
+            echo "::error title=License check::GitHub detects the license as ${detected}, but the repository's license is ${EXPECTED}."
+            exit 1
+          fi
+          echo "### License check: ${detected}" >> "$GITHUB_STEP_SUMMARY"
+
+  merge-conflict:
+    name: Merge conflict
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write # read each pull request and set its conflict label
+    steps:
+      - name: Label conflicting pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          DELETED: ${{ github.event.deleted }}
+          BRANCH: ${{ github.ref_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          LABEL: ${{ inputs.conflict-label }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time, urllib.parse
+
+          repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
+
+          # The job ends here, passing, rather than being skipped, which would list as a skipped check.
+          if os.environ["ACTOR"] == "dependabot[bot]":
+              print("A run Dependabot starts carries a read-only token, so the next push to the base labels its pull requests.")
+              sys.exit(0)
+          if os.environ["EVENT"] == "push" and os.environ["DELETED"] == "true":
+              print("The push deleted the branch, so no pull request is left to check.")
+              sys.exit(0)
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {' '.join(args)} failed: {r.stderr.strip()}")
+              return r
+
+          if os.environ["EVENT"] == "push":
+              if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+                  print("This repository has pull requests turned off, so none can conflict.")
+                  sys.exit(0)
+              base = urllib.parse.quote(os.environ["BRANCH"], safe="")
+              numbers = json.loads(gh("--paginate", "--slurp",
+                                      f"repos/{repo}/pulls?state=open&base={base}&per_page=100").stdout)
+              numbers = [p["number"] for page in numbers for p in page]
+          elif os.environ["FROM_FORK"] == "true":
+              print("::notice title=Merge conflict::A pull request from a fork is labeled on the next push to its base, since this run's token is read-only.")
+              sys.exit(0)
+          else:
+              numbers = [int(os.environ["NUMBER"])]
+          if gh(f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", check=False).returncode:
+              print(f"::warning title=Merge conflict::The label '{label}' does not exist here, so none is set.")
+              sys.exit(0)
+
+          conflicts = 0
+          for number in numbers:
+              # GitHub works out mergeability in the background: null means not yet known.
+              pr = None
+              for wait in (0, 3, 5, 10, 15, 20):
+                  time.sleep(wait)
+                  pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
+                  if pr["mergeable"] is not None or pr["state"] != "open":
+                      break
+              if pr["state"] != "open" or pr["mergeable"] is None:
+                  print(f"#{number}: mergeability unknown, so its label is left as it is.")
+                  continue
+              has = label in {l["name"] for l in pr["labels"]}
+              conflicting = pr["mergeable"] is False and pr.get("mergeable_state") == "dirty"
+              if conflicting:
+                  conflicts += 1
+              if conflicting and not has:
+                  gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
+                  print(f"#{number}: conflicts with {pr['base']['ref']}; labeled.")
+              elif has and not conflicting:
+                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
+                  print(f"#{number}: no longer conflicts; label removed.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Merge conflict: {conflicts} of {len(numbers)} pull requests conflict\n")
           PY

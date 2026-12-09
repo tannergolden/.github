@@ -26,34 +26,21 @@ jobs:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
 
-  prose-lint:
-    name: prose-lint
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/prose-lint.yml
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/content-checks.yml
     with:
       check-external-links: false
-
-  license-check:
-    name: license-check
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/license-check.yml
-    with:
       expected-license: none
-
-  merge-conflict:
-    name: merge-conflict
-    permissions:
-      pull-requests: write # read each pull request and set its conflict label
-    uses: ./.github/workflows/merge-conflict.yml
 
   ci-failure:
     name: ci-failure
     needs:
       - baseline-checks
-      - prose-lint
-      - license-check
+      - content-checks
     # Runs after every check, whatever their results.
     if: always()
     permissions:

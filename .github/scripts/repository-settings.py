@@ -42,8 +42,7 @@ CHECK_JOBS = {
     "sign-off": {"sign-off"},
     "dependency-review": {"review"},
     "commit-lint": {"lint"},
-    "prose-lint": {"lint"},
-    "license-check": {"license"},
+    "content-checks": {"prose-lint", "license-check"},
     "branch-flow": {"flow"},
 }
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires

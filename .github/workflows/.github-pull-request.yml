@@ -41,20 +41,14 @@ jobs:
       pull-requests: read # list the pull request's commits
     uses: ./.github/workflows/sign-off.yml
 
-  prose-lint:
-    name: prose-lint
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/prose-lint.yml
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/content-checks.yml
     with:
       check-external-links: false
-
-  license-check:
-    name: license-check
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/license-check.yml
-    with:
       expected-license: none
 
   commit-lint:
@@ -83,12 +77,6 @@ jobs:
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # set the type and semver labels
     uses: ./.github/workflows/pr-labels.yml
-
-  merge-conflict:
-    name: merge-conflict
-    permissions:
-      pull-requests: write # read each pull request and set its conflict label
-    uses: ./.github/workflows/merge-conflict.yml
 
   test:
     name: test
