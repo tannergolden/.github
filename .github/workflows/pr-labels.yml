@@ -4,9 +4,10 @@ name: Pull Request Labels
 # it calls for, as Repository Labels sets: 'semver: major' for a '!' or a 'BREAKING CHANGE:' footer,
 # 'semver: minor' for a feat title or 'type: deprecation', 'semver: none' for a docs, test or ci
 # title, and 'semver: patch' for anything else. A changed title swaps the type label it set. A
-# promotion carries pull requests already labeled, so it is not labeled. A run for a fork's or
-# Dependabot's pull request holds a read-only token, so it reports the labels, and a scheduled run
-# labels every open pull request, theirs included. Reads only titles, bodies and labels.
+# promotion carries pull requests already labeled, so it takes only 'type: release', which keeps it
+# out of the release notes. A run for a fork's or Dependabot's pull request holds a read-only token,
+# so it reports the labels, and a scheduled run labels every open pull request, theirs included.
+# Reads only titles, bodies and labels.
 on:
   workflow_call:
     inputs:
@@ -41,6 +42,12 @@ on:
         type: string
         required: false
         default: Experimental, Development, Preview, Release
+      promotion-label:
+        description: >-
+          The one label a promotion takes, which the release notes leave out. Empty for none.
+        type: string
+        required: false
+        default: 'type: release'
 
 permissions: {}
 
@@ -67,6 +74,7 @@ jobs:
           TYPE_LABELS: ${{ inputs.type-labels }}
           NO_RELEASE: ${{ inputs.no-release-types }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PROMOTION_LABEL: ${{ inputs.promotion-label }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -81,6 +89,7 @@ jobs:
                   type_labels[key.strip()] = value.strip()
           no_release = {t.strip() for t in os.environ["NO_RELEASE"].split(",") if t.strip()}
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          promotion_label = os.environ["PROMOTION_LABEL"].strip()
           semver_labels = ["semver: major", "semver: minor", "semver: patch", "semver: none"]
 
           def gh(*args, check=True):
@@ -120,6 +129,11 @@ jobs:
                   unwanted.add(type_labels[old.group("type")])
               return wanted, sorted(wanted - current), sorted((unwanted - wanted) & current)
 
+          def promotion(current):
+              """A promotion's pull requests are labeled already, so it takes only the promotion label."""
+              wanted = {promotion_label} if promotion_label else set()
+              return wanted, sorted(wanted - current), []
+
           def apply(number, add, remove):
               for label in remove:
                   gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
@@ -131,12 +145,13 @@ jobs:
 
           summary = []
           if os.environ["EVENT"] == "pull_request":
-              if os.environ["HEAD_REF"] in long_lived:
-                  print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it is not labeled.")
-                  sys.exit(0)
               number = os.environ["NUMBER"]
               current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
-              result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"))
+              if os.environ["HEAD_REF"] in long_lived:
+                  print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
+                  result = promotion(current)
+              else:
+                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"))
               if result is None:
                   print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
                   sys.exit(0)
@@ -153,9 +168,11 @@ jobs:
           else:
               pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
               for pr in (pr for page in pages for pr in page):
+                  current = {l["name"] for l in pr["labels"]}
                   if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
-                      continue
-                  result = plan(pr["title"], pr.get("body"), {l["name"] for l in pr["labels"]})
+                      result = promotion(current)
+                  else:
+                      result = plan(pr["title"], pr.get("body"), current)
                   if result is None:
                       continue
                   wanted, add, remove = result
