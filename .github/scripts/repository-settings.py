@@ -2,7 +2,8 @@
 
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels,
-reports what differs, and, when APPLY is true, changes it. Run by the Settings workflow.
+reports what differs, and, when APPLY is true, changes it. REPOSITORIES limits a run to the
+repositories it names. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs
 are public; their names are also masked, in case an error message repeats one.
@@ -20,6 +21,12 @@ import urllib.parse
 OWNER = os.environ["OWNER"]
 DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
+# Only these repositories, by name or by the summary's "private repository N"; empty is every one.
+REPOSITORIES = [
+    entry.strip()
+    for entry in re.split(r"[,\n]", os.environ.get("REPOSITORIES", ""))
+    if entry.strip()
+]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
@@ -1266,9 +1273,26 @@ def main():
             else repo["full_name"]
         )
 
+    total = len(repos)
+    if REPOSITORIES:
+        # A private repository may be named by its number, which keeps its name off the run page.
+        def names(repo):
+            return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
+
+        wanted = {entry.lower() for entry in REPOSITORIES}
+        unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
+        if unknown:
+            sys.exit(
+                "::error title=Repository settings::The repositories input names none of the "
+                f"account's repositories: {', '.join(unknown)}. Nothing was read or changed."
+            )
+        repos = [r for r in repos if names(r) & wanted]
+
     out = open(SUMMARY, "a", encoding="utf-8")
     mode = "Applied" if APPLY else "Dry run: nothing was changed"
     out.write(f"## Repository settings\n\n{mode}.\n\n")
+    if REPOSITORIES:
+        out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
     failed = False
     for repo in repos:
         name = label(repo)

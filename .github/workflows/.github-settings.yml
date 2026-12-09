@@ -3,10 +3,11 @@ name: .github Settings
 # Brings every repository the account owns in line with the settings standards: Repository
 # Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
 # by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
-# to apply. Changing settings takes an administrator token, which GITHUB_TOKEN can never be, so it
-# reads one fine-grained token from the repository-settings environment, which only the default
-# branch may use. This repository's logs are public, so a private repository appears in them only
-# as a number. docs/operations/Repository-Settings-Workflow.md sets out how it works.
+# to apply; a run can be limited to the repositories it names. Changing settings takes an
+# administrator token, which GITHUB_TOKEN can never be, so it reads one fine-grained token from the
+# repository-settings environment, which only the default branch may use. This repository's logs
+# are public, so a private repository appears in them only as a number, and the repositories input
+# names one the same way. docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
   workflow_dispatch:
@@ -16,6 +17,13 @@ on:
         type: boolean
         required: false
         default: false
+      repositories:
+        description: >-
+          Only these repositories, comma-separated, such as tannergolden/template. Name a private
+          one by its number, such as private repository 2. Empty covers every repository.
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -47,4 +55,5 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           DOT_GITHUB_REPOSITORY: ${{ github.repository }}
           APPLY: ${{ inputs.apply }}
+          REPOSITORIES: ${{ inputs.repositories }}
         run: python3 -I .github/scripts/repository-settings.py

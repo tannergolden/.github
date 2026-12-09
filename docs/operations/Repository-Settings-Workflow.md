@@ -190,6 +190,12 @@ changing nothing. If the token leaks, delete it at once and create another, as
 3. Read the summary. Where a change looks wrong, fix the standard or the repository first.
 4. Run it again with **apply** on. The summary then lists what it changed.
 
+To try a change on one repository before the rest, or to bring one back in line, name it in
+**repositories**, such as `tannergolden/template`. Separate several with commas. Name a private
+repository by its number in an earlier summary, such as `private repository 2`: the run's log shows
+what you type, and the log is public. A name that matches no repository stops the run before it
+reads anything. Leave the field empty to cover every repository.
+
 Run it after a change to one of the three standards lands here, after creating a repository, and
 whenever a repository may have drifted. A repository with nothing to change or report reads
 "Already in line"; one with only ⚠️ notes needs no change either.
