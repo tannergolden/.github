@@ -203,6 +203,22 @@ whenever a repository may have drifted. A repository with nothing to change or r
 A second run after the first apply finishes the code scanning rule: default setup finds a
 repository's languages after the first run turns it on, and the rule waits for them.
 
+### Removing The Rulesets
+
+To lift the rulesets at once, when a ruleset itself is wrong, such as one that requires a check
+nothing reports, run the workflow with **remove-rulesets** and **apply** on. Never use it to land a
+pull request a rule rightly blocks: fix what the rule found, as Branch Protection sets out.
+
+It deletes the five rulesets it creates (Integration, Preview, Release, Experimental and Release
+tags) and reads or changes nothing else: merge settings, labels, security and Actions settings stay
+as they are, and so does any other ruleset a repository holds. It finds them by name, so a ruleset
+made by hand under one of those names goes too. With **apply** off it only lists what it would
+delete, and with **repositories** it lifts them in those repositories only.
+
+The next run without **remove-rulesets** creates them again, so correct the standard or the
+repository first. Until then, release tags can be moved, though release immutability still locks
+the tag of a published release.
+
 ---
 
 ## 🔧 What It Sets

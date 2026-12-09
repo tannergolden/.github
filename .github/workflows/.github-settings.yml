@@ -3,11 +3,12 @@ name: .github Settings
 # Brings every repository the account owns in line with the settings standards: Repository
 # Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
 # by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
-# to apply; a run can be limited to the repositories it names. Changing settings takes an
-# administrator token, which GITHUB_TOKEN can never be, so it reads one fine-grained token from the
-# repository-settings environment, which only the default branch may use. This repository's logs
-# are public, so a private repository appears in them only as a number, and the repositories input
-# names one the same way. docs/operations/Repository-Settings-Workflow.md sets out how it works.
+# to apply; a run can be limited to the repositories it names, or can delete the rulesets it
+# creates instead. Changing settings takes an administrator token, which GITHUB_TOKEN can never be,
+# so it reads one fine-grained token from the repository-settings environment, which only the
+# default branch may use. This repository's logs are public, so a private repository appears in
+# them only as a number, and the repositories input names one the same way.
+# docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
   workflow_dispatch:
@@ -24,6 +25,13 @@ on:
         type: string
         required: false
         default: ''
+      remove-rulesets:
+        description: >-
+          Delete the rulesets this workflow creates, and change nothing else. Turn on apply too, or
+          it only lists them.
+        type: boolean
+        required: false
+        default: false
 
 permissions: {}
 
@@ -56,4 +64,5 @@ jobs:
           DOT_GITHUB_REPOSITORY: ${{ github.repository }}
           APPLY: ${{ inputs.apply }}
           REPOSITORIES: ${{ inputs.repositories }}
+          REMOVE_RULESETS: ${{ inputs.remove-rulesets }}
         run: python3 -I .github/scripts/repository-settings.py

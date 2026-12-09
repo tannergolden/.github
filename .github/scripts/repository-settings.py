@@ -3,7 +3,8 @@
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels,
 reports what differs, and, when APPLY is true, changes it. REPOSITORIES limits a run to the
-repositories it names. Run by the Settings workflow.
+repositories it names, and REMOVE_RULESETS deletes the rulesets it creates instead. Run by the
+Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs
 are public; their names are also masked, in case an error message repeats one.
@@ -21,6 +22,8 @@ import urllib.parse
 OWNER = os.environ["OWNER"]
 DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
+# Delete the rulesets the run creates, and read or change nothing else.
+REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
 # Only these repositories, by name or by the summary's "private repository N"; empty is every one.
 REPOSITORIES = [
     entry.strip()
@@ -996,6 +999,23 @@ class Repository:
                     merged,
                 )
 
+    def remove_rulesets(self):
+        """Delete the rulesets the run creates, by name, and leave a repository's own ones."""
+        status, listed = self.api.get(
+            f"{self.path}/rulesets?includes_parents=false&per_page=100"
+        )
+        if status != 200:
+            self.errors.append(f"could not read rulesets: {status} {message(listed)}")
+            return
+        ours = {r["name"] for r in desired_rulesets([], 1, False)}
+        for item in listed:
+            if item.get("name") in ours:
+                self.change(
+                    f"delete ruleset '{item['name']}'",
+                    "DELETE",
+                    f"{self.path}/rulesets/{item['id']}",
+                )
+
     def codeql_languages(self):
         """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull requests, or
         default setup once it has found a language."""
@@ -1291,6 +1311,10 @@ def main():
     out = open(SUMMARY, "a", encoding="utf-8")
     mode = "Applied" if APPLY else "Dry run: nothing was changed"
     out.write(f"## Repository settings\n\n{mode}.\n\n")
+    if REMOVE_RULESETS:
+        out.write(
+            "Removing the rulesets this workflow creates: no other setting is read or changed.\n\n"
+        )
     if REPOSITORIES:
         out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
     failed = False
@@ -1317,7 +1341,13 @@ def main():
             )
             continue
         run = Repository(api, full, name)
-        run.run()
+        if REMOVE_RULESETS:
+            try:
+                run.remove_rulesets()
+            except Exception as error:  # one repository failing never stops the rest
+                run.errors.append(f"remove_rulesets: {error}")
+        else:
+            run.run()
         out.write(f"### {name}\n\n")
         for line in run.changes:
             out.write(f"- {line}\n")
@@ -1328,9 +1358,14 @@ def main():
             out.write(f"- ❌ {line}\n")
             print(f"::error title=Repository settings::{name}: {line}")
         if not (run.changes or run.notes or run.errors):
-            out.write("- Already in line.\n")
+            out.write(
+                "- Holds none of these rulesets.\n" if REMOVE_RULESETS else "- Already in line.\n"
+            )
         out.write("\n")
         failed = failed or bool(run.errors)
+    if REMOVE_RULESETS:
+        out.close()
+        sys.exit(1 if failed else 0)
     out.write(
         "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
         "branch moves only when the repository's phase does:\n\n"
