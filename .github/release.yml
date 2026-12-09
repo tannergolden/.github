@@ -1,0 +1,23 @@
+# Sorts the pull requests in each release's generated notes into the groups Releases & Versioning
+# sets, in its order. A pull request goes in the first group whose label it carries, and Repository
+# Labels says which workflow or person applies each label.
+# https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+changelog:
+  categories:
+    - title: 💥 Breaking Changes
+      labels: ['semver: major']
+    - title: ⚠️ Deprecations
+      labels: ['type: deprecation']
+    - title: 🔒 Security Fixes
+      labels: ['type: security']
+    - title: ✨ Features
+      labels: ['type: feature']
+    - title: 🐛 Fixes
+      labels: ['type: bug']
+    - title: ⚡ Performance
+      labels: ['type: performance']
+    - title: 📦 Other Changes
+      labels: ['*']
+      exclude:
+        # Changes no user can see.
+        labels: ['type: tests', 'type: ci', 'type: style', 'type: refactor']

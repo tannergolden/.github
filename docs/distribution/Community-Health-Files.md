@@ -80,6 +80,8 @@ for it.
 
 ## 🚫 What Is Not Inherited
 
+- **Governance.** GitHub serves no default `GOVERNANCE.md`, so `.github/GOVERNANCE.md` covers
+  every repository from here, and the contributing guide links to it.
 - **A license.** GitHub serves no default license, so a repository that grants one adds its own,
   and [License Check](../references/Check-Workflows.md#license-check) checks it.
 - **Workflows.** Each repository calls them, as [How It Works](../introduction/How-It-Works.md)
