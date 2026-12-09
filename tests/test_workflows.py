@@ -9,8 +9,8 @@ from pathlib import Path
 from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, load, needs_yq, repo
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-SHARED_SECRET_SCAN = (
-    "jobs:\n  scan:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
+SHARED_BASELINE_CHECKS = (
+    "jobs:\n  secret-scan:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
 )
 SHARED_DEPENDENCY_REVIEW = (
     "jobs:\n  review:\n    name: Review\n    runs-on: ubuntu-24.04\n    steps: []\n"
@@ -30,7 +30,7 @@ def files(**workflows):
     """Workflow files by name, plus the shared workflows .github serves, which the script reads at
     the ref a caller pins."""
     found = {f".github/workflows/{name}.yml": text for name, text in workflows.items()}
-    found[".github/workflows/secret-scan.yml"] = SHARED_SECRET_SCAN
+    found[".github/workflows/baseline-checks.yml"] = SHARED_BASELINE_CHECKS
     found[".github/workflows/dependency-review.yml"] = SHARED_DEPENDENCY_REVIEW
     return found
 
@@ -47,10 +47,12 @@ class RequiredChecks(unittest.TestCase):
     def test_a_shared_check_is_named_as_the_caller_reports_it(self):
         found, _ = self.checks(
             files(
-                secret=caller("secret-scan", f"{OWNER}/.github/.github/workflows/secret-scan.yml")
+                secret=caller(
+                    "baseline-checks", f"{OWNER}/.github/.github/workflows/baseline-checks.yml"
+                )
             )
         )
-        self.assertEqual(found, ["secret-scan / Gitleaks"])
+        self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
     def test_every_shared_check_that_judges_a_change_is_required_and_no_labeler(self):
         workflows = files()
@@ -109,10 +111,10 @@ class RequiredChecks(unittest.TestCase):
         self.assertEqual(self.checks(files(review=review), public=False)[0], [])
 
     def test_a_local_call_counts_only_in_the_dot_github_repository(self):
-        local = caller("secret-scan", "./.github/workflows/secret-scan.yml", ref="")
+        local = caller("baseline-checks", "./.github/workflows/baseline-checks.yml", ref="")
         self.assertEqual(self.checks(files(secret=local))[0], [])
         found, _ = self.checks(files(secret=local), full_name=DOT_GITHUB, name=".github")
-        self.assertEqual(found, ["secret-scan / Gitleaks"])
+        self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
     def test_own_checks_are_named_by_job_and_by_matrix_value(self):
         own = """on: [pull_request]

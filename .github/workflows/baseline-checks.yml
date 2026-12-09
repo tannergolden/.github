@@ -1,0 +1,412 @@
+name: Baseline Checks
+
+# The shared jobs a caller runs on every pull request, push and the daily schedule, held in one file
+# so the Actions list stays short. Each job runs every time a caller calls this, so none lists as
+# skipped, and each keeps its own permissions and inputs. What each one does:
+#
+# Secret Scan: Scans the commits an event adds for credentials with Gitleaks, as Security & Secrets
+# requires of every pull request. Runs on any repository: it reads only Git history, never builds or
+# runs the caller's code. SHA-256 repositories only.
+#
+# Workflow Lint: Checks the caller's GitHub Actions workflows for syntax and expression errors with
+# actionlint, and for security flaws with zizmor: unpinned actions, injectable expressions, excess
+# permissions and leaked credentials. Reads only YAML under .github/.
+#
+# Repository Hygiene: Checks the commit it checks out against Repository Hygiene: the files every
+# repository holds at its root, the first rule of .gitattributes and the [*] rules of .editorconfig,
+# one CODEOWNERS at the root, no tracked file an ignore rule matches, nothing that is never
+# committed, no file over 1 MB outside Git LFS, and LF line endings. The license is License Check's.
+# Reads only the files Git tracks.
+
+on:
+  workflow_call:
+    inputs:
+      config-path:
+        description: >-
+          Path, in the calling repository, to a Gitleaks configuration file. Empty uses
+          .gitleaks.toml at the root when it exists, and Gitleaks' built-in rules otherwise.
+        type: string
+        required: false
+        default: ''
+      scan-full-history:
+        description: >-
+          Scan every commit on every branch and tag, instead of only the commits this event adds.
+          Scheduled runs always scan the full history.
+        type: boolean
+        required: false
+        default: false
+      zizmor-persona:
+        description: >-
+          How strict zizmor is: regular (few false positives), pedantic (also code smells) or
+          auditor (everything).
+        type: string
+        required: false
+        default: regular
+      zizmor-min-severity:
+        description: The lowest severity zizmor reports and fails on, from informational to high.
+        type: string
+        required: false
+        default: low
+      required-files:
+        description: >-
+          Newline-separated files every repository holds at its root. LICENSE is left to License
+          Check, since a repository without a license holds none.
+        type: string
+        required: false
+        default: |-
+          README.md
+          .gitignore
+          .gitattributes
+          .editorconfig
+          CODEOWNERS
+      never-committed:
+        description: >-
+          Newline-separated Git pathspec globs of files that are never committed, such as dependency
+          folders, local environment files and personal OS files.
+        type: string
+        required: false
+        default: |-
+          **/node_modules/**
+          **/.venv/**
+          **/.env
+          **/.env.*
+          **/.DS_Store
+      allowed-committed:
+        description: >-
+          Newline-separated Git pathspec globs that never-committed leaves alone, such as the
+          committed .env.example that names each variable.
+        type: string
+        required: false
+        default: |-
+          **/.env.example
+      max-file-bytes:
+        description: >-
+          The largest a tracked file may be, in bytes, unless Git LFS holds it. The default is
+          GitHub's recommended 1 MB.
+        type: number
+        required: false
+        default: 1000000
+    outputs:
+      leaks-found:
+        description: The number of findings, 0 when the scan is clean.
+        value: ${{ jobs.secret-scan.outputs.leaks-found }}
+
+permissions: {}
+
+jobs:
+  secret-scan:
+    name: Gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the repository
+    outputs:
+      leaks-found: ${{ steps.scan.outputs.leaks-found }}
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/bin" gitleaks
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Scan the commits
+        id: scan
+        env:
+          CONFIG_PATH: ${{ inputs.config-path }}
+          FULL_HISTORY: ${{ inputs.scan-full-history }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/gitleaks.json"
+          rules="${RUNNER_TEMP}/rules"
+          clean="${RUNNER_TEMP}/clean"
+          mkdir -p "$rules" "$clean"
+          # SHA-256 only: Git names the format, and the null ID of a created or deleted ref is all zeros.
+          if [ "$(git rev-parse --show-object-format)" != sha256 ]; then
+            echo "::error title=Secret scan::This repository is not SHA-256, which this workflow requires."
+            exit 1
+          fi
+
+          # Gitleaks reads a .gitleaks.toml and a .gitleaksignore it finds in the directory it scans
+          # or runs from. So it runs from an empty directory against .git, and always gets the
+          # configuration and ignore file chosen here: those of the base commit for a pull request,
+          # which must not weaken its own scan, and those of the checked-out tree otherwise.
+          config="${CONFIG_PATH:-.gitleaks.toml}"
+          source_ref=""
+          if [ "$EVENT" = pull_request ]; then
+            source_ref="$BASE_SHA"
+          fi
+          if [ -n "$source_ref" ]; then
+            if git cat-file -e "${source_ref}:${config}" 2>/dev/null; then
+              git show "${source_ref}:${config}" > "${rules}/config.toml"
+            elif [ -n "$CONFIG_PATH" ]; then
+              echo "::error title=Secret scan::${CONFIG_PATH} is not in the base commit."
+              exit 1
+            fi
+            if git cat-file -e "${source_ref}:.gitleaksignore" 2>/dev/null; then
+              git show "${source_ref}:.gitleaksignore" > "${rules}/.gitleaksignore"
+            fi
+          else
+            if [ -f "$config" ]; then
+              cp -- "$config" "${rules}/config.toml"
+            elif [ -n "$CONFIG_PATH" ]; then
+              echo "::error title=Secret scan::${CONFIG_PATH} does not exist."
+              exit 1
+            fi
+            if [ -f .gitleaksignore ]; then
+              cp .gitleaksignore "${rules}/.gitleaksignore"
+            fi
+          fi
+          if [ ! -f "${rules}/config.toml" ]; then
+            printf '[extend]\nuseDefault = true\n' > "${rules}/config.toml"
+          fi
+          # A gitleaks:allow comment sits in the change itself, so it is ignored too.
+          args=(git --no-banner --redact --exit-code 2 --report-format json --report-path "$report"
+            --config "${rules}/config.toml" --gitleaks-ignore-path "$rules" --ignore-gitleaks-allow)
+
+          # Choose the commits to scan: the ones this event adds, or every commit.
+          scope=""
+          if [ "$FULL_HISTORY" != true ]; then
+            case "$EVENT" in
+              pull_request)
+                scope="--no-merges ${BASE_SHA}..${HEAD_SHA}"
+                ;;
+              push)
+                if [[ "$AFTER" =~ ^0+$ ]]; then
+                  echo "This push deleted a ref, so there is nothing to scan."
+                  echo "leaks-found=0" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                if [[ ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                  scope="--no-merges ${BEFORE}..${AFTER}"
+                elif [ "$REF_TYPE" = branch ]; then
+                  scope="--no-merges ${AFTER} --not --exclude=refs/remotes/origin/${REF_NAME} --remotes=origin"
+                else
+                  scope="--no-merges ${AFTER} --not --remotes=origin"
+                fi
+                ;;
+              schedule) ;;
+              *)
+                echo "::notice title=Secret scan::'${EVENT}' names no range of new commits, so the whole history is scanned."
+                ;;
+            esac
+          fi
+          if [ -n "$scope" ]; then
+            args+=("--log-opts=${scope}")
+          fi
+
+          status=0
+          (cd "$clean" && gitleaks "${args[@]}" "${GITHUB_WORKSPACE}/.git") || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "leaks-found=0" >> "$GITHUB_OUTPUT"
+            echo "### Secret scan: no leaks found" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" -ne 2 ] || [ ! -s "$report" ]; then
+            echo "::error title=Secret scan::Gitleaks failed with exit code ${status}."
+            exit "$status"
+          fi
+
+          python3 - "$report" <<'PY'
+          import json, os, sys
+          findings = json.load(open(sys.argv[1], encoding="utf-8"))
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### Secret scan: leaks found\n\n| Rule | File | Line | Commit |\n| :--- | :--- | ---: | :--- |\n")
+              for f in findings:
+                  summary.write(f"| `{f['RuleID']}` | `{f['File']}` | {f['StartLine']} | `{f['Commit'][:12]}` |\n")
+                  print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"leaks-found={len(findings)}\n")
+          PY
+          exit 1
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint and zizmor
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ZIZMOR_REQUIREMENT: >-
+            zizmor==1.33.1
+            --hash=sha256:49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/bin" actionlint
+          python3 -m venv "${RUNNER_TEMP}/zizmor"
+          echo "$ZIZMOR_REQUIREMENT" > "${RUNNER_TEMP}/zizmor-requirements.txt"
+          "${RUNNER_TEMP}/zizmor/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+            --requirement "${RUNNER_TEMP}/zizmor-requirements.txt"
+          ln -s "${RUNNER_TEMP}/zizmor/bin/zizmor" "${RUNNER_TEMP}/bin/zizmor"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        run: |
+          set -euo pipefail
+          # dotglob: a workflow file may start with a dot, such as .github-push.yml.
+          shopt -s nullglob dotglob
+          files=(.github/workflows/*.yml .github/workflows/*.yaml)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No workflow files, so there is nothing to lint."
+            exit 0
+          fi
+          # actionlint turns \n into a newline before it parses the template.
+          actionlint -format '{{range .}}::error file={{.Filepath}},line={{.Line}},col={{.Column}},title=actionlint ({{.Kind}})::{{.Message}}\n{{end}}' \
+            || { echo "actionlint found errors; see the annotations."; exit 1; }
+
+      - name: Run zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERSONA: ${{ inputs.zizmor-persona }}
+          MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
+        run: |
+          set -euo pipefail
+          case "$PERSONA" in regular | pedantic | auditor) ;; *)
+            echo "::error title=Workflow lint::zizmor-persona must be regular, pedantic or auditor."
+            exit 1
+            ;;
+          esac
+          case "$MIN_SEVERITY" in informational | low | medium | high) ;; *)
+            echo "::error title=Workflow lint::zizmor-min-severity must be informational, low, medium or high."
+            exit 1
+            ;;
+          esac
+          zizmor --format github --persona "$PERSONA" --min-severity "$MIN_SEVERITY" .
+
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the repository
+        env:
+          REQUIRED: ${{ inputs.required-files }}
+          NEVER: ${{ inputs.never-committed }}
+          ALLOWED: ${{ inputs.allowed-committed }}
+          MAX_BYTES: ${{ inputs.max-file-bytes }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          def git(*args):
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+          def lines(name):
+              return [l.strip() for l in os.environ[name].splitlines() if l.strip()]
+
+          problems = []  # (path, line, message)
+          tracked = set(git("ls-files", "-z").split("\0")) - {""}
+
+          for name in lines("REQUIRED"):
+              if name not in tracked:
+                  problems.append((name, 0, f"{name} is missing from the repository's root"))
+
+          # CODEOWNERS: GitHub uses the first of .github/, the root and docs/, so only the root's.
+          for path in (".github/CODEOWNERS", "docs/CODEOWNERS"):
+              if path in tracked:
+                  problems.append((path, 0, "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"))
+
+          if ".gitattributes" in tracked:
+              rules = [(n, l.strip()) for n, l in enumerate(open(".gitattributes", encoding="utf-8"), 1)
+                       if l.strip() and not l.lstrip().startswith("#")]
+              if not rules or rules[0][1].split() != ["*", "text=auto", "eol=lf"]:
+                  problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
+
+          if ".editorconfig" in tracked:
+              section, root, star = None, False, {}
+              for raw in open(".editorconfig", encoding="utf-8"):
+                  line = raw.strip()
+                  if not line or line[0] in "#;":
+                      continue
+                  if line.startswith("[") and line.endswith("]"):
+                      section = line[1:-1]
+                      continue
+                  key, _, value = (part.strip().lower() for part in line.partition("="))
+                  if section is None and key == "root":
+                      root = value == "true"
+                  elif section == "*":
+                      star[key] = value
+              if not root:
+                  problems.append((".editorconfig", 1, "it needs 'root = true' before its first section"))
+              for key, value in (("charset", "utf-8"), ("end_of_line", "lf"),
+                                 ("insert_final_newline", "true"), ("trim_trailing_whitespace", "true")):
+                  if star.get(key) != value:
+                      problems.append((".editorconfig", 1, f"its [*] section needs '{key} = {value}'"))
+
+          for path in filter(None, git("ls-files", "-z", "--cached", "--ignored", "--exclude-standard").split("\0")):
+              problems.append((path, 0, "is tracked although an ignore rule matches it"))
+
+          specs = [f":(glob){g}" for g in lines("NEVER")] + [f":(glob,exclude){g}" for g in lines("ALLOWED")]
+          if lines("NEVER"):
+              for path in filter(None, git("ls-files", "-z", "--", *specs).split("\0")):
+                  problems.append((path, 0, "is never committed: dependency folders, local environment and OS files stay out of Git"))
+
+          limit = int(float(os.environ["MAX_BYTES"]))
+          for entry in filter(None, git("ls-tree", "-r", "-l", "-z", "HEAD").split("\0")):
+              meta, path = entry.split("\t", 1)
+              size = meta.split()[3]
+              if size != "-" and int(size) > limit:
+                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it"))
+
+          # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
+          for entry in filter(None, git("ls-files", "-z", "--eol").split("\0")):
+              info, path = entry.split("\t", 1)
+              index_eol, _, attrs = info.split()[0], None, info.partition("attr/")[2]
+              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs:
+                  problems.append((path, 0, f"is stored with {index_eol[2:].upper()} line endings; text files are stored with LF"))
+
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          for path, line, message in problems:
+              where = f"file={esc(path)}" + (f",line={line}" if line else "")
+              print(f"::error {where},title=Repository hygiene::{message}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Repository hygiene: {len(problems)} problems in {len(tracked)} files\n\n")
+              for path, _, message in problems:
+                  out.write(f"- `{path}`: {message}\n")
+          sys.exit(1 if problems else 0)
+          PY

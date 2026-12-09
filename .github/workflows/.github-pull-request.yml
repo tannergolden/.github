@@ -22,11 +22,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/secret-scan.yml
+    uses: ./.github/workflows/baseline-checks.yml
 
   dependency-review:
     name: dependency-review
@@ -40,12 +40,6 @@ jobs:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
     uses: ./.github/workflows/sign-off.yml
-
-  workflow-lint:
-    name: workflow-lint
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/workflow-lint.yml
 
   prose-lint:
     name: prose-lint
@@ -62,12 +56,6 @@ jobs:
     uses: ./.github/workflows/license-check.yml
     with:
       expected-license: none
-
-  hygiene:
-    name: hygiene
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/hygiene.yml
 
   commit-lint:
     name: commit-lint

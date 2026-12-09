@@ -20,17 +20,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/secret-scan.yml
-
-  workflow-lint:
-    name: workflow-lint
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/workflow-lint.yml
+    uses: ./.github/workflows/baseline-checks.yml
 
   prose-lint:
     name: prose-lint
@@ -48,12 +42,6 @@ jobs:
     with:
       expected-license: none
 
-  hygiene:
-    name: hygiene
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/hygiene.yml
-
   merge-conflict:
     name: merge-conflict
     permissions:
@@ -63,11 +51,9 @@ jobs:
   ci-failure:
     name: ci-failure
     needs:
-      - secret-scan
-      - workflow-lint
+      - baseline-checks
       - prose-lint
       - license-check
-      - hygiene
     # Runs after every check, whatever their results.
     if: always()
     permissions:

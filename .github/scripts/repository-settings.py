@@ -38,14 +38,12 @@ RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artif
 # The shared checks a ruleset requires, as each shared workflow's jobs: every one that judges a
 # change, none that only labels it, since one workflow can hold both.
 CHECK_JOBS = {
-    "secret-scan": {"scan"},
+    "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
     "sign-off": {"sign-off"},
     "dependency-review": {"review"},
     "commit-lint": {"lint"},
-    "workflow-lint": {"lint"},
     "prose-lint": {"lint"},
     "license-check": {"license"},
-    "hygiene": {"hygiene"},
     "branch-flow": {"flow"},
 }
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
