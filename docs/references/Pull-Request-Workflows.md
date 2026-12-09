@@ -33,7 +33,7 @@ Schedule caller runs the label and bot sweeps once a day.
 | `commit-lint.yml`       | `commit-lint / Conventional commits`    | `pull_request`             | `contents: read`, `pull-requests: read`                  |
 | `branch-flow.yml`       | `branch-flow / Branch flow`             | `pull_request`             | Nothing                                                  |
 | `pr-size.yml`           | `pr-size / Size label`                  | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
-| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `pull-requests: write`                                   |
+| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
 | `bot-pull-requests.yml` | `bot-pull-requests / Bot pull requests` | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
 
 A run for a pull request from a fork, or one Dependabot starts, holds a read-only token. The two
@@ -108,6 +108,9 @@ Sets the `type:` label a pull request's title names and the one `semver:` label 
 nothing, and `semver: patch` otherwise. A changed title swaps the type label it set. A title that is
 not a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries pull
 requests already labeled, so it takes only `type: release`, which keeps it out of the release notes.
+The scheduled run labels every open pull request and every one merged since the latest release, or
+every merged one before the first release, so the next release's notes sort them all. That catches
+a pull request merged before a run could write its labels, such as Dependabot's or a fork's.
 
 | Input                 | Default                                        | Sets                                               |
 | :-------------------- | :--------------------------------------------- | :------------------------------------------------- |

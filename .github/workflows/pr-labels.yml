@@ -6,8 +6,9 @@ name: Pull Request Labels
 # title, and 'semver: patch' for anything else. A changed title swaps the type label it set. A
 # promotion carries pull requests already labeled, so it takes only 'type: release', which keeps it
 # out of the release notes. A run for a fork's or Dependabot's pull request holds a read-only token,
-# so it reports the labels, and a scheduled run labels every open pull request, theirs included.
-# Reads only titles, bodies and labels.
+# so it reports the labels. A scheduled run labels every open pull request, theirs included, and
+# every one merged since the latest release, so the next release's notes sort them all. Reads only
+# titles, bodies, labels and the latest release's date.
 on:
   workflow_call:
     inputs:
@@ -58,6 +59,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read # find the latest release's date
       pull-requests: write # add and remove the type and semver labels
     steps:
       - name: Label by the title
@@ -166,18 +168,46 @@ jobs:
           elif json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
               print("This repository has pull requests turned off, so there are none to label.")
           else:
-              pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
-              for pr in (pr for page in pages for pr in page):
+              def label(pr, merged=False):
                   current = {l["name"] for l in pr["labels"]}
-                  if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                  head = pr["head"]
+                  if head["ref"] in long_lived and head["repo"] and head["repo"]["full_name"] == repo:
                       result = promotion(current)
                   else:
                       result = plan(pr["title"], pr.get("body"), current)
                   if result is None:
-                      continue
+                      return
                   wanted, add, remove = result
                   apply(pr["number"], add, remove)
-                  summary.append(f"#{pr['number']}: {', '.join(sorted(wanted))}")
+                  summary.append(f"#{pr['number']}{' (merged)' if merged else ''}: {', '.join(sorted(wanted)) or 'none'}")
+
+              pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
+              for pr in (pr for page in pages for pr in page):
+                  label(pr)
+
+              # The next release's notes sort every pull request merged since the latest release, so
+              # label those too, catching any merged before a run could write its labels.
+              latest = gh(f"repos/{repo}/releases/latest", check=False)
+              if latest.returncode == 0:
+                  since = json.loads(latest.stdout)["published_at"]
+              elif "404" in latest.stderr:
+                  since = ""  # no release yet: every merged pull request goes in the first one
+              else:
+                  since = None
+                  print("::warning title=Pull request labels::The latest release could not be read, so merged pull requests were not labeled.")
+              page = 1
+              while since is not None:
+                  batch = json.loads(gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}").stdout)
+                  for pr in batch:
+                      # Sorted by last update, which is never before the merge, so the rest are older.
+                      if pr["updated_at"] < since:
+                          batch = []
+                          break
+                      if pr.get("merged_at") and pr["merged_at"] >= since:
+                          label(pr, merged=True)
+                  if len(batch) < 100:
+                      break
+                  page += 1
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("### Pull request labels\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
           PY

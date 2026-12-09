@@ -91,6 +91,7 @@ jobs:
   pr-labels:
     name: pr-labels
     permissions:
+      contents: read # find the latest release's date
       pull-requests: write # set the type and semver labels
     uses: ./.github/workflows/pr-labels.yml
 

@@ -206,6 +206,7 @@ jobs:
   pr-labels:
     name: pr-labels
     permissions:
+      contents: read # find the latest release's date
       pull-requests: write # set the type and semver labels
     uses: tannergolden/.github/.github/workflows/pr-labels.yml@<release-commit> # <version>
 
@@ -437,6 +438,7 @@ jobs:
   pr-labels:
     name: pr-labels
     permissions:
+      contents: read # find the latest release's date
       pull-requests: write # set the type and semver labels
     uses: tannergolden/.github/.github/workflows/pr-labels.yml@<release-commit> # <version>
 
