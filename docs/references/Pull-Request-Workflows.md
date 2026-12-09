@@ -33,7 +33,7 @@ Schedule caller runs the label and bot sweeps once a day.
 | `commit-lint.yml`       | `commit-lint / Conventional commits`    | `pull_request`             | `contents: read`, `pull-requests: read`                  |
 | `branch-flow.yml`       | `branch-flow / Branch flow`             | `pull_request`             | Nothing                                                  |
 | `pr-size.yml`           | `pr-size / Size label`                  | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
-| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
+| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `contents: read`, `issues: read`, `pull-requests: write` |
 | `bot-pull-requests.yml` | `bot-pull-requests / Bot pull requests` | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
 
 A run for a pull request from a fork, or one Dependabot starts, holds a read-only token. The two
@@ -112,12 +112,18 @@ The scheduled run labels every open pull request and every one merged since the 
 every merged one before the first release, so the next release's notes sort them all. That catches
 a pull request merged before a run could write its labels, such as Dependabot's or a fork's.
 
-| Input                 | Default                                        | Sets                                               |
-| :-------------------- | :--------------------------------------------- | :------------------------------------------------- |
-| `type-labels`         | One `type:` label for each of the twelve types | `type=label` pairs: the label each title type adds |
-| `no-release-types`    | `docs, test, ci`                               | The types that take `semver: none`                 |
-| `long-lived-branches` | `Experimental, Development, Preview, Release`  | The branches whose pull requests are promotions    |
-| `promotion-label`     | `type: release`                                | The one label a promotion takes; empty for none    |
+A pull request also takes the labels `inherited-labels` names from the issues in its repository it
+closes, such as `type: accessibility` from an Accessibility Report, which no title shows. It only
+adds them, and an inherited `type: deprecation` moves it to `semver: minor`. A merged pull request
+is asked about its issues only when its description names one with a closing keyword.
+
+| Input                 | Default                                                         | Sets                                                                                   |
+| :-------------------- | :-------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| `type-labels`         | One `type:` label for each of the twelve types                  | `type=label` pairs: the label each title type adds                                     |
+| `no-release-types`    | `docs, test, ci`                                                | The types that take `semver: none`                                                     |
+| `long-lived-branches` | `Experimental, Development, Preview, Release`                   | The branches whose pull requests are promotions                                        |
+| `promotion-label`     | `type: release`                                                 | The one label a promotion takes; empty for none                                        |
+| `inherited-labels`    | `type: accessibility, type: security, type: deprecation, area:` | The labels taken from closed issues; `area:` takes every `area:` label; empty for none |
 
 ### Bot Pull Requests
 

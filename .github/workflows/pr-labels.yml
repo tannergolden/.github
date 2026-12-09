@@ -5,10 +5,12 @@ name: Pull Request Labels
 # 'semver: minor' for a feat title or 'type: deprecation', 'semver: none' for a docs, test or ci
 # title, and 'semver: patch' for anything else. A changed title swaps the type label it set. A
 # promotion carries pull requests already labeled, so it takes only 'type: release', which keeps it
-# out of the release notes. A run for a fork's or Dependabot's pull request holds a read-only token,
-# so it reports the labels. A scheduled run labels every open pull request, theirs included, and
-# every one merged since the latest release, so the next release's notes sort them all. Reads only
-# titles, bodies, labels and the latest release's date.
+# out of the release notes. A pull request also takes the labels the issues it closes carry that
+# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A run for a fork's
+# or Dependabot's pull request holds a read-only token, so it reports the labels. A scheduled run
+# labels every open pull request, theirs included, and every one merged since the latest release,
+# so the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
+# issues a pull request closes, and the latest release's date.
 on:
   workflow_call:
     inputs:
@@ -49,6 +51,13 @@ on:
         type: string
         required: false
         default: 'type: release'
+      inherited-labels:
+        description: >-
+          Comma-separated labels a pull request takes from the issues it closes. One that ends in a
+          colon, such as 'area:', takes every label that starts with it. Empty for none.
+        type: string
+        required: false
+        default: 'type: accessibility, type: security, type: deprecation, area:'
 
 permissions: {}
 
@@ -60,6 +69,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # find the latest release's date
+      issues: read # read the labels of the issues a pull request closes
       pull-requests: write # add and remove the type and semver labels
     steps:
       - name: Label by the title
@@ -77,6 +87,7 @@ jobs:
           NO_RELEASE: ${{ inputs.no-release-types }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           PROMOTION_LABEL: ${{ inputs.promotion-label }}
+          INHERITED: ${{ inputs.inherited-labels }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -92,6 +103,10 @@ jobs:
           no_release = {t.strip() for t in os.environ["NO_RELEASE"].split(",") if t.strip()}
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           promotion_label = os.environ["PROMOTION_LABEL"].strip()
+          inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
+          owner, name = repo.split("/", 1)
+          # A closing keyword and an issue, so a merged pull request with none skips the query.
+          closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+\S*#\d+", re.I)
           semver_labels = ["semver: major", "semver: minor", "semver: patch", "semver: none"]
 
           def gh(*args, check=True):
@@ -109,8 +124,9 @@ jobs:
                   existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", check=False).returncode == 0
               return existing[label]
 
-          def plan(title, body, current, old_title=""):
-              """The labels a pull request's title calls for, and the ones to add and remove."""
+          def plan(title, body, current, old_title="", extra=frozenset()):
+              """The labels a pull request's title and closed issues call for, and the ones to add
+              and remove."""
               m = header.match(title)
               if not m:
                   return None
@@ -118,18 +134,40 @@ jobs:
               body = (body or "").replace("\r\n", "\n")
               if m.group("bang") or re.search(r"^BREAKING CHANGE: \S", body, re.M):
                   semver = "semver: major"
-              elif kind == "feat" or "type: deprecation" in current:
+              elif kind == "feat" or "type: deprecation" in current | extra:
                   semver = "semver: minor"
               elif kind in no_release:
                   semver = "semver: none"
               else:
                   semver = "semver: patch"
-              wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set())
+              wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set()) | extra
               unwanted = {l for l in semver_labels if l != semver}
               old = header.match(old_title or "")
               if old and old.group("type") != kind and old.group("type") in type_labels:
                   unwanted.add(type_labels[old.group("type")])
               return wanted, sorted(wanted - current), sorted((unwanted - wanted) & current)
+
+          def takes(label):
+              return any(label.startswith(i) if i.endswith(":") else label == i for i in inherited)
+
+          query = """query($owner: String!, $name: String!, $number: Int!) {
+            repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+              closingIssuesReferences(first: 25) { nodes {
+                repository { nameWithOwner } labels(first: 100) { nodes { name } } } } } } }"""
+
+          def from_issues(number):
+              """The labels a pull request takes from the issues it closes in this repository."""
+              if not inherited:
+                  return frozenset()
+              r = gh("graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}", check=False)
+              if r.returncode:
+                  print(f"::warning title=Pull request labels::The issues #{number} closes could not be read, so it takes no label from them.")
+                  return frozenset()
+              issues = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+              return frozenset(
+                  l["name"] for issue in issues if issue["repository"]["nameWithOwner"].lower() == repo.lower()
+                  for l in issue["labels"]["nodes"] if takes(l["name"])
+              )
 
           def promotion(current):
               """A promotion's pull requests are labeled already, so it takes only the promotion label."""
@@ -153,7 +191,8 @@ jobs:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
                   result = promotion(current)
               else:
-                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"))
+                  extra = from_issues(number)
+                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), extra)
               if result is None:
                   print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
                   sys.exit(0)
@@ -174,7 +213,9 @@ jobs:
                   if head["ref"] in long_lived and head["repo"] and head["repo"]["full_name"] == repo:
                       result = promotion(current)
                   else:
-                      result = plan(pr["title"], pr.get("body"), current)
+                      # Open pull requests are few, so each is asked; a merged one only if it names an issue.
+                      ask = not merged or closes.search(pr.get("body") or "")
+                      result = plan(pr["title"], pr.get("body"), current, extra=from_issues(pr["number"]) if ask else frozenset())
                   if result is None:
                       return
                   wanted, add, remove = result
