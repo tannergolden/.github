@@ -3,35 +3,33 @@ name: .github Settings
 # Brings every repository the account owns in line with the settings standards: Repository
 # Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
 # by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
-# to apply; a run can be limited to the repositories it names, or can delete the rulesets it
-# creates instead. Changing settings takes an administrator token, which GITHUB_TOKEN can never be,
-# so it reads one fine-grained token from the repository-settings environment, which only the
-# default branch may use. This repository's logs are public, so a private repository appears in
-# them only as a number, and the repositories input names one the same way.
+# to apply. Its mode can instead list or delete the rulesets it creates, and a run can be limited
+# to the repositories it names. Changing settings takes an administrator token, which GITHUB_TOKEN
+# can never be, so it reads one fine-grained token from the repository-settings environment, which
+# only the default branch may use. This repository's logs are public, so a private repository
+# appears in them only as a number, and the repositories input names one the same way.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
   workflow_dispatch:
     inputs:
-      apply:
-        description: Change what differs. Leave it off to only report it.
-        type: boolean
-        required: false
-        default: false
+      mode:
+        description: Mode
+        type: choice
+        required: true
+        default: Report what differs
+        options:
+          - Report what differs
+          - Apply the settings
+          - List the rulesets to remove
+          - Remove the rulesets
       repositories:
         description: >-
-          Only these repositories, comma-separated, such as tannergolden/template. Name a private
-          one by its number, such as private repository 2. Empty covers every repository.
+          Repositories, comma-separated. Empty covers all; name a private one as "private
+          repository 2".
         type: string
         required: false
         default: ''
-      remove-rulesets:
-        description: >-
-          Delete the rulesets this workflow creates, and change nothing else. Turn on apply too, or
-          it only lists them.
-        type: boolean
-        required: false
-        default: false
 
 permissions: {}
 
@@ -62,7 +60,12 @@ jobs:
           GH_TOKEN: ${{ secrets.REPOSITORY_SETTINGS_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           DOT_GITHUB_REPOSITORY: ${{ github.repository }}
-          APPLY: ${{ inputs.apply }}
+          # Only the apply and remove modes change anything; the other two only report.
+          APPLY: >-
+            ${{ inputs.mode == 'Apply the settings'
+            || inputs.mode == 'Remove the rulesets' }}
+          REMOVE_RULESETS: >-
+            ${{ inputs.mode == 'List the rulesets to remove'
+            || inputs.mode == 'Remove the rulesets' }}
           REPOSITORIES: ${{ inputs.repositories }}
-          REMOVE_RULESETS: ${{ inputs.remove-rulesets }}
         run: python3 -I .github/scripts/repository-settings.py
