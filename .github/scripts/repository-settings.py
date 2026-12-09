@@ -413,6 +413,9 @@ class Repository:
         self.public = not repo["private"]
         self.changes, self.notes, self.errors = [], [], []
         self.workflows = None
+        self.set_up = None  # whether an earlier run set the repository up
+        # Pull requests open to everyone take them from anyone's fork.
+        self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
 
     # -- reporting -------------------------------------------------------------------------------
 
@@ -470,10 +473,10 @@ class Repository:
         repo, want = self.repo, dict(MERGE)
         want["has_issues"] = True
         want["has_pull_requests"] = True
-        # GitHub licenses a contribution only under a license the repository shows.
-        want["pull_request_creation_policy"] = (
-            "all" if repo.get("license") else "collaborators_only"
-        )
+        # Only collaborators open pull requests, unless the owner opened them to everyone by hand.
+        if not (self.open_pull_requests and self.keep_open("pull requests")):
+            want["pull_request_creation_policy"] = "collaborators_only"
+            self.open_pull_requests = False
         uses = self.uses_features()
         if uses.get("wiki") is not None:
             want["has_wiki"] = uses["wiki"]
@@ -510,6 +513,37 @@ class Repository:
             self.change(f"set {shown}", "PATCH", self.path, diff)
         self.discussions(uses.get("discussions"))
         self.issue_creation()
+
+    def set_up_before(self):
+        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
+        they cannot be read."""
+        if self.set_up is None:
+            status, listed = self.api.get(
+                f"{self.path}/rulesets?includes_parents=false&per_page=100"
+            )
+            if status != 200 or not isinstance(listed, list):
+                return None
+            ours = {r["name"] for r in desired_rulesets([], 1, False)}
+            self.set_up = any(item.get("name") in ours for item in listed)
+        return self.set_up
+
+    def keep_open(self, what):
+        """Whether to leave WHAT open to everyone. The first run on a repository limits it to
+        collaborators; once a run has set the repository up, an opening is the owner's, made by
+        hand."""
+        set_up = self.set_up_before()
+        if set_up is False:
+            return False
+        if set_up:
+            self.note(
+                f"lets everyone open {what}, as set by hand, so the run leaves it (Repository Settings)"
+            )
+        else:
+            self.note(
+                f"lets everyone open {what}, and without its rulesets the run cannot tell whether "
+                "that was set by hand, so it stays"
+            )
+        return True
 
     def uses_features(self):
         """Whether the repository uses its wiki, projects and discussions; None where unknown."""
@@ -578,7 +612,7 @@ class Repository:
             self.errors.append(f"{what}: {error}")
 
     def issue_creation(self):
-        # Issues are open to everyone who can see the repository.
+        # Only collaborators open issues, unless the owner opened them to everyone by hand.
         owner, name = self.repo["full_name"].split("/", 1)
         try:
             data = self.api.graphql(
@@ -592,15 +626,16 @@ class Repository:
                 f"could not read who may open issues, so it stays as it is: {error}"
             )
             return
-        if data["repository"]["issueCreationPolicy"] == "ALL":
+        policy = data["repository"]["issueCreationPolicy"]
+        if policy == "COLLABORATORS_ONLY" or (policy == "ALL" and self.keep_open("issues")):
             return
-        what = "open issues to everyone who can see the repository"
+        what = "let only collaborators open issues"
         if not APPLY:
             self.changes.append(f"Would {what}")
             return
         try:
             self.api.graphql(
-                """mutation($id: ID!) { updateRepository(input: {repositoryId: $id, issueCreationPolicy: ALL}) {
+                """mutation($id: ID!) { updateRepository(input: {repositoryId: $id, issueCreationPolicy: COLLABORATORS_ONLY}) {
                   clientMutationId } }""",
                 id=self.repo["node_id"],
             )
@@ -653,7 +688,7 @@ class Repository:
                     {"state": "not-configured"},
                 )
             return
-        if self.repo.get("license"):  # pull requests are open to everyone, forks included
+        if self.open_pull_requests:
             self.note(
                 "accepts pull requests from forks, which CodeQL default setup skips: add a CodeQL "
                 "workflow (advanced setup), as Security & Secrets sets out"

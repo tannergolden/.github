@@ -223,8 +223,9 @@ made by hand under one of those names goes too. **List the rulesets to remove** 
 delete first, and **Repositories** limits it to the repositories named.
 
 The next run in **Apply the settings** mode creates them again, so correct the standard or the
-repository first. Until then, release tags can be moved, though release immutability still locks
-the tag of a published release.
+repository first. That run also limits issues and pull requests to collaborators again, since a
+repository without these rulesets counts as one no run has set up. Until then, release tags can be
+moved, though release immutability still locks the tag of a published release.
 
 ---
 
@@ -234,7 +235,7 @@ Each repository the account owns, except an archived repository or a fork, gets 
 
 | Area                  | What the run sets                                                                                                                                                                                                                                                                                                                                                        |
 | :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Features**          | Issues on, open to everyone. Pull requests on: open to everyone where the repository shows a license, and to collaborators where it shows none. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                                                                                           |
+| **Features**          | Issues and pull requests on, open to collaborators only, the first time a run sets the repository up; an opening the owner makes by hand afterwards stays, and is noted. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                                                                  |
 | **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                                                                                                |
 | **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, or default setup off where the repository runs CodeQL from a workflow of its own                                                             |
 | **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action and reusable workflow the default branch already runs. The workflow token reads only and never approves. Checks, runs, statuses, artifacts and logs kept for GitHub's default 90 days. On a public repository, every outside contributor's run waits for approval |
@@ -259,8 +260,8 @@ Some values come from the repository itself:
   default setup has found a language, or once the repository's own CodeQL workflow runs on pull
   requests.
 - **Fork pull requests** need a CodeQL workflow. Default setup skips pull requests from forks, so a
-  public repository open to them, one that shows a license, is listed until it runs CodeQL from a
-  workflow of its own (advanced setup), as [Security & Secrets][secrets] sets out.
+  public repository whose owner opened pull requests to everyone is listed until it runs CodeQL from
+  a workflow of its own (advanced setup), as [Security & Secrets][secrets] sets out.
 
 ---
 
