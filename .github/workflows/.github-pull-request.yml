@@ -1,10 +1,12 @@
 name: .github Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
-# the shared checks, its commits and title, the path its branch takes, its labels, and whether it
-# conflicts with its base. It runs on 'edited' too, so a title or base changed after the last push
-# is checked again before the squash merge, and on label changes, since 'type: deprecation' moves
-# the semver label. Every job runs on every event here, so no check shows as skipped.
+# the shared checks, its commits and title, the path its branch takes, its labels, whether it
+# conflicts with its base, and the settings script's tests. It runs on 'edited' too, so a title or
+# base changed after the last push is checked again before the squash merge, and on label changes,
+# since 'type: deprecation' moves the semver label. Every job runs on every event here, so no check
+# shows as skipped: the tests job passes without running them when neither the script nor its
+# tests changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -97,3 +99,40 @@ jobs:
     permissions:
       pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/merge-conflict.yml
+
+  settings-tests:
+    name: settings-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the script and its tests
+      pull-requests: read # list the files the pull request changes
+    steps:
+      - name: Look for a change to the script or its tests
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
+          if grep -qE '^(\.github/scripts/|tests/)' <<< "$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Neither \`.github/scripts/\` nor \`tests/\` changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check out the script and its tests
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tests
+
+      - name: Run the tests
+        if: steps.changed.outputs.run == 'true'
+        run: python3 -m unittest discover --start-directory tests --verbose
