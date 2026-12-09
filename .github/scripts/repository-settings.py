@@ -43,7 +43,8 @@ CHECK_WORKFLOWS = {
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # Rules Branch Protection rules out, which a run removes even where a repository added them:
 # linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
-# hotfix, and Experimental is open to force-push once it is not the default.
+# hotfix, and the experimental ruleset only guards against deletion, since Integration holds the
+# branch to pull requests.
 RULED_OUT = {
     "Integration": {"required_linear_history"},
     "Preview": {"required_linear_history", "code_scanning"},
@@ -1187,7 +1188,8 @@ def desired_rulesets(checks, maintainers, codeql):
     return [
         branch(
             "Integration",
-            ["~DEFAULT_BRANCH", "refs/heads/Development"],
+            # Every branch topic branches merge into: Experimental takes spikes by pull request too.
+            ["~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"],
             integration,
             [admin],
         ),

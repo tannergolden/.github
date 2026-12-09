@@ -275,7 +275,7 @@ The run changes only what the standards set, and reports what it finds beside it
 - **Except what Branch Protection rules out.** A run removes linear history from any ruleset,
   since it refuses promotions' merge commits; code scanning from the Preview and Release rulesets,
   since a missing analysis would hold a promotion or a hotfix; and any rule but deletion from the
-  Experimental ruleset. It also resets each ruleset's bypass list and the branches it targets, which
+  Experimental ruleset, since the Integration ruleset holds `Experimental` to pull requests. It also resets each ruleset's bypass list and the branches it targets, which
   the standard fixes.
 - **New rulesets are listed with a reminder** that they require signed commits, so the owner checks
   that every bot opening pull requests in the repository makes Verified commits first.
