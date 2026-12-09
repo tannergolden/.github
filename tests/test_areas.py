@@ -99,6 +99,51 @@ class FeaturesAndMerging(unittest.TestCase):
         ]
         self.assertEqual(patches, [{"allow_rebase_merge": False, "delete_branch_on_merge": True}])
 
+    def test_default_messages_follow_the_merge_methods_in_a_second_call(self):
+        m = load(apply=True)
+        fake = Fake()
+        run = area(
+            m,
+            fake,
+            repo(
+                m,
+                allow_merge_commit=False,
+                merge_commit_title="MERGE_MESSAGE",
+                merge_commit_message="PR_TITLE",
+                squash_merge_commit_message="PR_BODY",
+                delete_branch_on_merge=False,
+            ),
+            "features_and_merging",
+        )
+        patches = [
+            body
+            for method, path, body in fake.calls
+            if method == "PATCH" and path == f"repos/{OWNER}/x"
+        ]
+        self.assertEqual(
+            patches,
+            [
+                {"allow_merge_commit": True, "delete_branch_on_merge": True},
+                {
+                    "squash_merge_commit_message": "BLANK",
+                    "merge_commit_title": "PR_TITLE",
+                    "merge_commit_message": "BLANK",
+                },
+            ],
+        )
+        self.assertEqual(len(run.changes), 2)
+
+    def test_default_messages_alone_take_one_call(self):
+        m = load(apply=True)
+        fake = Fake()
+        area(m, fake, repo(m, squash_merge_commit_message="PR_BODY"), "features_and_merging")
+        patches = [
+            body
+            for method, path, body in fake.calls
+            if method == "PATCH" and path == f"repos/{OWNER}/x"
+        ]
+        self.assertEqual(patches, [{"squash_merge_commit_message": "BLANK"}])
+
     def test_a_setting_github_did_not_return_is_set_with_a_note(self):
         m = load()
         data = repo(m)

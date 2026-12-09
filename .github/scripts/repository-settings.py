@@ -75,6 +75,13 @@ MERGE = {
     "delete_branch_on_merge": True,
     "web_commit_signoff_required": True,
 }
+# The default messages, set after the merge methods they belong to.
+MERGE_MESSAGES = (
+    "squash_merge_commit_title",
+    "squash_merge_commit_message",
+    "merge_commit_title",
+    "merge_commit_message",
+)
 
 # Repository Labels: The Shared Labels, as name, color and description.
 LABELS = [
@@ -527,12 +534,16 @@ class Repository:
                 diff[key] = value
             elif repo[key] != value:
                 diff[key] = value
-        if diff:
-            shown = ", ".join(
-                f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
-                for k, v in diff.items()
-            )
-            self.change(f"set {shown}", "PATCH", self.path, diff)
+        # A call that turned merge commits on and set their default message together was refused,
+        # so the default messages follow in a call of their own, once the merge methods are on.
+        messages = {k: diff.pop(k) for k in MERGE_MESSAGES if k in diff}
+        for body in (diff, messages):
+            if body:
+                shown = ", ".join(
+                    f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
+                    for k, v in body.items()
+                )
+                self.change(f"set {shown}", "PATCH", self.path, body)
         self.discussions(uses.get("discussions"))
         self.issue_creation()
 
