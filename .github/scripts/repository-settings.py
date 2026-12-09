@@ -24,12 +24,25 @@ SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the integration ruleset's one bypass
+RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 CHECK_WORKFLOWS = {
     "secret-scan",
     "sign-off",
     "dependency-review",
 }  # shared checks a ruleset requires
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
+# Rules Branch Protection rules out, which a run removes even where a repository added them:
+# linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
+# hotfix, and Experimental is open to force-push once it is not the default.
+RULED_OUT = {
+    "Integration": {"required_linear_history"},
+    "Preview": {"required_linear_history", "code_scanning"},
+    "Release": {"required_linear_history", "code_scanning"},
+    "Experimental": None,  # deletion is its one rule
+}
+# The rulesets the owner disables before archiving, which a run leaves as they are once Archived
+# is the default branch.
+ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
@@ -319,6 +332,7 @@ BY_HAND = [
     "The account's Code security settings: dependency graph, Dependabot alerts and security updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
     "Each repository's About box: description, website, topics and social preview.",
+    "Push protection for your own account: Settings > Code security > Push protection, kept on (Security & Secrets).",
 ]
 
 
@@ -491,19 +505,18 @@ class Repository:
         """Whether the repository uses its wiki, projects and discussions; None where unknown."""
         found = {}
         owner, name = self.repo["full_name"].split("/", 1)
-        try:
-            data = self.api.graphql(
-                """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
-                  discussions { totalCount } projectsV2 { totalCount } } }""",
-                owner=owner,
-                name=name,
-            )["repository"]
-            found["discussions"] = data["discussions"]["totalCount"] > 0
-            found["projects"] = data["projectsV2"]["totalCount"] > 0
-        except RuntimeError as error:
-            self.note(
-                f"could not count its discussions and projects, so they stay as they are: {error}"
-            )
+        # Counted apart, so a token that cannot see projects still counts discussions.
+        for feature, field in (("discussions", "discussions"), ("projects", "projectsV2")):
+            try:
+                data = self.api.graphql(
+                    f"""query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{
+                      {field} {{ totalCount }} }} }}""",
+                    owner=owner,
+                    name=name,
+                )["repository"]
+                found[feature] = data[field]["totalCount"] > 0
+            except (RuntimeError, KeyError, TypeError) as error:
+                self.note(f"could not count its {feature}, so the setting stays as it is: {error}")
         if self.repo.get("has_wiki"):
             # A wiki with no pages has no Git repository behind it.
             url = f"https://github.com/{self.repo['full_name']}.wiki.git"
@@ -604,30 +617,44 @@ class Repository:
         if self.public:
             self.code_scanning()
 
+    def advanced_codeql(self):
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup."""
+        # Uploading another tool's results is not CodeQL's analysis.
+        return [
+            path
+            for path, wf in self.default_branch_workflows()
+            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
+        ]
+
     def code_scanning(self):
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         if status != 200:
             self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
             return
-        if setup.get("state") == "configured":
-            return
-        # Advanced setup runs CodeQL's own analysis; uploading another tool's results is not that.
-        advanced = [
-            path
-            for path, wf in self.default_branch_workflows()
-            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
-        ]
+        configured = setup.get("state") == "configured"
+        advanced = self.advanced_codeql()
         if advanced:
-            self.note(
-                f"runs CodeQL from its own workflow ({', '.join(advanced)}), so default setup stays off"
-            )
+            # The two never run side by side, and the workflow is the choice someone made.
+            if configured:
+                self.change(
+                    f"turn off CodeQL default setup, since {', '.join(advanced)} runs CodeQL itself",
+                    "PATCH",
+                    f"{self.path}/code-scanning/default-setup",
+                    {"state": "not-configured"},
+                )
             return
-        self.change(
-            "turn on CodeQL default setup",
-            "PATCH",
-            f"{self.path}/code-scanning/default-setup",
-            {"state": "configured"},
-        )
+        if self.repo.get("license"):  # pull requests are open to everyone, forks included
+            self.note(
+                "accepts pull requests from forks, which CodeQL default setup skips: add a CodeQL "
+                "workflow (advanced setup), as Security & Secrets sets out"
+            )
+        if not configured:
+            self.change(
+                "turn on CodeQL default setup",
+                "PATCH",
+                f"{self.path}/code-scanning/default-setup",
+                {"state": "configured"},
+            )
 
     def actions(self):
         status, perms = self.api.get(f"{self.path}/actions/permissions")
@@ -654,7 +681,9 @@ class Repository:
             "default_workflow_permissions": "read",
             "can_approve_pull_request_reviews": False,
         }
-        if status == 200 and any(flow.get(k) != v for k, v in want.items()):
+        if status != 200:
+            self.note(f"could not read the workflow token's permissions: {status} {message(flow)}")
+        elif any(flow.get(k) != v for k, v in want.items()):
             self.change(
                 "give the workflow token read access, never approving pull requests",
                 "PUT",
@@ -665,7 +694,11 @@ class Repository:
             path = f"{self.path}/actions/permissions/fork-pr-contributor-approval"
             status, fork = self.api.get(path)
             want = {"approval_policy": "all_external_contributors"}
-            if status == 200 and fork.get("approval_policy") != want["approval_policy"]:
+            if status != 200:
+                self.note(
+                    f"could not read who needs approval to run workflows: {status} {message(fork)}"
+                )
+            elif fork.get("approval_policy") != want["approval_policy"]:
                 self.change(
                     "require approval for every outside contributor's run",
                     "PUT",
@@ -673,6 +706,21 @@ class Repository:
                     want,
                 )
             self.event_policies()
+        self.retention()
+
+    def retention(self):
+        # GitHub's default; a shorter window deletes older pull requests' checks with their logs.
+        path = f"{self.path}/actions/permissions/artifact-and-log-retention"
+        status, have = self.api.get(path)
+        if status != 200:
+            self.note(f"could not read the retention window: {status} {message(have)}")
+        elif have.get("days") != RETENTION_DAYS:
+            self.change(
+                f"keep checks, runs, statuses, artifacts and logs for GitHub's default {RETENTION_DAYS} days",
+                "PUT",
+                path,
+                {"days": RETENTION_DAYS},
+            )
 
     def selected_actions(self, was_selected):
         status, have = (
@@ -681,19 +729,31 @@ class Repository:
             else (200, {})
         )
         if status != 200:
-            have = {}
+            # Writing now would replace the patterns already set with only the computed ones.
+            self.errors.append(
+                f"could not read the allowed actions, so they stay as they are: {status} {message(have)}"
+            )
+            return
         patterns = set(have.get("patterns_allowed") or [])
         wanted = {f"{OWNER}/*"}
-        # Every outside action the default branch already runs was chosen in review: name each one.
+        # Every outside action and reusable workflow the default branch already runs was chosen in
+        # review: name each one.
         for _, wf in self.default_branch_workflows():
             for job in (wf.get("jobs") or {}).values():
-                for step in (job.get("steps") or []) if isinstance(job, dict) else []:
-                    uses = step.get("uses", "") if isinstance(step, dict) else ""
+                if not isinstance(job, dict):
+                    continue
+                steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+                # A reusable workflow is listed by its file, OWNER/REPOSITORY/PATH/FILENAME@ref, and
+                # an action by OWNER/REPOSITORY@ref.
+                called = [(str(job.get("uses") or ""), True)]
+                called += [(str(s.get("uses") or ""), False) for s in steps]
+                for uses, workflow in called:
                     action = uses.split("@", 1)[0]
                     if "@" in uses and not uses.startswith(("./", "docker://")):
                         owner = action.split("/", 1)[0].lower()
                         if owner not in ("actions", "github", OWNER.lower()):
-                            wanted.add("/".join(action.split("/")[:2]) + "@*")
+                            name = action if workflow else "/".join(action.split("/")[:2])
+                            wanted.add(name + "@*")
         missing = sorted(p for p in wanted if p not in patterns)
         want = {
             "github_owned_allowed": True,
@@ -713,12 +773,25 @@ class Repository:
             )
 
     def event_policies(self):
-        status, policies = self.api.get(f"{self.path}/actions/policies")
-        if status != 200:
-            return
-        items = policies if isinstance(policies, list) else policies.get("policies", [])
+        # GitHub's default rule blocks pull_request_target; only an active policy can allow it.
+        items, page = [], 1
+        while True:
+            status, data = self.api.get(f"{self.path}/actions/policies?per_page=100&page={page}")
+            if status != 200:
+                self.note(
+                    f"could not read the Actions policies, so pull_request_target was not checked: "
+                    f"{status} {message(data)}"
+                )
+                return
+            batch = data if isinstance(data, list) else (data or {}).get("policies", [])
+            items += batch
+            if len(batch) < 100:
+                break
+            page += 1
         for policy in items:
-            if "pull_request_target" in json.dumps(policy.get("rules", [])):
+            if policy.get("enforcement", "active") == "active" and "pull_request_target" in json.dumps(
+                policy.get("rules", [])
+            ):
                 self.note(
                     f"Actions policy '{policy.get('name')}' allows pull_request_target: check that one "
                     "workflow truly needs it (Repository Settings)"
@@ -779,6 +852,19 @@ class Repository:
             on = wf.get("on", wf.get(True))
             events = on if isinstance(on, (list, dict)) else [on]
             if "pull_request" not in events:
+                continue
+            trigger = on.get("pull_request") if isinstance(on, dict) else None
+            filters = sorted(
+                k
+                for k in ("branches", "branches-ignore", "paths", "paths-ignore")
+                if isinstance(trigger, dict) and k in trigger
+            )
+            if filters:
+                # A filtered workflow skips some pull requests, and its check then waits forever.
+                self.note(
+                    f"{path} filters its pull_request trigger by {', '.join(filters)}, so no ruleset "
+                    "requires its checks: every required check runs on every pull request (Branch Protection)"
+                )
                 continue
             for key, job in (wf.get("jobs") or {}).items():
                 if not isinstance(job, dict):
@@ -842,9 +928,28 @@ class Repository:
                 "the status checks rule out"
             )
         codeql = self.public and self.codeql_languages()
+        archiving = self.repo["default_branch"] == "Archived"
+        signatures_noted = False
         for want in desired_rulesets(checks, maintainers, codeql):
             have = existing.get(want["name"])
+            if archiving and want["name"] in ARCHIVE_DISABLED:
+                # Branch Protection's archive steps disable these before the default moves.
+                if have is not None and have.get("enforcement") != "active":
+                    self.note(
+                        f"ruleset '{want['name']}' stays disabled while Archived is the default branch"
+                    )
+                    continue
+                if have is None:
+                    continue
             if have is None:
+                if not signatures_noted and any(
+                    r["type"] == "required_signatures" for r in want["rules"]
+                ):
+                    signatures_noted = True
+                    self.note(
+                        "the new rulesets require signed commits: check that every bot opening pull "
+                        "requests here makes Verified commits (Branch Protection)"
+                    )
                 self.change(
                     f"create ruleset '{want['name']}'",
                     "POST",
@@ -853,6 +958,15 @@ class Repository:
                 )
                 continue
             merged = merge_ruleset(have, want)
+            removed = sorted(
+                {r["type"] for r in have.get("rules", [])}
+                - {r["type"] for r in merged["rules"]}
+            )
+            if removed:
+                self.note(
+                    f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection rules "
+                    "out, so the run removes it"
+                )
             stale = stale_checks(have, checks)
             if stale:
                 self.note(
@@ -860,12 +974,12 @@ class Repository:
                     "default branch reports, so a pull request waits on it: rename or remove it"
                 )
             extra = sorted(
-                {r["type"] for r in have.get("rules", [])}
-                - {r["type"] for r in want["rules"]}
+                {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
             )
             if extra:
                 self.note(
-                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which Branch Protection does not set"
+                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which the repository added and "
+                    "the run keeps"
                 )
             if normalize(have) != normalize(merged):
                 self.change(
@@ -876,6 +990,13 @@ class Repository:
                 )
 
     def codeql_languages(self):
+        """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull requests, or
+        default setup once it has found a language."""
+        for path, wf in self.default_branch_workflows():
+            if path in self.advanced_codeql():
+                on = wf.get("on", wf.get(True))
+                if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
+                    return True
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         return (
             status == 200
@@ -1032,7 +1153,8 @@ def desired_rulesets(checks, maintainers, codeql):
 
 
 def merge_ruleset(have, want):
-    """The wanted ruleset, keeping what the repository added: extra required checks and rules."""
+    """The wanted ruleset, keeping what the repository added: extra required checks, a higher approval
+    count where approvals are required, and rules Branch Protection does not rule out."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1054,7 +1176,14 @@ def merge_ruleset(have, want):
                 rule["parameters"]["required_approving_review_count"] = count
         rules.append(rule)
     wanted_types = {r["type"] for r in rules}
-    rules += [r for r in have.get("rules", []) if r["type"] not in wanted_types]
+    ruled_out = RULED_OUT.get(want["name"], set())
+    rules += [
+        r
+        for r in have.get("rules", [])
+        if r["type"] not in wanted_types
+        and ruled_out is not None
+        and r["type"] not in ruled_out
+    ]
     merged["rules"] = rules
     return merged
 
@@ -1152,9 +1281,13 @@ def main():
             out.write(f"### {name}\n\nSkipped: {why}.\n\n")
             continue
         # The list omits settings only a single repository's answer carries, such as the merge messages.
-        status, full = api.get(f"repos/{repo['full_name']}")
+        try:
+            status, full = api.get(f"repos/{repo['full_name']}")
+        except RuntimeError as error:  # one repository failing never stops the rest
+            status, full = 0, str(error)
         if status != 200:
             failed = True
+            out.write(f"### {name}\n\n- ❌ could not read it ({status})\n\n")
             print(
                 f"::error title=Repository settings::{name}: could not read it ({status})"
             )
@@ -1175,7 +1308,8 @@ def main():
         out.write("\n")
         failed = failed or bool(run.errors)
     out.write(
-        "### Set by hand\n\nGitHub offers no API for these, so they stay by hand:\n\n"
+        "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
+        "branch moves only when the repository's phase does:\n\n"
     )
     for line in BY_HAND:
         out.write(f"- {line}\n")
