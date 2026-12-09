@@ -957,13 +957,20 @@ class Repository:
             status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
             if status == 200:
                 existing[full["name"]] = full
+        # GitHub lists a branch a ruleset covers as protected too, so ask each one for its classic
+        # protection, which answers 404 where only rulesets hold it.
         status, protected = self.api.get(
             f"{self.path}/branches?protected=true&per_page=100"
         )
-        if status == 200 and protected:
+        classic = []
+        for branch in protected if status == 200 else []:
+            quoted = urllib.parse.quote(branch["name"], safe="")
+            if self.api.get(f"{self.path}/branches/{quoted}/protection")[0] == 200:
+                classic.append(branch["name"])
+        if classic:
             self.note(
                 "classic branch protection still holds "
-                + ", ".join(b["name"] for b in protected)
+                + ", ".join(classic)
                 + ": convert it to a ruleset, then delete it (Branch Protection)"
             )
         maintainers = self.maintainers()
