@@ -252,6 +252,8 @@ Signed-off-by: Your Name <you@example.com>
   how everyone taking part behaves, and how problems are reported.
 - [Accessibility](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md): how
   to keep a change usable by everyone.
+- [Governance](https://github.com/tannergolden/.github/blob/HEAD/.github/GOVERNANCE.md): who decides,
+  and how a change is accepted.
 
 ---
 
