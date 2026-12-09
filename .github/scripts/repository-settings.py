@@ -1140,11 +1140,13 @@ def pull_request_rule(methods, maintainers, existing=None):
     }
 
 
-def checks_rule(checks, strict):
+def checks_rule(checks):
     return {
         "type": "required_status_checks",
         "parameters": {
-            "strict_required_status_checks_policy": strict,
+            # No ruleset requires a branch to be up to date: the required checks judge only what a
+            # pull request brings, and each push to a long-lived branch checks the merged result.
+            "strict_required_status_checks_policy": False,
             "do_not_enforce_on_create": False,
             "required_status_checks": [
                 {"context": c, "integration_id": ACTIONS_APP} for c in checks
@@ -1166,17 +1168,17 @@ def desired_rulesets(checks, maintainers, codeql):
             "rules": rules,
         }
 
-    def held(methods, strict):
+    def held(methods):
         rules = [pull_request_rule(methods, maintainers)]
         if checks:
-            rules.append(checks_rule(checks, strict))
+            rules.append(checks_rule(checks))
         return rules + [
             {"type": "required_signatures"},
             {"type": "non_fast_forward"},
             {"type": "deletion"},
         ]
 
-    integration = held(["squash", "merge"], True)
+    integration = held(["squash", "merge"])
     if codeql:
         integration.insert(
             2,
@@ -1206,8 +1208,8 @@ def desired_rulesets(checks, maintainers, codeql):
             integration,
             [admin],
         ),
-        branch("Preview", ["refs/heads/Preview"], held(["merge"], False)),
-        branch("Release", ["refs/heads/Release"], held(["merge", "squash"], False)),
+        branch("Preview", ["refs/heads/Preview"], held(["merge"])),
+        branch("Release", ["refs/heads/Release"], held(["merge", "squash"])),
         branch("Experimental", ["refs/heads/Experimental"], [{"type": "deletion"}]),
         {
             "name": "Release tags",
