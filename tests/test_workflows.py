@@ -2,9 +2,12 @@
 as a workflow, and which outside actions are allowed."""
 
 import json
+import re
 import subprocess
+import unicodedata
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, load, needs_yq, repo
 
@@ -171,20 +174,139 @@ jobs:
 """
 
 
+def read(path):
+    """A workflow file of this repository, parsed."""
+    parsed = subprocess.run(
+        ["yq", "--output-format=json", ".", str(path)], capture_output=True, text=True, check=True
+    )
+    return json.loads(parsed.stdout)
+
+
+def triggers(workflow):
+    """The workflow's events, each with the activity types it starts on, or None for every one."""
+    on = workflow.get("on")
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        return {event: None for event in on}
+    return {
+        event: spec.get("types") if isinstance(spec, dict) else None for event, spec in on.items()
+    }
+
+
+class Context(SimpleNamespace):
+    """A context object that reads a missing property as null, as GitHub's expressions do."""
+
+    def __getattr__(self, name):
+        return None
+
+
+def runs(condition, github, inputs=None):
+    """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
+    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and always()."""
+    if condition is None:
+        return True
+    text = str(condition).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    swaps = {"&&": " and ", "||": " or ", "!": " not "}
+    python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
+    names = {
+        "github": github,
+        "inputs": inputs or Context(),
+        "always": lambda: True,
+        "success": lambda: True,
+        "fromJSON": json.loads,
+        "contains": lambda within, item: item in within,
+        "true": True,
+        "false": False,
+        "null": None,
+    }
+    return bool(eval(f"({python})", {"__builtins__": {}}, names))
+
+
+def events(callers):
+    """Each caller's file name with a GitHub context for every event and activity type it starts
+    on."""
+    for path, workflow in callers:
+        on = workflow.get("on")
+        for event, types in triggers(workflow).items():
+            spec = on.get(event) if isinstance(on, dict) else None
+            tag = event == "push" and isinstance(spec, dict) and bool(spec.get("tags"))
+            for action in types or [None]:
+                yield (
+                    path.name,
+                    Context(
+                        event_name=event,
+                        ref_type="tag" if tag else "branch",
+                        event=Context(action=action, repository=Context(private=False)),
+                    ),
+                )
+
+
+def workflows():
+    """This repository's callers and the shared workflows they call, each parsed."""
+    found = [(path, read(path)) for path in sorted(WORKFLOWS.glob("*.yml"))]
+    callers = [(p, w) for p, w in found if "workflow_call" not in triggers(w)]
+    shared = {p.name: w for p, w in found if "workflow_call" in triggers(w)}
+    return callers, shared
+
+
 @needs_yq
 class SharedCheckJobs(unittest.TestCase):
     def test_each_required_job_is_in_its_shared_workflow(self):
         for name, judges in load().CHECK_JOBS.items():
             path = WORKFLOWS / f"{name}.yml"
             self.assertTrue(path.is_file(), f"{path.name} is missing")
-            parsed = subprocess.run(
-                ["yq", "--output-format=json", ".", str(path)],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            jobs = json.loads(parsed.stdout).get("jobs") or {}
+            jobs = read(path).get("jobs") or {}
             self.assertLessEqual(judges, set(jobs), f"{path.name} lacks a required job")
+
+
+@needs_yq
+class GroupedWorkflows(unittest.TestCase):
+    """Shared workflows are grouped by the events that run them, so no check shows as skipped."""
+
+    def test_every_shared_job_runs_on_every_event_its_callers_start_on(self):
+        callers, shared = workflows()
+        for path, workflow in callers:
+            for job in (workflow.get("jobs") or {}).values():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if not called:
+                    continue
+                target = shared[called.group(1)]
+                for name, github in events([(path, workflow)]):
+                    for job_id, inner in (target.get("jobs") or {}).items():
+                        with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
+                            context = f"{github.event_name} {github.event.action or ''}".strip()
+                            self.assertTrue(
+                                runs(inner.get("if"), github),
+                                f"{job_id} is skipped on {context}: move it to a group "
+                                "that runs on the same events",
+                            )
+
+    def test_a_job_condition_that_leaves_out_an_event_is_caught(self):
+        github = Context(event_name="schedule", event=Context(action=None))
+        self.assertFalse(runs("github.event_name == 'pull_request'", github))
+        self.assertTrue(runs("github.event_name == 'pull_request' || always()", github))
+        self.assertTrue(runs(None, github))
+
+    def test_callers_start_with_an_emoji_and_shared_workflows_do_not(self):
+        callers, shared = workflows()
+        marks = {}
+        for path, workflow in callers:
+            mark, _, rest = (workflow.get("name") or "").partition(" ")
+            with self.subTest(caller=path.name):
+                self.assertEqual(
+                    unicodedata.category(mark[:1]), "So", "start the name with an emoji"
+                )
+                self.assertTrue(rest[:1].isupper(), "follow the emoji with a capitalized name")
+                self.assertNotIn(mark, marks, f"{marks.get(mark)} already uses {mark}")
+                marks[mark] = path.name
+        for name, workflow in shared.items():
+            with self.subTest(shared=name):
+                self.assertTrue(
+                    (workflow.get("name") or "")[:1].isalpha(), "name a shared workflow plainly"
+                )
 
 
 @needs_yq
