@@ -39,11 +39,9 @@ RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artif
 # change, none that only labels it, since one workflow can hold both.
 CHECK_JOBS = {
     "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
-    "sign-off": {"sign-off"},
-    "dependency-review": {"review"},
-    "commit-lint": {"lint"},
     "content-checks": {"prose-lint", "license-check"},
-    "branch-flow": {"flow"},
+    "dependency-review": {"review"},
+    "pull-request-checks": {"sign-off", "commit-lint", "branch-flow"},
 }
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # Rules Branch Protection rules out, which a run removes even where a repository added them:

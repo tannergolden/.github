@@ -34,12 +34,12 @@ jobs:
       contents: read # compare the dependency manifests
     uses: ./.github/workflows/dependency-review.yml
 
-  sign-off:
-    name: sign-off
+  pull-request-checks:
+    name: pull-request-checks
     permissions:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
-    uses: ./.github/workflows/sign-off.yml
+    uses: ./.github/workflows/pull-request-checks.yml
 
   content-checks:
     name: content-checks
@@ -50,18 +50,6 @@ jobs:
     with:
       check-external-links: false
       expected-license: none
-
-  commit-lint:
-    name: commit-lint
-    permissions:
-      contents: read # read the repository's commits
-      pull-requests: read # list the pull request's commits
-    uses: ./.github/workflows/commit-lint.yml
-
-  branch-flow:
-    name: branch-flow
-    permissions: {}
-    uses: ./.github/workflows/branch-flow.yml
 
   pr-size:
     name: pr-size
