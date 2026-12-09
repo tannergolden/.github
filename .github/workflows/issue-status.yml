@@ -40,8 +40,8 @@ jobs:
     if: >-
       (github.event_name == 'pull_request'
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
-      || (github.event_name == 'issues' && github.event.action == 'closed' && github.event.issue.state_reason == 'completed')
-      || (github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease)
+      || (github.event_name == 'issues' && github.event.action == 'closed')
+      || (github.event_name == 'release' && github.event.action == 'published')
       || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -51,7 +51,7 @@ jobs:
       pull-requests: read # read the issues a pull request closes
     steps:
       - name: Check out the history
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && !github.event.release.prerelease
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -68,6 +68,8 @@ jobs:
           PR_MERGED: ${{ github.event.pull_request.merged }}
           READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          STATE_REASON: ${{ github.event.issue.state_reason }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
           TAG: ${{ github.event.release.tag_name }}
           REVIEW: ${{ inputs.review-label }}
           PROGRESS: ${{ inputs.progress-label }}
@@ -83,6 +85,14 @@ jobs:
           prefix = os.environ["PREFIX"]
           event, action = os.environ["EVENT"], os.environ["ACTION"]
           summary = []
+
+          # The job ends here, passing, rather than being skipped, which would list as a skipped check.
+          if event == "issues" and os.environ["STATE_REASON"] != "completed":
+              print("The issue closed as not completed, so no status label changes.")
+              sys.exit(0)
+          if event == "release" and os.environ["PRERELEASE"] == "true":
+              print("A prerelease ships nothing, so no status label changes.")
+              sys.exit(0)
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)

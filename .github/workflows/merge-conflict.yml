@@ -21,10 +21,7 @@ permissions: {}
 jobs:
   conflict:
     name: Merge conflict
-    if: >-
-      github.actor != 'dependabot[bot]' && (
-        (github.event_name == 'push' && !github.event.deleted && github.ref_type == 'branch')
-        || github.event_name == 'pull_request')
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -35,6 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          DELETED: ${{ github.event.deleted }}
           BRANCH: ${{ github.ref_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
@@ -45,6 +44,14 @@ jobs:
           import json, os, subprocess, sys, time, urllib.parse
 
           repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
+
+          # The job ends here, passing, rather than being skipped, which would list as a skipped check.
+          if os.environ["ACTOR"] == "dependabot[bot]":
+              print("A run Dependabot starts carries a read-only token, so the next push to the base labels its pull requests.")
+              sys.exit(0)
+          if os.environ["EVENT"] == "push" and os.environ["DELETED"] == "true":
+              print("The push deleted the branch, so no pull request is left to check.")
+              sys.exit(0)
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
