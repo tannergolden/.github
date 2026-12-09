@@ -75,7 +75,7 @@ MERGE = {
     "delete_branch_on_merge": True,
     "web_commit_signoff_required": True,
 }
-# The default messages, set after the merge methods they belong to.
+# The default messages, set after the merge methods they belong to, each title with its message.
 MERGE_MESSAGES = (
     "squash_merge_commit_title",
     "squash_merge_commit_message",
@@ -535,9 +535,13 @@ class Repository:
                 diff[key] = value
             elif repo[key] != value:
                 diff[key] = value
-        # A call that turned merge commits on and set their default message together was refused,
-        # so the default messages follow in a call of their own, once the merge methods are on.
+        # The default messages follow in a call of their own, once the merge methods are on. GitHub
+        # checks a title and its message as a pair from the call alone, and refuses a message sent
+        # without its title even where the title already matches, so each pair goes whole.
         messages = {k: diff.pop(k) for k in MERGE_MESSAGES if k in diff}
+        for title, text in (MERGE_MESSAGES[:2], MERGE_MESSAGES[2:]):
+            if title in messages or text in messages:
+                messages[title], messages[text] = want[title], want[text]
         for body in (diff, messages):
             if body:
                 shown = ", ".join(

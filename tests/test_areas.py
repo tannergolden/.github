@@ -128,12 +128,13 @@ class FeaturesAndMerging(unittest.TestCase):
                     "squash_merge_commit_message": "BLANK",
                     "merge_commit_title": "PR_TITLE",
                     "merge_commit_message": "BLANK",
+                    "squash_merge_commit_title": "PR_TITLE",
                 },
             ],
         )
         self.assertEqual(len(run.changes), 2)
 
-    def test_default_messages_alone_take_one_call(self):
+    def test_a_message_alone_goes_with_its_title_in_one_call(self):
         m = load(apply=True)
         fake = Fake()
         area(m, fake, repo(m, squash_merge_commit_message="PR_BODY"), "features_and_merging")
@@ -142,7 +143,23 @@ class FeaturesAndMerging(unittest.TestCase):
             for method, path, body in fake.calls
             if method == "PATCH" and path == f"repos/{OWNER}/x"
         ]
-        self.assertEqual(patches, [{"squash_merge_commit_message": "BLANK"}])
+        self.assertEqual(
+            patches,
+            [{"squash_merge_commit_message": "BLANK", "squash_merge_commit_title": "PR_TITLE"}],
+        )
+
+    def test_a_title_alone_goes_with_its_message(self):
+        m = load(apply=True)
+        fake = Fake()
+        area(m, fake, repo(m, merge_commit_title="MERGE_MESSAGE"), "features_and_merging")
+        patches = [
+            body
+            for method, path, body in fake.calls
+            if method == "PATCH" and path == f"repos/{OWNER}/x"
+        ]
+        self.assertEqual(
+            patches, [{"merge_commit_title": "PR_TITLE", "merge_commit_message": "BLANK"}]
+        )
 
     def test_a_setting_github_did_not_return_is_set_with_a_note(self):
         m = load()
