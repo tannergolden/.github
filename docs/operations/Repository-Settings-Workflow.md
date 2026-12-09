@@ -245,8 +245,10 @@ Each repository the account owns, except an archived repository or a fork, gets 
 Some values come from the repository itself:
 
 - **The required checks** are the ones its default branch's workflows report on a pull request:
-  the shared secret scan, sign-off and, on a public repository, dependency review, named as its
-  callers report them, and its own `lint`, `test` and `build` jobs. A workflow that filters its
+  every shared check that judges a change (secret scan, sign-off, commit lint, workflow lint, prose
+  lint, license check, hygiene, branch flow and, on a public repository, dependency review), named
+  as its callers report them, and its own `lint`, `test` and `build` jobs. The shared checks that
+  only set labels are never required. A workflow that filters its
   `pull_request` trigger by branch or path is left out, and the summary says so: it skips some pull
   requests, and its check would then wait on them forever. A repository with none gets rulesets
   without the status checks rule.

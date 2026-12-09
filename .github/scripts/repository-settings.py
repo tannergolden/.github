@@ -39,7 +39,13 @@ CHECK_WORKFLOWS = {
     "secret-scan",
     "sign-off",
     "dependency-review",
-}  # shared checks a ruleset requires
+    "commit-lint",
+    "workflow-lint",
+    "prose-lint",
+    "license-check",
+    "hygiene",
+    "branch-flow",
+}  # shared checks a ruleset requires: every one that judges a change, none that only labels it
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # Rules Branch Protection rules out, which a run removes even where a repository added them:
 # linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a

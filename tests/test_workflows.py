@@ -48,6 +48,29 @@ class RequiredChecks(unittest.TestCase):
         )
         self.assertEqual(found, ["secret-scan / Gitleaks"])
 
+    def test_every_shared_check_that_judges_a_change_is_required_and_no_labeler(self):
+        judges = [
+            "commit-lint",
+            "workflow-lint",
+            "prose-lint",
+            "license-check",
+            "hygiene",
+            "branch-flow",
+        ]
+        labelers = ["pr-labels", "pr-size", "merge-conflict"]
+        workflows = files()
+        jobs = []
+        for name in judges + labelers:
+            workflows[f".github/workflows/{name}.yml"] = (
+                f"jobs:\n  run:\n    name: Run {name}\n    runs-on: ubuntu-24.04\n    steps: []\n"
+            )
+            jobs.append(
+                f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n"
+            )
+        workflows[".github/workflows/pr.yml"] = "on:\n  pull_request:\njobs:\n" + "".join(jobs)
+        found, _ = self.checks(workflows)
+        self.assertEqual(found, sorted(f"{name} / Run {name}" for name in judges))
+
     def test_a_workflow_filtered_by_path_is_not_required(self):
         filtered = (
             "on:\n  pull_request:\n    paths: ['src/**']\n"
