@@ -6,6 +6,9 @@
 # says which workflow or person applies each label.
 # https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 changelog:
+  exclude:
+    # Promotions, whose pull requests are listed already.
+    labels: ['type: release']
   categories:
     # What a reader must act on.
     - title: 💥 Breaking Changes
