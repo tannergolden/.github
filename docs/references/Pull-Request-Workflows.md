@@ -106,13 +106,15 @@ Sets the `type:` label a pull request's title names and the one `semver:` label 
 [Repository Labels][labels]: `semver: major` for a `!` or a `BREAKING CHANGE:` footer,
 `semver: minor` for `feat` or a `type: deprecation` label, `semver: none` for a type that ships
 nothing, and `semver: patch` otherwise. A changed title swaps the type label it set. A title that is
-not a Conventional Commit gets no labels, and Commit Lint says why. A promotion is not labeled.
+not a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries pull
+requests already labeled, so it takes only `type: release`, which keeps it out of the release notes.
 
 | Input                 | Default                                        | Sets                                               |
 | :-------------------- | :--------------------------------------------- | :------------------------------------------------- |
 | `type-labels`         | One `type:` label for each of the twelve types | `type=label` pairs: the label each title type adds |
 | `no-release-types`    | `docs, test, ci`                               | The types that take `semver: none`                 |
 | `long-lived-branches` | `Experimental, Development, Preview, Release`  | The branches whose pull requests are promotions    |
+| `promotion-label`     | `type: release`                                | The one label a promotion takes; empty for none    |
 
 ### Bot Pull Requests
 
