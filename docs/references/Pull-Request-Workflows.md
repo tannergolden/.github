@@ -53,7 +53,9 @@ lowercase subject with no full stop, a body, and a breaking change marked by bot
 `BREAKING CHANGE:` footer. The squash merge makes the title the whole commit, linked to the
 description, so both meet the same rules, with a shorter title so the merge's `(#123)` still fits. A
 promotion's commits were checked when they merged, so only its title and description are. Merge
-commits are skipped; over 250 commits fail, as the API lists no more. Bots meet the same rules.
+commits meet the same rules, so the **Update branch** button's `Merge branch ...` fails: bring a
+branch up to date by a rebase or a merge whose message follows them. Over 250 commits fail, as the
+API lists no more. Bots meet the same rules.
 
 | Input                           | Default                                       | Sets                                            |
 | :------------------------------ | :-------------------------------------------- | :---------------------------------------------- |
