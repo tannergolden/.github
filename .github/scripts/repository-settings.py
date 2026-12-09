@@ -1168,10 +1168,9 @@ def desired_rulesets(checks, maintainers, codeql):
                 "ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}
             },
             "rules": [
-                {
-                    "type": "update",
-                    "parameters": {"update_allows_fetch_and_merge": False},
-                },
+                # GitHub saves this rule without its one parameter, which is false by default, so
+                # sending it would differ from every saved copy.
+                {"type": "update"},
                 {"type": "deletion"},
                 {"type": "non_fast_forward"},
             ],
