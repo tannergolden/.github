@@ -1,0 +1,108 @@
+name: Sign-off
+
+# Checks that every commit a pull request adds ends with its author's 'Signed-off-by:', which
+# certifies the Developer Certificate of Origin, as Conventional Commits and Continuous
+# Integration & Delivery set: the sign-off is the last line, and it names the commit's author
+# email, or for a bot the address it signs off with. Bots are held to it like people. Reads only
+# commit messages, through the API. Runs only on pull requests.
+
+on:
+  workflow_call:
+    inputs:
+      exempt-authors:
+        description: >-
+          Comma-separated logins whose commits are left out. Empty by default: bots sign off like
+          people.
+        type: string
+        required: false
+        default: ''
+      bot-sign-offs:
+        description: >-
+          Newline-separated 'login=email' pairs: the address a bot's sign-off names where it differs
+          from the bot's commit email. Dependabot signs off as support@github.com.
+        type: string
+        required: false
+        default: dependabot[bot]=support@github.com
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests are promotions. A promotion's commits were
+          checked when they merged, so it passes.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+
+permissions: {}
+
+jobs:
+  sign-off:
+    name: Sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    steps:
+      - name: Check every commit's sign-off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          EXEMPT: ${{ inputs.exempt-authors }}
+          BOT_SIGN_OFFS: ${{ inputs.bot-sign-offs }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          # Branch names hold no spaces, so the list is matched with its spaces removed.
+          if [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+            echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
+            echo "### Sign-off: a promotion, so nothing to check" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The API lists at most 250 commits of a pull request.
+          if [ "$COMMITS" -gt 250 ]; then
+            echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+            exit 1
+          fi
+          gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+            --jq '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}' \
+            > "${RUNNER_TEMP}/commits.jsonl"
+          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          import json, os, re, sys
+
+          exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
+          bot_emails = {}
+          for pair in os.environ["BOT_SIGN_OFFS"].splitlines():
+              if "=" in pair:
+                  login, email = pair.split("=", 1)
+                  bot_emails[login.strip()] = email.strip().lower()
+          sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
+          problems = []
+          checked = 0
+          for line in open(sys.argv[1], encoding="utf-8"):
+              c = json.loads(line)
+              if c["parents"] > 1 or c["login"] in exempt:
+                  continue
+              checked += 1
+              where = f"Commit {c['sha'][:12]}"
+              lines = [l.rstrip() for l in c["message"].replace("\r\n", "\n").strip().split("\n")]
+              m = sign_off.match(lines[-1]) if len(lines) > 1 else None
+              if not m:
+                  anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
+                  if anywhere:
+                      problems.append(f"{where}: 'Signed-off-by:' is not the last line")
+                  else:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
+              elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
+                  problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Sign-off: {len(problems)} problems in {checked} commits\n\n")
+              for p in problems:
+                  out.write(f"- {p}\n")
+          for p in problems:
+              print(f"::error title=Sign-off::{p}")
+          sys.exit(1 if problems else 0)
+          PY

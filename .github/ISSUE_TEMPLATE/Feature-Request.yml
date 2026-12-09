@@ -1,0 +1,127 @@
+name: ✨ Feature Request
+description: A new capability, or a specific change to how something works.
+labels: ['type: feature', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a new capability, or a specific change to how something works. A request that explains the problem gets further than one that only names a solution.
+
+        **Something else? Another form fits better:**
+
+        - Something broken, such as an error or a crash: **🐛 Bug Report**
+        - Something you can't use with a keyboard, screen reader or other assistive technology: **♿ Accessibility Report**
+        - Works, but is confusing or tiring to use, with no specific change in mind: **💡 Feedback Report**
+        - Docs that are wrong, unclear or missing: **📚 Documentation Report**
+        - Still shaping the idea? If this repository is public, talk it through in the [forum](https://github.com/tannergolden/.github/discussions) first.
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this isn't requested yet.
+          required: true
+        - label: I read the [contributing guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md), which ask for a yes before anyone writes code.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🎯 The Problem
+
+        Start with what is hard or impossible today, before any solution.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What Problem Would This Solve?
+      description: What is hard or impossible today, who runs into it and how often.
+      placeholder: Every time I export a report I have to rename each file by hand, which takes most of an hour each week.
+    validations:
+      required: true
+  - type: dropdown
+    id: importance
+    attributes:
+      label: How Much Would It Matter To You?
+      options:
+        - I can't use it for my purpose without this
+        - It would save me real time or effort
+        - It would be nice to have
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What Else Did You Consider?
+      description: Workarounds you use now, or other ways to solve it, and why they fall short.
+  - type: markdown
+    attributes:
+      value: |
+        ### 💡 The Proposal
+
+        Describe the result you want. How it's built can be settled later.
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What Should Change?
+      description: The result you want, as someone using it would see it.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: How Would You Know It Works?
+      description: The checks that would show it's done, one per line. A list written this way becomes a checklist in the issue.
+      placeholder: |
+        - [ ] When I ..., then ...
+        - [ ] It still works when ...
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: What Could It Affect?
+      description: Anything it could break, slow down or make harder, and anything it should leave out.
+  - type: markdown
+    attributes:
+      value: |
+        ### 📎 Context
+
+        Anything that helps picture the change. Leave these blank if they don't apply.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Which Part Would It Change?
+      multiple: true
+      options:
+        - A website or web app
+        - A desktop app
+        - A mobile app
+        - A command-line tool or script
+        - A library, package or API
+        - A build, test or deploy setup
+        - The docs
+        - Something else
+  - type: input
+    id: version
+    attributes:
+      label: Which Version Are You Using?
+      description: The release, tag or commit, so it's clear a later one doesn't already have this.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: Examples from elsewhere, sketches or mockups, or related issues and links.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would You Like To Help?
+      options:
+        - label: I'd like to make this change myself once it's agreed.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every request needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: This request covers one change, and it explains the problem as well as the solution.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.

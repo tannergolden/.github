@@ -1,0 +1,136 @@
+name: ♿ Accessibility Report
+description: Something you can't use, read or reach the way you work, such as with a screen reader or a keyboard alone.
+labels: ['type: accessibility', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for anything you can't use, read or reach the way you work, even if you're not sure it counts. You don't need technical details: your own words are enough, and only the first section is required. A barrier is treated as a bug, as the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md) explains, which also lists private ways to report one.
+
+        **Something else? Another form fits better:**
+
+        - Broken for everyone, such as an error or a crash: **🐛 Bug Report**
+        - Slow, or heavy on memory, processor or battery: **⚡ Performance Report**
+        - Docs that are wrong, unclear or missing: **📚 Documentation Report**
+        - Works, but is confusing or tiring to use: **💡 Feedback Report**
+        - A new capability, or a change to how something works: **✨ Feature Request**
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this barrier isn't reported yet.
+          required: true
+        - label: I read the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md), and I'm happy to report this in public.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🚧 The Barrier
+
+        Say where it is, what you were trying to do and what got in the way.
+  - type: textarea
+    id: location
+    attributes:
+      label: Where Is It?
+      description: A link to the page, or the screen, file or command where you met the barrier.
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: What Were You Trying To Do?
+      placeholder: Sign in and change my email address.
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What Got In The Way?
+      description: What made it hard or impossible, and what that kept you from doing.
+      placeholder: The Save button can't be reached with the Tab key, so I couldn't save the change.
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How Much Does It Stop You?
+      options:
+        - I can't do the task at all
+        - I can do it only with help or a workaround
+        - I can do it, but it's harder or slower than it should be
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: What Would Work Better For You?
+      description: What you expected, or what would let you do the task, if you know.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🧰 How You Use It
+
+        These help someone find the barrier again. Leave out anything you don't know or would rather not share.
+  - type: dropdown
+    id: assistive
+    attributes:
+      label: What Do You Use To Get Around?
+      multiple: true
+      options:
+        - A screen reader
+        - Screen magnification or zoom
+        - A keyboard alone
+        - Voice control
+        - Switch access or another alternative input
+        - High contrast, forced colors or custom colors
+        - Reduced motion or other display settings
+        - Captions or transcripts
+        - Something else
+  - type: textarea
+    id: setup
+    attributes:
+      label: What Is Your Setup?
+      description: The name and version of any assistive technology, your device, operating system and browser or app, and any settings you changed.
+      placeholder: |
+        Assistive technology and version:
+        Device and operating system:
+        Browser or app, and version:
+  - type: textarea
+    id: steps
+    attributes:
+      label: How Can Someone Else Find It?
+      description: Steps from the start, such as the keys you pressed or what you heard announced.
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: markdown
+    attributes:
+      value: |
+        ### 📎 Evidence
+
+        Describe any screenshot or recording in words, so everyone can follow it.
+  - type: input
+    id: guideline
+    attributes:
+      label: Which Guideline Does It Fail?
+      description: A Web Content Accessibility Guidelines success criterion or other standard, if you know one.
+      placeholder: 2.1.1 Keyboard
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: Screenshots or a recording, what was announced, the tool or audit that flagged it, or related issues.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every report needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: This report covers one barrier, and I said where it is and what it stopped me doing.
+        - label: Any screenshot or recording I added comes with a description in words.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.

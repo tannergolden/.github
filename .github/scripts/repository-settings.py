@@ -1,0 +1,1414 @@
+"""Bring every repository the account owns in line with the settings standards.
+
+Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
+every repository carries; this script reads each repository's settings, rulesets and labels,
+reports what differs, and, when APPLY is true, changes it. REPOSITORIES limits a run to the
+repositories it names, and REMOVE_RULESETS deletes the rulesets it creates instead. Run by the
+Settings workflow.
+
+Private repositories are named in the log and the summary only by a number, since the logs
+are public; their names are also masked, in case an error message repeats one.
+"""
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+OWNER = os.environ["OWNER"]
+DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
+APPLY = os.environ.get("APPLY") == "true"
+# Delete the rulesets the run creates, and read or change nothing else.
+REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
+# Only these repositories, by name or by the summary's "private repository N"; empty is every one.
+REPOSITORIES = [
+    entry.strip()
+    for entry in re.split(r"[,\n]", os.environ.get("REPOSITORIES", ""))
+    if entry.strip()
+]
+SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
+
+ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
+ADMIN_ROLE = 5  # the repository admin role, the integration ruleset's one bypass
+RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
+CHECK_WORKFLOWS = {
+    "secret-scan",
+    "sign-off",
+    "dependency-review",
+}  # shared checks a ruleset requires
+OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
+# Rules Branch Protection rules out, which a run removes even where a repository added them:
+# linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
+# hotfix, and Experimental is open to force-push once it is not the default.
+RULED_OUT = {
+    "Integration": {"required_linear_history"},
+    "Preview": {"required_linear_history", "code_scanning"},
+    "Release": {"required_linear_history", "code_scanning"},
+    "Experimental": None,  # deletion is its one rule
+}
+# The rulesets the owner disables before archiving, which a run leaves as they are once Archived
+# is the default branch.
+ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
+
+# Repository Settings: Merging & Commits, and the features every repository turns on.
+MERGE = {
+    "allow_squash_merge": True,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "BLANK",
+    "allow_merge_commit": True,
+    "merge_commit_title": "PR_TITLE",
+    "merge_commit_message": "BLANK",
+    "allow_rebase_merge": False,
+    "allow_update_branch": True,
+    "allow_auto_merge": True,
+    "delete_branch_on_merge": True,
+    "web_commit_signoff_required": True,
+}
+
+# Repository Labels: The Shared Labels, as name, color and description.
+LABELS = [
+    (
+        "priority: critical",
+        "b60205",
+        "🚨 Urgent. Production outage, severe crash, or security breach. Must be fixed immediately.",
+    ),
+    (
+        "priority: high",
+        "d93f0b",
+        "🛑 Blocking. Blocks a release or significant functionality. Needs attention very soon.",
+    ),
+    (
+        "priority: medium",
+        "fbca04",
+        "🟡 Normal. Standard scheduled work. Important but does not block a release.",
+    ),
+    (
+        "priority: low",
+        "0e8a16",
+        "🟢 Optional. Nice-to-have features or cosmetic tweaks. Pick up when time permits.",
+    ),
+    (
+        "semver: major",
+        "b60205",
+        "💥 Breaking Change. Incompatible API changes. Bumps MAJOR version.",
+    ),
+    (
+        "semver: minor",
+        "1d76db",
+        "🎉 New Feature. Backward-compatible functionality. Bumps MINOR version.",
+    ),
+    (
+        "semver: patch",
+        "0e8a16",
+        "🩹 Bug Fix. Backward-compatible fix. Bumps PATCH version.",
+    ),
+    (
+        "semver: none",
+        "bfdadc",
+        "👻 Internal. Changes to tests, CI, or docs that do not require a version bump.",
+    ),
+    (
+        "risk: critical",
+        "b60205",
+        "☢️ Extremely high risk. Likely to cause outages or break core functionality.",
+    ),
+    (
+        "risk: high",
+        "d93f0b",
+        "🔥 High chance of side effects. Requires extensive regression testing.",
+    ),
+    (
+        "risk: medium",
+        "fbca04",
+        "🌩️ Moderate risk. Changes logic that could impact other components.",
+    ),
+    (
+        "risk: low",
+        "0e8a16",
+        "🌤️ Minimal risk. Unlikely to cause regressions or side effects.",
+    ),
+    (
+        "risk: none",
+        "c2e0c6",
+        "🏳️ Zero risk. Changes to documentation, comments, or formatting only.",
+    ),
+    (
+        "status: needs triage",
+        "f9d0c4",
+        "🔍 New issue waiting for a maintainer to validate and categorize it.",
+    ),
+    (
+        "status: ready",
+        "0e8a16",
+        "✅ Triaged and specified; ready for someone to pick up.",
+    ),
+    (
+        "status: needs info",
+        "f7c6c7",
+        "🗣️ Waiting on the author for details; a reply un-sticks it, silence lets it go stale.",
+    ),
+    (
+        "status: in progress",
+        "c5def5",
+        "🏗️ A contributor is actively working on this task.",
+    ),
+    (
+        "status: needs review",
+        "bfd4f2",
+        "👀 Code is written and the Pull Request is waiting for peer review.",
+    ),
+    (
+        "status: blocked",
+        "e99695",
+        "⛔ Work cannot proceed due to external factors or dependencies.",
+    ),
+    ("status: on hold", "fbca04", "⏸️ Intentionally paused; work is deferred for now."),
+    (
+        "status: conflict",
+        "d93f0b",
+        "🔀 The pull request has merge conflicts that must be resolved.",
+    ),
+    (
+        "status: stale",
+        "fef2c0",
+        "🕸️ Inactive for a long period; will be closed if no further activity occurs.",
+    ),
+    (
+        "status: awaiting release",
+        "5319e7",
+        "🚢 Merged and waiting for the next release; the fix exists but is not published yet.",
+    ),
+    ("ci: failure", "b60205", "🚨 A core workflow is failing on a long-lived branch."),
+    (
+        "size: extra small",
+        "c2e0c6",
+        "🐜 Tiny change. Fewer than 10 changed lines, such as a typo or a one-line fix.",
+    ),
+    ("size: small", "0e8a16", "🔹 Small change. 10 to 49 changed lines."),
+    ("size: medium", "fbca04", "🔶 Medium change. 50 to 199 changed lines."),
+    (
+        "size: large",
+        "d93f0b",
+        "🟥 Large change. 200 or more changed lines, within what one pull request may hold.",
+    ),
+    (
+        "size: extra large",
+        "b60205",
+        "🦕 Too large. More changed lines than one pull request may hold; split it.",
+    ),
+    (
+        "type: security",
+        "b60205",
+        "🔒 Security fixes, patches, or vulnerability resolution.",
+    ),
+    (
+        "type: tests",
+        "c2e0c6",
+        "🧪 Adding, updating, or fixing unit/integration/E2E tests.",
+    ),
+    (
+        "type: documentation",
+        "0052cc",
+        "📚 Improvements or additions to documentation/READMEs.",
+    ),
+    (
+        "type: chore",
+        "bfdadc",
+        "🔧 Routine maintenance, dependency updates, or build scripts.",
+    ),
+    (
+        "type: refactor",
+        "c5def5",
+        "♻️ Code changes that improve structure or quality without changing behavior.",
+    ),
+    (
+        "type: performance",
+        "fbca04",
+        "⚡ Improvements to speed, memory usage, or resource optimization.",
+    ),
+    (
+        "type: discussion",
+        "d4c5f9",
+        "💬 Requires conversation or a decision before coding begins.",
+    ),
+    (
+        "type: release",
+        "5319e7",
+        "🚀 Tasks specifically related to shipping a new version or deploying.",
+    ),
+    (
+        "type: accessibility",
+        "006b75",
+        "♿ Fixes or features to ensure A11y compliance.",
+    ),
+    (
+        "type: bug",
+        "d73a4a",
+        "🐛 An unexpected problem or unintended behavior in the code.",
+    ),
+    ("type: feature", "1d76db", "✨ A request for new functionality or capability."),
+    (
+        "type: feedback",
+        "fef2c0",
+        "💡 General feedback, suggestions, or impressions from users.",
+    ),
+    (
+        "type: build",
+        "e4e669",
+        "🏗️ Build system, packaging, or external dependency changes.",
+    ),
+    ("type: ci", "bfd4f2", "⚙️ CI configuration, workflows, or pipeline changes."),
+    (
+        "type: style",
+        "f9d0c4",
+        "🎨 Formatting and whitespace only; no change to behaviour.",
+    ),
+    (
+        "type: revert",
+        "e99695",
+        "⏪ Reverts an earlier change; the commit undone is named in the body.",
+    ),
+    (
+        "type: deprecation",
+        "d93f0b",
+        "⚠️ Still works today, scheduled for removal in a future major; the warning before the break.",
+    ),
+    (
+        "area: infrastructure",
+        "006b75",
+        "🧱 Core infrastructure, cloud resources, CI/CD pipelines, or hosting.",
+    ),
+    (
+        "area: dx",
+        "c5def5",
+        "💻 Developer Experience: Tooling, scripts, and workflows to improve productivity.",
+    ),
+    (
+        "area: governance",
+        "5319e7",
+        "⚖️ Licenses, code of conduct, security policies, and contribution guidelines.",
+    ),
+    (
+        "area: frontend",
+        "bfdadc",
+        "🌐 Client-side code, web interface, or browser logic.",
+    ),
+    ("area: backend", "008672", "⚙️ Server-side logic, databases, or API endpoints."),
+    ("area: mobile", "1d76db", "📱 iOS or Android code, native or cross-platform."),
+    (
+        "area: ui/ux",
+        "fef2c0",
+        "🎨 Visual design, CSS styling, or user experience flows.",
+    ),
+    ("area: database", "fbca04", "🗄️ SQL queries, schema changes, or migrations."),
+    ("area: api", "bfd4f2", "📡 REST or GraphQL interface definitions."),
+    (
+        "area: analytics",
+        "d4c5f9",
+        "📈 Tracking, data logging, or business intelligence.",
+    ),
+    ("area: i18n", "0052cc", "🌍 Internationalization, translations, or localization."),
+    ("accessibility", "f143ab", "Barrier affecting people with disabilities"),
+    ("bug", "d73a4a", "Something isn't working"),
+    ("documentation", "0075ca", "Improvements or additions to documentation"),
+    ("duplicate", "cfd3d7", "This issue or pull request already exists"),
+    ("enhancement", "a2eeef", "New feature or request"),
+    ("good first issue", "7057ff", "Good for newcomers"),
+    ("help wanted", "008672", "Extra attention is needed"),
+    ("invalid", "e4e669", "This doesn't seem right"),
+    ("question", "d876e3", "Further information is requested"),
+    ("wontfix", "ffffff", "This will not be worked on"),
+    ("dependencies", "0366d6", "Pull requests that update a dependency file"),
+    (
+        "regression",
+        "b60205",
+        "📉 Worked in an earlier release and does not now; a fix should add a test.",
+    ),
+    (
+        "upstream",
+        "5319e7",
+        "⬆️ The cause is in a dependency; tracked here, fixed there.",
+    ),
+    ("pinned", "1d76db", "📌 Never marked stale or closed for inactivity."),
+]
+
+# What the settings workflow cannot set: GitHub offers no API for it.
+BY_HAND = [
+    "Dependabot malware alerts: Settings > Code security > Dependabot > Malware alerts, in every repository.",
+    "The account's Code security settings: dependency graph, Dependabot alerts and security updates for new repositories.",
+    "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
+    "Each repository's About box: description, website, topics and social preview.",
+    "Push protection for your own account: Settings > Code security > Push protection, kept on (Security & Secrets).",
+]
+
+
+class Api:
+    """Calls the REST and GraphQL APIs through gh, which reads GH_TOKEN."""
+
+    @staticmethod
+    def call(method, path, body=None, accept=None):
+        args = ["gh", "api", "--method", method, "--include", path]
+        if accept:
+            args += ["--header", f"Accept: {accept}"]
+        if body is not None:
+            args += ["--input", "-"]
+        r = subprocess.run(
+            args,
+            input=None if body is None else json.dumps(body),
+            capture_output=True,
+            text=True,
+        )
+        # --include prints the status line and headers, a blank line, then the body.
+        head, payload = (re.split(r"\r?\n\r?\n", r.stdout, maxsplit=1) + [""])[:2]
+        match = re.match(r"HTTP/\S+ (\d{3})", head)
+        status = int(match.group(1)) if match else 0
+        try:
+            data = json.loads(payload) if payload.strip() else None
+        except ValueError:
+            data = payload
+        if not match and r.returncode:
+            raise RuntimeError(r.stderr.strip() or "gh failed with no response")
+        return status, data
+
+    def get(self, path, accept=None):
+        return self.call("GET", path, accept=accept)
+
+    def pages(self, path):
+        """Every item of a list endpoint, a page of 100 at a time."""
+        items, page = [], 1
+        sep = "&" if "?" in path else "?"
+        while True:
+            status, data = self.get(f"{path}{sep}per_page=100&page={page}")
+            if status != 200:
+                raise RuntimeError(f"listing failed with {status}: {message(data)}")
+            items += data
+            if len(data) < 100:
+                return items
+            page += 1
+
+    def graphql(self, query, **variables):
+        body = {"query": query, "variables": variables}
+        status, data = self.call("POST", "graphql", body)
+        if status != 200 or not isinstance(data, dict) or data.get("errors"):
+            raise RuntimeError(f"GraphQL failed with {status}: {message(data)}")
+        return data["data"]
+
+
+def message(data):
+    if isinstance(data, dict):
+        return data.get("message") or json.dumps(data.get("errors", data))[:300]
+    return str(data)[:300]
+
+
+class Repository:
+    """One repository's run: what it reads, what differs, and what changed."""
+
+    def __init__(self, api, repo, label):
+        self.api, self.repo, self.label = api, repo, label
+        self.path = f"repos/{repo['full_name']}"
+        self.public = not repo["private"]
+        self.changes, self.notes, self.errors = [], [], []
+        self.workflows = None
+        self.set_up = None  # whether an earlier run set the repository up
+        # Pull requests open to everyone take them from anyone's fork.
+        self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
+
+    # -- reporting -------------------------------------------------------------------------------
+
+    def change(self, what, method, path, body=None, ok=(200, 201, 202, 204)):
+        """Record a difference and, when applying, make the call that fixes it."""
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return True
+        status, data = self.api.call(method, path, body)
+        if status in ok:
+            self.changes.append(f"Did {what}")
+            return True
+        self.errors.append(f"{what}: {status} {message(data)}")
+        return False
+
+    def note(self, text):
+        self.notes.append(text)
+
+    # -- reading ---------------------------------------------------------------------------------
+
+    def enabled(self, path):
+        """Whether a toggle endpoint reads as on: 200 with enabled, or 204, is on; 404 is off."""
+        status, data = self.api.get(f"{self.path}/{path}")
+        if status == 204:
+            return True
+        if status == 200:
+            return bool(data.get("enabled", True)) if isinstance(data, dict) else True
+        if status == 404:
+            return False
+        return None
+
+    def default_branch_workflows(self):
+        """Each workflow file on the default branch, parsed, as (path, workflow)."""
+        if self.workflows is not None:
+            return self.workflows
+        self.workflows = []
+        ref = urllib.parse.quote(self.repo["default_branch"], safe="")
+        status, listing = self.api.get(
+            f"{self.path}/contents/.github/workflows?ref={ref}"
+        )
+        if status != 200 or not isinstance(listing, list):
+            return self.workflows
+        for item in listing:
+            if item.get("type") == "file" and item["name"].endswith((".yml", ".yaml")):
+                parsed = read_yaml(
+                    self.api, f"{self.path}/contents/{item['path']}?ref={ref}"
+                )
+                if isinstance(parsed, dict):
+                    self.workflows.append((item["path"], parsed))
+        return self.workflows
+
+    # -- each area -------------------------------------------------------------------------------
+
+    def features_and_merging(self):
+        repo, want = self.repo, dict(MERGE)
+        want["has_issues"] = True
+        want["has_pull_requests"] = True
+        # Only collaborators open pull requests, unless the owner opened them to everyone by hand.
+        if not (self.open_pull_requests and self.keep_open("pull requests")):
+            want["pull_request_creation_policy"] = "collaborators_only"
+            self.open_pull_requests = False
+        uses = self.uses_features()
+        if uses.get("wiki") is not None:
+            want["has_wiki"] = uses["wiki"]
+        if uses.get("projects") is not None:
+            want["has_projects"] = uses["projects"]
+        if self.public:
+            want["security_and_analysis"] = {
+                "secret_scanning": {"status": "enabled"},
+                "secret_scanning_push_protection": {"status": "enabled"},
+            }
+        diff = {}
+        for key, value in want.items():
+            if key == "security_and_analysis":
+                have = repo.get(key) or {}
+                wrong = {
+                    k: v
+                    for k, v in value.items()
+                    if (have.get(k) or {}).get("status") != v["status"]
+                }
+                if wrong:
+                    diff[key] = wrong
+            elif key not in repo:
+                self.note(
+                    f"GitHub did not return '{key}', so it was set without comparing; the token may lack Contents: write"
+                )
+                diff[key] = value
+            elif repo[key] != value:
+                diff[key] = value
+        if diff:
+            shown = ", ".join(
+                f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
+                for k, v in diff.items()
+            )
+            self.change(f"set {shown}", "PATCH", self.path, diff)
+        self.discussions(uses.get("discussions"))
+        self.issue_creation()
+
+    def set_up_before(self):
+        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
+        they cannot be read."""
+        if self.set_up is None:
+            status, listed = self.api.get(
+                f"{self.path}/rulesets?includes_parents=false&per_page=100"
+            )
+            if status != 200 or not isinstance(listed, list):
+                return None
+            ours = {r["name"] for r in desired_rulesets([], 1, False)}
+            self.set_up = any(item.get("name") in ours for item in listed)
+        return self.set_up
+
+    def keep_open(self, what):
+        """Whether to leave WHAT open to everyone. The first run on a repository limits it to
+        collaborators; once a run has set the repository up, an opening is the owner's, made by
+        hand."""
+        set_up = self.set_up_before()
+        if set_up is False:
+            return False
+        if set_up:
+            self.note(
+                f"lets everyone open {what}, as set by hand, so the run leaves it (Repository Settings)"
+            )
+        else:
+            self.note(
+                f"lets everyone open {what}, and without its rulesets the run cannot tell whether "
+                "that was set by hand, so it stays"
+            )
+        return True
+
+    def uses_features(self):
+        """Whether the repository uses its wiki, projects and discussions; None where unknown."""
+        found = {}
+        owner, name = self.repo["full_name"].split("/", 1)
+        # Counted apart, so a token that cannot see projects still counts discussions.
+        for feature, field in (("discussions", "discussions"), ("projects", "projectsV2")):
+            try:
+                data = self.api.graphql(
+                    f"""query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{
+                      {field} {{ totalCount }} }} }}""",
+                    owner=owner,
+                    name=name,
+                )["repository"]
+                found[feature] = data[field]["totalCount"] > 0
+            except (RuntimeError, KeyError, TypeError) as error:
+                self.note(f"could not count its {feature}, so the setting stays as it is: {error}")
+        if self.repo.get("has_wiki"):
+            # A wiki with no pages has no Git repository behind it.
+            url = f"https://github.com/{self.repo['full_name']}.wiki.git"
+            basic = base64.b64encode(
+                f"x-access-token:{os.environ.get('GH_TOKEN', '')}".encode()
+            ).decode()
+            # The token goes to git through its environment, never its arguments, which any process can read.
+            env = dict(
+                os.environ,
+                GIT_TERMINAL_PROMPT="0",
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="http.extraHeader",
+                GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {basic}",
+            )
+            r = subprocess.run(
+                ["git", "ls-remote", "--heads", url],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            if r.returncode == 0:
+                found["wiki"] = bool(r.stdout.strip())
+            elif "not found" in r.stderr.lower():
+                found["wiki"] = False
+            else:
+                self.note("could not read its wiki, so the wiki setting stays as it is")
+        else:
+            found["wiki"] = False
+        return found
+
+    def discussions(self, used):
+        # This one runs the account's forum; any other keeps Discussions only if it has any.
+        want = True if self.repo["full_name"] == DOT_GITHUB_REPOSITORY else used
+        if want is None or self.repo.get("has_discussions") == want:
+            return
+        what = f"set has_discussions = {json.dumps(want)}"
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return
+        try:
+            self.api.graphql(
+                """mutation($id: ID!, $on: Boolean!) {
+                  updateRepository(input: {repositoryId: $id, hasDiscussionsEnabled: $on}) { clientMutationId } }""",
+                id=self.repo["node_id"],
+                on=want,
+            )
+            self.changes.append(f"Did {what}")
+        except RuntimeError as error:
+            self.errors.append(f"{what}: {error}")
+
+    def issue_creation(self):
+        # Only collaborators open issues, unless the owner opened them to everyone by hand.
+        owner, name = self.repo["full_name"].split("/", 1)
+        try:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+                  issueCreationPolicy } }""",
+                owner=owner,
+                name=name,
+            )
+        except RuntimeError as error:
+            self.note(
+                f"could not read who may open issues, so it stays as it is: {error}"
+            )
+            return
+        policy = data["repository"]["issueCreationPolicy"]
+        if policy == "COLLABORATORS_ONLY" or (policy == "ALL" and self.keep_open("issues")):
+            return
+        what = "let only collaborators open issues"
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return
+        try:
+            self.api.graphql(
+                """mutation($id: ID!) { updateRepository(input: {repositoryId: $id, issueCreationPolicy: COLLABORATORS_ONLY}) {
+                  clientMutationId } }""",
+                id=self.repo["node_id"],
+            )
+            self.changes.append(f"Did {what}")
+        except RuntimeError as error:
+            self.errors.append(f"{what}: {error}")
+
+    def security(self):
+        toggles = [
+            ("Dependabot alerts and the dependency graph", "vulnerability-alerts"),
+            ("Dependabot security updates", "automated-security-fixes"),
+            ("release immutability", "immutable-releases"),
+        ]
+        if self.public:
+            toggles.append(
+                ("private vulnerability reporting", "private-vulnerability-reporting")
+            )
+        for what, path in toggles:
+            on = self.enabled(path)
+            if on is None:
+                self.note(f"could not read {what}")
+            elif not on:
+                self.change(f"turn on {what}", "PUT", f"{self.path}/{path}")
+        if self.public:
+            self.code_scanning()
+
+    def advanced_codeql(self):
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup."""
+        # Uploading another tool's results is not CodeQL's analysis.
+        return [
+            path
+            for path, wf in self.default_branch_workflows()
+            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
+        ]
+
+    def code_scanning(self):
+        status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
+        if status != 200:
+            self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
+            return
+        configured = setup.get("state") == "configured"
+        advanced = self.advanced_codeql()
+        if advanced:
+            # The two never run side by side, and the workflow is the choice someone made.
+            if configured:
+                self.change(
+                    f"turn off CodeQL default setup, since {', '.join(advanced)} runs CodeQL itself",
+                    "PATCH",
+                    f"{self.path}/code-scanning/default-setup",
+                    {"state": "not-configured"},
+                )
+            return
+        if self.open_pull_requests:
+            self.note(
+                "accepts pull requests from forks, which CodeQL default setup skips: add a CodeQL "
+                "workflow (advanced setup), as Security & Secrets sets out"
+            )
+        if not configured:
+            self.change(
+                "turn on CodeQL default setup",
+                "PATCH",
+                f"{self.path}/code-scanning/default-setup",
+                {"state": "configured"},
+            )
+
+    def actions(self):
+        status, perms = self.api.get(f"{self.path}/actions/permissions")
+        if status != 200:
+            self.errors.append(
+                f"could not read the Actions permissions: {status} {message(perms)}"
+            )
+            return
+        want = {
+            "enabled": True,
+            "allowed_actions": "selected",
+            "sha_pinning_required": True,
+        }
+        if any(perms.get(k) != v for k, v in want.items()):
+            self.change(
+                "allow selected actions only, pinned by full commit SHA",
+                "PUT",
+                f"{self.path}/actions/permissions",
+                want,
+            )
+        self.selected_actions(perms.get("allowed_actions") == "selected")
+        status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
+        want = {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False,
+        }
+        if status != 200:
+            self.note(f"could not read the workflow token's permissions: {status} {message(flow)}")
+        elif any(flow.get(k) != v for k, v in want.items()):
+            self.change(
+                "give the workflow token read access, never approving pull requests",
+                "PUT",
+                f"{self.path}/actions/permissions/workflow",
+                want,
+            )
+        if self.public:
+            path = f"{self.path}/actions/permissions/fork-pr-contributor-approval"
+            status, fork = self.api.get(path)
+            want = {"approval_policy": "all_external_contributors"}
+            if status != 200:
+                self.note(
+                    f"could not read who needs approval to run workflows: {status} {message(fork)}"
+                )
+            elif fork.get("approval_policy") != want["approval_policy"]:
+                self.change(
+                    "require approval for every outside contributor's run",
+                    "PUT",
+                    path,
+                    want,
+                )
+            self.event_policies()
+        self.retention()
+
+    def retention(self):
+        # GitHub's default; a shorter window deletes older pull requests' checks with their logs.
+        path = f"{self.path}/actions/permissions/artifact-and-log-retention"
+        status, have = self.api.get(path)
+        if status != 200:
+            self.note(f"could not read the retention window: {status} {message(have)}")
+        elif have.get("days") != RETENTION_DAYS:
+            self.change(
+                f"keep checks, runs, statuses, artifacts and logs for GitHub's default {RETENTION_DAYS} days",
+                "PUT",
+                path,
+                {"days": RETENTION_DAYS},
+            )
+
+    def selected_actions(self, was_selected):
+        status, have = (
+            self.api.get(f"{self.path}/actions/permissions/selected-actions")
+            if was_selected
+            else (200, {})
+        )
+        if status != 200:
+            # Writing now would replace the patterns already set with only the computed ones.
+            self.errors.append(
+                f"could not read the allowed actions, so they stay as they are: {status} {message(have)}"
+            )
+            return
+        patterns = set(have.get("patterns_allowed") or [])
+        wanted = {f"{OWNER}/*"}
+        # Every outside action and reusable workflow the default branch already runs was chosen in
+        # review: name each one.
+        for _, wf in self.default_branch_workflows():
+            for job in (wf.get("jobs") or {}).values():
+                if not isinstance(job, dict):
+                    continue
+                steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+                # A reusable workflow is listed by its file, OWNER/REPOSITORY/PATH/FILENAME@ref, and
+                # an action by OWNER/REPOSITORY@ref.
+                called = [(str(job.get("uses") or ""), True)]
+                called += [(str(s.get("uses") or ""), False) for s in steps]
+                for uses, workflow in called:
+                    action = uses.split("@", 1)[0]
+                    if "@" in uses and not uses.startswith(("./", "docker://")):
+                        owner = action.split("/", 1)[0].lower()
+                        if owner not in ("actions", "github", OWNER.lower()):
+                            name = action if workflow else "/".join(action.split("/")[:2])
+                            wanted.add(name + "@*")
+        missing = sorted(p for p in wanted if p not in patterns)
+        want = {
+            "github_owned_allowed": True,
+            "verified_allowed": False,
+            "patterns_allowed": sorted(patterns | wanted),
+        }
+        if (
+            missing
+            or have.get("github_owned_allowed") is not True
+            or have.get("verified_allowed") is not False
+        ):
+            self.change(
+                f"allow GitHub's actions, plus {', '.join(missing) or 'the list as it is'}",
+                "PUT",
+                f"{self.path}/actions/permissions/selected-actions",
+                want,
+            )
+
+    def event_policies(self):
+        # GitHub's default rule blocks pull_request_target; only an active policy can allow it.
+        items, page = [], 1
+        while True:
+            status, data = self.api.get(f"{self.path}/actions/policies?per_page=100&page={page}")
+            if status != 200:
+                self.note(
+                    f"could not read the Actions policies, so pull_request_target was not checked: "
+                    f"{status} {message(data)}"
+                )
+                return
+            batch = data if isinstance(data, list) else (data or {}).get("policies", [])
+            items += batch
+            if len(batch) < 100:
+                break
+            page += 1
+        for policy in items:
+            if policy.get("enforcement", "active") == "active" and "pull_request_target" in json.dumps(
+                policy.get("rules", [])
+            ):
+                self.note(
+                    f"Actions policy '{policy.get('name')}' allows pull_request_target: check that one "
+                    "workflow truly needs it (Repository Settings)"
+                )
+
+    def labels(self):
+        try:
+            have = {l["name"].lower(): l for l in self.api.pages(f"{self.path}/labels")}
+        except RuntimeError as error:
+            self.errors.append(f"could not read the labels: {error}")
+            return
+        for name, color, description in LABELS:
+            label = have.get(name.lower())
+            if label is None:
+                self.change(
+                    f"create label '{name}'",
+                    "POST",
+                    f"{self.path}/labels",
+                    {"name": name, "color": color, "description": description},
+                )
+            elif (
+                label["name"],
+                label["color"].lower(),
+                label.get("description") or "",
+            ) != (
+                name,
+                color,
+                description,
+            ):
+                quoted = urllib.parse.quote(label["name"], safe="")
+                self.change(
+                    f"update label '{name}'",
+                    "PATCH",
+                    f"{self.path}/labels/{quoted}",
+                    {"new_name": name, "color": color, "description": description},
+                )
+
+    # -- rulesets --------------------------------------------------------------------------------
+
+    def maintainers(self):
+        try:
+            people = self.api.pages(f"{self.path}/collaborators?affiliation=all")
+        except RuntimeError as error:
+            self.note(
+                f"could not count maintainers, so reviews stay as one maintainer needs: {error}"
+            )
+            return 1
+        return sum(
+            1
+            for p in people
+            if p.get("type") == "User" and (p.get("permissions") or {}).get("push")
+        )
+
+    def required_checks(self):
+        """The checks the rulesets require, named as the default branch's workflows report them."""
+        checks = set()
+        for path, wf in self.default_branch_workflows():
+            on = wf.get("on", wf.get(True))
+            events = on if isinstance(on, (list, dict)) else [on]
+            if "pull_request" not in events:
+                continue
+            trigger = on.get("pull_request") if isinstance(on, dict) else None
+            filters = sorted(
+                k
+                for k in ("branches", "branches-ignore", "paths", "paths-ignore")
+                if isinstance(trigger, dict) and k in trigger
+            )
+            if filters:
+                # A filtered workflow skips some pull requests, and its check then waits forever.
+                self.note(
+                    f"{path} filters its pull_request trigger by {', '.join(filters)}, so no ruleset "
+                    "requires its checks: every required check runs on every pull request (Branch Protection)"
+                )
+                continue
+            for key, job in (wf.get("jobs") or {}).items():
+                if not isinstance(job, dict):
+                    continue
+                caller = str(job.get("name") or key)
+                uses = str(job.get("uses") or "")
+                called = re.match(
+                    rf"(?:{re.escape(OWNER)}/\.github/|\./)\.github/workflows/([\w.-]+)\.ya?ml(?:@(\S+))?$",
+                    uses,
+                    re.I,
+                )
+                if called and called.group(1) in CHECK_WORKFLOWS:
+                    if called.group(1) == "dependency-review" and not self.public:
+                        continue  # a personal account's private repository cannot run it
+                    if uses.startswith("./") and self.repo["full_name"] != DOT_GITHUB_REPOSITORY:
+                        continue
+                    ref = called.group(2) or self.repo["default_branch"]
+                    source = f"repos/{DOT_GITHUB_REPOSITORY}/contents/.github/workflows/{called.group(1)}.yml?ref={urllib.parse.quote(ref, safe='')}"
+                    hub_wf = read_yaml(self.api, source)
+                    for hub_key, hub_job in ((hub_wf or {}).get("jobs") or {}).items():
+                        checks.add(
+                            f"{caller} / {(hub_job or {}).get('name') or hub_key}"
+                        )
+                elif not uses and (
+                    key in OWN_CHECKS or caller in OWN_CHECKS or "matrix" in caller
+                ):
+                    for name in job_contexts(caller, job):
+                        if name in OWN_CHECKS:
+                            checks.add(name)
+        return sorted(checks)
+
+    def rulesets(self):
+        status, listed = self.api.get(
+            f"{self.path}/rulesets?includes_parents=false&per_page=100"
+        )
+        if status != 200:
+            self.note(
+                f"could not read rulesets ({status} {message(listed)}); a private repository needs "
+                "GitHub Pro for them, and follows Branch Protection without enforcement"
+            )
+            return
+        existing = {}
+        for item in listed:
+            status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
+            if status == 200:
+                existing[full["name"]] = full
+        status, protected = self.api.get(
+            f"{self.path}/branches?protected=true&per_page=100"
+        )
+        if status == 200 and protected:
+            self.note(
+                "classic branch protection still holds "
+                + ", ".join(b["name"] for b in protected)
+                + ": convert it to a ruleset, then delete it (Branch Protection)"
+            )
+        maintainers = self.maintainers()
+        checks = self.required_checks()
+        if not checks:
+            self.note(
+                "no workflow on the default branch reports a required check, so the rulesets leave "
+                "the status checks rule out"
+            )
+        codeql = self.public and self.codeql_languages()
+        archiving = self.repo["default_branch"] == "Archived"
+        signatures_noted = False
+        for want in desired_rulesets(checks, maintainers, codeql):
+            have = existing.get(want["name"])
+            if archiving and want["name"] in ARCHIVE_DISABLED:
+                # Branch Protection's archive steps disable these before the default moves.
+                if have is not None and have.get("enforcement") != "active":
+                    self.note(
+                        f"ruleset '{want['name']}' stays disabled while Archived is the default branch"
+                    )
+                    continue
+                if have is None:
+                    continue
+            if have is None:
+                if not signatures_noted and any(
+                    r["type"] == "required_signatures" for r in want["rules"]
+                ):
+                    signatures_noted = True
+                    self.note(
+                        "the new rulesets require signed commits: check that every bot opening pull "
+                        "requests here makes Verified commits (Branch Protection)"
+                    )
+                self.change(
+                    f"create ruleset '{want['name']}'",
+                    "POST",
+                    f"{self.path}/rulesets",
+                    want,
+                )
+                continue
+            merged = merge_ruleset(have, want)
+            removed = sorted(
+                {r["type"] for r in have.get("rules", [])}
+                - {r["type"] for r in merged["rules"]}
+            )
+            if removed:
+                self.note(
+                    f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection rules "
+                    "out, so the run removes it"
+                )
+            stale = stale_checks(have, checks)
+            if stale:
+                self.note(
+                    f"ruleset '{want['name']}' requires {', '.join(stale)}, which no workflow on the "
+                    "default branch reports, so a pull request waits on it: rename or remove it"
+                )
+            extra = sorted(
+                {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
+            )
+            if extra:
+                self.note(
+                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which the repository added and "
+                    "the run keeps"
+                )
+            if normalize(have) != normalize(merged):
+                self.change(
+                    f"update ruleset '{want['name']}'",
+                    "PUT",
+                    f"{self.path}/rulesets/{have['id']}",
+                    merged,
+                )
+
+    def remove_rulesets(self):
+        """Delete the rulesets the run creates, by name, and leave a repository's own ones."""
+        status, listed = self.api.get(
+            f"{self.path}/rulesets?includes_parents=false&per_page=100"
+        )
+        if status != 200:
+            self.errors.append(f"could not read rulesets: {status} {message(listed)}")
+            return
+        ours = {r["name"] for r in desired_rulesets([], 1, False)}
+        for item in listed:
+            if item.get("name") in ours:
+                self.change(
+                    f"delete ruleset '{item['name']}'",
+                    "DELETE",
+                    f"{self.path}/rulesets/{item['id']}",
+                )
+
+    def codeql_languages(self):
+        """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull requests, or
+        default setup once it has found a language."""
+        for path, wf in self.default_branch_workflows():
+            if path in self.advanced_codeql():
+                on = wf.get("on", wf.get(True))
+                if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
+                    return True
+        status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
+        return (
+            status == 200
+            and setup.get("state") == "configured"
+            and bool(setup.get("languages"))
+        )
+
+    def run(self):
+        for area in (
+            self.features_and_merging,
+            self.security,
+            self.actions,
+            self.labels,
+            self.rulesets,
+        ):
+            try:
+                area()
+            except Exception as error:  # one area failing never stops the rest
+                self.errors.append(f"{area.__name__}: {error}")
+
+
+def job_contexts(name, job):
+    """The names a job reports its checks under: one per matrix value where its name is the matrix."""
+    match = re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", name)
+    if match:
+        values = ((job.get("strategy") or {}).get("matrix") or {}).get(match.group(1))
+        return [str(v) for v in values] if isinstance(values, list) else []
+    return [name]
+
+
+def read_yaml(api, path):
+    """A YAML file from the contents API, parsed with the runner's yq."""
+    status, text = api.get(path, accept="application/vnd.github.raw+json")
+    if status != 200 or not isinstance(text, str):
+        return None
+    if not shutil.which("yq"):
+        sys.exit("yq is missing from the runner, so the workflows cannot be read")
+    r = subprocess.run(
+        ["yq", "--output-format=json", "."], input=text, capture_output=True, text=True
+    )
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def pull_request_rule(methods, maintainers, existing=None):
+    many = maintainers > 1
+    count = 0
+    if many:
+        have = ((existing or {}).get("parameters") or {}).get(
+            "required_approving_review_count"
+        ) or 0
+        count = max(1, have)
+    return {
+        "type": "pull_request",
+        "parameters": {
+            "allowed_merge_methods": methods,
+            "dismiss_stale_reviews_on_push": True,
+            "require_code_owner_review": many,
+            "require_last_push_approval": many,
+            "required_approving_review_count": count,
+            "required_review_thread_resolution": False,
+        },
+    }
+
+
+def checks_rule(checks, strict):
+    return {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": strict,
+            "do_not_enforce_on_create": False,
+            "required_status_checks": [
+                {"context": c, "integration_id": ACTIONS_APP} for c in checks
+            ],
+        },
+    }
+
+
+def desired_rulesets(checks, maintainers, codeql):
+    """Branch Protection's five rulesets for this repository."""
+
+    def branch(name, include, rules, bypass=()):
+        return {
+            "name": name,
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": list(bypass),
+            "conditions": {"ref_name": {"include": include, "exclude": []}},
+            "rules": rules,
+        }
+
+    def held(methods, strict):
+        rules = [pull_request_rule(methods, maintainers)]
+        if checks:
+            rules.append(checks_rule(checks, strict))
+        return rules + [
+            {"type": "required_signatures"},
+            {"type": "non_fast_forward"},
+            {"type": "deletion"},
+        ]
+
+    integration = held(["squash", "merge"], True)
+    if codeql:
+        integration.insert(
+            2,
+            {
+                "type": "code_scanning",
+                "parameters": {
+                    "code_scanning_tools": [
+                        {
+                            "tool": "CodeQL",
+                            "security_alerts_threshold": "high_or_higher",
+                            "alerts_threshold": "none",
+                        }
+                    ]
+                },
+            },
+        )
+    admin = {
+        "actor_id": ADMIN_ROLE,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always",
+    }
+    return [
+        branch(
+            "Integration",
+            ["~DEFAULT_BRANCH", "refs/heads/Development"],
+            integration,
+            [admin],
+        ),
+        branch("Preview", ["refs/heads/Preview"], held(["merge"], False)),
+        branch("Release", ["refs/heads/Release"], held(["merge", "squash"], False)),
+        branch("Experimental", ["refs/heads/Experimental"], [{"type": "deletion"}]),
+        {
+            "name": "Release tags",
+            "target": "tag",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": {
+                "ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}
+            },
+            "rules": [
+                # GitHub saves this rule without its one parameter, which is false by default, so
+                # sending it would differ from every saved copy.
+                {"type": "update"},
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+            ],
+        },
+    ]
+
+
+def merge_ruleset(have, want):
+    """The wanted ruleset, keeping what the repository added: extra required checks, a higher approval
+    count where approvals are required, and rules Branch Protection does not rule out."""
+    merged = json.loads(json.dumps(want))
+    have_rules = {r["type"]: r for r in have.get("rules", [])}
+    rules = []
+    for rule in merged["rules"]:
+        old = have_rules.get(rule["type"])
+        if rule["type"] == "required_status_checks" and old:
+            names = {c["context"] for c in rule["parameters"]["required_status_checks"]}
+            for c in old["parameters"].get("required_status_checks", []):
+                if c["context"] not in names:
+                    rule["parameters"]["required_status_checks"].append(c)
+        if rule["type"] == "pull_request" and old:
+            count = (old.get("parameters") or {}).get(
+                "required_approving_review_count"
+            ) or 0
+            if (
+                rule["parameters"]["required_approving_review_count"]
+                and count > rule["parameters"]["required_approving_review_count"]
+            ):
+                rule["parameters"]["required_approving_review_count"] = count
+        rules.append(rule)
+    wanted_types = {r["type"] for r in rules}
+    ruled_out = RULED_OUT.get(want["name"], set())
+    rules += [
+        r
+        for r in have.get("rules", [])
+        if r["type"] not in wanted_types
+        and ruled_out is not None
+        and r["type"] not in ruled_out
+    ]
+    merged["rules"] = rules
+    return merged
+
+
+def stale_checks(have, checks):
+    for rule in have.get("rules", []):
+        if rule["type"] == "required_status_checks":
+            return sorted(
+                c["context"]
+                for c in rule["parameters"].get("required_status_checks", [])
+                if c["context"] not in checks
+            )
+    return []
+
+
+def normalize(ruleset):
+    """The parts of a ruleset this script sets, in a stable order, for comparing."""
+
+    def rule(r):
+        params = dict(r.get("parameters") or {})
+        if r["type"] == "required_status_checks":
+            params["required_status_checks"] = sorted(
+                (c["context"], c.get("integration_id"))
+                for c in params.get("required_status_checks", [])
+            )
+        if r["type"] == "pull_request":
+            params["allowed_merge_methods"] = sorted(
+                params.get("allowed_merge_methods") or []
+            )
+            params = {
+                k: params.get(k)
+                for k in (
+                    "allowed_merge_methods",
+                    "dismiss_stale_reviews_on_push",
+                    "require_code_owner_review",
+                    "require_last_push_approval",
+                    "required_approving_review_count",
+                    "required_review_thread_resolution",
+                )
+            }
+        return r["type"], json.dumps(params, sort_keys=True)
+
+    ref = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    return (
+        ruleset.get("target"),
+        ruleset.get("enforcement"),
+        sorted(ref.get("include") or []),
+        sorted(ref.get("exclude") or []),
+        sorted(
+            (a.get("actor_id"), a.get("actor_type"), a.get("bypass_mode"))
+            for a in ruleset.get("bypass_actors") or []
+        ),
+        sorted(rule(r) for r in ruleset.get("rules", [])),
+    )
+
+
+def main():
+    if not os.environ.get("GH_TOKEN"):
+        sys.exit(
+            "::error title=Repository settings::The repository-settings environment holds no "
+            "REPOSITORY_SETTINGS_TOKEN, so nothing can be read or changed."
+        )
+    api = Api()
+    repos = [
+        r
+        for r in api.pages("user/repos?affiliation=owner&visibility=all&sort=full_name")
+        if r["owner"]["login"].lower() == OWNER.lower()
+    ]
+    # Mask every private name before anything else is printed.
+    private_number = {}
+    for repo in sorted((r for r in repos if r["private"]), key=lambda r: r["id"]):
+        private_number[repo["id"]] = len(private_number) + 1
+        print(f"::add-mask::{repo['full_name']}")
+        print(f"::add-mask::{repo['name']}")
+
+    def label(repo):
+        return (
+            f"private repository {private_number[repo['id']]}"
+            if repo["private"]
+            else repo["full_name"]
+        )
+
+    total = len(repos)
+    if REPOSITORIES:
+        # A private repository may be named by its number, which keeps its name off the run page.
+        def names(repo):
+            return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
+
+        wanted = {entry.lower() for entry in REPOSITORIES}
+        unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
+        if unknown:
+            sys.exit(
+                "::error title=Repository settings::The repositories input names none of the "
+                f"account's repositories: {', '.join(unknown)}. Nothing was read or changed."
+            )
+        repos = [r for r in repos if names(r) & wanted]
+
+    out = open(SUMMARY, "a", encoding="utf-8")
+    mode = "Applied" if APPLY else "Dry run: nothing was changed"
+    out.write(f"## Repository settings\n\n{mode}.\n\n")
+    if REMOVE_RULESETS:
+        out.write(
+            "Removing the rulesets this workflow creates: no other setting is read or changed.\n\n"
+        )
+    if REPOSITORIES:
+        out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
+    failed = False
+    for repo in repos:
+        name = label(repo)
+        if repo["archived"] or repo["fork"]:
+            why = (
+                "archived, so read-only"
+                if repo["archived"]
+                else "a fork, which keeps its own project's settings"
+            )
+            out.write(f"### {name}\n\nSkipped: {why}.\n\n")
+            continue
+        # The list omits settings only a single repository's answer carries, such as the merge messages.
+        try:
+            status, full = api.get(f"repos/{repo['full_name']}")
+        except RuntimeError as error:  # one repository failing never stops the rest
+            status, full = 0, str(error)
+        if status != 200:
+            failed = True
+            out.write(f"### {name}\n\n- ❌ could not read it ({status})\n\n")
+            print(
+                f"::error title=Repository settings::{name}: could not read it ({status})"
+            )
+            continue
+        run = Repository(api, full, name)
+        if REMOVE_RULESETS:
+            try:
+                run.remove_rulesets()
+            except Exception as error:  # one repository failing never stops the rest
+                run.errors.append(f"remove_rulesets: {error}")
+        else:
+            run.run()
+        out.write(f"### {name}\n\n")
+        for line in run.changes:
+            out.write(f"- {line}\n")
+        for line in run.notes:
+            out.write(f"- ⚠️ {line}\n")
+            print(f"::warning title=Repository settings::{name}: {line}")
+        for line in run.errors:
+            out.write(f"- ❌ {line}\n")
+            print(f"::error title=Repository settings::{name}: {line}")
+        if not (run.changes or run.notes or run.errors):
+            out.write(
+                "- Holds none of these rulesets.\n" if REMOVE_RULESETS else "- Already in line.\n"
+            )
+        out.write("\n")
+        failed = failed or bool(run.errors)
+    if REMOVE_RULESETS:
+        out.close()
+        sys.exit(1 if failed else 0)
+    out.write(
+        "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
+        "branch moves only when the repository's phase does:\n\n"
+    )
+    for line in BY_HAND:
+        out.write(f"- {line}\n")
+    out.close()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

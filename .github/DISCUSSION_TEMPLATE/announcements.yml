@@ -1,0 +1,85 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Lead with what is changing and who it affects, then link the details. Readers skim announcements for whether they need to act, so say that plainly.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What Kind Of Announcement Is It?
+      options:
+        - A release
+        - A breaking change
+        - A deprecation or removal
+        - A fixed vulnerability
+        - Planned work or a change of plans
+        - Maintenance or downtime
+        - A change to policies or guidelines
+        - An event
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: If the announcement is about a repository, its name or link. If it covers more than one, list them.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release, tag or milestone, if there is one.
+  - type: input
+    id: date
+    attributes:
+      label: When It Takes Effect
+      description: The date, and the time with its time zone if it matters.
+      placeholder: 6 March 2027
+  - type: markdown
+    attributes:
+      value: |
+        ### 📢 The Announcement
+
+        Write the first sentence for someone who reads nothing else.
+  - type: textarea
+    id: announcement
+    attributes:
+      label: Announcement
+      description: What is changing, why, and when.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Who It Affects
+      description: Who will notice the change, and how.
+  - type: dropdown
+    id: urgency
+    attributes:
+      label: Do Readers Need To Act?
+      options:
+        - No action is needed
+        - Action is recommended
+        - Action is required
+    validations:
+      required: true
+  - type: textarea
+    id: action
+    attributes:
+      label: Action Needed
+      description: What readers need to do, and by when, if anything.
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      description: Release notes, issues, pull requests or docs with the details.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Post
+      description: The required box is what every announcement needs. Tick the others that are true.
+      options:
+        - label: Nothing here is private, such as an unfixed vulnerability, personal details or access keys.
+          required: true
+        - label: It says who is affected and whether they need to act, and links the details.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.

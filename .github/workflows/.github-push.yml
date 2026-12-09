@@ -1,0 +1,76 @@
+name: .github Push
+
+# Checks every commit that lands on a long-lived branch, and tracks a failure there in an issue.
+# A topic branch is checked through its pull request, so its pushes run nothing here and its
+# pull request shows each check once. A promotion's head is a long-lived branch's tip, so its
+# pull request also lists the checks this push ran. Pushes also relabel the open pull requests
+# a change to their base puts in conflict.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  push:
+    branches: [Experimental, Development, Preview, Release]
+
+permissions: {}
+
+concurrency:
+  # One group per commit, so every commit that lands is checked, and none is cancelled.
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  secret-scan:
+    name: secret-scan
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/secret-scan.yml
+
+  workflow-lint:
+    name: workflow-lint
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/workflow-lint.yml
+
+  prose-lint:
+    name: prose-lint
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/prose-lint.yml
+    with:
+      check-external-links: false
+
+  license-check:
+    name: license-check
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/license-check.yml
+    with:
+      expected-license: none
+
+  hygiene:
+    name: hygiene
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/hygiene.yml
+
+  merge-conflict:
+    name: merge-conflict
+    permissions:
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/merge-conflict.yml
+
+  ci-failure:
+    name: ci-failure
+    needs:
+      - secret-scan
+      - workflow-lint
+      - prose-lint
+      - license-check
+      - hygiene
+    # Runs after every check, whatever their results.
+    if: always()
+    permissions:
+      actions: read # read the results of this run's other jobs
+      issues: write # open, comment on and close the tracking issue
+    uses: ./.github/workflows/ci-failure.yml
