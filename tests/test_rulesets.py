@@ -1,0 +1,226 @@
+"""The five rulesets Branch Protection sets: created, kept in line, and left alone where they should
+be."""
+
+import copy
+import unittest
+
+from fake_api import Fake, area, base_routes, in_line_rulesets, load, repo
+
+
+def routes_with(rulesets):
+    routes = base_routes()
+    routes["rulesets"] = (200, rulesets)
+    return routes
+
+
+def by_name(rulesets):
+    return {ruleset["name"]: ruleset for ruleset in rulesets}
+
+
+class RulesetsInLine(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+
+    def test_saved_rulesets_that_match_change_nothing(self):
+        fake = Fake(routes_with(in_line_rulesets(self.m)))
+        run = area(self.m, fake, repo(self.m), "rulesets")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(run.errors, [])
+        self.assertEqual(fake.writes(), [])
+
+    def test_missing_rulesets_are_created_with_one_signature_note(self):
+        run = area(self.m, Fake(), repo(self.m), "rulesets")
+        self.assertEqual(
+            run.changes,
+            [
+                "Would create ruleset 'Integration'",
+                "Would create ruleset 'Preview'",
+                "Would create ruleset 'Release'",
+                "Would create ruleset 'Experimental'",
+                "Would create ruleset 'Release tags'",
+            ],
+        )
+        signature_notes = [n for n in run.notes if "Verified commits" in n]
+        self.assertEqual(len(signature_notes), 1, run.notes)
+
+    def test_without_required_checks_the_status_checks_rule_is_left_out(self):
+        run = area(self.m, Fake(), repo(self.m), "rulesets")
+        self.assertIn(
+            "no workflow on the default branch reports a required check, so the rulesets leave "
+            "the status checks rule out",
+            run.notes,
+        )
+        for ruleset in self.m.desired_rulesets([], 1, True):
+            types = {rule["type"] for rule in ruleset["rules"]}
+            self.assertNotIn("required_status_checks", types, ruleset["name"])
+
+    def test_unreadable_rulesets_are_a_note_not_a_change(self):
+        routes = base_routes()
+        routes["rulesets"] = (403, {"message": "Upgrade to GitHub Pro"})
+        run = area(self.m, Fake(routes), repo(self.m, public=False), "rulesets")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(len(run.notes), 1)
+        self.assertTrue(
+            run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
+        )
+
+
+class RulesetsKeepWhatTheRepositoryAdded(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+        self.saved = in_line_rulesets(self.m)
+        named = by_name(self.saved)
+        named["Release"]["rules"] += [
+            {"type": "required_linear_history"},
+            {"type": "code_scanning", "parameters": {}},
+        ]
+        named["Experimental"]["rules"] += [{"type": "non_fast_forward"}]
+        named["Integration"]["rules"] += [{"type": "creation"}]
+        self.run_ = area(self.m, Fake(routes_with(self.saved)), repo(self.m), "rulesets")
+
+    def test_rules_branch_protection_rules_out_are_removed(self):
+        self.assertIn("Would update ruleset 'Release'", self.run_.changes)
+        self.assertIn(
+            "ruleset 'Release' held code_scanning, required_linear_history, which Branch "
+            "Protection rules out, so the run removes it",
+            self.run_.notes,
+        )
+        merged = self.m.merge_ruleset(
+            by_name(self.saved)["Release"], by_name(self.m.desired_rulesets([], 1, True))["Release"]
+        )
+        self.assertTrue(
+            {r["type"] for r in merged["rules"]}.isdisjoint(
+                {"required_linear_history", "code_scanning"}
+            )
+        )
+
+    def test_experimental_keeps_deletion_as_its_one_rule(self):
+        self.assertIn("Would update ruleset 'Experimental'", self.run_.changes)
+        self.assertIn(
+            "ruleset 'Experimental' held non_fast_forward, which Branch Protection rules out, so "
+            "the run removes it",
+            self.run_.notes,
+        )
+
+    def test_a_rule_the_repository_added_stays(self):
+        self.assertNotIn("Would update ruleset 'Integration'", self.run_.changes)
+        self.assertIn(
+            "ruleset 'Integration' also holds creation, which the repository added and the "
+            "run keeps",
+            self.run_.notes,
+        )
+
+
+class MergeRuleset(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+
+    def checks(self, ruleset):
+        for rule in ruleset["rules"]:
+            if rule["type"] == "required_status_checks":
+                return [c["context"] for c in rule["parameters"]["required_status_checks"]]
+        return None
+
+    def test_extra_required_checks_are_kept(self):
+        want = by_name(self.m.desired_rulesets(["lint"], 1, False))["Integration"]
+        have = copy.deepcopy(want)
+        have["rules"][1]["parameters"]["required_status_checks"].append(
+            {"context": "e2e", "integration_id": 15368}
+        )
+        self.assertEqual(self.checks(self.m.merge_ruleset(have, want)), ["lint", "e2e"])
+
+    def test_a_higher_approval_count_is_kept_where_approvals_are_required(self):
+        want = by_name(self.m.desired_rulesets([], 2, False))["Integration"]
+        have = copy.deepcopy(want)
+        have["rules"][0]["parameters"]["required_approving_review_count"] = 3
+        merged = self.m.merge_ruleset(have, want)
+        self.assertEqual(merged["rules"][0]["parameters"]["required_approving_review_count"], 3)
+
+    def test_an_approval_count_is_dropped_for_one_maintainer(self):
+        want = by_name(self.m.desired_rulesets([], 1, False))["Integration"]
+        have = copy.deepcopy(want)
+        have["rules"][0]["parameters"]["required_approving_review_count"] = 3
+        merged = self.m.merge_ruleset(have, want)
+        self.assertEqual(merged["rules"][0]["parameters"]["required_approving_review_count"], 0)
+
+    def test_a_required_check_no_workflow_reports_is_named(self):
+        saved = in_line_rulesets(self.m, checks=["gone"])
+        run = area(self.m, Fake(routes_with(saved)), repo(self.m), "rulesets")
+        self.assertIn(
+            "ruleset 'Integration' requires gone, which no workflow on the default branch "
+            "reports, so a pull request waits on it: rename or remove it",
+            run.notes,
+        )
+
+
+class Maintainers(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+
+    def pull_request_rule(self, run):
+        body = next(
+            body
+            for method, path, body in run.api.calls
+            if method == "POST" and path.endswith("/rulesets") and body["name"] == "Integration"
+        )
+        return body["rules"][0]["parameters"]
+
+    def test_two_maintainers_need_each_others_approval(self):
+        routes = base_routes()
+        people = [{"type": "User", "permissions": {"push": True}}] * 2
+        routes["collaborators"] = (200, people + [{"type": "Bot", "permissions": {"push": True}}])
+        m = load(apply=True)
+        run = area(m, Fake(routes), repo(m), "rulesets")
+        rule = self.pull_request_rule(run)
+        self.assertEqual(rule["required_approving_review_count"], 1)
+        self.assertTrue(rule["require_code_owner_review"])
+        self.assertTrue(rule["require_last_push_approval"])
+
+    def test_unreadable_collaborators_count_as_one_maintainer(self):
+        routes = base_routes()
+        routes["collaborators"] = (403, {"message": "Forbidden"})
+        m = load(apply=True)
+        run = area(m, Fake(routes), repo(m), "rulesets")
+        self.assertEqual(self.pull_request_rule(run)["required_approving_review_count"], 0)
+        self.assertTrue(
+            any(n.startswith("could not count maintainers") for n in run.notes), run.notes
+        )
+
+
+class Archiving(unittest.TestCase):
+    """Branch Protection's archive steps disable some rulesets before Archived becomes the
+    default branch."""
+
+    def setUp(self):
+        self.m = load()
+        saved = [r for r in in_line_rulesets(self.m) if r["name"] != "Release"]
+        for ruleset in saved:
+            if ruleset["name"] in ("Preview", "Experimental"):
+                ruleset["enforcement"] = "disabled"
+        self.routes = routes_with(saved)
+
+    def test_disabled_rulesets_stay_disabled_and_missing_ones_are_not_made(self):
+        run = area(self.m, Fake(self.routes), repo(self.m, default="Archived"), "rulesets")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(
+            sorted(n for n in run.notes if "stays disabled" in n),
+            [
+                "ruleset 'Experimental' stays disabled while Archived is the default branch",
+                "ruleset 'Preview' stays disabled while Archived is the default branch",
+            ],
+        )
+
+    def test_outside_archiving_a_disabled_ruleset_is_switched_back_on(self):
+        run = area(self.m, Fake(self.routes), repo(self.m), "rulesets")
+        self.assertEqual(
+            sorted(run.changes),
+            [
+                "Would create ruleset 'Release'",
+                "Would update ruleset 'Experimental'",
+                "Would update ruleset 'Preview'",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

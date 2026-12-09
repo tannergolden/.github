@@ -1,0 +1,326 @@
+"""A fake GitHub API for the settings script's tests, so they run with no network and no token.
+
+The script reads its settings from the environment when it is imported, so each test loads a fresh
+copy of it with the environment it needs, then puts the environment back.
+"""
+
+import contextlib
+import copy
+import importlib.util
+import io
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "repository-settings.py"
+OWNER = "tannergolden"
+DOT_GITHUB = f"{OWNER}/.github"
+
+# The script parses workflow files with the yq GitHub's runners carry, and exits without it. Away
+# from CI the workflow tests skip without yq; in CI they run, so a runner without it fails them.
+needs_yq = unittest.skipUnless(
+    shutil.which("yq") or os.environ.get("CI") == "true",
+    "yq parses the workflow files, as on a runner",
+)
+
+
+def load(apply=False, repositories="", remove=False):
+    """A fresh copy of the script, imported with this run's inputs."""
+    env = {
+        "OWNER": OWNER,
+        "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
+        "APPLY": "true" if apply else "false",
+        "REPOSITORIES": repositories,
+        "REMOVE_RULESETS": "true" if remove else "false",
+    }
+    with mock.patch.dict(os.environ, env):
+        # A step summary from the environment, as in CI, would collect the tests' output.
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        spec = importlib.util.spec_from_file_location("repository_settings", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    module.SUMMARY = os.devnull
+    return module
+
+
+def base_routes():
+    """The answers for a public repository already in line with the standards, apart from its
+    rulesets and labels, which each test sets."""
+    return {
+        "actions/permissions": (
+            200,
+            {"enabled": True, "allowed_actions": "selected", "sha_pinning_required": True},
+        ),
+        "actions/permissions/selected-actions": (
+            200,
+            {
+                "github_owned_allowed": True,
+                "verified_allowed": False,
+                "patterns_allowed": [f"{OWNER}/*"],
+            },
+        ),
+        "actions/permissions/workflow": (
+            200,
+            {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False},
+        ),
+        "actions/permissions/fork-pr-contributor-approval": (
+            200,
+            {"approval_policy": "all_external_contributors"},
+        ),
+        "actions/permissions/artifact-and-log-retention": (
+            200,
+            {"days": 90, "maximum_allowed_days": 90},
+        ),
+        "actions/policies": (200, {"total_count": 0, "policies": []}),
+        "code-scanning/default-setup": (200, {"state": "configured", "languages": ["python"]}),
+        "vulnerability-alerts": (204, None),
+        "automated-security-fixes": (200, {"enabled": True}),
+        "immutable-releases": (200, {"enabled": True}),
+        "private-vulnerability-reporting": (200, {"enabled": True}),
+        "rulesets": (200, []),
+        "branches": (200, []),
+        "collaborators": (200, [{"type": "User", "permissions": {"push": True}}]),
+        "labels": (200, []),
+        "contents/.github/workflows": (404, {"message": "Not Found"}),
+    }
+
+
+def in_line_labels(module):
+    """The shared labels exactly as the script sets them."""
+    return [{"name": n, "color": c, "description": d} for n, c, d in module.LABELS]
+
+
+def in_line_rulesets(module, checks=(), maintainers=1, codeql=True):
+    """The five rulesets as GitHub returns them once saved: with ids, and with a parameter GitHub
+    adds that the script does not set, which a comparison must ignore."""
+    saved = []
+    for number, ruleset in enumerate(
+        module.desired_rulesets(list(checks), maintainers, codeql), start=1
+    ):
+        ruleset = copy.deepcopy(ruleset)
+        ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
+        for rule in ruleset["rules"]:
+            if rule["type"] == "pull_request":
+                rule["parameters"]["require_extra_approval_for_unattributed_changes"] = True
+        saved.append(ruleset)
+    return saved
+
+
+def repo(module, public=True, open_pull_requests=False, default="Development", **extra):
+    """A repository as GET repos/{owner}/{repo} returns it, in line with the standards."""
+    data = {
+        "full_name": f"{OWNER}/x",
+        "name": "x",
+        "id": 1,
+        "private": not public,
+        "default_branch": default,
+        "node_id": "R_1",
+        "archived": False,
+        "fork": False,
+        "owner": {"login": OWNER},
+        "has_issues": True,
+        "has_pull_requests": True,
+        "has_wiki": False,
+        "has_projects": False,
+        "has_discussions": False,
+        "pull_request_creation_policy": "all" if open_pull_requests else "collaborators_only",
+    }
+    data.update(module.MERGE)
+    if public:
+        data["security_and_analysis"] = {
+            "secret_scanning": {"status": "enabled"},
+            "secret_scanning_push_protection": {"status": "enabled"},
+        }
+    data.update(extra)
+    return data
+
+
+class Fake:
+    """Answers the script's calls from fixed routes and records every call it makes.
+
+    Routes are keyed by the path after repos/{owner}/{repo}/, without its query. Files are keyed by
+    their path in the repository. GraphQL answers are keyed by a piece of the query they answer.
+    A write answers 200 unless WRITE_FAILURES holds a (method, path piece) that matches it.
+    """
+
+    def __init__(self, routes=None, files=None, graphql=None, write_failures=None):
+        self.routes = base_routes() if routes is None else routes
+        self.files = files or {}
+        self.graphql_answers = graphql or {}
+        self.write_failures = write_failures or {}
+        self.calls = []
+
+    def call(self, method, path, body=None, accept=None):
+        self.calls.append((method, path, body))
+        if path == "graphql":
+            return self._graphql(body["query"])
+        if method != "GET":
+            for (fail_method, piece), answer in self.write_failures.items():
+                if method == fail_method and piece in path:
+                    return answer
+            return (204, None) if method == "DELETE" else (200, {})
+        return self._read(path)
+
+    def _graphql(self, query):
+        if "mutation" in query:
+            return self.graphql_answers.get("mutation", (200, {"data": {}}))
+        for piece, answer in self.graphql_answers.items():
+            if piece in query:
+                return answer
+        if "issueCreationPolicy" in query:
+            return 200, {"data": {"repository": {"issueCreationPolicy": "COLLABORATORS_ONLY"}}}
+        return 200, {
+            "data": {
+                "repository": {"discussions": {"totalCount": 0}, "projectsV2": {"totalCount": 0}}
+            }
+        }
+
+    def _read(self, path):
+        plain = path.split("?")[0]
+        rest = (
+            plain.split("/", 3)[3]
+            if plain.startswith("repos/") and plain.count("/") >= 3
+            else plain
+        )
+        if rest == "contents/.github/workflows" and self.files:
+            return 200, [
+                {"type": "file", "name": name.rsplit("/", 1)[-1], "path": name}
+                for name in self.files
+                if name.startswith(".github/workflows/")
+            ]
+        if rest.startswith("contents/") and rest != "contents/.github/workflows":
+            text = self.files.get(rest[len("contents/") :])
+            return (200, text) if text is not None else (404, {"message": "Not Found"})
+        if rest.startswith("rulesets/"):
+            wanted = int(rest.split("/")[1])
+            for ruleset in self.routes["rulesets"][1]:
+                if ruleset["id"] == wanted:
+                    return 200, ruleset
+            return 404, {"message": "Not Found"}
+        if rest in self.routes:
+            return self.routes[rest]
+        return 404, {"message": "Not Found"}
+
+    def get(self, path, accept=None):
+        return self.call("GET", path, accept=accept)
+
+    def pages(self, path):
+        status, data = self.get(path)
+        if status != 200:
+            raise RuntimeError(f"listing failed with {status}")
+        return data
+
+    def graphql(self, query, **variables):
+        status, data = self.call("POST", "graphql", {"query": query, "variables": variables})
+        if status != 200 or data.get("errors"):
+            raise RuntimeError(f"GraphQL failed with {status}")
+        return data["data"]
+
+    def writes(self):
+        """The REST calls that would change something."""
+        return [
+            (method, path)
+            for method, path, _ in self.calls
+            if method != "GET" and path != "graphql"
+        ]
+
+    def mutations(self):
+        return [
+            body["query"]
+            for method, path, body in self.calls
+            if path == "graphql" and "mutation" in body["query"]
+        ]
+
+
+def area(module, fake, data, *names):
+    """Run some of a repository's areas, or every one, and return the run."""
+    run = module.Repository(fake, data, data["full_name"])
+    if names:
+        for name in names:
+            getattr(run, name)()
+    else:
+        run.run()
+    return run
+
+
+class Account:
+    """The account main() lists: one Fake answers every repository, by name."""
+
+    def __init__(
+        self, module, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
+    ):
+        self.module = module
+        self.names, self.private, self.failing = names, set(private), set(failing)
+        self.skipped = skipped or {}
+        self.fake = Fake(routes)
+
+    def listing(self):
+        return [
+            {
+                "full_name": f"{OWNER}/{name}",
+                "name": name,
+                "private": name in self.private,
+                "id": number,
+                "archived": self.skipped.get(name) == "archived",
+                "fork": self.skipped.get(name) == "fork",
+                "owner": {"login": OWNER},
+            }
+            for number, name in enumerate(self.names, start=1)
+        ]
+
+    def api(self):
+        account = self
+
+        class Api:
+            def call(self, method, path, body=None, accept=None):
+                return account.fake.call(method, path, body, accept)
+
+            def get(self, path, accept=None):
+                if path.startswith(f"repos/{OWNER}/") and path.count("/") == 2:
+                    account.fake.calls.append(("GET", path, None))
+                    name = path.rsplit("/", 1)[1]
+                    if name in account.failing:
+                        raise RuntimeError("network down")
+                    return 200, repo(
+                        account.module,
+                        public=name not in account.private,
+                        full_name=f"{OWNER}/{name}",
+                        name=name,
+                    )
+                return account.fake.get(path, accept)
+
+            def pages(self, path):
+                if path.startswith("user/repos"):
+                    return account.listing()
+                return account.fake.pages(path)
+
+            def graphql(self, query, **variables):
+                return account.fake.graphql(query, **variables)
+
+        return Api
+
+
+def run_main(module, account, token="not-a-real-token"):
+    """Run main() against ACCOUNT and return its exit code, summary and log."""
+    module.Api = account.api()
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as folder:
+        module.SUMMARY = os.path.join(folder, "summary.md")
+        env = {"GH_TOKEN": token} if token else {}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            if not token:
+                os.environ.pop("GH_TOKEN", None)
+            try:
+                module.main()
+                code = 0
+            except SystemExit as exit_:
+                code = exit_.code
+        summary = (
+            Path(module.SUMMARY).read_text(encoding="utf-8")
+            if os.path.exists(module.SUMMARY)
+            else ""
+        )
+    return code, summary, out.getvalue()
