@@ -47,6 +47,7 @@ for it.
 | `.github/CONTRIBUTING.md`          | How to propose and make a change, using AI included             |
 | `.github/SECURITY.md`              | How to report a vulnerability privately, and what happens next  |
 | `.github/SUPPORT.md`               | Where to ask a question or report a problem                     |
+| `.github/FUNDING.yml`              | The links behind the Sponsor button                             |
 | `.github/pull_request_template.md` | The starting text of every pull request                         |
 | `.github/VULNERABILITY_REPORT.yml` | The form for private vulnerability reports                      |
 | `.github/ISSUE_TEMPLATE/`          | The issue forms, and `config.yml` for the chooser's links       |
@@ -88,8 +89,8 @@ for it.
 - **Labels.** A form or a workflow can only apply a label the repository already has, so every
   repository that takes the forms creates their labels, as [Forms & Templates](Forms-&-Templates.md)
   lists.
-- **Settings**, such as Discussions or private vulnerability reporting, which the defaults point to
-  but cannot turn on.
+- **Settings**, such as Discussions, private vulnerability reporting or Sponsorships, which the
+  defaults point to but cannot turn on.
 
 ---
 
