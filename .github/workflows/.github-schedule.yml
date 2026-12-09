@@ -46,20 +46,13 @@ jobs:
       pull-requests: read # read the issues a pull request closes
     uses: ./.github/workflows/issue-status.yml
 
-  pr-size:
-    name: pr-size
+  pull-request-triage:
+    name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes for generated files
-      pull-requests: write # set the size label
-    uses: ./.github/workflows/pr-size.yml
-
-  pr-labels:
-    name: pr-labels
-    permissions:
-      contents: read # find the latest release's date
+      contents: read # read .gitattributes and the latest release's date
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the type and semver labels
-    uses: ./.github/workflows/pr-labels.yml
+      pull-requests: write # set the size, type and semver labels
+    uses: ./.github/workflows/pull-request-triage.yml
 
   bot-pull-requests:
     name: bot-pull-requests
