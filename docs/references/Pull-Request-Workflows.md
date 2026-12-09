@@ -72,10 +72,11 @@ API lists no more. Bots meet the same rules.
 Checks that a pull request moves work along a path [Branching Strategy & Workflow][branching]
 allows, reading only the head and base branch names. A topic branch is `<type>/<topic>` in
 lowercase words joined by hyphens, and merges into the default branch, into `Experimental` for a
-spike, or stacks on another topic branch. A `hotfix/` branch merges into `Release`, until `Release` is the default branch. A
-promotion goes one tier up, and only `Release` merges back, into `Development`. No branch takes a
-long-lived branch's name in another letter case, and `Archived` takes no pull requests. The
-long-lived branches are fixed in the workflow.
+spike, or stacks on another topic branch, never into `Preview` or `Release`. A `hotfix/` branch
+merges into `Release`, the one exception, whichever branch is the default. A promotion goes one tier
+up, and only `Release` merges back, into `Development`. No branch takes a long-lived branch's name
+in another letter case, and `Archived` takes no pull requests. The long-lived branches are fixed in
+the workflow.
 
 | Input                 | Default                     | Sets                                                                                     |
 | :-------------------- | :-------------------------- | :--------------------------------------------------------------------------------------- |
