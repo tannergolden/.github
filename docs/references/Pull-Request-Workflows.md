@@ -111,9 +111,12 @@ Output: `size-label`, the label a pull request's counted lines call for.
 Sets the `type:` label a pull request's title names and the one `semver:` label it calls for, for
 [Repository Labels][labels]: `semver: major` for a `!` or a `BREAKING CHANGE:` footer,
 `semver: minor` for `feat` or a `type: deprecation` label, `semver: none` for a type that ships
-nothing, and `semver: patch` otherwise. A changed title swaps the type label it set. A title that is
-not a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries pull
-requests already labeled, so it takes only `type: release`, which keeps it out of the release notes.
+nothing, and `semver: patch` otherwise. A pull request that changes a file `shipped-paths` names
+takes at least `semver: patch`, whatever its title, so a `docs`, `test` or `ci` title cannot keep
+a shipped change out of the next release. A changed title swaps the type label it set. A title
+that is not a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries
+pull requests already labeled, so it takes only `type: release`, which keeps it out of the release
+notes.
 The scheduled run labels every open pull request and every one merged since the latest release, or
 every merged one before the first release, so the next release's notes sort them all. That catches
 a pull request merged before a run could write its labels, such as Dependabot's or a fork's.
@@ -123,13 +126,14 @@ closes, such as `type: accessibility` from an Accessibility Report, which no tit
 adds them, and an inherited `type: deprecation` moves it to `semver: minor`. A merged pull request
 is asked about its issues only when its description names one with a closing keyword.
 
-| Input                 | Default                                                         | Sets                                                                                   |
-| :-------------------- | :-------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| `type-labels`         | One `type:` label for each of the twelve types                  | `type=label` pairs: the label each title type adds                                     |
-| `no-release-types`    | `docs, test, ci`                                                | The types that take `semver: none`                                                     |
-| `long-lived-branches` | `Experimental, Development, Preview, Release`                   | The branches whose pull requests are promotions                                        |
-| `promotion-label`     | `type: release`                                                 | The one label a promotion takes; empty for none                                        |
-| `inherited-labels`    | `type: accessibility, type: security, type: deprecation, area:` | The labels taken from closed issues; `area:` takes every `area:` label; empty for none |
+| Input                 | Default                                                         | Sets                                                                                                             |
+| :-------------------- | :-------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
+| `type-labels`         | One `type:` label for each of the twelve types                  | `type=label` pairs: the label each title type adds                                                               |
+| `no-release-types`    | `docs, test, ci`                                                | The types that take `semver: none`                                                                               |
+| `long-lived-branches` | `Experimental, Development, Preview, Release`                   | The branches whose pull requests are promotions                                                                  |
+| `promotion-label`     | `type: release`                                                 | The one label a promotion takes; empty for none                                                                  |
+| `inherited-labels`    | `type: accessibility, type: security, type: deprecation, area:` | The labels taken from closed issues; `area:` takes every `area:` label; empty for none                           |
+| `shipped-paths`       | Empty, for none                                                 | Newline-separated patterns for the files the repository ships, such as `src/**`; `*` also matches across folders |
 
 ### Release Preview
 

@@ -46,3 +46,9 @@ jobs:
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # set the size, type and semver labels, and the version note
     uses: ./.github/workflows/pull-request-triage.yml
+    with:
+      # This repository ships its reusable workflows and their scripts; its own callers, named
+      # .github-*, ship nothing.
+      shipped-paths: |-
+        .github/workflows/[!.]*.yml
+        .github/scripts/*
