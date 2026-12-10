@@ -17,6 +17,7 @@ jobs:
   release:
     name: release
     permissions:
+      actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
     uses: ./.github/workflows/release.yml
     with:

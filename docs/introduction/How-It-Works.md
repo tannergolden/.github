@@ -111,13 +111,15 @@ tannergolden/.github
 │   ├── <health files, forms and templates>   inherited by every repository
 │   ├── dependabot.yml                        keeps the pinned actions current
 │   ├── zizmor.yml                            zizmor's settings for this repository's own workflows
-│   ├── scripts/repository-settings.py        what the settings workflow runs
+│   ├── scripts/
+│   │   ├── release-version.py                the release workflow's version checks
+│   │   └── repository-settings.py            what the settings workflow runs
 │   └── workflows/
 │       ├── .github-<caller>.yml              this repository's own callers, each named with an emoji
 │       ├── .github-settings.yml              this repository's own: every repository's settings, by hand
 │       └── <name>.yml                        the reusable workflows, grouped by the events that run them
 ├── docs/                                     these pages
-├── tests/                                    the settings script's tests
+├── tests/                                    the scripts' tests
 ├── .editorconfig                             with .gitattributes, .gitignore, CODEOWNERS and
 ├── .gitattributes                            README.md, the root files Repository Hygiene
 ├── .gitignore                                requires
