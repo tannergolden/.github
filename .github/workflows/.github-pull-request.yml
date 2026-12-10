@@ -2,12 +2,12 @@ name: 🔀 Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets: the
 # shared checks, its commits and title, the path its branch takes, its labels, whether it conflicts
-# with its base, the scripts' tests, and whether a change to a reusable workflow could break a
-# caller without saying so. It runs on 'edited' too, so a title or base changed after the last push
-# is checked again before the squash merge, and on label changes, since 'type: deprecation' moves
-# the semver label. Every job runs on every event here, so no check shows as skipped: the tests job
-# passes without running them when neither the scripts, their tests nor the workflows they read
-# changed.
+# with its base, the scripts' tests, whether a change to a reusable workflow could break a caller
+# without saying so, and whether the Python passes ruff. It runs on 'edited' too, so a title or base
+# changed after the last push is checked again before the squash merge, and on label changes, since
+# 'type: deprecation' moves the semver label. Every job runs on every event here, so no check shows
+# as skipped: the tests job passes without running them when neither the scripts, their tests nor
+# the workflows they read changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -106,13 +106,14 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: python3 -m unittest discover --start-directory tests --verbose
 
-  # Named lint, one of the own checks the rulesets require, so a red run blocks the merge.
+  # Named lint, one of the own checks the rulesets require, so a red run blocks the merge. It checks
+  # each reusable workflow's interface against the base, then lints and format-checks the Python.
   lint:
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # read each reusable workflow on the base and on the head
+      contents: read # read each reusable workflow on the base and on the head, and the Python
     steps:
       - name: Check out the full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,3 +136,23 @@ jobs:
             cp .github/scripts/workflow-interface.py "$script"
           fi
           python3 -I "$script"
+
+      - name: Lint and format-check the Python
+        # Runs after a failed interface check too, so one run reports both.
+        if: ${{ !cancelled() }}
+        env:
+          RUFF_REQUIREMENT: >-
+            ruff==0.16.9
+            --hash=sha256:a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/ruff"
+          echo "$RUFF_REQUIREMENT" > "${RUNNER_TEMP}/ruff-requirements.txt"
+          "${RUNNER_TEMP}/ruff/bin/pip" install --quiet --disable-pip-version-check --no-deps \
+            --require-hashes --requirement "${RUNNER_TEMP}/ruff-requirements.txt"
+          ruff="${RUNNER_TEMP}/ruff/bin/ruff"
+          status=0
+          "$ruff" check --select E,F,B --line-length 100 --output-format github .github/scripts tests \
+            || status=1
+          "$ruff" format --check --line-length 100 .github/scripts tests || status=1
+          exit "$status"

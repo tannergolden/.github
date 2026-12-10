@@ -118,7 +118,8 @@ no license. For now, Content Checks also takes `check-external-links: false`, si
 the standards return 404 until they are published there. Pull Request also runs the scripts'
 tests, which pass without running when neither the scripts, their tests nor the workflows they read
 changed, and the **lint** check, which fails a pull request that could break a caller without
-saying so, as [What Breaks A Caller](Versioning-&-Rollout.md#-what-breaks-a-caller) sets out.
+saying so, as [What Breaks A Caller](Versioning-&-Rollout.md#-what-breaks-a-caller) sets out, or
+whose Python fails ruff.
 
 `.github-settings.yml`, named ⚙️ Settings, sits beside them, but it is no caller: it calls no shared
 workflow, nothing calls it, and it runs only when a person starts it, as
