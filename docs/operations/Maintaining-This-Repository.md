@@ -109,6 +109,8 @@ vulnerability reporting, are in the [README](../../README.md). The workflows add
   release.
 - **Issues are on**, so [CI Failure](../references/Check-Workflows.md#ci-failure) has somewhere to
   track a failing branch.
+- **Discussions has an Announcements category**, where each published release starts its
+  discussion, as [Release](../references/Release-Workflow.md#-what-it-links) sets out.
 
 ---
 

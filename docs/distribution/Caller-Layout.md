@@ -43,7 +43,7 @@ starts on:
 | 📤 Push                | A push to a long-lived branch                                                                                  | Baseline Checks, Content Checks, then CI Failure                                             |
 | ⏰ Schedule            | A daily schedule                                                                                               | Baseline Checks, Daily Upkeep, Issue Status, Pull Request Triage                             |
 | 🔔 Tracking            | An issue closed, a pull request opened, reopened, marked ready, made a draft or closed, or a release published | Issue Status                                                                                 |
-| 🏷️ Release Tag         | A pushed `v*.*.*` tag                                                                                          | Release                                                                                      |
+| 🏷️ Release Tag         | A pushed `v*.*.*` tag, or a release published                                                                  | Release                                                                                      |
 
 - **Every job in a caller runs on every event that starts it.** A job its `if:` skips still lists as
   a check, and a check two events run, such as a push and a pull request, lists twice. So a pull
@@ -405,13 +405,16 @@ jobs:
 ```yaml
 name: 🏷️ Release Tag
 
-# Checks each version tag against Semantic Versioning and drafts its release.
+# Checks each version tag against Semantic Versioning and drafts its release, and starts a
+# discussion for each release once it is published.
 # It calls the shared workflows in tannergolden/.github, pinned to one release.
 # A job that builds and uploads assets goes after it, with needs: release.
 
 on:
   push:
     tags: ['v*.*.*']
+  release:
+    types: [published]
 
 permissions: {}
 
@@ -424,7 +427,7 @@ jobs:
     name: release
     permissions:
       actions: read # find the commit of the release workflow, to run its script
-      contents: write # draft the release, or fill in its notes
+      contents: write # draft the release, fill in its notes, or link its discussion
       pull-requests: read # read the semver label of each pull request the release holds
     uses: tannergolden/.github/.github/workflows/release.yml@<release-commit> # <version>
     with:

@@ -10,7 +10,8 @@ name: Release
 # patch, a candidate holds every hotfix on the release branch, and a release holds its last
 # candidate's code. The checks are in release-version.py beside this workflow, which the job checks
 # out at this workflow's commit. A draft the caller's build already made gets its notes filled in.
-# Builds nothing and uploads no assets. Runs only on a tag push.
+# Builds nothing and uploads no assets. When a release is published, it links a discussion to it,
+# which a draft cannot hold.
 
 on:
   workflow_call:
@@ -46,6 +47,14 @@ on:
         type: boolean
         required: false
         default: true
+      release-discussion-category:
+        description: >-
+          The Discussions category each published release starts a discussion in, which must
+          already exist. Empty starts none. The caller runs this workflow on 'release: published'
+          too, since a draft cannot hold a discussion.
+        type: string
+        required: false
+        default: Announcements
     outputs:
       version:
         description: The version the tag names, without its leading v.
@@ -65,7 +74,8 @@ permissions: {}
 jobs:
   release:
     name: Release
-    if: github.ref_type == 'tag'
+    # A published release starts its discussion: the run is not a tag push, so only that step runs.
+    if: github.ref_type == 'tag' || github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -79,6 +89,7 @@ jobs:
       release-url: ${{ steps.publish.outputs.release-url }}
     steps:
       - name: Check out the full history and tags
+        if: github.event_name != 'release'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -86,6 +97,7 @@ jobs:
           persist-credentials: false
 
       - name: Find the commit this workflow runs from
+        if: github.event_name != 'release'
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,6 +123,7 @@ jobs:
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
+        if: github.event_name != 'release'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.source.outputs.repository }}
@@ -120,6 +133,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify the tag
+        if: github.event_name != 'release'
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,6 +146,7 @@ jobs:
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
       - name: Draft the release
+        if: github.event_name != 'release'
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -175,4 +190,37 @@ jobs:
           fi
           url="$(gh "${args[@]}")"
           echo "release-url=${url}" >> "$GITHUB_OUTPUT"
+          echo "created=true" >> "$GITHUB_OUTPUT"
           echo "### Release: ${url}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the release's discussion
+        # A release published with this run's token starts no new run, so one published at once
+        # starts its discussion here.
+        if: >-
+          inputs.release-discussion-category != '' && (github.event_name == 'release' ||
+          (!inputs.draft && steps.publish.outputs.created == 'true'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          CATEGORY: ${{ inputs.release-discussion-category }}
+        run: |
+          set -uo pipefail
+          # A missing discussion should not fail a release that is already out, so this warns.
+          warn() {
+            local why="${1//$'\n'/ }"
+            echo "::warning title=Release discussion::No discussion started for ${TAG} in" \
+              "'${CATEGORY}': ${why}. Check that Discussions is on and the category exists, then" \
+              "link one from the release's edit page."
+            exit 0
+          }
+          id="${RELEASE_ID}"
+          if [ -z "$id" ]; then
+            id="$(gh api "repos/${REPOSITORY}/releases/tags/${TAG}" --jq .id 2>&1)" || warn "$id"
+          fi
+          # GitHub links a discussion once: asking again for a release that has one changes nothing.
+          url="$(gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" \
+            -f "discussion_category_name=${CATEGORY}" --jq '.discussion_url // ""' 2>&1)" || warn "$url"
+          [ -n "$url" ] || warn "GitHub linked none"
+          echo "### Release discussion: ${url}" >> "$GITHUB_STEP_SUMMARY"
