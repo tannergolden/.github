@@ -2,10 +2,14 @@ name: Release
 
 # Checks a pushed version tag against Semantic Versioning 2.0.0 and the commits it releases, then
 # drafts the GitHub release with notes drawn from the merged pull requests, as Releases &
-# Versioning sets. The tag must be annotated, signed and Verified, sit on the release branch (a
-# pre-release on the pre-release branch), and move the version by exactly one step, at least as
-# large as its Conventional Commits call for. A draft the caller's build already made gets its
-# notes filled in. Builds nothing and uploads no assets. Runs only on a tag push.
+# Versioning sets. The tag must be annotated, signed and Verified, and sit on the release branch, or
+# a release candidate (-rc.N, counting up from 1) on the pre-release branch. It must rise above every
+# released version, move one step from the highest version tag, and move from the previous release
+# by at least the step its Conventional Commits call for. A hotfix is a patch, a candidate holds
+# every hotfix on the release branch, and a release holds its last candidate's code. The checks are
+# in release-version.py beside this workflow, which the job checks out at this workflow's commit. A
+# draft the caller's build already made gets its notes filled in. Builds nothing and uploads no
+# assets. Runs only on a tag push.
 
 on:
   workflow_call:
@@ -64,6 +68,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the draft release
     outputs:
       version: ${{ steps.verify.outputs.version }}
@@ -78,6 +83,39 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The run lists each reusable workflow it calls with the commit it resolved to, so the
+          # script below runs from the same commit as this file. (job.workflow_sha says the same,
+          # but actionlint does not know it yet.)
+          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
+            [.referenced_workflows[]
+              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/release\\.yml@"))
+              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
+            | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
+            echo "::error title=Release::The run does not name one release workflow to take its script from: ${sources:-none}."
+            exit 1
+          fi
+          read -r repository sha <<< "$sources"
+          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the script beside this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Verify the tag
         id: verify
         env:
@@ -88,123 +126,7 @@ jobs:
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
           REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
           ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, re, subprocess, sys
-
-          SEMVER = re.compile(
-              r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-              r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-              r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
-          )
-          RANK = {"none": 0, "patch": 1, "minor": 2, "major": 3}
-          tag = os.environ["TAG"]
-          repo = os.environ["REPOSITORY"]
-          branch = os.environ["RELEASE_BRANCH"]
-
-          def fail(message):
-              print(f"::error title=Release::{message}")
-              sys.exit(1)
-
-          def run(*args):
-              return subprocess.run(args, check=True, capture_output=True, text=True).stdout
-
-          def output(name, value):
-              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-                  out.write(f"{name}={value}\n")
-
-          def parse(name):
-              m = SEMVER.match(name)
-              if not m:
-                  return None
-              return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4))
-
-          def precedence(v):
-              # SemVer 2.0.0 section 11: a pre-release ranks below its release, and its
-              # dot-separated identifiers compare numerically when numeric, otherwise in ASCII order.
-              core = v[:3]
-              if v[3] is None:
-                  return core + ((1,),)
-              ids = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in v[3].split("."))
-              return core + ((0,) + ids,)
-
-          current = parse(tag)
-          if current is None:
-              fail(f"{tag} is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0.")
-          if current[3] is not None and os.environ["ALLOW_PRERELEASE"] != "true":
-              fail(f"{tag} is a pre-release, and this repository does not release them.")
-
-          if os.environ["REQUIRE_SIGNED"] == "true":
-              ref = json.loads(run("gh", "api", f"repos/{repo}/git/ref/tags/{tag}"))
-              if ref["object"]["type"] != "tag":
-                  fail(f"{tag} is a lightweight tag. Release tags are annotated and signed: git tag -s.")
-              tag_object = json.loads(run("gh", "api", f"repos/{repo}/git/tags/{ref['object']['sha']}"))
-              verification = tag_object.get("verification") or {}
-              if not verification.get("verified"):
-                  fail(f"GitHub does not show {tag} as Verified ({verification.get('reason', 'unknown')}).")
-
-          commit = run("git", "rev-parse", f"{tag}^{{commit}}").strip()
-          if current[3] is not None:
-              branch = os.environ["PRERELEASE_BRANCH"]
-          if subprocess.run(["git", "merge-base", "--is-ancestor", commit, f"refs/remotes/origin/{branch}"]).returncode:
-              fail(f"{tag} is not on {branch}, the branch a tag like it must sit on.")
-
-          previous = None
-          for name in run("git", "tag", "--merged", commit, "--list", "v*").split():
-              v = parse(name)
-              if name == tag or v is None or v[3] is not None:
-                  continue
-              if precedence(v) < precedence(current) and (previous is None or precedence(v) > precedence(previous[1])):
-                  previous = (name, v)
-
-          output("version", tag[1:])
-          if previous is None:
-              output("previous-tag", "")
-              output("bump", "first")
-              print(f"{tag} is the first release, so no earlier version constrains it.")
-              sys.exit(0)
-
-          prev_name, prev = previous
-          log = run("git", "log", "--no-merges", "--format=%B%x1e", f"{prev_name}..{commit}")
-          header = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
-          required = "none"
-          for message in filter(str.strip, log.split("\x1e")):
-              title = message.strip().split("\n", 1)[0]
-              m = header.match(title)
-              if not m:
-                  continue
-              if m.group("bang") or re.search(r"^BREAKING[ -]CHANGE: ", message, re.M):
-                  need = "major"
-              elif m.group("type") == "feat":
-                  need = "minor"
-              elif m.group("type") in ("fix", "perf", "security", "revert"):
-                  need = "patch"
-              else:
-                  need = "none"
-              if RANK[need] > RANK[required]:
-                  required = need
-          if prev[0] == 0:
-              # Releases & Versioning: until 1.0.0, a breaking change bumps MINOR and anything
-              # else bumps PATCH.
-              required = {"major": "minor", "minor": "patch"}.get(required, required)
-
-          c, p = current, prev
-          if c[0] == p[0] + 1 and c[1] == 0 and c[2] == 0:
-              actual = "major"
-          elif c[0] == p[0] and c[1] == p[1] + 1 and c[2] == 0:
-              actual = "minor"
-          elif c[0] == p[0] and c[1] == p[1] and c[2] == p[2] + 1:
-              actual = "patch"
-          else:
-              fail(f"{tag} does not follow {prev_name} by one step: raise one number by one and reset the numbers after it to 0.")
-          if RANK[actual] < RANK[required]:
-              fail(f"The commits since {prev_name} call for a {required} release, but {tag} is a {actual} one.")
-          output("previous-tag", prev_name)
-          output("bump", actual)
-          floor = f"at least a {required} release" if required != "none" else "no particular step"
-          print(f"{tag} is a {actual} release after {prev_name}; its commits call for {floor}.")
-          PY
+        run: python3 -I .release-workflow/.github/scripts/release-version.py
 
       - name: Draft the release
         id: publish

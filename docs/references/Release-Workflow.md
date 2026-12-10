@@ -29,24 +29,44 @@ _A tag is checked before anyone can ship it._
 assets: a job that does goes after it in the caller, with `needs: release`, so it runs only once the
 tag passes.
 
-| Check name          | Acts on    | Calling job grants |
-| :------------------ | :--------- | :----------------- |
-| `release / Release` | A tag push | `contents: write`  |
+| Check name          | Acts on    | Calling job grants                 |
+| :------------------ | :--------- | :--------------------------------- |
+| `release / Release` | A tag push | `actions: read`, `contents: write` |
 
 ---
 
 ## ✅ What It Checks
 
-The tag fails, and no release is drafted, unless:
+A tag with a GitHub release, draft or published, has passed these checks; one without a release
+was refused. The tag fails, and no release is drafted, unless:
 
-1. **It is `v` and a Semantic Versioning 2.0.0 version**, such as `v1.4.0`. A pre-release, such as
-   `v1.5.0-rc.1`, passes only while `allow-prerelease` is on, as it is by default.
+1. **It is `v` and a Semantic Versioning 2.0.0 version**, such as `v1.4.0`. A pre-release is a
+   release candidate, `-rc.` and a number, such as `v1.5.0-rc.1`, and passes only while
+   `allow-prerelease` is on, as it is by default.
 2. **It is annotated and signed, and GitHub shows it as Verified**, while `require-signed-tag` is
    on.
-3. **It sits on the release branch**, or a pre-release on the pre-release branch.
-4. **It follows the previous stable release by exactly one step**, and that step is at least as
-   large as the Conventional Commits since then call for, as [Releases & Versioning][releases]
-   sets, before 1.0.0 included. A first release has nothing to follow.
+3. **It sits on the release branch**, or a candidate on the pre-release branch.
+4. **It rises above every released version**, so a version never goes back, and no candidate
+   comes after its own release. A stable version only has to rise above the stable releases, so a
+   hotfix can ship while the next version is still a candidate.
+5. **It moves one step from the highest stable version tag**: one number up by one, the numbers after it
+   reset to `0`. A first release is `v0.1.0`, or `v1.0.0`. A refused tag left in place still
+   holds its number, so the next tag moves past it.
+6. **It moves from the previous release by at least the step its Conventional Commits call for**,
+   as [Releases & Versioning][releases] sets, a breaking change one step smaller before `1.0.0`.
+7. **A candidate is the next one for its version**, counting up from `rc.1`, refused ones
+   included, **and holds every hotfix on the release branch**. A hotfix not yet merged back fails
+   it, with the steps to merge it back.
+8. **A hotfix is a patch.** A tag on a commit with one parent on the release branch is a hotfix's
+   squash commit, not a promotion's merge. Where the release and pre-release branches are the same
+   branch, every commit has one parent, so no tag counts as a hotfix.
+9. **A release holds its last candidate's code**: its tree matches the latest released candidate
+   of the same version, so it ships what the pre-release branch validated.
+
+The checks are in `release-version.py`, in `.github/scripts/` beside the workflow. The job finds
+the commit the caller pinned in the run's list of the workflows it calls, which `actions: read`
+reads, and checks out the script at that commit, so a release of the workflow and its script are
+always one.
 
 ---
 

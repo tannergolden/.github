@@ -115,9 +115,9 @@ GitHub resolves a local path to the same commit as the caller, so a pull request
 versions it changes, and a broken workflow fails here before any repository can pin it. They hold
 the same jobs as the blueprint below, with `expected-license: none`, since this repository grants
 no license. For now, Content Checks also takes `check-external-links: false`, since the links into
-the standards return 404 until they are published there. Pull Request also runs the settings
-script's tests, which pass without running when neither the script, its tests nor the workflows
-they read changed.
+the standards return 404 until they are published there. Pull Request also runs the scripts'
+tests, which pass without running when neither the scripts, their tests nor the workflows they
+read changed.
 
 `.github-settings.yml`, named ⚙️ Settings, sits beside them, but it is no caller: it calls no shared
 workflow, nothing calls it, and it runs only when a person starts it, as
@@ -421,6 +421,7 @@ jobs:
   release:
     name: release
     permissions:
+      actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
     uses: tannergolden/.github/.github/workflows/release.yml@<release-commit> # <version>
     with:
