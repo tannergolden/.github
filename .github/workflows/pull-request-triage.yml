@@ -14,14 +14,17 @@ name: Pull Request Triage
 # Pull Request Labels: Labels a topic branch's pull request with the 'type:' its title names and the
 # one 'semver:' label it calls for, as Repository Labels sets: 'semver: major' for a '!' or a
 # 'BREAKING CHANGE:' footer, 'semver: minor' for a feat title or 'type: deprecation', 'semver: none'
-# for a docs, test or ci title, and 'semver: patch' for anything else. A changed title swaps the
-# type label it set. A promotion carries pull requests already labeled, so it takes only 'type:
-# release', which keeps it out of the release notes. A pull request also takes the labels the issues
-# it closes carry that 'inherited-labels' names, such as 'type: accessibility', which no title
-# shows. A run for a fork's or Dependabot's pull request holds a read-only token, so it reports the
-# labels. A scheduled run labels every open pull request, theirs included, and every one merged
-# since the latest release, so the next release's notes sort them all. Reads only titles, bodies,
-# labels, the labels of the issues a pull request closes, and the latest release's date.
+# for a docs, test or ci title, and 'semver: patch' for anything else. A docs, test or ci title on a
+# pull request that changes a file 'shipped-paths' names takes 'semver: patch' instead, since what
+# ships changed whatever the title says. A changed title swaps the type label it set. A promotion
+# carries pull requests already labeled, so it takes only 'type: release', which keeps it out of the
+# release notes. A pull request also takes the labels the issues it closes carry that
+# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A run for a fork's
+# or Dependabot's pull request holds a read-only token, so it reports the labels. A scheduled run
+# labels every open pull request, theirs included, and every one merged since the latest release, so
+# the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
+# issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, and
+# the latest release's date.
 #
 # Release Preview: Comments on each promotion and hotfix pull request with the version to tag once
 # it merges, and the commands that tag it, as Releases & Versioning sets: a release candidate for a
@@ -161,6 +164,14 @@ on:
         type: string
         required: false
         default: Release
+      shipped-paths:
+        description: >-
+          Newline-separated file patterns for what the repository ships, such as src/**. A pull
+          request that changes a matching file takes at least 'semver: patch', whatever its title
+          type, so a docs, test or ci title cannot hold back a release. Empty for none.
+        type: string
+        required: false
+        default: ''
     outputs:
       size-label:
         description: On a pull request event, the size label its counted lines call for; empty for a promotion and on other events.
@@ -330,10 +341,11 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           PROMOTION_LABEL: ${{ inputs.promotion-label }}
           INHERITED: ${{ inputs.inherited-labels }}
+          SHIPPED: ${{ inputs.shipped-paths }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, re, subprocess, sys, urllib.parse
+          import fnmatch, json, os, re, subprocess, sys, urllib.parse
 
           repo = os.environ["REPOSITORY"]
           header = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: \S")
@@ -346,6 +358,7 @@ jobs:
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           promotion_label = os.environ["PROMOTION_LABEL"].strip()
           inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
+          shipped = [p.strip() for p in os.environ["SHIPPED"].splitlines() if p.strip()]
           owner, name = repo.split("/", 1)
           # A closing keyword and an issue, so a merged pull request with none skips the query.
           closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+\S*#\d+", re.I)
@@ -366,7 +379,19 @@ jobs:
                   existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", check=False).returncode == 0
               return existing[label]
 
-          def plan(title, body, current, old_title="", extra=frozenset()):
+          def ships(number):
+              """Whether the pull request changes a file the repository ships. A pattern's * also
+              matches across folders, and a renamed file counts by its old path too."""
+              r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100", check=False)
+              if r.returncode:
+                  # One unreadable list must not end a sweep over every open pull request.
+                  print(f"::warning title=Pull request labels::The files #{number} changes could not be read, so it is taken to ship one.")
+                  return True
+              pages = json.loads(r.stdout)
+              paths = {f[key] for page in pages for f in page for key in ("filename", "previous_filename") if f.get(key)}
+              return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in shipped)
+
+          def plan(title, body, current, old_title="", extra=frozenset(), number=None):
               """The labels a pull request's title and closed issues call for, and the ones to add
               and remove."""
               m = header.match(title)
@@ -378,7 +403,7 @@ jobs:
                   semver = "semver: major"
               elif kind == "feat" or "type: deprecation" in current | extra:
                   semver = "semver: minor"
-              elif kind in no_release:
+              elif kind in no_release and not (shipped and number and ships(number)):
                   semver = "semver: none"
               else:
                   semver = "semver: patch"
@@ -434,7 +459,7 @@ jobs:
                   result = promotion(current)
               else:
                   extra = from_issues(number)
-                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), extra)
+                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), extra, number)
               if result is None:
                   print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
                   sys.exit(0)
@@ -457,7 +482,7 @@ jobs:
                   else:
                       # Open pull requests are few, so each is asked; a merged one only if it names an issue.
                       ask = not merged or closes.search(pr.get("body") or "")
-                      result = plan(pr["title"], pr.get("body"), current, extra=from_issues(pr["number"]) if ask else frozenset())
+                      result = plan(pr["title"], pr.get("body"), current, extra=from_issues(pr["number"]) if ask else frozenset(), number=pr["number"])
                   if result is None:
                       return
                   wanted, add, remove = result
