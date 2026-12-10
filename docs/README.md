@@ -62,12 +62,12 @@ What this repository is, and why it works the way it does.
 
 How this repository's files and workflows reach every other repository.
 
-| Document                                                         | Covers                                                                                                 |
-| :--------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------- |
-| [Community Health Files](distribution/Community-Health-Files.md) | Which files GitHub serves from here, from where, and when a repository's own file wins                 |
-| [Forms & Templates](distribution/Forms-&-Templates.md)           | How the issue, discussion and vulnerability forms and the pull request template work, and their labels |
-| [Caller Layout](distribution/Caller-Layout.md)                   | One caller per event, this repository's own, and the blueprint every other repository copies           |
-| [Versioning & Rollout](distribution/Versioning-&-Rollout.md)     | How this repository is released, what breaks a caller, and how a repository moves to a release         |
+| Document                                                         | Covers                                                                                                                                             |
+| :--------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Community Health Files](distribution/Community-Health-Files.md) | Which files GitHub serves from here, from where, and when a repository's own file wins                                                             |
+| [Forms & Templates](distribution/Forms-&-Templates.md)           | How the issue, discussion and vulnerability forms and the pull request template work, and their labels                                             |
+| [Caller Layout](distribution/Caller-Layout.md)                   | One caller per event, this repository's own, and the blueprint every other repository copies                                                       |
+| [Versioning & Rollout](distribution/Versioning-&-Rollout.md)     | How this repository is released and supported, what breaks a caller, what to do when a release goes wrong, and how a repository moves to a release |
 
 ---
 

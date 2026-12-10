@@ -37,17 +37,17 @@ agents are in its Constitution, not repeated here.
 
 ## 📖 Read First
 
-| Before you                       | Read                                                                                                                 |
-| :------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
-| change any default               | [Using It][using] in the README, then [Community Health Files](docs/distribution/Community-Health-Files.md)          |
-| change a form or the template    | [Forms & Templates](docs/distribution/Forms-&-Templates.md), and GitHub's syntax pages under [GitHub's Pages][pages] |
-| add or change a shared workflow  | [Universal Workflows][universal], then [Maintaining This Repository](docs/operations/Maintaining-This-Repository.md) |
-| change a caller or the blueprint | [Caller Layout](docs/distribution/Caller-Layout.md)                                                                  |
-| tag or release this repository   | [Versioning & Rollout](docs/distribution/Versioning-&-Rollout.md)                                                    |
-| add, move or remove a file       | [What's Here][here] in the README                                                                                    |
-| restyle a document               | [Document Styling & Formatting][styling]                                                                             |
-| add or change a label            | [Repository Labels][labels]                                                                                          |
-| branch or commit                 | [Branching Strategy & Workflow][branching] and [Conventional Commits][commits]                                       |
+| Before you                              | Read                                                                                                                 |
+| :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| change any default                      | [Using It][using] in the README, then [Community Health Files](docs/distribution/Community-Health-Files.md)          |
+| change a form or the template           | [Forms & Templates](docs/distribution/Forms-&-Templates.md), and GitHub's syntax pages under [GitHub's Pages][pages] |
+| add or change a shared workflow         | [Universal Workflows][universal], then [Maintaining This Repository](docs/operations/Maintaining-This-Repository.md) |
+| change a caller or the blueprint        | [Caller Layout](docs/distribution/Caller-Layout.md)                                                                  |
+| tag, release or deprecate anything here | [Versioning & Rollout](docs/distribution/Versioning-&-Rollout.md)                                                    |
+| add, move or remove a file              | [What's Here][here] in the README                                                                                    |
+| restyle a document                      | [Document Styling & Formatting][styling]                                                                             |
+| add or change a label                   | [Repository Labels][labels]                                                                                          |
+| branch or commit                        | [Branching Strategy & Workflow][branching] and [Conventional Commits][commits]                                       |
 
 ---
 
