@@ -27,18 +27,20 @@ These workflows are the gates every pull request passes, and every push to a lon
 [Caller Layout](../distribution/Caller-Layout.md) sets out. Each gate only reads, so a run with a
 read-only token, from Dependabot or a fork, checks exactly as any other. CI Failure, the one that
 writes, acts only on a long-lived branch. Every input is optional unless its entry says
-otherwise, and its default is the standards' value.
+otherwise, and its default is the standards' value. Most live in a group with the other jobs that
+run on the same events, and take their inputs through it; the group's calling job grants every
+permission its jobs need.
 
-| Workflow                | Check name                              | Acts on                         | Calling job grants                      |
-| :---------------------- | :-------------------------------------- | :------------------------------ | :-------------------------------------- |
-| `secret-scan.yml`       | `secret-scan / Gitleaks`                | Pull Request, Push and Schedule | `contents: read`                        |
-| `dependency-review.yml` | `dependency-review / Dependency review` | Pull Request                    | `contents: read`                        |
-| `sign-off.yml`          | `sign-off / Sign-off`                   | Pull Request                    | `contents: read`, `pull-requests: read` |
-| `workflow-lint.yml`     | `workflow-lint / Workflow lint`         | Pull Request, Push and Schedule | `contents: read`                        |
-| `prose-lint.yml`        | `prose-lint / Prose lint`               | Pull Request and Push           | `contents: read`                        |
-| `license-check.yml`     | `license-check / License check`         | Pull Request and Push           | `contents: read`                        |
-| `hygiene.yml`           | `hygiene / Repository hygiene`          | Pull Request, Push and Schedule | `contents: read`                        |
-| `ci-failure.yml`        | `ci-failure / CI failure`               | Push, after every other check   | `actions: read`, `issues: write`        |
+| Workflow           | File                      | Check name                              | Acts on                         | Needs                                   |
+| :----------------- | :------------------------ | :-------------------------------------- | :------------------------------ | :-------------------------------------- |
+| Secret Scan        | `baseline-checks.yml`     | `baseline-checks / Gitleaks`            | Pull Request, Push and Schedule | `contents: read`                        |
+| Workflow Lint      | `baseline-checks.yml`     | `baseline-checks / Workflow lint`       | Pull Request, Push and Schedule | `contents: read`                        |
+| Repository Hygiene | `baseline-checks.yml`     | `baseline-checks / Repository hygiene`  | Pull Request, Push and Schedule | `contents: read`                        |
+| Prose Lint         | `content-checks.yml`      | `content-checks / Prose lint`           | Pull Request and Push           | `contents: read`                        |
+| License Check      | `content-checks.yml`      | `content-checks / License check`        | Pull Request and Push           | `contents: read`                        |
+| Sign-off           | `pull-request-checks.yml` | `pull-request-checks / Sign-off`        | Pull Request                    | `contents: read`, `pull-requests: read` |
+| Dependency Review  | `dependency-review.yml`   | `dependency-review / Dependency review` | Pull Request                    | `contents: read`                        |
+| CI Failure         | `ci-failure.yml`          | `ci-failure / CI failure`               | Push, after every other check   | `actions: read`, `issues: write`        |
 
 > [!NOTE]
 > Workflow Lint and Prose Lint read the repository's own tool settings from the commit they check,
@@ -88,11 +90,11 @@ names another address, `bot-sign-offs` maps its login to that address. It skips 
 passes a promotion, whose commits were checked when they merged, and fails a pull request of more
 than 250 commits, the most the API lists for one.
 
-| Input                 | Default                                       | Sets                                             |
-| :-------------------- | :-------------------------------------------- | :----------------------------------------------- |
-| `exempt-authors`      | Empty                                         | Logins whose commits are left out                |
-| `bot-sign-offs`       | `dependabot[bot]=support@github.com`          | `login=email` pairs for a bot's sign-off address |
-| `long-lived-branches` | `Experimental, Development, Preview, Release` | The branches whose pull requests are promotions  |
+| Input                     | Default                                       | Sets                                             |
+| :------------------------ | :-------------------------------------------- | :----------------------------------------------- |
+| `sign-off-exempt-authors` | Empty                                         | Logins whose commits are left out                |
+| `bot-sign-offs`           | `dependabot[bot]=support@github.com`          | `login=email` pairs for a bot's sign-off address |
+| `long-lived-branches`     | `Experimental, Development, Preview, Release` | The branches whose pull requests are promotions  |
 
 The Dependabot address is the one its commits show; GitHub does not document it.
 

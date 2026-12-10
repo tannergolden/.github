@@ -114,9 +114,12 @@ vulnerability reporting, are in the [README](../../README.md). The workflows add
 1. **Check it against [Universal Workflows][universal]**, and the summary in
    [AGENTS.md](../../AGENTS.md). A workflow that needs the caller's code, setup or secrets belongs
    in the caller's own repository instead.
-2. **Add it to the caller of each event it acts on** by local path, and to the same callers in the
-   [blueprint](../distribution/Caller-Layout.md#-the-caller-blueprint), never to a new caller.
-   Every job in a caller runs on every event that starts it, so none lists as a skipped check.
+2. **Add it to the group of shared jobs that runs on exactly its events**, such as Baseline Checks,
+   or start a group of its own with a plain name, called by local path from the caller of each of
+   its events, and from the same callers in the
+   [blueprint](../distribution/Caller-Layout.md#-the-caller-blueprint), never from a new caller.
+   Every job in a group runs on every event that starts it, so none lists as a skipped check. A job
+   that judges a change also joins `CHECK_JOBS` in the settings script, so rulesets require it.
 3. **Describe it on its reference page in the same change**: what it checks, its inputs, the
    permissions its calling job grants, its events, and what it does on a read-only run or with a
    feature turned off.

@@ -248,7 +248,8 @@ Some values come from the repository itself:
   every shared check that judges a change (secret scan, sign-off, commit lint, workflow lint, prose
   lint, license check, hygiene, branch flow and, on a public repository, dependency review), named
   as its callers report them, and its own `lint`, `test` and `build` jobs. The shared checks that
-  only set labels are never required. A workflow that filters its
+  only set labels are never required, even when they share a group with checks that are, as Merge
+  Conflict does in Content Checks, since the script chooses them job by job. A workflow that filters its
   `pull_request` trigger by branch or path is left out, and the summary says so: it skips some pull
   requests, and its check would then wait on them forever. A repository with none gets rulesets
   without the status checks rule.

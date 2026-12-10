@@ -65,7 +65,7 @@ uvx check-jsonschema --builtin-schema vendor.github-issue-forms <form.yml>
 uvx check-jsonschema --builtin-schema vendor.github-issue-config .github/ISSUE_TEMPLATE/config.yml
 uvx check-jsonschema --builtin-schema vendor.github-discussion <form.yml>
 
-# Each changed workflow, as Workflow Lint runs them; workflow-lint.yml pins the versions
+# Each changed workflow, as Workflow Lint runs them; baseline-checks.yml pins the versions
 actionlint
 uvx zizmor --offline .
 
@@ -110,8 +110,11 @@ text. In short, it:
 
 It also copes with a read-only token, as Dependabot's and a fork's runs hold, and with pull requests
 or issues turned off, by saying so in a notice or warning rather than failing. It passes actionlint
-and zizmor, and joins the caller of each event it acts on, `.github-<event>.yml` here and the same
-caller in the blueprint, never a caller of its own and never behind an `if:` that skips it.
+and zizmor. It joins the group of shared jobs that runs on exactly its events, such as Baseline
+Checks, or starts a group of its own if none does, never one whose events it would skip and never
+behind an `if:` that skips it. Each caller of those events, `.github-<caller>.yml` here and the
+same caller in the blueprint, calls the group. Only a caller's name starts with an emoji; a shared
+workflow's name is plain.
 
 ---
 

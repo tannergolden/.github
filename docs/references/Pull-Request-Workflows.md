@@ -26,15 +26,17 @@ _What a read-only run cannot label, the daily sweep labels._
 These workflows hold every pull request to the account's commit, branch and review rules, and keep
 its labels true, as [Caller Layout](../distribution/Caller-Layout.md) sets out. The Pull Request
 caller runs them on each change to a pull request's commits, title, base or labels, and the
-Schedule caller runs the label and bot sweeps once a day.
+Schedule caller runs the label and bot sweeps once a day. Each lives in a group with the other
+jobs that run on the same events, and takes its inputs through it; the group's calling job grants
+every permission its jobs need.
 
-| Workflow                | Check name                              | Acts on                    | Calling job grants                                       |
-| :---------------------- | :-------------------------------------- | :------------------------- | :------------------------------------------------------- |
-| `commit-lint.yml`       | `commit-lint / Conventional commits`    | `pull_request`             | `contents: read`, `pull-requests: read`                  |
-| `branch-flow.yml`       | `branch-flow / Branch flow`             | `pull_request`             | Nothing                                                  |
-| `pr-size.yml`           | `pr-size / Size label`                  | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
-| `pr-labels.yml`         | `pr-labels / Type and semver labels`    | `pull_request`, `schedule` | `contents: read`, `issues: read`, `pull-requests: write` |
-| `bot-pull-requests.yml` | `bot-pull-requests / Bot pull requests` | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
+| Workflow            | File                      | Check name                                     | Acts on                    | Needs                                                    |
+| :------------------ | :------------------------ | :--------------------------------------------- | :------------------------- | :------------------------------------------------------- |
+| Commit Lint         | `pull-request-checks.yml` | `pull-request-checks / Conventional commits`   | `pull_request`             | `contents: read`, `pull-requests: read`                  |
+| Branch Flow         | `pull-request-checks.yml` | `pull-request-checks / Branch flow`            | `pull_request`             | Nothing                                                  |
+| Pull Request Size   | `pull-request-triage.yml` | `pull-request-triage / Size label`             | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
+| Pull Request Labels | `pull-request-triage.yml` | `pull-request-triage / Type and semver labels` | `pull_request`, `schedule` | `contents: read`, `issues: read`, `pull-requests: write` |
+| Bot Pull Requests   | `daily-upkeep.yml`        | `daily-upkeep / Bot pull requests`             | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
 
 A run for a pull request from a fork, or one Dependabot starts, holds a read-only token. The two
 checks only read, so they behave the same. The labeling workflows report what they would set, and
@@ -64,7 +66,7 @@ API lists no more. Bots meet the same rules.
 | `max-title-length`              | `72`                                          | The longest commit title, emoji included        |
 | `max-pull-request-title-length` | `65`                                          | The longest pull request title                  |
 | `require-body`                  | `true`                                        | Every commit, and the description, has a body   |
-| `exempt-authors`                | Empty                                         | Logins whose commits are left out               |
+| `commit-lint-exempt-authors`    | Empty                                         | Logins whose commits are left out               |
 | `long-lived-branches`           | `Experimental, Development, Preview, Release` | The branches whose pull requests are promotions |
 
 ### Branch Flow
