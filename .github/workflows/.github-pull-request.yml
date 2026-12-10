@@ -5,8 +5,8 @@ name: 🔀 Pull Request
 # conflicts with its base, and the settings script's tests. It runs on 'edited' too, so a title or
 # base changed after the last push is checked again before the squash merge, and on label changes,
 # since 'type: deprecation' moves the semver label. Every job runs on every event here, so no check
-# shows as skipped: the tests job passes without running them when neither the script nor its
-# tests changed.
+# shows as skipped: the tests job passes without running them when neither the script, its tests
+# nor the workflows they read changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -67,7 +67,7 @@ jobs:
       contents: read # check out the script and its tests
       pull-requests: read # list the files the pull request changes
     steps:
-      - name: Look for a change to the script or its tests
+      - name: Look for a change to the script, its tests or the workflows
         id: changed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,20 +76,21 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
-          if grep -qE '^(\.github/scripts/|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|tests/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Neither \`.github/scripts/\` nor \`tests/\` changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "Neither \`.github/scripts/\`, \`.github/workflows/\` nor \`tests/\` changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Check out the script and its tests
+      - name: Check out the script, its tests and the workflows
         if: steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts
+            .github/workflows
             tests
 
       - name: Run the tests

@@ -116,7 +116,8 @@ versions it changes, and a broken workflow fails here before any repository can 
 the same jobs as the blueprint below, with `expected-license: none`, since this repository grants
 no license. For now, Content Checks also takes `check-external-links: false`, since the links into
 the standards return 404 until they are published there. Pull Request also runs the settings
-script's tests, which pass without running when neither the script nor its tests changed.
+script's tests, which pass without running when neither the script, its tests nor the workflows
+they read changed.
 
 `.github-settings.yml`, named ⚙️ Settings, sits beside them, but it is no caller: it calls no shared
 workflow, nothing calls it, and it runs only when a person starts it, as

@@ -247,6 +247,8 @@ def events(callers):
 def workflows():
     """This repository's callers and the shared workflows they call, each parsed."""
     found = [(path, read(path)) for path in sorted(WORKFLOWS.glob("*.yml"))]
+    if not found:
+        raise AssertionError(f"no workflow files in {WORKFLOWS}: check them out with the tests")
     callers = [(p, w) for p, w in found if "workflow_call" not in triggers(w)]
     shared = {p.name: w for p, w in found if "workflow_call" in triggers(w)}
     return callers, shared
