@@ -1,12 +1,19 @@
 """What the default branch's workflow files decide: the checks rulesets require, whether CodeQL runs
 as a workflow, and which outside actions are allowed."""
 
+import json
+import re
+import subprocess
+import unicodedata
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, load, needs_yq, repo
 
-SHARED_SECRET_SCAN = (
-    "jobs:\n  gitleaks:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+SHARED_BASELINE_CHECKS = (
+    "jobs:\n  secret-scan:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
 )
 SHARED_DEPENDENCY_REVIEW = (
     "jobs:\n  review:\n    name: Review\n    runs-on: ubuntu-24.04\n    steps: []\n"
@@ -26,7 +33,7 @@ def files(**workflows):
     """Workflow files by name, plus the shared workflows .github serves, which the script reads at
     the ref a caller pins."""
     found = {f".github/workflows/{name}.yml": text for name, text in workflows.items()}
-    found[".github/workflows/secret-scan.yml"] = SHARED_SECRET_SCAN
+    found[".github/workflows/baseline-checks.yml"] = SHARED_BASELINE_CHECKS
     found[".github/workflows/dependency-review.yml"] = SHARED_DEPENDENCY_REVIEW
     return found
 
@@ -43,33 +50,41 @@ class RequiredChecks(unittest.TestCase):
     def test_a_shared_check_is_named_as_the_caller_reports_it(self):
         found, _ = self.checks(
             files(
-                secret=caller("secret-scan", f"{OWNER}/.github/.github/workflows/secret-scan.yml")
+                secret=caller(
+                    "baseline-checks", f"{OWNER}/.github/.github/workflows/baseline-checks.yml"
+                )
             )
         )
-        self.assertEqual(found, ["secret-scan / Gitleaks"])
+        self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
     def test_every_shared_check_that_judges_a_change_is_required_and_no_labeler(self):
-        judges = [
-            "commit-lint",
-            "workflow-lint",
-            "prose-lint",
-            "license-check",
-            "hygiene",
-            "branch-flow",
-        ]
-        labelers = ["pr-labels", "pr-size", "merge-conflict"]
         workflows = files()
-        jobs = []
-        for name in judges + labelers:
+        jobs, judged = [], []
+        for name, judges in self.m.CHECK_JOBS.items():
+            body = "".join(
+                f"  {job}:\n    name: Run {job}\n    runs-on: ubuntu-24.04\n    steps: []\n"
+                for job in sorted(judges)
+            )
+            workflows[f".github/workflows/{name}.yml"] = "jobs:\n" + body
+            jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
+            judged += [f"{name} / Run {job}" for job in judges]
+        for name in ("pr-labels", "pr-size", "merge-conflict"):
             workflows[f".github/workflows/{name}.yml"] = (
-                f"jobs:\n  run:\n    name: Run {name}\n    runs-on: ubuntu-24.04\n    steps: []\n"
+                "jobs:\n  label:\n    name: Label\n    runs-on: ubuntu-24.04\n    steps: []\n"
             )
-            jobs.append(
-                f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n"
-            )
+            jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
         workflows[".github/workflows/pr.yml"] = "on:\n  pull_request:\njobs:\n" + "".join(jobs)
         found, _ = self.checks(workflows)
-        self.assertEqual(found, sorted(f"{name} / Run {name}" for name in judges))
+        self.assertEqual(found, sorted(judged))
+
+    def test_a_labeler_beside_a_check_in_one_workflow_is_not_required(self):
+        name, (job,) = next((n, j) for n, j in self.m.CHECK_JOBS.items() if len(j) == 1)
+        workflows = files(pr=caller(name, f"{OWNER}/.github/.github/workflows/{name}.yml"))
+        workflows[f".github/workflows/{name}.yml"] = (
+            f"jobs:\n  {job}:\n    name: Judge\n    runs-on: x\n    steps: []\n"
+            "  label:\n    name: Label\n    runs-on: x\n    steps: []\n"
+        )
+        self.assertEqual(self.checks(workflows)[0], [f"{name} / Judge"])
 
     def test_a_workflow_filtered_by_path_is_not_required(self):
         filtered = (
@@ -99,10 +114,10 @@ class RequiredChecks(unittest.TestCase):
         self.assertEqual(self.checks(files(review=review), public=False)[0], [])
 
     def test_a_local_call_counts_only_in_the_dot_github_repository(self):
-        local = caller("secret-scan", "./.github/workflows/secret-scan.yml", ref="")
+        local = caller("baseline-checks", "./.github/workflows/baseline-checks.yml", ref="")
         self.assertEqual(self.checks(files(secret=local))[0], [])
         found, _ = self.checks(files(secret=local), full_name=DOT_GITHUB, name=".github")
-        self.assertEqual(found, ["secret-scan / Gitleaks"])
+        self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
     def test_own_checks_are_named_by_job_and_by_matrix_value(self):
         own = """on: [pull_request]
@@ -157,6 +172,143 @@ jobs:
     steps:
       - uses: github/codeql-action/upload-sarif@abc
 """
+
+
+def read(path):
+    """A workflow file of this repository, parsed."""
+    parsed = subprocess.run(
+        ["yq", "--output-format=json", ".", str(path)], capture_output=True, text=True, check=True
+    )
+    return json.loads(parsed.stdout)
+
+
+def triggers(workflow):
+    """The workflow's events, each with the activity types it starts on, or None for every one."""
+    on = workflow.get("on")
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        return {event: None for event in on}
+    return {
+        event: spec.get("types") if isinstance(spec, dict) else None for event, spec in on.items()
+    }
+
+
+class Context(SimpleNamespace):
+    """A context object that reads a missing property as null, as GitHub's expressions do."""
+
+    def __getattr__(self, name):
+        return None
+
+
+def runs(condition, github, inputs=None):
+    """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
+    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and always()."""
+    if condition is None:
+        return True
+    text = str(condition).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    swaps = {"&&": " and ", "||": " or ", "!": " not "}
+    python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
+    names = {
+        "github": github,
+        "inputs": inputs or Context(),
+        "always": lambda: True,
+        "success": lambda: True,
+        "fromJSON": json.loads,
+        "contains": lambda within, item: item in within,
+        "true": True,
+        "false": False,
+        "null": None,
+    }
+    return bool(eval(f"({python})", {"__builtins__": {}}, names))
+
+
+def events(callers):
+    """Each caller's file name with a GitHub context for every event and activity type it starts
+    on."""
+    for path, workflow in callers:
+        on = workflow.get("on")
+        for event, types in triggers(workflow).items():
+            spec = on.get(event) if isinstance(on, dict) else None
+            tag = event == "push" and isinstance(spec, dict) and bool(spec.get("tags"))
+            for action in types or [None]:
+                yield (
+                    path.name,
+                    Context(
+                        event_name=event,
+                        ref_type="tag" if tag else "branch",
+                        event=Context(action=action, repository=Context(private=False)),
+                    ),
+                )
+
+
+def workflows():
+    """This repository's callers and the shared workflows they call, each parsed."""
+    found = [(path, read(path)) for path in sorted(WORKFLOWS.glob("*.yml"))]
+    if not found:
+        raise AssertionError(f"no workflow files in {WORKFLOWS}: check them out with the tests")
+    callers = [(p, w) for p, w in found if "workflow_call" not in triggers(w)]
+    shared = {p.name: w for p, w in found if "workflow_call" in triggers(w)}
+    return callers, shared
+
+
+@needs_yq
+class SharedCheckJobs(unittest.TestCase):
+    def test_each_required_job_is_in_its_shared_workflow(self):
+        for name, judges in load().CHECK_JOBS.items():
+            path = WORKFLOWS / f"{name}.yml"
+            self.assertTrue(path.is_file(), f"{path.name} is missing")
+            jobs = read(path).get("jobs") or {}
+            self.assertLessEqual(judges, set(jobs), f"{path.name} lacks a required job")
+
+
+@needs_yq
+class GroupedWorkflows(unittest.TestCase):
+    """Shared workflows are grouped by the events that run them, so no check shows as skipped."""
+
+    def test_every_shared_job_runs_on_every_event_its_callers_start_on(self):
+        callers, shared = workflows()
+        for path, workflow in callers:
+            for job in (workflow.get("jobs") or {}).values():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if not called:
+                    continue
+                target = shared[called.group(1)]
+                for name, github in events([(path, workflow)]):
+                    for job_id, inner in (target.get("jobs") or {}).items():
+                        with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
+                            context = f"{github.event_name} {github.event.action or ''}".strip()
+                            self.assertTrue(
+                                runs(inner.get("if"), github),
+                                f"{job_id} is skipped on {context}: move it to a group "
+                                "that runs on the same events",
+                            )
+
+    def test_a_job_condition_that_leaves_out_an_event_is_caught(self):
+        github = Context(event_name="schedule", event=Context(action=None))
+        self.assertFalse(runs("github.event_name == 'pull_request'", github))
+        self.assertTrue(runs("github.event_name == 'pull_request' || always()", github))
+        self.assertTrue(runs(None, github))
+
+    def test_callers_start_with_an_emoji_and_shared_workflows_do_not(self):
+        callers, shared = workflows()
+        marks = {}
+        for path, workflow in callers:
+            mark, _, rest = (workflow.get("name") or "").partition(" ")
+            with self.subTest(caller=path.name):
+                self.assertEqual(
+                    unicodedata.category(mark[:1]), "So", "start the name with an emoji"
+                )
+                self.assertTrue(rest[:1].isupper(), "follow the emoji with a capitalized name")
+                self.assertNotIn(mark, marks, f"{marks.get(mark)} already uses {mark}")
+                marks[mark] = path.name
+        for name, workflow in shared.items():
+            with self.subTest(shared=name):
+                self.assertTrue(
+                    (workflow.get("name") or "")[:1].isalpha(), "name a shared workflow plainly"
+                )
 
 
 @needs_yq

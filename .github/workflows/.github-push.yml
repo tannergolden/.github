@@ -1,4 +1,4 @@
-name: .github Push
+name: 📤 Push
 
 # Checks every commit that lands on a long-lived branch, and tracks a failure there in an issue.
 # A topic branch is checked through its pull request, so its pushes run nothing here and its
@@ -20,54 +20,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/secret-scan.yml
+    uses: ./.github/workflows/baseline-checks.yml
 
-  workflow-lint:
-    name: workflow-lint
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
-    uses: ./.github/workflows/workflow-lint.yml
-
-  prose-lint:
-    name: prose-lint
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/prose-lint.yml
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/content-checks.yml
     with:
       check-external-links: false
-
-  license-check:
-    name: license-check
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/license-check.yml
-    with:
       expected-license: none
-
-  hygiene:
-    name: hygiene
-    permissions:
-      contents: read # check out the repository
-    uses: ./.github/workflows/hygiene.yml
-
-  merge-conflict:
-    name: merge-conflict
-    permissions:
-      pull-requests: write # read each pull request and set its conflict label
-    uses: ./.github/workflows/merge-conflict.yml
 
   ci-failure:
     name: ci-failure
     needs:
-      - secret-scan
-      - workflow-lint
-      - prose-lint
-      - license-check
-      - hygiene
+      - baseline-checks
+      - content-checks
     # Runs after every check, whatever their results.
     if: always()
     permissions:

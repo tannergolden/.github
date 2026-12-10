@@ -1,8 +1,8 @@
 <!--
 title: '📞 CALLER LAYOUT'
-description: 'How repositories run the shared workflows: one caller per event, each running every job it holds, this repository calling its own by local path, and the blueprint every other repository copies, pinned by full commit SHA. Read it before you add callers to a repository or require their checks.'
+description: 'How repositories run the shared workflows: six callers, each named with its own emoji and running every job it holds, shared workflows grouped by the events that run them, this repository calling its own by local path, and the blueprint every other repository copies, pinned by full commit SHA. Read it before you add callers to a repository or require their checks.'
 type: guide
-keywords: [caller workflow, workflow_call, uses, pin, commit sha, required checks, check names, blueprint]
+keywords: [caller workflow, workflow_call, uses, pin, commit sha, required checks, check names, blueprint, workflow groups, actions list]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,10 +13,9 @@ keywords: [caller workflow, workflow_call, uses, pin, commit sha, required check
 
 <a name="top"></a>
 
-**How each repository runs this repository's workflows: one caller per event, pinned to one
-release.**
+**How each repository runs this repository's workflows: six callers, pinned to one release.**
 
-_One caller per event, and every job in it runs._
+_Every job in a caller runs on every event that starts it._
 
 </div>
 
@@ -26,42 +25,76 @@ _One caller per event, and every job in it runs._
 
 A repository runs this repository's workflows through callers of its own, since GitHub never
 inherits a workflow ([How It Works](../introduction/How-It-Works.md#-why-each-repository-calls)).
-This page sets out those callers. [Universal Workflows][universal] sets where universal and
-repository-specific workflows live, and [Continuous Integration & Delivery][cid] sets the checks,
-permissions and pinning every workflow follows.
+This page sets out those callers and how the shared workflows they call are grouped. [Universal
+Workflows][universal] sets where universal and repository-specific workflows live, and [Continuous
+Integration & Delivery][cid] sets the checks, permissions and pinning every workflow follows.
 
 ---
 
-## 📂 One Caller Per Event
+## 📂 The Callers
 
-Every repository holds the same eight callers, one for each event, and each holds only jobs that run
-on every event it starts on:
+Every repository holds the same six callers, and each holds only jobs that run on every event it
+starts on:
 
-| Caller              | Runs on                                                               | Calls                                                                                                                                                                                    |
-| :------------------ | :-------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pull Request        | A pull request opened, reopened, pushed to, edited or relabeled       | Secret Scan, Dependency Review, Sign-off, Workflow Lint, Prose Lint, License Check, Repository Hygiene, Commit Lint, Branch Flow, Pull Request Size, Pull Request Labels, Merge Conflict |
-| Pull Request State  | A pull request opened, reopened, marked ready, made a draft or closed | Issue Status                                                                                                                                                                             |
-| Pull Request Closed | A pull request closed                                                 | Branch Cleanup                                                                                                                                                                           |
-| Push                | A push to a long-lived branch                                         | Secret Scan, Workflow Lint, Prose Lint, License Check, Repository Hygiene, Merge Conflict, then CI Failure                                                                               |
-| Schedule            | A daily schedule                                                      | Secret Scan, Workflow Lint, Repository Hygiene, Needs Info then Stale, Issue Status, Pull Request Size, Pull Request Labels, Bot Pull Requests                                           |
-| Issues              | An issue closed                                                       | Issue Status                                                                                                                                                                             |
-| Release Published   | A release published                                                   | Issue Status                                                                                                                                                                             |
-| Release             | A pushed `v*.*.*` tag                                                 | Release                                                                                                                                                                                  |
+| Caller                 | Runs on                                                                                                        | Calls                                                                                        |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
+| 🔀 Pull Request        | A pull request opened, reopened, pushed to, edited or relabeled                                                | Baseline Checks, Dependency Review, Pull Request Checks, Content Checks, Pull Request Triage |
+| 🏁 Pull Request Closed | A pull request closed                                                                                          | Branch Cleanup                                                                               |
+| 📤 Push                | A push to a long-lived branch                                                                                  | Baseline Checks, Content Checks, then CI Failure                                             |
+| ⏰ Schedule            | A daily schedule                                                                                               | Baseline Checks, Daily Upkeep, Issue Status, Pull Request Triage                             |
+| 🔔 Tracking            | An issue closed, a pull request opened, reopened, marked ready, made a draft or closed, or a release published | Issue Status                                                                                 |
+| 🏷️ Release Tag         | A pushed `v*.*.*` tag                                                                                          | Release                                                                                      |
 
 - **Every job in a caller runs on every event that starts it.** A job its `if:` skips still lists as
   a check, and a check two events run, such as a push and a pull request, lists twice. So a pull
-  request shows each check once, and none as skipped.
+  request shows each check once, and none as skipped. A job with nothing to do on an event, such
+  as Merge Conflict on Dependabot's pull request, passes with a note saying why.
+- **Only callers carry an emoji.** Each caller's name starts with its own emoji, and every
+  workflow it calls has a plain name, so the Actions list sets the callers that start runs apart
+  from the shared workflows they call.
 - **A topic branch is checked through its pull request.** Push runs only on the long-lived branches
   [Branching Strategy & Workflow][branching] names, so a push to a topic branch runs nothing. A
-  promotion pull request's head is the tip of a long-lived branch, so that pull request lists Push's checks as well as its own.
+  promotion pull request's head is the tip of a long-lived branch, so that pull request lists
+  Push's checks as well as its own.
 - **Pull Request runs on `edited` and label changes too**, so a title or base changed after the
   last push is checked again before the squash merge, and `type: deprecation` moves the semver
-  label. Its concurrency group is the pull request's number, so the next event on it cancels any run still in
-  progress.
-- **A new shared workflow joins the caller of each event it acts on**, never a caller of its own,
-  and never with an `if:` that would skip it on some of the events that start that caller.
+  label. Its concurrency group is the pull request's number, so the next event on it cancels any
+  run still in progress.
+- **Tracking keeps an issue's status label true** on three kinds of event. Its concurrency group is
+  the event and the item, so a pull request's next change of state cancels the run it supersedes,
+  and no issue's or release's run is cancelled.
 - **A repository's own workflows**, such as its build and tests, stay in files of their own beside
   these.
+
+---
+
+## 🧩 Shared Workflows Grouped by Event
+
+GitHub's Actions list shows every workflow file in `.github/workflows`, the reusable ones included.
+So the shared jobs that run on the same events share one file, and the list stays short:
+
+| Shared workflow     | Holds                                          | Runs on                                |
+| :------------------ | :--------------------------------------------- | :------------------------------------- |
+| Baseline Checks     | Secret Scan, Workflow Lint, Repository Hygiene | Pull requests, pushes and the schedule |
+| Content Checks      | Prose Lint, License Check, Merge Conflict      | Pull requests and pushes               |
+| Pull Request Checks | Sign-off, Commit Lint, Branch Flow             | Pull requests                          |
+| Pull Request Triage | Pull Request Size, Pull Request Labels         | Pull requests and the schedule         |
+| Daily Upkeep        | Needs Info then Stale, Bot Pull Requests       | The schedule                           |
+| Dependency Review   | Dependency Review                              | Pull requests, in a public repository  |
+| CI Failure          | CI Failure                                     | Pushes, after the checks               |
+| Issue Status        | Issue Status                                   | The schedule and Tracking's events     |
+| Branch Cleanup      | Branch Cleanup                                 | A pull request closed                  |
+| Release             | Release                                        | A pushed version tag                   |
+
+- **A group holds only jobs that run on all of its events.** Grouping jobs whose events differ
+  would skip some of them on every run, and each skipped job lists as a check.
+- **A new shared job joins the group whose events match its own**, and through it every caller of
+  those events. A job whose events match no group starts a group of its own, called from the
+  caller of each of its events, never a caller of its own.
+- **Dependency Review stays apart from Pull Request Checks**, since a private repository on a
+  personal account leaves it out.
+- **Each member keeps its own job ID inside its group**, such as `secret-scan` in Baseline Checks,
+  so the reference pages describe each one as before.
 
 The [reference pages](../README.md#-references) give each workflow's events, inputs and
 permissions.
@@ -70,23 +103,27 @@ permissions.
 
 ## 🏠 This Repository's Own Callers
 
-This repository's own callers are the same eight, as `.github/workflows/.github-<event>.yml`, such
-as `.github-pull-request.yml`, named for the repository to sort apart from the reusable workflows.
-Each calls its siblings by local path:
+This repository's own callers are the same six, as `.github/workflows/.github-<caller>.yml`, such
+as `.github-pull-request.yml`, the prefix sorting the files apart from the reusable workflows. Each
+calls its siblings by local path:
 
 ```yaml
-uses: ./.github/workflows/secret-scan.yml
+uses: ./.github/workflows/baseline-checks.yml
 ```
 
 GitHub resolves a local path to the same commit as the caller, so a pull request is checked by the
 versions it changes, and a broken workflow fails here before any repository can pin it. They hold
 the same jobs as the blueprint below, with `expected-license: none`, since this repository grants
-no license. For now, Prose Lint also takes `check-external-links: false`, since the links into the
-standards return 404 until they are published there.
+no license. For now, Content Checks also takes `check-external-links: false`, since the links into
+the standards return 404 until they are published there. Pull Request also runs the settings
+script's tests, which pass without running when neither the script, its tests nor the workflows
+they read changed.
 
-`.github-settings.yml` sits beside them, but it is no caller: it calls no shared workflow, nothing
-calls it, and it runs only when a person starts it, as
-[Repository Settings Workflow](../operations/Repository-Settings-Workflow.md) sets out.
+`.github-settings.yml`, named ⚙️ Settings, sits beside them, but it is no caller: it calls no shared
+workflow, nothing calls it, and it runs only when a person starts it, as
+[Repository Settings Workflow](../operations/Repository-Settings-Workflow.md) sets out. It is the one
+workflow besides the callers with an emoji, since a person picks it from the Actions list to start
+it.
 
 ---
 
@@ -100,8 +137,8 @@ the parts in angle brackets change:
   to `tannergolden/.github` in one repository names the same release.
 - **`<license>`** is the repository's SPDX license identifier, such as `MIT`, or `none` for a
   repository that grants no license.
-- **The long-lived branches** in Push and Release follow [Branching Strategy & Workflow][branching];
-  a repository whose branches differ changes them and says why in a comment.
+- **The long-lived branches** in Push and Release Tag follow [Branching Strategy &
+  Workflow][branching]; a repository whose branches differ changes them and says why in a comment.
 - **A private repository on a personal account drops the `dependency-review` job.** GitHub cannot
   run dependency review there, so the job would only list as a skipped check.
 
@@ -118,7 +155,7 @@ differs, and say why in a comment.
 <summary>.github/workflows/pull-request.yml</summary>
 
 ```yaml
-name: Pull Request
+name: 🔀 Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
 # the shared checks, its commits and title, the path its branch takes, its labels, and whether it
@@ -139,11 +176,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/secret-scan.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
 
   dependency-review:
     name: dependency-review
@@ -151,104 +188,29 @@ jobs:
       contents: read # compare the dependency manifests
     uses: tannergolden/.github/.github/workflows/dependency-review.yml@<release-commit> # <version>
 
-  sign-off:
-    name: sign-off
+  pull-request-checks:
+    name: pull-request-checks
     permissions:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
-    uses: tannergolden/.github/.github/workflows/sign-off.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/pull-request-checks.yml@<release-commit> # <version>
 
-  workflow-lint:
-    name: workflow-lint
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/workflow-lint.yml@<release-commit> # <version>
-
-  prose-lint:
-    name: prose-lint
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/prose-lint.yml@<release-commit> # <version>
-
-  license-check:
-    name: license-check
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/license-check.yml@<release-commit> # <version>
+      pull-requests: write # read each pull request and set its conflict label
+    uses: tannergolden/.github/.github/workflows/content-checks.yml@<release-commit> # <version>
     with:
       expected-license: <license>
 
-  hygiene:
-    name: hygiene
+  pull-request-triage:
+    name: pull-request-triage
     permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/hygiene.yml@<release-commit> # <version>
-
-  commit-lint:
-    name: commit-lint
-    permissions:
-      contents: read # read the repository's commits
-      pull-requests: read # list the pull request's commits
-    uses: tannergolden/.github/.github/workflows/commit-lint.yml@<release-commit> # <version>
-
-  branch-flow:
-    name: branch-flow
-    permissions: {}
-    uses: tannergolden/.github/.github/workflows/branch-flow.yml@<release-commit> # <version>
-
-  pr-size:
-    name: pr-size
-    permissions:
-      contents: read # read .gitattributes for generated files
-      pull-requests: write # set the size label
-    uses: tannergolden/.github/.github/workflows/pr-size.yml@<release-commit> # <version>
-
-  pr-labels:
-    name: pr-labels
-    permissions:
-      contents: read # find the latest release's date
+      contents: read # read .gitattributes and the latest release's date
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the type and semver labels
-    uses: tannergolden/.github/.github/workflows/pr-labels.yml@<release-commit> # <version>
-
-  merge-conflict:
-    name: merge-conflict
-    permissions:
-      pull-requests: write # read each pull request and set its conflict label
-    uses: tannergolden/.github/.github/workflows/merge-conflict.yml@<release-commit> # <version>
-```
-
-</details>
-
-<details>
-<summary>.github/workflows/pull-request-state.yml</summary>
-
-```yaml
-name: Pull Request State
-
-# Moves the status label of each issue a pull request closes as the pull request opens, turns
-# draft or ready, and closes.
-# It calls the shared workflows in tannergolden/.github, pinned to one release.
-
-on:
-  pull_request:
-    types: [opened, reopened, ready_for_review, converted_to_draft, closed]
-
-permissions: {}
-
-concurrency:
-  # One group per pull request, so its next change of state cancels the run it supersedes.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
-jobs:
-  issue-status:
-    name: issue-status
-    permissions:
-      contents: read # read the history a release holds
-      issues: write # set each issue's status label
-      pull-requests: read # read the issues a pull request closes
-    uses: tannergolden/.github/.github/workflows/issue-status.yml@<release-commit> # <version>
+      pull-requests: write # set the size, type and semver labels
+    uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<release-commit> # <version>
 ```
 
 </details>
@@ -257,7 +219,7 @@ jobs:
 <summary>.github/workflows/pull-request-closed.yml</summary>
 
 ```yaml
-name: Pull Request Closed
+name: 🏁 Pull Request Closed
 
 # Deletes the branch of a pull request closed unmerged, once nothing else uses it. A merged
 # pull request's branch is left to GitHub's automatic deletion.
@@ -289,7 +251,7 @@ jobs:
 <summary>.github/workflows/push.yml</summary>
 
 ```yaml
-name: Push
+name: 📤 Push
 
 # Checks every commit that lands on a long-lived branch, and tracks a failure there in an issue.
 # A topic branch is checked through its pull request, so its pushes run nothing here and its
@@ -310,52 +272,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/secret-scan.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
 
-  workflow-lint:
-    name: workflow-lint
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/workflow-lint.yml@<release-commit> # <version>
-
-  prose-lint:
-    name: prose-lint
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/prose-lint.yml@<release-commit> # <version>
-
-  license-check:
-    name: license-check
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/license-check.yml@<release-commit> # <version>
+      pull-requests: write # read each pull request and set its conflict label
+    uses: tannergolden/.github/.github/workflows/content-checks.yml@<release-commit> # <version>
     with:
       expected-license: <license>
-
-  hygiene:
-    name: hygiene
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/hygiene.yml@<release-commit> # <version>
-
-  merge-conflict:
-    name: merge-conflict
-    permissions:
-      pull-requests: write # read each pull request and set its conflict label
-    uses: tannergolden/.github/.github/workflows/merge-conflict.yml@<release-commit> # <version>
 
   ci-failure:
     name: ci-failure
     needs:
-      - secret-scan
-      - workflow-lint
-      - prose-lint
-      - license-check
-      - hygiene
+      - baseline-checks
+      - content-checks
     # Runs after every check, whatever their results.
     if: always()
     permissions:
@@ -370,7 +306,7 @@ jobs:
 <summary>.github/workflows/schedule.yml</summary>
 
 ```yaml
-name: Schedule
+name: ⏰ Schedule
 
 # The daily sweeps: scans the whole history for secrets and the workflows and root files for
 # drift, hands an item back to triage once its author answers, then closes what is left waiting,
@@ -386,40 +322,20 @@ on:
 permissions: {}
 
 jobs:
-  secret-scan:
-    name: secret-scan
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/secret-scan.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
 
-  workflow-lint:
-    name: workflow-lint
+  daily-upkeep:
+    name: daily-upkeep
     permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/workflow-lint.yml@<release-commit> # <version>
-
-  hygiene:
-    name: hygiene
-    permissions:
-      contents: read # check out the repository
-    uses: tannergolden/.github/.github/workflows/hygiene.yml@<release-commit> # <version>
-
-  needs-info:
-    name: needs-info
-    permissions:
-      issues: write # swap an issue's labels
-      pull-requests: write # swap a pull request's labels
-    uses: tannergolden/.github/.github/workflows/needs-info.yml@<release-commit> # <version>
-
-  stale:
-    name: stale
-    # After the Needs Info sweep, so an item whose author has just answered is not marked stale.
-    needs: needs-info
-    if: always()
-    permissions:
-      issues: write # mark and close stale issues
-      pull-requests: write # mark and close stale pull requests
-    uses: tannergolden/.github/.github/workflows/stale.yml@<release-commit> # <version>
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      issues: write # swap an issue's labels, and mark and close stale issues
+      pull-requests: write # the same for pull requests, and rewrite a bot's description
+    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<release-commit> # <version>
 
   issue-status:
     name: issue-status
@@ -429,74 +345,46 @@ jobs:
       pull-requests: read # read the issues a pull request closes
     uses: tannergolden/.github/.github/workflows/issue-status.yml@<release-commit> # <version>
 
-  pr-size:
-    name: pr-size
+  pull-request-triage:
+    name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes for generated files
-      pull-requests: write # set the size label
-    uses: tannergolden/.github/.github/workflows/pr-size.yml@<release-commit> # <version>
-
-  pr-labels:
-    name: pr-labels
-    permissions:
-      contents: read # find the latest release's date
+      contents: read # read .gitattributes and the latest release's date
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the type and semver labels
-    uses: tannergolden/.github/.github/workflows/pr-labels.yml@<release-commit> # <version>
-
-  bot-pull-requests:
-    name: bot-pull-requests
-    permissions:
-      checks: read # name the checks that run on each pull request
-      contents: read # read the pull request template
-      pull-requests: write # rewrite a bot's pull request description
-    uses: tannergolden/.github/.github/workflows/bot-pull-requests.yml@<release-commit> # <version>
+      pull-requests: write # set the size, type and semver labels
+    uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<release-commit> # <version>
 ```
 
 </details>
 
 <details>
-<summary>.github/workflows/issues.yml</summary>
+<summary>.github/workflows/tracking.yml</summary>
 
 ```yaml
-name: Issues
+name: 🔔 Tracking
 
-# Marks an issue closed as completed with the status its fix has reached.
+# Keeps each issue's status label true as its work moves: when a pull request that closes it opens,
+# turns draft or ready, or closes; when the issue closes as completed; and when a published release
+# ships its fix.
 # It calls the shared workflows in tannergolden/.github, pinned to one release.
 
 on:
   issues:
     types: [closed]
-
-permissions: {}
-
-jobs:
-  issue-status:
-    name: issue-status
-    permissions:
-      contents: read # read the history a release holds
-      issues: write # set each issue's status label
-      pull-requests: read # read the issues a pull request closes
-    uses: tannergolden/.github/.github/workflows/issue-status.yml@<release-commit> # <version>
-```
-
-</details>
-
-<details>
-<summary>.github/workflows/release-published.yml</summary>
-
-```yaml
-name: Release Published
-
-# Marks each issue a published release ships as released.
-# It calls the shared workflows in tannergolden/.github, pinned to one release.
-
-on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft, closed]
   release:
     types: [published]
 
 permissions: {}
 
+concurrency:
+  # One group per event and item, so a pull request's next change of state cancels the run it
+  # supersedes, and an issue's or a release's run never cancels another event's.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number
+    || github.event.issue.number || github.event.release.id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   issue-status:
     name: issue-status
@@ -510,10 +398,10 @@ jobs:
 </details>
 
 <details>
-<summary>.github/workflows/release.yml</summary>
+<summary>.github/workflows/release-tag.yml</summary>
 
 ```yaml
-name: Release
+name: 🏷️ Release Tag
 
 # Checks each version tag against Semantic Versioning and drafts its release.
 # It calls the shared workflows in tannergolden/.github, pinned to one release.
@@ -568,8 +456,8 @@ in place of a commit on a reference to it, so review catches that.
 ## ✅ Check Names
 
 A called workflow's check reports as `<calling job's name> / <called job's name>`, such as
-`secret-scan / Gitleaks`. The blueprint names each calling job after its job ID, so the check names
-read the same in every repository; each reference page lists them.
+`baseline-checks / Gitleaks`. The blueprint names each calling job after the shared workflow it
+calls, so the check names read the same in every repository; each reference page lists them.
 
 - **Require a check by the name a run reported.** Copy each name from the repository's first run
   before adding it to a branch ruleset, as [Branch Protection][protection] sets out. A required
@@ -578,8 +466,8 @@ read the same in every repository; each reference page lists them.
   so a required check always reports. Push and Schedule run some of the same workflows under the
   same check names, on the commits a pull request does not check, such as a long-lived branch's tip
   after a merge.
-- **Renaming a calling job or a called job renames the check**, so every ruleset that requires it
-  changes in the same step. In this repository, renaming a called job is a breaking change
+- **Renaming a calling job or a called job renames the check**, and so does moving a job to
+  another group, so every ruleset that requires it changes in the same step. In this repository, renaming a called job is a breaking change
   ([Versioning & Rollout](Versioning-&-Rollout.md#-what-breaks-a-caller)).
 
 ---
@@ -601,7 +489,7 @@ read the same in every repository; each reference page lists them.
 
 <div align="center">
 
-**Four small callers, one pinned release, the same checks everywhere.**
+**Six small callers, one pinned release, the same checks everywhere.**
 
 [↑ Back to Top](#top)
 

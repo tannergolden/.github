@@ -113,9 +113,9 @@ tannergolden/.github
 │   ├── zizmor.yml                            zizmor's settings for this repository's own workflows
 │   ├── scripts/repository-settings.py        what the settings workflow runs
 │   └── workflows/
-│       ├── .github-<event>.yml               this repository's own callers, one for each event
+│       ├── .github-<caller>.yml              this repository's own callers, each named with an emoji
 │       ├── .github-settings.yml              this repository's own: every repository's settings, by hand
-│       └── <name>.yml                        one reusable workflow each
+│       └── <name>.yml                        the reusable workflows, grouped by the events that run them
 ├── docs/                                     these pages
 ├── tests/                                    the settings script's tests
 ├── .editorconfig                             with .gitattributes, .gitignore, CODEOWNERS and
@@ -126,8 +126,11 @@ tannergolden/.github
 └── README.md
 ```
 
-- **A reusable workflow is named for what it does**, such as `secret-scan.yml`, with no prefix,
-  since callers type the name.
+- **A reusable workflow is named for what it does**, such as `baseline-checks.yml`, with no
+  prefix, since callers type the name. Jobs that run on the same events share one file, so the
+  Actions list stays short, and its name is plain.
+- **A caller's name starts with its own emoji**, such as 🔀 Pull Request, so the Actions list sets
+  the workflows that start runs apart from the ones they call.
 - **This repository's own workflows start with `.github-`**, its name, to sort apart from reusable
   ones so none is called by mistake.
 - **No caller meant for another repository lives here.** Their blueprint is in

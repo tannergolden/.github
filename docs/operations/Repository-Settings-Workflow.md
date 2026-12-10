@@ -105,7 +105,7 @@ Paste this paragraph into the token's **Description** field, so anyone who finds
 knows what it is for:
 
 ```text
-Used by the .github Settings workflow in tannergolden/.github to apply the settings standards to every repository. Stored only as REPOSITORY_SETTINGS_TOKEN in its repository-settings environment. Delete it at once if it leaks.
+Used by the ⚙️ Settings workflow in tannergolden/.github to apply the settings standards to every repository. Stored only as REPOSITORY_SETTINGS_TOKEN in its repository-settings environment. Delete it at once if it leaks.
 ```
 
 GitHub gives an environment no description field, in its settings page or its API, so the
@@ -183,7 +183,7 @@ changing nothing. If the token leaks, delete it at once and create another, as
 
 ## ▶️ Running It
 
-1. Open this repository's **Actions** tab, choose **.github Settings**, then **Run workflow**, on
+1. Open this repository's **Actions** tab, choose **⚙️ Settings**, then **Run workflow**, on
    the default branch.
 2. Leave **Mode** on **Report what differs**. The run reads every repository and lists what it
    would change in its summary, changing nothing.
@@ -248,7 +248,8 @@ Some values come from the repository itself:
   every shared check that judges a change (secret scan, sign-off, commit lint, workflow lint, prose
   lint, license check, hygiene, branch flow and, on a public repository, dependency review), named
   as its callers report them, and its own `lint`, `test` and `build` jobs. The shared checks that
-  only set labels are never required. A workflow that filters its
+  only set labels are never required, even when they share a group with checks that are, as Merge
+  Conflict does in Content Checks, since the script chooses them job by job. A workflow that filters its
   `pull_request` trigger by branch or path is left out, and the summary says so: it skips some pull
   requests, and its check would then wait on them forever. A repository with none gets rulesets
   without the status checks rule.

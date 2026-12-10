@@ -1,23 +1,78 @@
-name: Bot Pull Requests
+name: Daily Upkeep
 
-# Lays out the description of each open pull request any bot opened in the pull request template's
-# sections, as Pull Requests & Code Reviews asks of every pull request: a bot has no setting for its
-# description, and a person reviews and merges it like any other. Each section is filled from facts
-# about the change: Summary from the bot's own first paragraph or the title, the files and why the
-# bot opened it; Linked Work from the issues its commits name; Validation from the checks that run
-# on it; Risk & Rollback from the kinds of file it changes, the version jump and any breaking
-# change; Footers from the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by lines its
-# commits carry, or left out. A checklist stays for the reviewer, any other section says why it is
-# empty, and the bot's own notes follow, folded. The template's guidance comments are left out and
-# the prose is wrapped at 72 characters, as a commit body is. A pull request is laid out again
-# when new commits arrive, and left alone when the bot filled in the template itself or no check has
-# started in its first hour. The template is the repository's own, or else its owner's default from
-# the owner's .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs
-# hold a read-only token. Reads only pull requests, their checks and the template.
+# The shared jobs a caller runs on every daily schedule, held in one file so the Actions list stays
+# short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
+# own permissions and inputs. What each one does:
+#
+# Needs Info: Hands an item back to triage once its author answers, as Repository Labels sets: an
+# issue or pull request waiting on its author whose author has commented since the waiting label
+# went on loses that label and the stale label, and an issue takes the triage label again, so it is
+# not left to go stale while the owner owes the next move. It runs on a schedule rather than on each
+# comment, since comment events hand a write token to a run anyone can start. Reads only labels,
+# label events and comments.
+#
+# Stale: Warns about, then closes, issues and pull requests that wait on their author and see no
+# activity, as Repository Hygiene and Repository Labels set: stale after 30 quiet days, closed 14
+# days after the warning, and only items labeled as waiting on their author. Items the owner means
+# to work on are exempt. Touches only issues and pull requests. Call it from a schedule.
+#
+# Bot Pull Requests: Lays out the description of each open pull request any bot opened in the pull
+# request template's sections, as Pull Requests & Code Reviews asks of every pull request: a bot has
+# no setting for its description, and a person reviews and merges it like any other. Each section is
+# filled from facts about the change: Summary from the bot's own first paragraph or the title, the
+# files and why the bot opened it; Linked Work from the issues its commits name; Validation from the
+# checks that run on it; Risk & Rollback from the kinds of file it changes, the version jump and any
+# breaking change; Footers from the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by
+# lines its commits carry, or left out. A checklist stays for the reviewer, any other section says
+# why it is empty, and the bot's own notes follow, folded. The template's guidance comments are left
+# out and the prose is wrapped at 72 characters, as a commit body is. A pull request is laid out
+# again when new commits arrive, and left alone when the bot filled in the template itself or no
+# check has started in its first hour. The template is the repository's own, or else its owner's
+# default from the owner's .github repository, as GitHub picks it. Runs on a schedule, since a bot's
+# own runs hold a read-only token. Reads only pull requests, their checks and the template.
 
 on:
   workflow_call:
     inputs:
+      waiting-label:
+        description: >-
+          The label an item waiting on its author carries. Only items carrying it can go stale.
+        type: string
+        required: false
+        default: 'status: needs info'
+      stale-label:
+        description: >-
+          The label Stale sets on an item gone quiet, and takes off once its author answers.
+        type: string
+        required: false
+        default: 'status: stale'
+      triage-label:
+        description: >-
+          The label an issue takes once its author answers. Empty sets none. A pull request takes
+          none, since its review state shows where it stands.
+        type: string
+        required: false
+        default: 'status: needs triage'
+      days-before-stale:
+        description: Quiet days before an item waiting on its author is marked stale.
+        type: number
+        required: false
+        default: 30
+      days-before-close:
+        description: Days after the stale warning before the item closes.
+        type: number
+        required: false
+        default: 14
+      exempt-labels:
+        description: Comma-separated labels that keep an item from going stale.
+        type: string
+        required: false
+        default: 'pinned,status: blocked,status: on hold,priority: critical,priority: high'
+      operations-per-run:
+        description: The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.
+        type: number
+        required: false
+        default: 100
       bots:
         description: Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.
         type: string
@@ -27,7 +82,110 @@ on:
 permissions: {}
 
 jobs:
-  describe:
+  needs-info:
+    name: Author answered
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write # swap an issue's labels
+      pull-requests: write # swap a pull request's labels
+    steps:
+      - name: Hand answered items back to triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WAITING: ${{ inputs.waiting-label }}
+          STALE: ${{ inputs.stale-label }}
+          TRIAGE: ${{ inputs.triage-label }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse
+
+          repo, waiting = os.environ["REPOSITORY"], os.environ["WAITING"]
+          stale, triage = os.environ["STALE"], os.environ["TRIAGE"]
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          def pages(path):
+              return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
+
+          def quote(label):
+              return urllib.parse.quote(label, safe="")
+
+          triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", check=False).returncode == 0
+          handed_back = []
+          for item in pages(f"repos/{repo}/issues?state=open&labels={quote(waiting)}&per_page=100"):
+              number, author = item["number"], item["user"]["login"]
+              labeled = [e["created_at"] for e in pages(f"repos/{repo}/issues/{number}/events?per_page=100")
+                         if e["event"] == "labeled" and (e.get("label") or {}).get("name") == waiting]
+              if not labeled:
+                  continue
+              since = max(labeled)
+              answers = [c for c in pages(f"repos/{repo}/issues/{number}/comments?since={since}&per_page=100")
+                         if c["user"]["login"] == author and c["created_at"] > since]
+              if not answers:
+                  continue
+              names = {l["name"] for l in item["labels"]}
+              for label in (waiting, stale):
+                  if label and label in names:
+                      gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+              if "pull_request" not in item and triage and triage not in names:
+                  if triage_exists:
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
+                  else:
+                      print(f"::warning title=Needs info::The label '{triage}' does not exist here, so none was added.")
+              handed_back.append(number)
+              print(f"#{number}: its author answered, so it is back with triage.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Needs info: {len(handed_back)} items handed back to triage\n")
+          PY
+
+  stale:
+    name: Stale
+    # After Needs Info, so an item whose author has just answered is not marked stale.
+    needs: needs-info
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write # label, comment on and close stale issues
+      pull-requests: write # label, comment on and close stale pull requests
+    steps:
+      - name: Warn about and close stale items
+        uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-stale: ${{ inputs.days-before-stale }}
+          days-before-close: ${{ inputs.days-before-close }}
+          only-labels: ${{ inputs.waiting-label }}
+          stale-issue-label: ${{ inputs.stale-label }}
+          stale-pr-label: ${{ inputs.stale-label }}
+          exempt-issue-labels: ${{ inputs.exempt-labels }}
+          exempt-pr-labels: ${{ inputs.exempt-labels }}
+          remove-stale-when-updated: true
+          close-issue-reason: not_planned
+          operations-per-run: ${{ inputs.operations-per-run }}
+          stale-issue-message: >-
+            This issue waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
+            unless someone answers the question above.
+          stale-pr-message: >-
+            This pull request waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
+            unless someone makes the change asked for or replies.
+          close-issue-message: >-
+            Closed as not planned: it waited on its author with no answer. Reply with the details
+            asked for and it can be reopened.
+          close-pr-message: >-
+            Closed: it waited on its author with no change or reply. Its branch is kept, so it can
+            be reopened when the work returns.
+
+  bot-pull-requests:
     name: Bot pull requests
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04

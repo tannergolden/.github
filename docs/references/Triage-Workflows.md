@@ -26,15 +26,17 @@ _An item's labels say where it stands, so they change when it moves._
 These workflows move an issue or pull request's labels as its state changes, hand answered items
 back to triage, and close or clean up what was left behind, for [Repository Labels][labels] and
 [Repository Hygiene][hygiene]. As [Caller Layout](../distribution/Caller-Layout.md) sets out, each
-runs in the caller of every event it acts on, and in no other.
+runs in the caller of every event it acts on, and in no other. Needs Info, Stale and Merge
+Conflict each live in a group with the other jobs that run on the same events, and take their
+inputs through it; the group's calling job grants every permission its jobs need.
 
-| Workflow             | Check name                        | Acts on                                                                                                                                   | Calling job grants                                       |
-| :------------------- | :-------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------- |
-| `needs-info.yml`     | `needs-info / Author answered`    | `schedule`                                                                                                                                | `issues: write`, `pull-requests: write`                  |
-| `issue-status.yml`   | `issue-status / Issue status`     | A pull request opened, reopened, marked ready, made a draft or closed; an issue closed as completed; a release published; the daily sweep | `contents: read`, `issues: write`, `pull-requests: read` |
-| `merge-conflict.yml` | `merge-conflict / Merge conflict` | A push to a long-lived branch, or a pull request event, unless Dependabot started it                                                      | `pull-requests: write`                                   |
-| `branch-cleanup.yml` | `branch-cleanup / Branch cleanup` | Any closed pull request; it deletes the branch only of one from this repository closed unmerged, unless Dependabot closed it              | `contents: write`, `pull-requests: read`                 |
-| `stale.yml`          | `stale / Stale`                   | Whatever the caller runs it on: the daily sweep, after Needs Info                                                                         | `issues: write`, `pull-requests: write`                  |
+| Workflow       | File                 | Check name                        | Acts on                                                                                                                                   | Needs                                                    |
+| :------------- | :------------------- | :-------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------- |
+| Needs Info     | `daily-upkeep.yml`   | `daily-upkeep / Author answered`  | `schedule`                                                                                                                                | `issues: write`, `pull-requests: write`                  |
+| Issue Status   | `issue-status.yml`   | `issue-status / Issue status`     | A pull request opened, reopened, marked ready, made a draft or closed; an issue closed as completed; a release published; the daily sweep | `contents: read`, `issues: write`, `pull-requests: read` |
+| Merge Conflict | `content-checks.yml` | `content-checks / Merge conflict` | A push to a long-lived branch, or a pull request event, unless Dependabot started it                                                      | `pull-requests: write`                                   |
+| Branch Cleanup | `branch-cleanup.yml` | `branch-cleanup / Branch cleanup` | Any closed pull request; it deletes the branch only of one from this repository closed unmerged, unless Dependabot closed it              | `contents: write`, `pull-requests: read`                 |
+| Stale          | `daily-upkeep.yml`   | `daily-upkeep / Stale`            | Whatever the caller runs it on: the daily sweep, after Needs Info                                                                         | `issues: write`, `pull-requests: write`                  |
 
 ---
 
@@ -104,7 +106,8 @@ branch, so its check passes rather than lists as skipped.
 Warns about, then closes, issues and pull requests that wait on their author and see no activity,
 with GitHub's stale action. Only items with the waiting label can go stale; the exempt labels keep
 an item open whatever its age. An issue closes as not planned, and a pull request's branch is kept.
-The caller runs it after Needs Info, so an item whose author has just answered is not marked stale.
+Daily Upkeep runs it after Needs Info, so an item whose author has just answered is not marked
+stale.
 
 | Input                | Default                                                                                | Sets                                           |
 | :------------------- | :------------------------------------------------------------------------------------- | :--------------------------------------------- |
@@ -123,7 +126,7 @@ The caller runs it after Needs Info, so an item whose author has just answered i
 | :------------- | :------------------------------------------------------------------------------------------------------- | :------------------------------------------------- |
 | Needs Info     | Never runs there: it is a sweep                                                                          | Reads no setting first                             |
 | Issue Status   | Leaves the issues' labels as they are, with a notice; the daily sweep sets them                          | The sweep stops at once when pull requests are off |
-| Merge Conflict | Skips it, with a notice for a fork; the next push to the base labels the pull request                    | A push stops at once when pull requests are off    |
+| Merge Conflict | Passes without acting, with a notice for a fork; the next push to the base labels the pull request       | A push stops at once when pull requests are off    |
 | Branch Cleanup | Skips a fork's branch, and a pull request Dependabot closed, since Dependabot deletes that branch itself | Reads no setting first                             |
 | Stale          | Never runs there: it is a sweep                                                                          | Left to GitHub's stale action                      |
 

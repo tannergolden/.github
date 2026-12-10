@@ -1,4 +1,4 @@
-name: .github Pull Request Closed
+name: 🏁 Pull Request Closed
 
 # Deletes the branch of a pull request closed unmerged, once nothing else uses it. A merged
 # pull request's branch is left to GitHub's automatic deletion.
