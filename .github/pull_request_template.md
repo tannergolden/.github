@@ -23,6 +23,8 @@ Before you ask for review, check that:
 - the whole diff is reviewed and holds no accidental change;
 - the checks CI runs pass, and tests cover each change in behavior;
 - docs change along with what they describe;
+- anything users or callers rely on that it removes, renames, retypes or tightens is marked
+  breaking, with a `!` and a `BREAKING CHANGE:` footer;
 - no secret or private data is in the diff, the history or the evidence;
 - every commit is signed off by its author, never by an AI;
 - each AI that shaped a commit is credited in that commit's `Co-Authored-By:` line and in
