@@ -153,7 +153,9 @@ so the tag it gives passes those checks. In its place, the note says:
 
 The note is one comment, updated in place on each run and never repeated. It cannot see a draft
 release, as its token only reads, so it counts a tag whose release is still a draft as refused
-until it is published, and gives a version past it. A pull request from a fork, or any other into
+until it is published, and gives a version past it. Publish every candidate before promoting to the
+release branch: the tag check sees a draft candidate, so it can refuse the release the note gives
+until that candidate is published. A pull request from a fork, or any other into
 the two branches, gets no note. Empty `prerelease-branch` or `release-branch` turns it off.
 
 | Input                | Default                       | Sets                                                        |

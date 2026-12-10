@@ -743,6 +743,10 @@ class KindOf(unittest.TestCase):
             with self.subTest(head=head, base=base):
                 self.assertEqual(rv.kind_of(self.pull(head, base), "owner/repo", BRANCHES), kind)
 
+    def test_on_one_branch_a_topic_pull_request_is_no_hotfix(self):
+        branches = {"development": "main", "prerelease": "main", "release": "main"}
+        self.assertIsNone(rv.kind_of(self.pull("feat/x", "main"), "owner/repo", branches))
+
     def test_a_pull_request_from_a_fork_or_a_deleted_fork_gets_none(self):
         for repo in ("someone/repo", None):
             with self.subTest(repo=repo):

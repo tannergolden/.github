@@ -31,8 +31,8 @@ name: Pull Request Triage
 # waits for a hotfix to merge back, when nothing in it ships, or when the pre-release branch moved
 # on from its last candidate. The comment is updated on each run, never repeated. It cannot see a
 # draft release, so it counts a tag whose release is still a draft as refused until it is
-# published. A run for a fork's or Dependabot's pull request holds a read-only token, so it reports
-# the version, and a scheduled run brings every open note up to date.
+# published. A fork's or Dependabot's pull request is a topic pull request, which gets no note, and
+# a scheduled run brings every open note up to date.
 
 on:
   workflow_call:

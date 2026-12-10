@@ -453,7 +453,12 @@ def kind_of(pull, repo, branches):
         return "candidate"
     if base == branches["release"] and head == branches["prerelease"]:
         return "release"
-    if base == branches["release"] and head not in branches.values():
+    if (
+        base == branches["release"]
+        and head not in branches.values()
+        and branches["release"] != branches["prerelease"]
+    ):
+        # On one branch for both, every topic pull request lands where a hotfix would.
         return "hotfix"
     return None
 
