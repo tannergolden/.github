@@ -84,6 +84,31 @@ class RulesetsInLine(unittest.TestCase):
         )
 
 
+class ReleaseTags(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+
+    def test_only_the_admin_role_bypasses_the_tag_and_integration_rulesets(self):
+        admin = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+        bypass = {r["name"]: r["bypass_actors"] for r in self.m.desired_rulesets([], 1, True)}
+        self.assertEqual(
+            bypass,
+            {
+                "Integration": admin,
+                "Preview": [],
+                "Release": [],
+                "Experimental": [],
+                "Release tags": admin,
+            },
+        )
+
+    def test_a_tag_ruleset_saved_without_the_bypass_is_updated(self):
+        saved = in_line_rulesets(self.m)
+        by_name(saved)["Release tags"]["bypass_actors"] = []
+        run = area(self.m, Fake(routes_with(saved)), repo(self.m), "rulesets")
+        self.assertEqual(run.changes, ["Would update ruleset 'Release tags'"])
+
+
 class RulesetsKeepWhatTheRepositoryAdded(unittest.TestCase):
     def setUp(self):
         self.m = load()

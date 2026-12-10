@@ -279,7 +279,8 @@ The run changes only what the standards set, and reports what it finds beside it
   since it refuses promotions' merge commits; code scanning from the Preview and Release rulesets,
   since a missing analysis would hold a promotion or a hotfix; and any rule but deletion from the
   Experimental ruleset, since the Integration ruleset holds `Experimental` to pull requests. It also resets each ruleset's bypass list and the branches it targets, which
-  the standard fixes.
+  the standard fixes: the repository admin role bypasses the Integration and Release tags rulesets,
+  and nothing bypasses the others.
 - **New rulesets are listed with a reminder** that they require signed commits, so the owner checks
   that every bot opening pull requests in the repository makes Verified commits first.
 - **Classic branch protection is reported, never deleted.** Convert it to a ruleset, then delete
