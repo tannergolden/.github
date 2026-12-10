@@ -33,6 +33,7 @@ class Scope(unittest.TestCase):
             [f"{OWNER}/b", f"{OWNER}/a", "private repository 1", "Set by hand"],
         )
         self.assertNotIn("Only the repositories", summary)
+        self.assertEqual(code, 0)
 
     def test_named_repositories_limit_the_run(self):
         m = load(repositories=f"{OWNER}/a, private repository 1")
@@ -43,11 +44,13 @@ class Scope(unittest.TestCase):
         )
         self.assertIn("Only the repositories the run named: 2 of 3.", summary)
         self.assertFalse(any(f"{OWNER}/b" in path for _, path, _ in account.fake.calls))
+        self.assertEqual(code, 0)
 
     def test_a_bare_name_matches_in_any_case(self):
         m = load(repositories="B")
         code, summary, _ = run_main(m, Account(m))
         self.assertEqual(repository_sections(summary), [f"{OWNER}/b", "Set by hand"])
+        self.assertEqual(code, 0)
 
     def test_a_name_that_matches_nothing_stops_before_any_read(self):
         m = load(repositories=f"{OWNER}/a, nope")
@@ -69,11 +72,14 @@ class Summary(unittest.TestCase):
         )
         for line in m.BY_HAND:
             self.assertIn(f"- {line}\n", summary)
+        # A dry run that only lists changes passes: only an error fails it.
+        self.assertEqual(code, 0)
 
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
         code, summary, _ = run_main(m, Account(m, names=("a",), private=()))
         self.assertTrue(summary.startswith("## Repository settings\n\nApplied.\n"))
+        self.assertEqual(code, 0)
 
     def test_a_repository_in_line_says_so_and_the_run_passes(self):
         m = load()
@@ -120,6 +126,7 @@ class Failures(unittest.TestCase):
         code, summary, _ = run_main(m, account, token="")
         self.assertIn("holds no REPOSITORY_SETTINGS_TOKEN", code)
         self.assertEqual(account.fake.calls, [])
+        self.assertEqual(summary, "")
 
 
 class PrivateNames(unittest.TestCase):
@@ -152,6 +159,7 @@ class RemoveRulesets(unittest.TestCase):
         self.assertIn("Removing the rulesets this workflow creates", summary)
         self.assertNotIn("Set by hand", summary)
         self.assertEqual(account.fake.writes(), [])
+        self.assertEqual(code, 0)
 
     def test_it_reads_no_other_setting(self):
         m = load(repositories="a", remove=True)
