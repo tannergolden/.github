@@ -44,7 +44,9 @@ repository.
    commit it pins.
 
 A tag ruleset on `v*.*.*` blocks moving or deleting a tag before its release is published, since
-immutability starts only then. Both settings are listed in [Maintaining This
+immutability starts only then. A repository admin may bypass it for one thing: to delete a tag
+🏷️ Release Tag refused, which never had a release, so its version can be tagged again on the
+right commit. Leaving it in place works too, since the next tag moves past it. Both settings are listed in [Maintaining This
 Repository](../operations/Maintaining-This-Repository.md#-settings-this-repository-relies-on).
 
 There is no moving tag such as `v1`. A tag can move under every caller at once; a commit cannot.

@@ -33,7 +33,7 @@ REPOSITORIES = [
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
-ADMIN_ROLE = 5  # the repository admin role, the integration ruleset's one bypass
+ADMIN_ROLE = 5  # the repository admin role, the bypass of the integration and tag rulesets
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 # The shared checks a ruleset requires, as each shared workflow's jobs: every one that judges a
 # change, none that only labels it, since one workflow can hold both.
@@ -1253,7 +1253,9 @@ def desired_rulesets(checks, maintainers, codeql):
             "name": "Release tags",
             "target": "tag",
             "enforcement": "active",
-            "bypass_actors": [],
+            # A tag the release workflow refused, and so never published, can be deleted and its
+            # number used again. Release immutability locks every published release's tag anyway.
+            "bypass_actors": [admin],
             "conditions": {
                 "ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}
             },

@@ -104,6 +104,8 @@ vulnerability reporting, are in the [README](../../README.md). The workflows add
   and `actions/stale`, the only actions the workflows use, each pinned by full commit SHA.
 - **Release immutability is on**, so a published release's tag cannot move under a caller.
 - **A tag ruleset on `v*.*.*`** blocks moving or deleting a tag before its release is published.
+  Only a repository admin may bypass it, to delete a tag [Release](../references/Release-Workflow.md)
+  refused, which never had a release.
 - **Issues are on**, so [CI Failure](../references/Check-Workflows.md#ci-failure) has somewhere to
   track a failing branch.
 
