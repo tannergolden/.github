@@ -112,7 +112,7 @@ tannergolden/.github
 │   ├── dependabot.yml                        keeps the pinned actions current
 │   ├── zizmor.yml                            zizmor's settings for this repository's own workflows
 │   ├── scripts/
-│   │   ├── release-version.py                the release workflow's version checks
+│   │   ├── release-version.py                the version checks, and the next version's note
 │   │   └── repository-settings.py            what the settings workflow runs
 │   └── workflows/
 │       ├── .github-<caller>.yml              this repository's own callers, each named with an emoji

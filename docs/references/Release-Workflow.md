@@ -71,7 +71,9 @@ was refused. The tag fails, and no release is drafted, unless:
 The checks are in `release-version.py`, in `.github/scripts/` beside the workflow. The job finds
 the commit the caller pinned in the run's list of the workflows it calls, which `actions: read`
 reads, and checks out the script at that commit, so a release of the workflow and its script are
-always one.
+always one. [Release Preview](Pull-Request-Workflows.md#release-preview) runs the same script on
+each promotion and hotfix pull request, and comments with the tag that passes these checks once it
+merges.
 
 ---
 
