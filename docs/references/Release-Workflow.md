@@ -24,10 +24,12 @@ _A tag is checked before anyone can ship it._
 ## 💡 What It Covers
 
 `release.yml` checks a pushed version tag and drafts its GitHub release, for
-[Releases & Versioning][releases]. The Release caller runs it on every `v*.*.*` tag, and on each release once it is published, as
+[Releases & Versioning][releases]. The Release caller runs it on every `v*.*.*` tag, and on each
+release once it is published, as
 [Caller Layout](../distribution/Caller-Layout.md) sets out. It builds nothing and uploads no
-assets: a job that does goes after it in the caller, with `needs: release`, so it runs only once the
-tag passes.
+assets: a job that does goes after it in the caller, with `needs: release` and
+`if: github.event_name == 'push'`, so it runs only once the tag passes, and not again when the
+release is published.
 
 | Check name          | Acts on                            | Calling job grants                                        |
 | :------------------ | :--------------------------------- | :-------------------------------------------------------- |

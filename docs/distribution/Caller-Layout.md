@@ -408,7 +408,8 @@ name: 🏷️ Release Tag
 # Checks each version tag against Semantic Versioning and drafts its release, and starts a
 # discussion for each release once it is published.
 # It calls the shared workflows in tannergolden/.github, pinned to one release.
-# A job that builds and uploads assets goes after it, with needs: release.
+# A job that builds and uploads assets goes after it, with needs: release and
+# if: github.event_name == 'push', so publishing the release does not run it again.
 
 on:
   push:
