@@ -382,7 +382,12 @@ jobs:
           def ships(number):
               """Whether the pull request changes a file the repository ships. A pattern's * also
               matches across folders, and a renamed file counts by its old path too."""
-              pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100").stdout)
+              r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100", check=False)
+              if r.returncode:
+                  # One unreadable list must not end a sweep over every open pull request.
+                  print(f"::warning title=Pull request labels::The files #{number} changes could not be read, so it is taken to ship one.")
+                  return True
+              pages = json.loads(r.stdout)
               paths = {f[key] for page in pages for f in page for key in ("filename", "previous_filename") if f.get(key)}
               return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in shipped)
 

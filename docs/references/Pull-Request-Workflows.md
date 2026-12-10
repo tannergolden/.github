@@ -113,8 +113,9 @@ Sets the `type:` label a pull request's title names and the one `semver:` label 
 `semver: minor` for `feat` or a `type: deprecation` label, `semver: none` for a type that ships
 nothing, and `semver: patch` otherwise. A pull request that changes a file `shipped-paths` names
 takes at least `semver: patch`, whatever its title, so a `docs`, `test` or `ci` title cannot keep
-a shipped change out of the next release. A changed title swaps the type label it set. A title
-that is not a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries
+a shipped change out of the next release; when its changed files can't be read, it takes
+`semver: patch` and the run warns. A changed title swaps the type label it set. A title that is not
+a Conventional Commit gets no labels, and Commit Lint says why. A promotion carries
 pull requests already labeled, so it takes only `type: release`, which keeps it out of the release
 notes.
 The scheduled run labels every open pull request and every one merged since the latest release, or

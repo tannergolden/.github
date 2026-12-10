@@ -60,8 +60,9 @@ jobs:
       pull-requests: write # set the size, type and semver labels, and the version note
     uses: ./.github/workflows/pull-request-triage.yml
     with:
-      # This repository ships its reusable workflows and their scripts; its own callers, named
-      # .github-*, ship nothing.
+      # This repository ships its reusable workflows and the scripts they check out, such as the
+      # release workflow's release-version.py. The pattern takes in every script, so a change to
+      # one only these callers run errs toward a release. The callers, named .github-*, ship nothing.
       shipped-paths: |-
         .github/workflows/[!.]*.yml
         .github/scripts/*

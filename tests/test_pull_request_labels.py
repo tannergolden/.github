@@ -27,7 +27,10 @@ FAKE_GH = textwrap.dedent(
     if path.endswith("/labels") and "--jq" in args:
         print("[]")
     elif "/files" in path:
-        print(json.dumps([json.loads(os.environ["FAKE_FILES"])]))
+        files = json.loads(os.environ["FAKE_FILES"])
+        if files == "fail":
+            sys.exit("gh: HTTP 502")
+        print(json.dumps([files]))
     """
 )
 
@@ -92,6 +95,7 @@ class ShippedPaths(unittest.TestCase):
             [sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True
         )
         self.assertEqual(run.returncode, 0, run.stderr)
+        self.stdout = run.stdout
         added = set()
         for line in self.log.read_text().splitlines():
             args = json.loads(line)
@@ -120,6 +124,11 @@ class ShippedPaths(unittest.TestCase):
             self.labels("docs(x): 📚 a", files, ".github/scripts/*"),
             {"semver: patch", "type: documentation"},
         )
+
+    def test_an_unreadable_file_list_warns_and_counts_as_shipping(self):
+        shipped = ".github/workflows/[!.]*.yml"
+        self.assertEqual(self.labels("ci(x): 👷 a", "fail", shipped), {"semver: patch", "type: ci"})
+        self.assertIn("::warning title=Pull request labels::The files #7 changes", self.stdout)
 
     def test_without_shipped_paths_the_files_are_never_read(self):
         files = [{"filename": ".github/workflows/release.yml"}]
