@@ -73,18 +73,18 @@ starts on:
 GitHub's Actions list shows every workflow file in `.github/workflows`, the reusable ones included.
 So the shared jobs that run on the same events share one file, and the list stays short:
 
-| Shared workflow     | Holds                                          | Runs on                                |
-| :------------------ | :--------------------------------------------- | :------------------------------------- |
-| Baseline Checks     | Secret Scan, Workflow Lint, Repository Hygiene | Pull requests, pushes and the schedule |
-| Content Checks      | Prose Lint, License Check, Merge Conflict      | Pull requests and pushes               |
-| Pull Request Checks | Sign-off, Commit Lint, Branch Flow             | Pull requests                          |
-| Pull Request Triage | Pull Request Size, Pull Request Labels         | Pull requests and the schedule         |
-| Daily Upkeep        | Needs Info then Stale, Bot Pull Requests       | The schedule                           |
-| Dependency Review   | Dependency Review                              | Pull requests, in a public repository  |
-| CI Failure          | CI Failure                                     | Pushes, after the checks               |
-| Issue Status        | Issue Status                                   | The schedule and Tracking's events     |
-| Branch Cleanup      | Branch Cleanup                                 | A pull request closed                  |
-| Release             | Release                                        | A pushed version tag                   |
+| Shared workflow     | Holds                                                   | Runs on                                |
+| :------------------ | :------------------------------------------------------ | :------------------------------------- |
+| Baseline Checks     | Secret Scan, Workflow Lint, Repository Hygiene          | Pull requests, pushes and the schedule |
+| Content Checks      | Prose Lint, License Check, Merge Conflict               | Pull requests and pushes               |
+| Pull Request Checks | Sign-off, Commit Lint, Branch Flow                      | Pull requests                          |
+| Pull Request Triage | Pull Request Size, Pull Request Labels, Release Preview | Pull requests and the schedule         |
+| Daily Upkeep        | Needs Info then Stale, Bot Pull Requests                | The schedule                           |
+| Dependency Review   | Dependency Review                                       | Pull requests, in a public repository  |
+| CI Failure          | CI Failure                                              | Pushes, after the checks               |
+| Issue Status        | Issue Status                                            | The schedule and Tracking's events     |
+| Branch Cleanup      | Branch Cleanup                                          | A pull request closed                  |
+| Release             | Release                                                 | A pushed version tag                   |
 
 - **A group holds only jobs that run on all of its events.** Grouping jobs whose events differ
   would skip some of them on every run, and each skipped job lists as a check.
@@ -207,9 +207,10 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes and the latest release's date
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the size, type and semver labels
+      pull-requests: write # set the size, type and semver labels, and the version note
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<release-commit> # <version>
 ```
 
@@ -348,9 +349,10 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes and the latest release's date
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the size, type and semver labels
+      pull-requests: write # set the size, type and semver labels, and the version note
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<release-commit> # <version>
 ```
 

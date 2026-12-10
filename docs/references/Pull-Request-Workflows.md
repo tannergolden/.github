@@ -1,8 +1,8 @@
 <!--
 title: '⚖️ PULL REQUEST WORKFLOWS'
-description: 'Each reusable workflow that holds pull requests to the rules: commit and branch rules, size and type labels, and bot descriptions, with inputs, permissions, events and read-only behavior. Look it up before you call or configure one.'
+description: 'Each reusable workflow that holds pull requests to the rules: commit and branch rules, size and type labels, the next version's note, and bot descriptions, with inputs, permissions, events and read-only behavior. Look it up before you call or configure one.'
 type: reference
-keywords: [commit lint, conventional commits, branch flow, pull request size, semver labels, dependabot, bot pull requests]
+keywords: [commit lint, conventional commits, branch flow, pull request size, semver labels, release preview, next version, dependabot, bot pull requests]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -30,17 +30,18 @@ Schedule caller runs the label and bot sweeps once a day. Each lives in a group 
 jobs that run on the same events, and takes its inputs through it; the group's calling job grants
 every permission its jobs need.
 
-| Workflow            | File                      | Check name                                     | Acts on                    | Needs                                                    |
-| :------------------ | :------------------------ | :--------------------------------------------- | :------------------------- | :------------------------------------------------------- |
-| Commit Lint         | `pull-request-checks.yml` | `pull-request-checks / Conventional commits`   | `pull_request`             | `contents: read`, `pull-requests: read`                  |
-| Branch Flow         | `pull-request-checks.yml` | `pull-request-checks / Branch flow`            | `pull_request`             | Nothing                                                  |
-| Pull Request Size   | `pull-request-triage.yml` | `pull-request-triage / Size label`             | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                 |
-| Pull Request Labels | `pull-request-triage.yml` | `pull-request-triage / Type and semver labels` | `pull_request`, `schedule` | `contents: read`, `issues: read`, `pull-requests: write` |
-| Bot Pull Requests   | `daily-upkeep.yml`        | `daily-upkeep / Bot pull requests`             | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write` |
+| Workflow            | File                      | Check name                                     | Acts on                    | Needs                                                     |
+| :------------------ | :------------------------ | :--------------------------------------------- | :------------------------- | :-------------------------------------------------------- |
+| Commit Lint         | `pull-request-checks.yml` | `pull-request-checks / Conventional commits`   | `pull_request`             | `contents: read`, `pull-requests: read`                   |
+| Branch Flow         | `pull-request-checks.yml` | `pull-request-checks / Branch flow`            | `pull_request`             | Nothing                                                   |
+| Pull Request Size   | `pull-request-triage.yml` | `pull-request-triage / Size label`             | `pull_request`, `schedule` | `contents: read`, `pull-requests: write`                  |
+| Pull Request Labels | `pull-request-triage.yml` | `pull-request-triage / Type and semver labels` | `pull_request`, `schedule` | `contents: read`, `issues: read`, `pull-requests: write`  |
+| Release Preview     | `pull-request-triage.yml` | `pull-request-triage / Release preview`        | `pull_request`, `schedule` | `actions: read`, `contents: read`, `pull-requests: write` |
+| Bot Pull Requests   | `daily-upkeep.yml`        | `daily-upkeep / Bot pull requests`             | `schedule`                 | `checks: read`, `contents: read`, `pull-requests: write`  |
 
 A run for a pull request from a fork, or one Dependabot starts, holds a read-only token. The two
-checks only read, so they behave the same. The labeling workflows report what they would set, and
-the daily sweep sets it on every open pull request. With pull requests turned off, a sweep stops at
+checks only read, so they behave the same. The labeling workflows and Release Preview report what
+they would set, and the daily sweep sets it on every open pull request. With pull requests turned off, a sweep stops at
 once.
 
 ---
@@ -130,6 +131,39 @@ is asked about its issues only when its description names one with a closing key
 | `promotion-label`     | `type: release`                                                 | The one label a promotion takes; empty for none                                        |
 | `inherited-labels`    | `type: accessibility, type: security, type: deprecation, area:` | The labels taken from closed issues; `area:` takes every `area:` label; empty for none |
 
+### Release Preview
+
+Comments on each promotion and hotfix pull request with the version to tag once it merges, for
+[Releases & Versioning][releases], so no one works it out by hand. A promotion to the pre-release
+branch leads to the next release candidate, one to the release branch to the release, and a hotfix
+into the release branch to the next patch. The note gives the tag and the commands that make and
+push it, signed, on the branch the merge leaves it on, and lists each change since the previous
+release with the step it calls for: its pull request's `semver:` label, or its title where no pull
+request merged it. A hotfix counts by its own title and labels.
+
+It works the version out with `release-version.py`, the script the
+[Release Workflow](Release-Workflow.md) checks each tag with, at the same commit as this workflow,
+so the tag it gives passes those checks. In its place, the note says:
+
+- **Hold** when the release branch has a hotfix the pull request lacks, with the steps to merge it
+  back first.
+- **Nothing to release** when every change is `semver: none`.
+- **No version yet** when a promotion to the release branch holds changes its last candidate was
+  not validated with, so a new candidate comes first, or a hotfix calls for more than a patch.
+
+The note is one comment, updated in place on each run and never repeated. It cannot see a draft
+release, as its token only reads, so it counts a tag whose release is still a draft as refused
+until it is published, and gives a version past it. Publish every candidate before promoting to the
+release branch: the tag check sees a draft candidate, so it can refuse the release the note gives
+until that candidate is published. A pull request from a fork, or any other into
+the two branches, gets no note. Empty `prerelease-branch` or `release-branch` turns it off.
+
+| Input                | Default                       | Sets                                                        |
+| :------------------- | :---------------------------- | :---------------------------------------------------------- |
+| `development-branch` | Empty, for the default branch | The branch a promotion to the pre-release branch comes from |
+| `prerelease-branch`  | `Preview`                     | The branch candidates are tagged on                         |
+| `release-branch`     | `Release`                     | The branch releases are tagged on, and hotfixes merge into  |
+
 ### Bot Pull Requests
 
 Lays out each open bot pull request in the pull request template's sections, for
@@ -166,12 +200,15 @@ run. It runs only on a schedule, since a bot's own runs hold a read-only token.
 - [Caller Layout](../distribution/Caller-Layout.md): the callers that run these.
 - [Forms & Templates](../distribution/Forms-&-Templates.md#-pull-request-template): the template
   Bot Pull Requests fills in.
+- [Release Workflow](Release-Workflow.md): the checks a version tag meets, which Release Preview
+  works the next version out from.
 - [Triage Workflows](Triage-Workflows.md): what keeps issues and pull requests true to their state.
 
 [commits]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
 [prs]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md
 [branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 [labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[releases]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md
 
 ---
 

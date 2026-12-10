@@ -22,6 +22,17 @@ name: Pull Request Triage
 # labels. A scheduled run labels every open pull request, theirs included, and every one merged
 # since the latest release, so the next release's notes sort them all. Reads only titles, bodies,
 # labels, the labels of the issues a pull request closes, and the latest release's date.
+#
+# Release Preview: Comments on each promotion and hotfix pull request with the version to tag once
+# it merges, and the commands that tag it, as Releases & Versioning sets: a release candidate for a
+# promotion to the pre-release branch, a release for one to the release branch, and a patch for a
+# hotfix. It works the version out with release-version.py, the release workflow's own checks, from
+# each change's semver label, and lists the changes behind it. It says instead when a promotion
+# waits for a hotfix to merge back, when nothing in it ships, or when the pre-release branch moved
+# on from its last candidate. The comment is updated on each run, never repeated. It cannot see a
+# draft release, so it counts a tag whose release is still a draft as refused until it is
+# published. A fork's or Dependabot's pull request is a topic pull request, which gets no note, and
+# a scheduled run brings every open note up to date.
 
 on:
   workflow_call:
@@ -131,6 +142,25 @@ on:
         type: string
         required: false
         default: 'type: accessibility, type: security, type: deprecation, area:'
+      development-branch:
+        description: >-
+          The branch topic pull requests merge into, which a promotion to the pre-release branch
+          comes from. Empty uses the repository's default branch.
+        type: string
+        required: false
+        default: ''
+      prerelease-branch:
+        description: >-
+          The branch release candidates are tagged on. Empty, like an empty release-branch, puts no
+          version note on any pull request.
+        type: string
+        required: false
+        default: Preview
+      release-branch:
+        description: The branch releases are tagged on, which hotfixes merge into.
+        type: string
+        required: false
+        default: Release
     outputs:
       size-label:
         description: On a pull request event, the size label its counted lines call for; empty for a promotion and on other events.
@@ -464,3 +494,65 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("### Pull request labels\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
           PY
+
+  release-preview:
+    name: Release preview
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # find the commit of this workflow, to run the release script from it
+      contents: read # read the version tags, the releases and the commits each promotion holds
+      pull-requests: write # read each change's semver label, and write the version note
+    steps:
+      - name: Check out the full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The run lists each reusable workflow it calls with the commit it resolved to, so the
+          # script below runs from the same commit as this file, and checks a version the same way
+          # the release workflow of that commit will.
+          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
+            [.referenced_workflows[]
+              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/pull-request-triage\\.yml@"))
+              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
+            | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
+            message="The run does not name one triage workflow to run the release script of"
+            echo "::error title=Release preview::${message}: ${sources:-none}."
+            exit 1
+          fi
+          read -r repository sha <<< "$sources"
+          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the script beside this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Write the version note
+        env:
+          MODE: preview
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: python3 -I .release-workflow/.github/scripts/release-version.py

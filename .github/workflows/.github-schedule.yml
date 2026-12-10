@@ -41,7 +41,8 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes and the latest release's date
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
-      pull-requests: write # set the size, type and semver labels
+      pull-requests: write # set the size, type and semver labels, and the version note
     uses: ./.github/workflows/pull-request-triage.yml

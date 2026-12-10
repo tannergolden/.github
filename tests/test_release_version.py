@@ -227,8 +227,143 @@ class Bump(unittest.TestCase):
         self.assertEqual(seen, ["v0.2.0"])
 
 
+def propose(kind, existing=(), released=None, changes=None, **kwargs):
+    """propose() with every existing tag released unless released names them, and one fix since
+    the previous release unless changes says otherwise."""
+    released = set(existing) if released is None else set(released)
+    changes = [rv.Change("fix(x): 🐛 a", ("semver: patch",), 4)] if changes is None else changes
+    return rv.propose(kind, tags(*existing), released, changes_since=lambda name: changes, **kwargs)
+
+
+BRANCHES = {"development": "Development", "prerelease": "Preview", "release": "Release"}
+
+
+class Propose(unittest.TestCase):
+    def test_the_first_candidate_and_release_are_0_1_0(self):
+        self.assertEqual(propose("candidate")["tag"], "v0.1.0-rc.1")
+        self.assertEqual(propose("release")["tag"], "v0.1.0")
+        self.assertEqual(propose("candidate", ["v0.1.0-rc.1"])["tag"], "v0.1.0-rc.2")
+
+    def test_the_next_version_is_the_smallest_step_its_changes_allow(self):
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
+        self.assertEqual(propose("candidate", ["v0.1.0"])["tag"], "v0.1.1-rc.1")
+        self.assertEqual(propose("candidate", ["v0.1.0"], changes=feature)["tag"], "v0.1.1-rc.1")
+        self.assertEqual(propose("candidate", ["v0.1.0"], changes=breaking)["tag"], "v0.2.0-rc.1")
+        self.assertEqual(propose("candidate", ["v1.4.2"], changes=feature)["tag"], "v1.5.0-rc.1")
+        self.assertEqual(propose("candidate", ["v1.4.2"], changes=breaking)["tag"], "v2.0.0-rc.1")
+        self.assertEqual(propose("release", ["v1.4.2"], changes=feature)["tag"], "v1.5.0")
+
+    def test_candidates_count_on_and_a_refused_tag_is_stepped_past(self):
+        self.assertEqual(
+            propose("candidate", ["v1.0.0", "v1.0.1-rc.1", "v1.0.1-rc.2"])["tag"], "v1.0.1-rc.3"
+        )
+        # An open candidate carries on, unless the changes since call for a larger step.
+        self.assertEqual(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"])["tag"], "v0.2.0-rc.2")
+        self.assertEqual(propose("release", ["v0.1.0", "v0.2.0-rc.1"])["tag"], "v0.2.0")
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        self.assertEqual(
+            propose("candidate", ["v1.0.0", "v1.0.1-rc.1"], changes=feature)["tag"], "v1.1.0-rc.1"
+        )
+        # v1.0.1 was refused and left in place.
+        self.assertEqual(propose("release", ["v1.0.0", "v1.0.1"], ["v1.0.0"])["tag"], "v1.0.2")
+
+    def test_a_release_holds_its_last_candidate_s_code(self):
+        existing = ["v1.0.0", "v1.0.1-rc.1", "v1.0.1-rc.2"]
+        self.assertEqual(propose("release", existing, same_tree=lambda n: True)["tag"], "v1.0.1")
+        moved = propose("release", existing, same_tree=lambda n: n != "v1.0.1-rc.2")
+        self.assertIsNone(moved["tag"])
+        self.assertIn("not validated with. Tag v1.0.1-rc.3 on it", moved["problem"])
+
+    def test_a_hotfix_is_the_next_patch_and_no_more(self):
+        self.assertEqual(propose("hotfix", ["v1.0.0", "v1.1.0"])["tag"], "v1.1.1")
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",), 8)]
+        larger = propose("hotfix", ["v1.1.0"], changes=feature)
+        self.assertIsNone(larger["tag"])
+        self.assertIn(
+            "A hotfix is a patch release, but this change calls for a minor", larger["problem"]
+        )
+
+    def test_a_promotion_waits_for_a_hotfix_to_be_merged_back(self):
+        for kind in ("candidate", "release"):
+            with self.subTest(kind=kind):
+                held = propose(kind, ["v1.0.0", "v1.0.1"], missing_hotfixes=["fix(x): 🐛 urgent"])
+                self.assertEqual((held["tag"], held["hold"]), (None, ["fix(x): 🐛 urgent"]))
+        self.assertEqual(
+            propose("hotfix", ["v1.0.0"], missing_hotfixes=["fix(x): 🐛 urgent"])["tag"], "v1.0.1"
+        )
+
+    def test_nothing_that_ships_proposes_no_tag(self):
+        nothing = propose("candidate", ["v1.0.0"], changes=[rv.Change("docs(x): 📚 a")])
+        self.assertEqual((nothing["tag"], nothing["required"]), (None, "none"))
+
+    def test_every_proposed_tag_passes_the_check_it_will_meet(self):
+        cases = [
+            ("candidate", ["v0.1.0", "v0.2.0-rc.1"]),
+            ("release", ["v0.1.0", "v0.2.0-rc.1"]),
+            ("hotfix", ["v0.1.0", "v0.2.0"]),
+            ("candidate", ["v1.0.0", "v1.0.1"]),
+        ]
+        for kind, existing in cases:
+            with self.subTest(kind=kind, existing=existing):
+                tag = propose(kind, existing)["tag"]
+                check(tag, existing, hotfix=kind == "hotfix")
+
+
+class Note(unittest.TestCase):
+    def test_a_version_note_gives_the_tag_commands_and_the_changes_behind_it(self):
+        changes = [
+            rv.Change("feat(x): ✨ add a | b", ("semver: minor",), 12),
+            rv.Change("ci(x): 👷 c\n\nbody"),
+        ]
+        text = rv.note(propose("candidate", ["v1.0.0"], changes=changes), BRANCHES)
+        self.assertTrue(text.startswith(rv.MARKER + "\n### 🏷️ Next version: `v1.1.0-rc.1`"))
+        self.assertIn("This promotion makes a release candidate.", text)
+        self.assertIn(
+            "git switch Preview\ngit pull --ff-only\n"
+            'git tag -s v1.1.0-rc.1 -m "Release 1.1.0-rc.1"\n'
+            "git tag -v v1.1.0-rc.1\ngit push origin tag v1.1.0-rc.1\n",
+            text,
+        )
+        self.assertIn("Since `v1.0.0`, 2 change(s) call for a minor release:", text)
+        self.assertIn("| #12 feat(x): ✨ add a \\| b | minor, by its label |", text)
+        self.assertIn("| ci(x): 👷 c | none, by its title |", text)
+
+    def test_a_release_and_a_hotfix_are_tagged_on_the_release_branch(self):
+        for kind, what in (("release", "a release"), ("hotfix", "a patch release")):
+            with self.subTest(kind=kind):
+                text = rv.note(propose(kind, ["v1.0.0"]), BRANCHES)
+                self.assertIn(
+                    f"makes {what}. Once it merges, tag the commit it leaves on `Release`", text
+                )
+                self.assertIn("git switch Release\n", text)
+
+    def test_before_1_0_0_the_note_says_the_step_is_smaller(self):
+        text = rv.note(propose("candidate", ["v0.1.0"]), BRANCHES)
+        self.assertIn("(before 1.0.0, a breaking change is a minor and a feature a patch)", text)
+
+    def test_a_hold_a_problem_nothing_and_a_first_release_each_say_so(self):
+        held = rv.note(
+            propose("candidate", ["v1.0.0"], missing_hotfixes=["fix: a", "fix: b"]), BRANCHES
+        )
+        self.assertIn("### ⏸️ Hold: merge the hotfix back first", held)
+        self.assertIn("`Release` has 2 commit(s) this pull request lacks, such as `fix: a`", held)
+        self.assertNotIn("git tag", held)
+        problem = rv.note(
+            propose("hotfix", ["v1.0.0"], changes=[rv.Change("feat(x): ✨ a")]), BRANCHES
+        )
+        self.assertIn("### ⚠️ No version yet\n\nA hotfix is a patch release", problem)
+        nothing = rv.note(
+            propose("release", ["v1.0.0"], changes=[rv.Change("docs(x): 📚 a")]), BRANCHES
+        )
+        self.assertIn("### 🏷️ Nothing to release", nothing)
+        first = rv.note(propose("candidate"), BRANCHES)
+        self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+
+
 class Repository(unittest.TestCase):
-    """main() on a real repository with the branch flow's promotions, hotfix and back-merge."""
+    """check_tag() and preview() on a real repository with the branch flow's promotions, hotfix
+    and back-merge."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -241,6 +376,8 @@ class Repository(unittest.TestCase):
         self.git("branch", "Release")
         self.released = set()
         self.pulls = {}
+        self.pulls_open = {}
+        self.comments = {}
 
     def git(self, *args):
         env = {
@@ -271,10 +408,13 @@ class Repository(unittest.TestCase):
     def tag(self, name, branch):
         self.git("tag", name, branch)
 
-    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview"):
+    def push(self):
         for branch in ("Development", "Preview", "Release"):
             sha = self.git("rev-parse", branch).strip()
             self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
+
+    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview"):
+        self.push()
         out = Path(self.dir.name + "-output")
         out.write_text("")
         self.addCleanup(out.unlink, missing_ok=True)
@@ -287,6 +427,7 @@ class Repository(unittest.TestCase):
             "ALLOW_PRERELEASE": "true",
             "GITHUB_OUTPUT": str(out),
         }
+
         def api(path):
             if path.startswith("repos/owner/repo/releases"):
                 return [{"tag_name": name} for name in self.released]
@@ -303,7 +444,7 @@ class Repository(unittest.TestCase):
                 contextlib.redirect_stdout(stdout),
             ):
                 try:
-                    rv.main()
+                    rv.check_tag()
                     code = 0
                 except SystemExit as exit:
                     code = exit.code
@@ -311,6 +452,75 @@ class Repository(unittest.TestCase):
             os.chdir(cwd)
         outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
         return code, stdout.getvalue(), outputs
+
+    def pull(self, number, head, base, title="chore(release): 🔖 promote"):
+        self.pulls_open[number] = {
+            "number": number,
+            "state": "open",
+            "title": title,
+            "body": "",
+            "labels": [],
+            "head": {
+                "ref": head,
+                "sha": self.git("rev-parse", head).strip(),
+                "repo": {"full_name": "owner/repo"},
+            },
+            "base": {"ref": base},
+        }
+
+    def run_preview(self, number=None):
+        """preview() for pull request number, or for every open one as on a schedule. Returns
+        its log and the note each pull request now carries."""
+        self.push()
+        env = {
+            "MODE": "preview",
+            "REPOSITORY": "owner/repo",
+            "DEVELOPMENT_BRANCH": "Development",
+            "PRERELEASE_BRANCH": "Preview",
+            "RELEASE_BRANCH": "Release",
+            "NUMBER": "" if number is None else str(number),
+        }
+
+        def api(path):
+            path = path.removeprefix("repos/owner/repo/").split("?", 1)[0]
+            if path == "releases":
+                return [{"tag_name": name} for name in self.released]
+            if path == "pulls":
+                return list(self.pulls_open.values())
+            if path.startswith("pulls/"):
+                return self.pulls_open[int(path.split("/")[1])]
+            if path.startswith("issues/"):
+                return self.comments.get(int(path.split("/")[1]), [])
+            return self.pulls.get(path.split("/")[1], [])
+
+        def api_write(method, path, fields):
+            self.assertEqual((method, path), ("POST", f"repos/owner/repo/issues/{number}/comments"))
+
+        notes = {}
+
+        def post_note(repo, number, body):
+            notes[number] = body
+            return "added"
+
+        stdout = io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(self.path)
+        try:
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(rv, "api", side_effect=api),
+                mock.patch.object(rv, "post_note", side_effect=post_note),
+                contextlib.redirect_stdout(stdout),
+            ):
+                rv.preview()
+        finally:
+            os.chdir(cwd)
+        return stdout.getvalue(), notes
+
+    def proposed(self, number):
+        log, notes = self.run_preview(number)
+        heading = notes[number].splitlines()[1]
+        return heading.split("`")[1] if "Next version" in heading else heading
 
     def release(self, name, branch):
         self.tag(name, branch)
@@ -333,7 +543,9 @@ class Repository(unittest.TestCase):
         self.tag("v0.2.0-rc.1", "Preview")
         code, log, outputs = self.run_main("v0.2.0-rc.1")
         self.assertEqual(code, 0, log)
-        self.assertEqual(outputs, {"version": "0.2.0-rc.1", "previous-tag": "v0.1.0", "bump": "minor"})
+        self.assertEqual(
+            outputs, {"version": "0.2.0-rc.1", "previous-tag": "v0.1.0", "bump": "minor"}
+        )
 
     def test_a_hotfix_holds_the_next_candidate_until_it_is_merged_back(self):
         self.commit("feat(a): ✨ one")
@@ -347,7 +559,9 @@ class Repository(unittest.TestCase):
         self.tag("v0.1.2-rc.1", "Preview")
         code, log, _ = self.run_main("v0.1.2-rc.1")
         self.assertEqual(code, 1)
-        self.assertIn("lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'", log)
+        self.assertIn(
+            "lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'", log
+        )
         self.promote("Release", "Development")
         self.promote("Development", "Preview")
         self.tag("v0.1.2-rc.2", "Preview")
@@ -399,8 +613,8 @@ class Repository(unittest.TestCase):
         sha = self.git("rev-parse", "HEAD").strip()
         self.pulls[sha] = [
             # A promotion that carried the commit lists it too, under a merge commit of its own.
-            {"merge_commit_sha": "0" * 64, "labels": [{"name": "semver: major"}]},
-            {"merge_commit_sha": sha, "labels": [{"name": "semver: minor"}]},
+            {"number": 9, "merge_commit_sha": "0" * 64, "labels": [{"name": "semver: major"}]},
+            {"number": 7, "merge_commit_sha": sha, "labels": [{"name": "semver: minor"}]},
         ]
         self.promote("Development", "Preview")
         self.promote("Preview", "Release")
@@ -420,6 +634,171 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.1.0")
         self.assertEqual(code, 1)
         self.assertIn("is not on Release", log)
+
+    def test_each_version_a_note_proposes_is_one_the_release_workflow_accepts(self):
+        self.commit("feat(a): ✨ one")
+        self.pull(1, "Development", "Preview")
+        self.assertEqual(self.proposed(1), "v0.1.0-rc.1")
+        self.promote("Development", "Preview")
+        self.release("v0.1.0-rc.1", "Preview")
+        self.pull(2, "Preview", "Release")
+        self.assertEqual(self.proposed(2), "v0.1.0")
+        self.promote("Preview", "Release")
+        self.release("v0.1.0", "Release")
+        self.commit("fix(a): 🐛 urgent", branch="Release")
+        self.git("branch", "hotfix/urgent", "Release")
+        self.pull(3, "hotfix/urgent", "Release", title="fix(a): 🐛 urgent")
+        self.assertEqual(self.proposed(3), "v0.1.1")
+        self.release("v0.1.1", "Release")
+        self.commit("feat(a)!: ✨ two")
+        self.pull(4, "Development", "Preview")
+        self.assertEqual(self.proposed(4), "### ⏸️ Hold: merge the hotfix back first")
+        self.git("switch", "-q", "Development")
+        self.git("merge", "-q", "--no-ff", "-m", "chore(release): merge back", "Release")
+        self.pull(4, "Development", "Preview")
+        self.assertEqual(self.proposed(4), "v0.2.0-rc.1")
+        self.promote("Development", "Preview")
+        self.release("v0.2.0-rc.1", "Preview")
+        self.commit("fix(a): 🐛 three")
+        self.pull(5, "Development", "Preview")
+        self.assertEqual(self.proposed(5), "v0.2.0-rc.2")
+
+    def test_a_release_whose_branch_moved_on_needs_another_candidate_first(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v0.1.0-rc.1", "Preview")
+        self.commit("fix(a): 🐛 late")
+        self.promote("Development", "Preview")
+        self.pull(1, "Preview", "Release")
+        log, notes = self.run_preview(1)
+        self.assertIn("### ⚠️ No version yet", notes[1])
+        self.assertIn("Tag v0.1.0-rc.2 on it", notes[1])
+
+    def test_on_a_schedule_every_open_promotion_and_hotfix_gets_its_note(self):
+        self.commit("feat(a): ✨ one")
+        self.pull(1, "Development", "Preview")
+        self.git("branch", "feat/b", "Development")
+        self.pull(2, "feat/b", "Development", title="feat(b): ✨ b")
+        log, notes = self.run_preview()
+        self.assertEqual(list(notes), [1])
+        self.assertIn("#1: v0.1.0-rc.1; the note is added.", log)
+
+
+class PreviewSettings(unittest.TestCase):
+    def run_preview(self, **env):
+        base = {"MODE": "preview", "REPOSITORY": "owner/repo", "NUMBER": "1"}
+        stdout = io.StringIO()
+        calls = []
+
+        def api(path):
+            calls.append(path)
+            if path == "repos/owner/repo":
+                return {"default_branch": "Main"}
+            return {"number": 1, "state": "open", "head": {"ref": "Main", "repo": None}}
+
+        with (
+            mock.patch.dict(os.environ, {**base, **env}, clear=True),
+            mock.patch.object(rv, "api", side_effect=api),
+            contextlib.redirect_stdout(stdout),
+        ):
+            rv.preview()
+        return stdout.getvalue(), calls
+
+    def test_an_empty_pre_release_or_release_branch_turns_the_note_off(self):
+        for env in (
+            {"PRERELEASE_BRANCH": "", "RELEASE_BRANCH": "Release"},
+            {"PRERELEASE_BRANCH": "Preview", "RELEASE_BRANCH": ""},
+        ):
+            with self.subTest(env=env):
+                log, calls = self.run_preview(DEVELOPMENT_BRANCH="Development", **env)
+                self.assertIn("no pull request gets a version note", log)
+                self.assertEqual(calls, [])
+
+    def test_an_empty_development_branch_is_the_repository_s_default_branch(self):
+        log, calls = self.run_preview(
+            DEVELOPMENT_BRANCH="", PRERELEASE_BRANCH="Preview", RELEASE_BRANCH="Release"
+        )
+        self.assertEqual(calls, ["repos/owner/repo", "repos/owner/repo/pulls/1"])
+        self.assertIn("#1 is no open promotion or hotfix", log)
+
+
+class KindOf(unittest.TestCase):
+    def pull(self, head, base, repo="owner/repo"):
+        return {
+            "head": {"ref": head, "repo": None if repo is None else {"full_name": repo}},
+            "base": {"ref": base},
+        }
+
+    def test_promotions_and_hotfixes_get_a_note_and_nothing_else_does(self):
+        cases = [
+            (("Development", "Preview"), "candidate"),
+            (("Preview", "Release"), "release"),
+            (("hotfix/urgent", "Release"), "hotfix"),
+            (("Development", "Release"), None),
+            (("feat/x", "Development"), None),
+            (("feat/x", "Preview"), None),
+            (("Experimental", "Development"), None),
+        ]
+        for (head, base), kind in cases:
+            with self.subTest(head=head, base=base):
+                self.assertEqual(rv.kind_of(self.pull(head, base), "owner/repo", BRANCHES), kind)
+
+    def test_on_one_branch_a_topic_pull_request_is_no_hotfix(self):
+        branches = {"development": "main", "prerelease": "main", "release": "main"}
+        self.assertIsNone(rv.kind_of(self.pull("feat/x", "main"), "owner/repo", branches))
+
+    def test_a_pull_request_from_a_fork_or_a_deleted_fork_gets_none(self):
+        for repo in ("someone/repo", None):
+            with self.subTest(repo=repo):
+                pull = self.pull("Preview", "Release", repo=repo)
+                self.assertIsNone(rv.kind_of(pull, "owner/repo", BRANCHES))
+
+
+class PostNote(unittest.TestCase):
+    def post(self, comments, body="new", fail=False):
+        calls = []
+
+        def api_write(method, path, fields):
+            if fail:
+                raise subprocess.CalledProcessError(
+                    1, "gh", stderr="HTTP 403: Resource not accessible"
+                )
+            calls.append((method, path, fields))
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(rv, "api", return_value=comments),
+            mock.patch.object(rv, "api_write", side_effect=api_write),
+            contextlib.redirect_stdout(stdout),
+        ):
+            outcome = rv.post_note("owner/repo", 3, body)
+        return outcome, calls, stdout.getvalue()
+
+    def comment(self, id, body, type="Bot"):
+        return {"id": id, "body": body, "user": {"type": type}}
+
+    def test_the_first_note_is_added(self):
+        outcome, calls, _ = self.post([self.comment(1, "looks good", "User")])
+        self.assertEqual(outcome, "added")
+        self.assertEqual(calls, [("POST", "repos/owner/repo/issues/3/comments", {"body": "new"})])
+
+    def test_a_later_note_updates_the_bot_s_comment_and_no_one_else_s(self):
+        comments = [
+            self.comment(1, f"quoting {rv.MARKER}", "User"),
+            self.comment(2, f"{rv.MARKER}\nold"),
+        ]
+        outcome, calls, _ = self.post(comments)
+        self.assertEqual(outcome, "updated")
+        self.assertEqual(calls, [("PATCH", "repos/owner/repo/issues/comments/2", {"body": "new"})])
+
+    def test_an_unchanged_note_is_left_alone(self):
+        outcome, calls, _ = self.post([self.comment(2, f"{rv.MARKER}\nsame")], f"{rv.MARKER}\nsame")
+        self.assertEqual((outcome, calls), ("already up to date", []))
+
+    def test_a_token_that_cannot_comment_leaves_a_notice_instead_of_failing(self):
+        outcome, calls, log = self.post([], fail=True)
+        self.assertEqual(outcome, "not written, since the token cannot comment")
+        self.assertIn("::notice title=Release preview::#3: HTTP 403: Resource not accessible", log)
 
 
 if __name__ == "__main__":
