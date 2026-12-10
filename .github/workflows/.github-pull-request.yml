@@ -1,12 +1,13 @@
 name: 🔀 Pull Request
 
-# Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets:
-# the shared checks, its commits and title, the path its branch takes, its labels, whether it
-# conflicts with its base, and the scripts' tests. It runs on 'edited' too, so a title or
-# base changed after the last push is checked again before the squash merge, and on label changes,
-# since 'type: deprecation' moves the semver label. Every job runs on every event here, so no check
-# shows as skipped: the tests job passes without running them when neither the scripts, their
-# tests nor the workflows they read changed.
+# Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets: the
+# shared checks, its commits and title, the path its branch takes, its labels, whether it conflicts
+# with its base, the scripts' tests, and whether a change to a reusable workflow could break a
+# caller without saying so. It runs on 'edited' too, so a title or base changed after the last push
+# is checked again before the squash merge, and on label changes, since 'type: deprecation' moves
+# the semver label. Every job runs on every event here, so no check shows as skipped: the tests job
+# passes without running them when neither the scripts, their tests nor the workflows they read
+# changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -97,3 +98,32 @@ jobs:
       - name: Run the tests
         if: steps.changed.outputs.run == 'true'
         run: python3 -m unittest discover --start-directory tests --verbose
+
+  interface:
+    name: interface
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read each reusable workflow on the base and on the head
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare each reusable workflow's interface with the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          # The base's copy of the check judges the change, so a pull request cannot loosen the
+          # check it is held to. Only a base without one, before the check first merges, runs the
+          # head's.
+          script="${RUNNER_TEMP}/workflow-interface.py"
+          if ! git show "${BASE}:.github/scripts/workflow-interface.py" > "$script" 2> /dev/null; then
+            cp .github/scripts/workflow-interface.py "$script"
+          fi
+          python3 -I "$script"

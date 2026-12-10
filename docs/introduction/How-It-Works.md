@@ -113,7 +113,8 @@ tannergolden/.github
 │   ├── zizmor.yml                            zizmor's settings for this repository's own workflows
 │   ├── scripts/
 │   │   ├── release-version.py                the version checks, and the next version's note
-│   │   └── repository-settings.py            what the settings workflow runs
+│   │   ├── repository-settings.py            what the settings workflow runs
+│   │   └── workflow-interface.py             the interface check: what could break a caller
 │   └── workflows/
 │       ├── .github-<caller>.yml              this repository's own callers, each named with an emoji
 │       ├── .github-settings.yml              this repository's own: every repository's settings, by hand

@@ -58,13 +58,30 @@ There is no moving tag such as `v1`. A tag can move under every caller at once; 
 
 A change that can turn a passing caller red, or stop it running, is a breaking change. Mark it
 with a `!` and a `BREAKING CHANGE:` footer, as [Conventional Commits][commits] sets, so the release
-moves by the step [Releases & Versioning][releases] calls for. Breaking changes include:
+moves by the step [Releases & Versioning][releases] calls for. A reusable workflow's interface is
+everything a calling job depends on:
 
-- **Removing or renaming a workflow, an input or an output.**
-- **Renaming a called job**, which renames the check every ruleset requires.
-- **Adding a required input**, or removing an input's default.
-- **Changing a default so a repository that passed now fails**, such as a stricter lint rule.
-- **Asking the calling job for a permission it did not grant before.**
+| Part                 | Breaking                                                                   | Not breaking                                 |
+| -------------------- | -------------------------------------------------------------------------- | -------------------------------------------- |
+| **The workflow**     | Removing or renaming it, or removing its `workflow_call` trigger           | Adding one                                   |
+| **Inputs**           | Removing or renaming one, adding or making one required, changing its type | Adding an optional one                       |
+| **Defaults**         | A change that makes a repository that passed now fail                      | A change no caller can see                   |
+| **Outputs**          | Removing or renaming one                                                   | Adding one                                   |
+| **Secrets**          | Removing or renaming one, or adding or making one required                 | Adding an optional one                       |
+| **Permissions**      | Asking the calling job for a scope or level it did not grant               | Asking for less                              |
+| **Job names**        | Renaming or removing a job, which renames the check rulesets need          | Adding a job                                 |
+| **Runner and tools** | Dropping a runner or tool version a caller's steps rely on                 | Moving to a newer runner the callers can use |
+| **Deprecation**      | Removing the deprecated part, in the next major release                    | Marking it deprecated, which is a minor step |
+
+The **interface** check on every pull request here compares each reusable workflow on the base
+with its copy on the head. It fails when a change to a workflow, its inputs, outputs, secrets,
+permissions or job names could break a caller and the pull request is not marked breaking. It
+points out a changed default without failing, since only a reader can tell whether a caller relies
+on it, and it cannot see runners, tools or deprecations: a reviewer judges those.
+
+When the check flags a change that breaks no caller, such as renaming a job no ruleset requires
+yet, add a line to the pull request's description that starts with `Not breaking:` and gives the
+reason. The run passes and lists what it let through, so the reason stays on the record.
 
 ---
 
