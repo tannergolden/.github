@@ -60,7 +60,7 @@ class Interface(unittest.TestCase):
 
     def test_a_job_is_named_by_its_name_or_else_its_id(self):
         doc = workflow(jobs={"size": {"name": "Size label"}, "test": {}})
-        self.assertEqual(wi.interface(doc)["checks"], {"Size label", "test"})
+        self.assertEqual(set(wi.interface(doc)["checks"]), {"Size label", "test"})
 
 
 class Breaking(unittest.TestCase):
@@ -122,6 +122,18 @@ class Breaking(unittest.TestCase):
         )
         self.assertEqual(breaking(old, workflow(permissions={"contents": "read"})), [])
 
+    def test_narrowing_read_all_to_named_scopes_asks_for_no_more(self):
+        old = workflow(permissions="read-all")
+        self.assertEqual(breaking(old, workflow(permissions={"contents": "read"})), [])
+        self.assertEqual(
+            breaking(old, workflow(permissions={"contents": "write"})),
+            ["the calling job must now grant contents: write, not read"],
+        )
+        self.assertEqual(
+            breaking(workflow(permissions={"contents": "read"}), workflow(permissions="read-all")),
+            ["the calling job must now grant *: read, not none"],
+        )
+
     def test_renaming_a_job_renames_its_check(self):
         old = workflow(jobs={"a": {"name": "Size label"}})
         self.assertEqual(
@@ -129,6 +141,15 @@ class Breaking(unittest.TestCase):
             ["job 'Size label' is removed or renamed, which renames its check"],
         )
         self.assertEqual(breaking(old, workflow(jobs={"b": {"name": "Size label"}, "c": {}})), [])
+
+    def test_adding_or_changing_a_matrix_renames_a_job_s_checks(self):
+        old = workflow(jobs={"test": {}})
+        matrix = {"test": {"strategy": {"matrix": {"python": ["3.12"]}}}}
+        message = ["job 'test' changed its matrix, which renames its checks"]
+        self.assertEqual(breaking(old, workflow(jobs=matrix)), message)
+        wider = {"test": {"strategy": {"matrix": {"python": ["3.12", "3.13"]}}}}
+        self.assertEqual(breaking(workflow(jobs=matrix), workflow(jobs=wider)), message)
+        self.assertEqual(breaking(workflow(jobs=matrix), workflow(jobs=matrix)), [])
 
     def test_losing_workflow_call_breaks(self):
         self.assertEqual(

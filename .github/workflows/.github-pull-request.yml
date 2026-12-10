@@ -99,8 +99,9 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: python3 -m unittest discover --start-directory tests --verbose
 
-  interface:
-    name: interface
+  # Named lint, one of the own checks the rulesets require, so a red run blocks the merge.
+  lint:
+    name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -119,9 +120,9 @@ jobs:
           BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          # The base's copy of the check judges the change, so a pull request cannot loosen the
-          # check it is held to. Only a base without one, before the check first merges, runs the
-          # head's.
+          # The base's copy of the script judges the change, so editing the script cannot loosen
+          # the check on the same pull request; editing this step could, and shows in the diff.
+          # Only a base without the script, before the check first merges, runs the head's.
           script="${RUNNER_TEMP}/workflow-interface.py"
           if ! git show "${BASE}:.github/scripts/workflow-interface.py" > "$script" 2> /dev/null; then
             cp .github/scripts/workflow-interface.py "$script"

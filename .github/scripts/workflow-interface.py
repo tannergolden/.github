@@ -85,7 +85,13 @@ def interface(doc):
         "outputs": set(call.get("outputs") or {}),
         "secrets": secrets,
         "permissions": granted,
-        "checks": {str((job or {}).get("name") or job_id) for job_id, job in jobs.items()},
+        # A matrix adds its values to each check's name, so the matrix counts as part of the names.
+        "checks": {
+            str((job or {}).get("name") or job_id): json.dumps(
+                ((job or {}).get("strategy") or {}).get("matrix"), sort_keys=True, default=str
+            )
+            for job_id, job in jobs.items()
+        },
     }
 
 
@@ -126,14 +132,18 @@ def compare(old, new):
         if name not in old["secrets"] and required:
             breaking.append(f"secret '{name}' is new and required")
     for scope, level in sorted(new["permissions"].items()):
-        before = old["permissions"].get(scope, 0)
+        # read-all or write-all on the base already asked for every scope at that level.
+        before = max(old["permissions"].get(scope, 0), old["permissions"].get("*", 0))
         if level > before:
             breaking.append(
                 f"the calling job must now grant {scope}: {level_name(level)}, "
                 f"not {level_name(before)}"
             )
-    for name in sorted(old["checks"] - new["checks"]):
-        breaking.append(f"job '{name}' is removed or renamed, which renames its check")
+    for name, matrix in sorted(old["checks"].items()):
+        if name not in new["checks"]:
+            breaking.append(f"job '{name}' is removed or renamed, which renames its check")
+        elif new["checks"][name] != matrix:
+            breaking.append(f"job '{name}' changed its matrix, which renames its checks")
     return breaking, notes
 
 
