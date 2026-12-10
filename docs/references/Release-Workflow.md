@@ -47,8 +47,9 @@ was refused. The tag fails, and no release is drafted, unless:
    on.
 3. **It sits on the release branch**, or a candidate on the pre-release branch.
 4. **It rises above every released version**, so a version never goes back, and no candidate
-   comes after its own release.
-5. **It moves one step from the highest version tag**: one number up by one, the numbers after it
+   comes after its own release. A stable version only has to rise above the stable releases, so a
+   hotfix can ship while the next version is still a candidate.
+5. **It moves one step from the highest stable version tag**: one number up by one, the numbers after it
    reset to `0`. A first release is `v0.1.0`, or `v1.0.0`. A refused tag left in place still
    holds its number, so the next tag moves past it.
 6. **It moves from the previous release by at least the step its Conventional Commits call for**,
@@ -57,7 +58,8 @@ was refused. The tag fails, and no release is drafted, unless:
    included, **and holds every hotfix on the release branch**. A hotfix not yet merged back fails
    it, with the steps to merge it back.
 8. **A hotfix is a patch.** A tag on a commit with one parent on the release branch is a hotfix's
-   squash commit, not a promotion's merge.
+   squash commit, not a promotion's merge. Where the release and pre-release branches are the same
+   branch, every commit has one parent, so no tag counts as a hotfix.
 9. **A release holds its last candidate's code**: its tree matches the latest released candidate
    of the same version, so it ships what the pre-release branch validated.
 

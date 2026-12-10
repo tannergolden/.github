@@ -157,6 +157,10 @@ def verify(
 
     others = {name: version for name, version in tags.items() if name != tag}
     for name in sorted(others, key=lambda n: precedence(others[n])):
+        # A stable release may sit below a later version's candidate: a hotfix ships while the
+        # next minor is still a candidate.
+        if current.pre is None and others[name].pre is not None:
+            continue
         if name in released and precedence(others[name]) >= precedence(current):
             raise Refused(
                 f"{tag} is not above {name}, which is released already. "
@@ -301,7 +305,9 @@ def main():
             tags,
             released,
             allow_prerelease=os.environ.get("ALLOW_PRERELEASE") == "true",
-            hotfix=len(parents) == 1,
+            # A single parent marks a hotfix only where promotions merge a separate pre-release
+            # branch in; on one branch every squash commit has a single parent.
+            hotfix=len(parents) == 1 and release_branch != prerelease_branch,
             missing_hotfixes=missing,
             same_tree=same_tree,
             messages_since=messages_since,

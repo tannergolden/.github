@@ -70,6 +70,13 @@ class Order(unittest.TestCase):
         with self.assertRaisesRegex(rv.Refused, "not above v0.2.0"):
             check("v0.2.0-rc.3", ["v0.1.0", "v0.2.0-rc.1", "v0.2.0"])
 
+    def test_a_hotfix_may_sit_below_a_later_version_s_released_candidate(self):
+        existing = ["v1.2.0", "v1.3.0-rc.1"]
+        self.assertEqual(check("v1.2.1", existing, hotfix=True)["previous-tag"], "v1.2.0")
+        # A candidate still rises above every released version, candidates included.
+        with self.assertRaisesRegex(rv.Refused, "not above v1.3.0-rc.1"):
+            check("v1.2.1-rc.1", existing)
+
     def test_a_refused_tag_constrains_nothing_but_its_number(self):
         # v0.5.0-rc.1 was refused and left in place; it does not block the right candidate.
         outputs = check("v0.2.0-rc.1", ["v0.1.0", "v0.5.0-rc.1"], released=["v0.1.0"])
@@ -223,8 +230,8 @@ class Repository(unittest.TestCase):
     def tag(self, name, branch):
         self.git("tag", name, branch)
 
-    def run_main(self, tag):
-        for branch in ("Preview", "Release"):
+    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview"):
+        for branch in ("Development", "Preview", "Release"):
             sha = self.git("rev-parse", branch).strip()
             self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
         out = Path(self.dir.name + "-output")
@@ -233,8 +240,8 @@ class Repository(unittest.TestCase):
         env = {
             "TAG": tag,
             "REPOSITORY": "owner/repo",
-            "RELEASE_BRANCH": "Release",
-            "PRERELEASE_BRANCH": "Preview",
+            "RELEASE_BRANCH": release_branch,
+            "PRERELEASE_BRANCH": prerelease_branch,
             "REQUIRE_SIGNED": "false",
             "ALLOW_PRERELEASE": "true",
             "GITHUB_OUTPUT": str(out),
@@ -312,6 +319,18 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.2.0")
         self.assertEqual(code, 1)
         self.assertIn("on a hotfix, which is a patch release: tag v0.1.1", log)
+
+    def test_on_a_single_branch_a_squash_commit_is_no_hotfix(self):
+        self.commit("feat(a): ✨ one")
+        self.tag("v0.1.0", "Development")
+        code, log, _ = self.run_main("v0.1.0", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.released.add("v0.1.0")
+        self.commit("feat(a): ✨ two")
+        self.tag("v0.2.0", "Development")
+        code, log, outputs = self.run_main("v0.2.0", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["bump"], "minor")
 
     def test_a_release_must_hold_what_its_candidate_held(self):
         self.commit("feat(a): ✨ one")
