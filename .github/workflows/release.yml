@@ -1,15 +1,16 @@
 name: Release
 
 # Checks a pushed version tag against Semantic Versioning 2.0.0 and the commits it releases, then
-# drafts the GitHub release with notes drawn from the merged pull requests, as Releases &
-# Versioning sets. The tag must be annotated, signed and Verified, and sit on the release branch, or
-# a release candidate (-rc.N, counting up from 1) on the pre-release branch. It must rise above every
-# released version, move one step from the highest version tag, and move from the previous release
-# by at least the step its Conventional Commits call for. A hotfix is a patch, a candidate holds
-# every hotfix on the release branch, and a release holds its last candidate's code. The checks are
-# in release-version.py beside this workflow, which the job checks out at this workflow's commit. A
-# draft the caller's build already made gets its notes filled in. Builds nothing and uploads no
-# assets. Runs only on a tag push.
+# drafts the GitHub release with notes drawn from the merged pull requests, as Releases & Versioning
+# sets. The tag must be annotated, signed and Verified, and sit on the release branch, or a release
+# candidate (-rc.N, counting up from 1) on the pre-release branch. It must rise above every released
+# version, move one step from the highest version tag, and move from the previous release by at
+# least the step its changes call for: each pull request's semver label, or a commit's Conventional
+# Commits title where no pull request merged it. Nothing that ships is no release. A hotfix is a
+# patch, a candidate holds every hotfix on the release branch, and a release holds its last
+# candidate's code. The checks are in release-version.py beside this workflow, which the job checks
+# out at this workflow's commit. A draft the caller's build already made gets its notes filled in.
+# Builds nothing and uploads no assets. Runs only on a tag push.
 
 on:
   workflow_call:
@@ -70,6 +71,7 @@ jobs:
     permissions:
       actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the draft release
+      pull-requests: read # read the semver label of each pull request the release holds
     outputs:
       version: ${{ steps.verify.outputs.version }}
       previous-tag: ${{ steps.verify.outputs.previous-tag }}
@@ -100,7 +102,8 @@ jobs:
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
             | unique | .[]')"
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
-            echo "::error title=Release::The run does not name one release workflow to take its script from: ${sources:-none}."
+            message="The run does not name one release workflow to run the script of"
+            echo "::error title=Release::${message}: ${sources:-none}."
             exit 1
           fi
           read -r repository sha <<< "$sources"
