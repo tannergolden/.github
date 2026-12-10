@@ -29,9 +29,9 @@ _A tag is checked before anyone can ship it._
 assets: a job that does goes after it in the caller, with `needs: release`, so it runs only once the
 tag passes.
 
-| Check name          | Acts on    | Calling job grants                 |
-| :------------------ | :--------- | :--------------------------------- |
-| `release / Release` | A tag push | `actions: read`, `contents: write` |
+| Check name          | Acts on    | Calling job grants                                        |
+| :------------------ | :--------- | :-------------------------------------------------------- |
+| `release / Release` | A tag push | `actions: read`, `contents: write`, `pull-requests: read` |
 
 ---
 
@@ -52,8 +52,13 @@ was refused. The tag fails, and no release is drafted, unless:
 5. **It moves one step from the highest stable version tag**: one number up by one, the numbers after it
    reset to `0`. A first release is `v0.1.0`, or `v1.0.0`. A refused tag left in place still
    holds its number, so the next tag moves past it.
-6. **It moves from the previous release by at least the step its Conventional Commits call for**,
-   as [Releases & Versioning][releases] sets, a breaking change one step smaller before `1.0.0`.
+6. **It moves from the previous release by at least the step its changes call for**, as
+   [Releases & Versioning][releases] sets, a breaking change and a feature one step smaller before
+   `1.0.0`. Each commit since the previous release counts by the `semver:` label of the pull
+   request that merged it, which [Pull Request Labels](Pull-Request-Workflows.md#pull-request-labels)
+   sets from its title and which also counts a deprecation. A commit no pull request merged counts
+   by its Conventional Commits title. When nothing ships, every change `docs`, `test` or `ci` or labelled
+   `semver: none`, there is nothing to release, and the tag fails.
 7. **A candidate is the next one for its version**, counting up from `rc.1`, refused ones
    included, **and holds every hotfix on the release branch**. A hotfix not yet merged back fails
    it, with the steps to merge it back.

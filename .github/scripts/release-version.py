@@ -2,9 +2,10 @@
 
 The release workflow runs this on each version tag pushed to the repository that calls it. It
 reads the repository's version tags and their commits from the checkout, and from the API which
-tags have a GitHub release and whether the tag is signed. It then fails with the reason when the
-tag breaks a rule, or writes the version, the previous release and the step between them to the
-step's outputs.
+tags have a GitHub release, whether the tag is signed, and the 'semver:' label of the pull request
+that merged each commit since the previous release. It then fails with the reason when the tag
+breaks a rule, or writes the version, the previous release and the step between them to the step's
+outputs.
 
 A tag with a release, draft or published, has passed this check. A tag without one was refused,
 or its release was deleted: it sets no version to follow, but its number stays taken while the tag
@@ -28,10 +29,20 @@ RANK = {"none": 0, "patch": 1, "minor": 2, "major": 3}
 FIRST = ((0, 1, 0), (1, 0, 0))
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: ", re.M)
+# The title types that change nothing that ships, as Pull Request Triage's default sets.
+NO_RELEASE = ("docs", "test", "ci")
 
 
 class Refused(Exception):
     """The tag breaks a rule; the message says which and what to do."""
+
+
+class Change(NamedTuple):
+    """One commit since the previous release, and the labels of the pull request that merged it,
+    or None when no pull request did."""
+
+    message: str
+    labels: tuple | None = None
 
 
 class Version(NamedTuple):
@@ -91,25 +102,34 @@ def change(old, new):
     return "patch"
 
 
-def required_bump(messages, base):
-    """The smallest step the commit messages since release base call for, by the bump table in
-    Releases & Versioning, with breaking changes one step smaller before 1.0.0."""
-    required = "none"
-    for message in messages:
-        title = message.strip().split("\n", 1)[0]
-        match = HEADER.match(title)
-        if not match:
-            continue
-        if match.group("bang") or BREAKING.search(message):
-            need = "major"
-        elif match.group("type") == "feat":
-            need = "minor"
-        elif match.group("type") in ("fix", "perf", "security", "revert"):
-            need = "patch"
-        else:
-            need = "none"
-        if RANK[need] > RANK[required]:
-            required = need
+def bump_of(change):
+    """The step one change calls for: its pull request's 'semver:' label, which Pull Request
+    Triage sets by the bump table in Releases & Versioning and which also counts a deprecation, or
+    without one, its title by the same table. Returns the step and what it was read from."""
+    labelled = [
+        label.removeprefix("semver: ")
+        for label in change.labels or ()
+        if label.removeprefix("semver: ") in RANK and label.startswith("semver: ")
+    ]
+    if labelled:
+        return max(labelled, key=RANK.get), "label"
+    message = change.message.strip()
+    match = HEADER.match(message.split("\n", 1)[0])
+    if not match:
+        return "patch", "title"
+    if match.group("bang") or BREAKING.search(message):
+        return "major", "title"
+    if match.group("type") == "feat":
+        return "minor", "title"
+    if match.group("type") in NO_RELEASE:
+        return "none", "title"
+    return "patch", "title"
+
+
+def required_bump(changes, base):
+    """The smallest step the changes since release base call for, with breaking changes and
+    features one step smaller before 1.0.0, as Releases & Versioning sets."""
+    required = max((bump_of(change)[0] for change in changes), key=RANK.get, default="none")
     if base.major == 0:
         # Until 1.0.0, a breaking change bumps MINOR and anything else bumps PATCH.
         required = {"major": "minor", "minor": "patch"}.get(required, required)
@@ -125,7 +145,7 @@ def verify(
     hotfix=False,
     missing_hotfixes=(),
     same_tree=lambda name: True,
-    messages_since=lambda name: [],
+    changes_since=lambda name: [],
 ):
     """Check tag against every other version tag in the repository.
 
@@ -133,8 +153,8 @@ def verify(
     release. hotfix says the tag's commit has a single parent on the release branch, the squash
     commit of a hotfix rather than the merge of a promotion. missing_hotfixes lists the commits on
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
-    tree matches tag name's, and messages_since(name) gives the commit messages from tag name to
-    the tag. Returns the outputs, or raises Refused."""
+    tree matches tag name's, and changes_since(name) gives the Changes from tag name to the tag.
+    Returns the outputs, or raises Refused."""
     current = parse(tag)
     if current is None:
         raise Refused(
@@ -216,15 +236,25 @@ def verify(
         outputs["notice"] = f"{tag} is the first release, so no earlier release constrains it."
         return outputs
 
-    required = required_bump(messages_since(base), stable[base])
+    changes = changes_since(base)
+    required = required_bump(changes, stable[base])
+    if required == "none":
+        raise Refused(
+            f"Nothing since {base} changes what ships ({len(changes)} commit(s), each docs, test "
+            "or ci, or labelled 'semver: none'), so there is nothing to release."
+        )
     actual = change(stable[base].core, current.core)
     if RANK[actual] < RANK[required]:
         raise Refused(
             f"The commits since {base} call for a {required} release, but {tag} is a {actual} one."
         )
     outputs["bump"] = actual
-    floor = f"at least a {required} release" if required != "none" else "no particular step"
-    outputs["notice"] = f"{tag} is a {actual} release after {base}; its commits call for {floor}."
+    unlabelled = sum(1 for c in changes if bump_of(c)[1] == "title")
+    read = f", {unlabelled} of them read from the title for want of a label" if unlabelled else ""
+    outputs["notice"] = (
+        f"{tag} is a {actual} release after {base}; its {len(changes)} commit(s) call for at "
+        f"least a {required} release{read}."
+    )
     return outputs
 
 
@@ -295,9 +325,20 @@ def main():
     def same_tree(name):
         return git("rev-parse", f"{tag}^{{tree}}") == git("rev-parse", f"{name}^{{tree}}")
 
-    def messages_since(name):
-        log = git("log", "--no-merges", "--format=%B%x1e", f"{name}..{commit}")
-        return [m for m in log.split("\x1e") if m.strip()]
+    def changes_since(name):
+        changes = []
+        for sha in git("log", "--no-merges", "--format=%H", f"{name}..{commit}").split():
+            # A topic pull request is squash-merged, so its pull request is the one whose merge
+            # commit this is. Promotions that carried the commit list it too, but merged it as
+            # part of a merge commit of their own.
+            merged = [
+                pull
+                for pull in api(f"repos/{repo}/commits/{sha}/pulls?per_page=100")
+                if pull.get("merge_commit_sha") == sha
+            ]
+            labels = tuple(label["name"] for label in merged[0]["labels"]) if merged else None
+            changes.append(Change(git("log", "-1", "--format=%B", sha), labels))
+        return changes
 
     try:
         outputs = verify(
@@ -310,7 +351,7 @@ def main():
             hotfix=len(parents) == 1 and release_branch != prerelease_branch,
             missing_hotfixes=missing,
             same_tree=same_tree,
-            messages_since=messages_since,
+            changes_since=changes_since,
         )
     except Refused as refusal:
         fail(str(refusal))

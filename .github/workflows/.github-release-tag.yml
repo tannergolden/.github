@@ -19,6 +19,7 @@ jobs:
     permissions:
       actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
+      pull-requests: read # read the semver label of each pull request the release holds
     uses: ./.github/workflows/release.yml
     with:
       release-branch: Release

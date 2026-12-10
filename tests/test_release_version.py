@@ -21,8 +21,10 @@ def tags(*names):
 
 
 def check(tag, existing=(), released=None, **kwargs):
-    """verify() with every existing tag released unless released names them."""
+    """verify() with every existing tag released unless released names them, and one fix since
+    the previous release unless changes_since says otherwise."""
     released = set(existing) if released is None else set(released)
+    kwargs.setdefault("changes_since", lambda name: [rv.Change("fix(x): 🐛 a")])
     return rv.verify(tag, tags(*existing), released, **kwargs)
 
 
@@ -153,6 +155,10 @@ class Hotfixes(unittest.TestCase):
                 check(tag, ["v0.1.0", "v0.2.0"], hotfix=True)
 
 
+def titles(*messages):
+    return lambda name: [rv.Change(m) for m in messages]
+
+
 class Bump(unittest.TestCase):
     def test_the_step_is_at_least_what_the_commits_call_for(self):
         cases = [
@@ -161,7 +167,8 @@ class Bump(unittest.TestCase):
             ("v1.2.0", ["fix(x)!: 🐛 change"], "v1.3.0", "major release"),
             ("v1.2.0", ["fix(x): 🐛 a\n\nBREAKING CHANGE: b"], "v1.3.0", "major release"),
             ("v1.2.0", ["perf(x): ⚡ a"], "v1.2.1", None),
-            ("v1.2.0", ["docs(x): 📚 a"], "v1.2.1", None),
+            ("v1.2.0", ["docs(x): 📚 a", "refactor(x): ♻️ b"], "v1.2.1", None),
+            ("v1.2.0", ["chore(x): 🧹 a"], "v1.2.1", None),
             # Before 1.0.0 a breaking change is a minor and a feature a patch.
             ("v0.2.0", ["feat(x)!: ✨ a"], "v0.2.1", "minor release"),
             ("v0.2.0", ["feat(x)!: ✨ a"], "v0.3.0", None),
@@ -169,20 +176,53 @@ class Bump(unittest.TestCase):
         ]
         for base, messages, tag, refused in cases:
             with self.subTest(tag=tag, messages=messages):
-                run = lambda: check(tag, [base], messages_since=lambda name: messages)
+                run = lambda: check(tag, [base], changes_since=titles(*messages))
                 if refused:
                     with self.assertRaisesRegex(rv.Refused, refused):
                         run()
                 else:
                     self.assertEqual(run()["previous-tag"], base)
 
+    def test_a_pull_request_s_semver_label_outranks_its_title(self):
+        # A deprecation is a fix by its title and a minor by its label.
+        deprecation = [rv.Change("fix(x): 🐛 a", ("type: deprecation", "semver: minor"))]
+        with self.assertRaisesRegex(rv.Refused, "minor release"):
+            check("v1.2.1", ["v1.2.0"], changes_since=lambda name: deprecation)
+        # A label can also say a feature changes nothing that ships.
+        unshipped = [rv.Change("feat(x): ✨ a", ("semver: none",))]
+        with self.assertRaisesRegex(rv.Refused, "nothing to release"):
+            check("v1.2.1", ["v1.2.0"], changes_since=lambda name: unshipped)
+
+    def test_the_largest_label_wins_and_a_change_without_one_falls_back_to_its_title(self):
+        changes = [
+            rv.Change("feat(x): ✨ a", ("semver: patch", "semver: major")),
+            rv.Change("docs(x): 📚 b"),
+        ]
+        self.assertEqual(rv.bump_of(changes[0]), ("major", "label"))
+        self.assertEqual(rv.bump_of(changes[1]), ("none", "title"))
+        self.assertEqual(rv.bump_of(rv.Change("Update README")), ("patch", "title"))
+        outputs = check("v2.0.0", ["v1.2.0"], changes_since=lambda name: changes)
+        self.assertIn("1 of them read from the title", outputs["notice"])
+
+    def test_nothing_that_ships_is_nothing_to_release(self):
+        for tag in ("v1.2.1", "v1.3.0-rc.1"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "nothing to release"):
+                check(tag, ["v1.2.0"], changes_since=titles("docs(x): 📚 a", "ci(x): 👷 b"))
+        with self.assertRaisesRegex(rv.Refused, "Nothing since v1.2.0 changes what ships"):
+            check("v1.2.1", ["v1.2.0"], changes_since=lambda name: [])
+
     def test_the_commits_are_read_from_the_last_release(self):
         seen = []
+
+        def changes_since(name):
+            seen.append(name)
+            return [rv.Change("fix(x): 🐛 a")]
+
         check(
             "v0.3.0-rc.1",
             ["v0.1.0", "v0.2.0", "v0.2.1"],
             released=["v0.1.0", "v0.2.0"],
-            messages_since=lambda name: seen.append(name) or [],
+            changes_since=changes_since,
         )
         self.assertEqual(seen, ["v0.2.0"])
 
@@ -200,6 +240,7 @@ class Repository(unittest.TestCase):
         self.git("branch", "Preview")
         self.git("branch", "Release")
         self.released = set()
+        self.pulls = {}
 
     def git(self, *args):
         env = {
@@ -246,14 +287,19 @@ class Repository(unittest.TestCase):
             "ALLOW_PRERELEASE": "true",
             "GITHUB_OUTPUT": str(out),
         }
-        releases = [{"tag_name": name} for name in self.released]
+        def api(path):
+            if path.startswith("repos/owner/repo/releases"):
+                return [{"tag_name": name} for name in self.released]
+            sha = path.split("/commits/", 1)[1].split("/", 1)[0]
+            return self.pulls.get(sha, [])
+
         stdout = io.StringIO()
         cwd = os.getcwd()
         os.chdir(self.path)
         try:
             with (
                 mock.patch.dict(os.environ, env),
-                mock.patch.object(rv, "api", return_value=releases),
+                mock.patch.object(rv, "api", side_effect=api),
                 contextlib.redirect_stdout(stdout),
             ):
                 try:
@@ -343,6 +389,30 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.1.0")
         self.assertEqual(code, 1)
         self.assertIn("does not hold the code v0.1.0-rc.1 was validated with", log)
+
+    def test_the_label_of_the_pull_request_that_merged_a_commit_counts(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("fix(a): 🐛 retire the old flag")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.pulls[sha] = [
+            # A promotion that carried the commit lists it too, under a merge commit of its own.
+            {"merge_commit_sha": "0" * 64, "labels": [{"name": "semver: major"}]},
+            {"merge_commit_sha": sha, "labels": [{"name": "semver: minor"}]},
+        ]
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("call for a minor release", log)
+        self.tag("v1.1.0", "Release")
+        code, log, outputs = self.run_main("v1.1.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["bump"], "minor")
+        self.assertIn("its 1 commit(s) call for at least a minor release.", log)
 
     def test_a_tag_off_its_branch_is_refused(self):
         self.commit("feat(a): ✨ one")
