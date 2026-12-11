@@ -81,9 +81,10 @@ this repository. GitHub's page _Customizing the vulnerability reporting form_ de
 - **Each section is a Heading 2**, with a comment saying what goes there, so a reviewer reads every
   pull request in the same order: summary, linked work, validation, risk and rollback, and
   footers.
-- **The Summary's comment gives its shape**: a paragraph on why that ends by counting the commits,
-  a bullet per commit led by its emoji and `type(scope)`, where to start the review, and a closing
-  `Left out:` line, as [Pull Requests & Code Reviews][prs] sets out.
+- **The Summary's comment gives its shape and its detail**: a paragraph on why that ends by
+  counting the commits, a bullet per commit led by its emoji and `type(scope)`, where to start the
+  review, and a closing `Left out:` line, each naming the files, cases, reasons, edges and docs it
+  covers, as [Pull Requests & Code Reviews][prs] sets out.
 - **Every section asks only what a bot can answer too**, since a bot's pull request is laid out in
   the same sections. So each is answered in prose, with no checkbox or field only a person can
   fill, such as a risk level. What to check before review sits in the guidance comment instead,

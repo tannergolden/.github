@@ -42,9 +42,14 @@ https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Reque
    what changes as a result. End it by counting the commits, such as "Three commits:".
 2. One bullet per commit, in the order they land: the commit's emoji and its `type(scope)` as code,
    then what it does and why. Where a commit does several things, give each a nested bullet.
-3. In the bullet of the commit to read first, say "Start the review here."
+3. In the bullet of the commit to read first, say where to start: the file, and where in it.
 4. A closing line that starts "Left out:", naming what the change leaves alone on purpose and why,
    or "Left out: nothing."
+
+Write it in full detail, so a reviewer who reads only the Summary could predict the diff: name each
+file by its path and each workflow, job, script, input or setting as code; say what fails, warns
+and passes, case by case; give the reason for each choice a reviewer could question; say how it
+behaves at the edges; and name each doc it changes, by title and section.
 
 Put the context here rather than behind a link, which a later reader may find broken or closed to
 them. -->
