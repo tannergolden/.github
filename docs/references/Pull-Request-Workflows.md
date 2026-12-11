@@ -175,13 +175,13 @@ Lays out each open bot pull request in the pull request template's sections, for
 [Pull Requests & Code Reviews][prs], since a bot has no setting for its description. It finds each
 section by heading and fills it from facts about the change, so each reads like a person's:
 
-| Section         | Filled from                                                                                                                              |
-| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
-| Summary         | The bot's first paragraph, or else the title; the files it changes; why the bot opened it                                                |
-| Linked Work     | The issues its commits name in `Refs:` and `Closes:`, or None with the reason                                                            |
-| Validation      | The checks that run on it, and the release notes, changelog and commits the bot links                                                    |
-| Risk & Rollback | The workflows, dependencies, ownership and secret files it changes; the version jump; any breaking change; how to undo it                |
-| Footers         | The `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and `Signed-off-by:` lines its commits carry, each once, last, or left out |
+| Section         | Filled from                                                                                                                                                                                                                                                                                                                                          |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Summary         | In the shape [Pull Requests & Code Reviews][prs] sets: why the bot opened it, its first paragraph or else the title, and the files, ending with a count of the commits; a bullet per commit, led by any emoji the bot wrote and its `type(scope)`, the first marked as where to start; and a `Left out:` line for what the bot's configuration skips |
+| Linked Work     | The issues its commits name in `Refs:` and `Closes:`, or None with the reason                                                                                                                                                                                                                                                                        |
+| Validation      | The checks that run on it, and the release notes, changelog and commits the bot links                                                                                                                                                                                                                                                                |
+| Risk & Rollback | The workflows, dependencies, ownership and secret files it changes; the version jump; any breaking change; how to undo it                                                                                                                                                                                                                            |
+| Footers         | The `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and `Signed-off-by:` lines its commits carry, each once, last, or left out                                                                                                                                                                                                             |
 
 It keeps a checklist a repository's own template may have, says why any other section is empty,
 and folds the bot's own notes after the sections. It leaves out the template's guidance comments

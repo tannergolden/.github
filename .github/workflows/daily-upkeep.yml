@@ -19,17 +19,19 @@ name: Daily Upkeep
 # Bot Pull Requests: Lays out the description of each open pull request any bot opened in the pull
 # request template's sections, as Pull Requests & Code Reviews asks of every pull request: a bot has
 # no setting for its description, and a person reviews and merges it like any other. Each section is
-# filled from facts about the change: Summary from the bot's own first paragraph or the title, the
-# files and why the bot opened it; Linked Work from the issues its commits name; Validation from the
-# checks that run on it; Risk & Rollback from the kinds of file it changes, the version jump and any
-# breaking change; Footers from the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by
-# lines its commits carry, or left out. A checklist stays for the reviewer, any other section says
-# why it is empty, and the bot's own notes follow, folded. The template's guidance comments are left
-# out and the prose is wrapped at 72 characters, as a commit body is. A pull request is laid out
-# again when new commits arrive, and left alone when the bot filled in the template itself or no
-# check has started in its first hour. The template is the repository's own, or else its owner's
-# default from the owner's .github repository, as GitHub picks it. Runs on a schedule, since a bot's
-# own runs hold a read-only token. Reads only pull requests, their checks and the template.
+# filled from facts about the change: Summary in the shape Pull Requests & Code Reviews sets, from
+# why the bot opened it, its own first paragraph or the title and the files, then a bullet per
+# commit led by any emoji it wrote and its type(scope), and what its configuration leaves out;
+# Linked Work from the issues its commits name; Validation from the checks that run on it; Risk &
+# Rollback from the kinds of file it changes, the version jump and any breaking change; Footers from
+# the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by lines its commits carry, or
+# left out. A checklist stays for the reviewer, any other section says why it is empty, and the
+# bot's own notes follow, folded. The template's guidance comments are left out and the prose is
+# wrapped at 72 characters, as a commit body is. A pull request is laid out again when new commits
+# arrive, and left alone when the bot filled in the template itself or no check has started in its
+# first hour. The template is the repository's own, or else its owner's default from the owner's
+# .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs hold a
+# read-only token. Reads only pull requests, their checks and the template.
 
 on:
   workflow_call:
@@ -310,19 +312,59 @@ jobs:
               runs = json.loads(gh(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout).get("check_runs", [])
               return sorted({r["name"] for r in runs if r.get("app", {}).get("slug") != "bot-pull-requests"})
 
+          numbers = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+          def counted(n):
+              # "One commit:", as Pull Requests & Code Reviews ends a Summary's opening paragraph.
+              word = numbers[n] if n < len(numbers) else str(n)
+              return f"{word} commit{'' if n == 1 else 's'}:"
+
+          def commit_bullet(c, first):
+              # One commit as the Summary lists it: its emoji, if it has one, and its type(scope),
+              # then what it does, from the prose that opens its body, or else its subject.
+              title, _, rest = c["commit"]["message"].replace("\r\n", "\n").strip().partition("\n")
+              m = re.match(r"^(\w+(?:\([^)]*\))?!?):\s*(.*)$", title.strip())
+              lead, subject = ("", title.strip()) if not m else (f"`{m.group(1)}`", m.group(2))
+              e = re.match(r"^([^\w\s`'\"(\[]+)\s+(.*)$", subject) if m else None
+              if e:  # a bot that writes an emoji keeps it; none is made up for one that does not
+                  lead, subject = f"{e.group(1)} {lead}", e.group(2)
+              what = subject
+              blocks = re.split(r"\n\s*\n", rest.strip())
+              lines = []
+              for line in blocks[0].strip().splitlines() if blocks else []:
+                  if line.lstrip().startswith(("<", "#", "---", "|", "```", "-", "*", "+")):
+                      break  # prose ends where a list, such as a bot's links, or a rule begins
+                  lines.append(line)
+              if lines and not all(re.match(r"^[\w-]+(?: [\w-]+)?: ", l) for l in lines):
+                  what = unlink(" ".join(" ".join(lines).split()))  # a body of trailers alone says nothing
+              what = what.rstrip(".") + "."
+              if lead and re.match(r"^[A-Z][a-z]", what):
+                  what = what[0].lower() + what[1:]
+              elif not lead:
+                  what = what[:1].upper() + what[1:]
+              start = " Start the review here." if first else ""
+              text = f"- {lead} {what}{start}" if lead else f"- {what}{start}"
+              return textwrap.fill(text, 72, subsequent_indent="  ", break_long_words=False, break_on_hyphens=False)
+
           def fill(heading, content, f):
               h, bot = heading.lower(), f["bot"]
               if "summary" in h:
+                  # Laid out as Pull Requests & Code Reviews sets every Summary: a paragraph on why
+                  # that ends by counting the commits, a bullet per commit, and what it leaves out.
                   subject = re.sub(r"^[^\w`]+", "", f["subject"]).rstrip(".")
                   what = f["summary"] or (subject[:1].upper() + subject[1:] + ".")
                   files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
                   if f["dependency"]:
                       why = (f"{bot} opened it to keep a dependency current, on the schedule its configuration "
                              "sets, as Dependency Management sets out.")
+                      left = (f"Left out: whatever {bot}'s configuration skips, such as a version it is "
+                              "set to ignore.")
                   else:
                       why = f"{bot}, a bot, opened it, not a person."
+                      left = f"Left out: whatever {bot} leaves out, which this workflow cannot see."
                   notes = " Its own notes are below." if f["body"] else ""
-                  return f"{what}\n\n{files} {why}{notes}"
+                  bullets = "\n".join(commit_bullet(c, i == 0) for i, c in enumerate(f["commits"]))
+                  opening = f"{why} {what} {files}{notes} {counted(len(f['commits']))}"
+                  return "\n\n".join(x for x in (opening, bullets, left) if x)
               if "link" in h:
                   kinds = [k for k, w in (("refs", "relates to"), ("closes", "closes")) if any(l.lower().startswith(k + ":") for l in f["footers"])]
                   if kinds:
@@ -420,7 +462,7 @@ jobs:
               footers = trailers(commits)
               facts = {
                   "bot": bot, "body": body, "subject": subject, "summary": summary, "files": files,
-                  "footers": footers, "checks": ran, "areas": areas(files),
+                  "commits": commits, "footers": footers, "checks": ran, "areas": areas(files),
                   "dependency": bool(re.match(r"^\w+\(deps(-dev)?\)", title)
                                      or login in ("dependabot[bot]", "renovate[bot]")
                                      or (files and all(dependency_files.search(x) for x in files))),
