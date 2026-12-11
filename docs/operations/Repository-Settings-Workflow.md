@@ -322,10 +322,20 @@ Run them from the root before you push a change to the script:
 python3 -m unittest discover --start-directory tests
 ```
 
-The `test` check runs them on every pull request that changes `.github/scripts/` or
-`tests/`, and passes without running them on any other, so the rulesets can require it as this
-repository's own `test` job. Away from a runner, the tests that read workflow files skip without yq; on a runner they
-always run. A change in what the script does comes with a test that fails without it.
+The `test` check runs them on every pull request that changes `.github/scripts/`,
+`.github/workflows/` or `tests/`, and passes without running them on any other, so the rulesets
+can require it as this repository's own `test` job. Away from a runner, the tests that read
+workflow files skip without yq; on a runner they always run. A change in what the script does
+comes with a test that fails without it.
+
+The `lint` check lints and format-checks the Python with ruff 0.16.9 on every pull request, after
+it compares the reusable workflows' interfaces, and still runs when that comparison fails. Run the
+same two commands before you push:
+
+```bash
+ruff check --select E,F,B --line-length 100 .github/scripts tests
+ruff format --check --line-length 100 .github/scripts tests
+```
 
 ## 🧯 When A Run Fails
 

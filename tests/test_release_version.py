@@ -1,4 +1,5 @@
-"""release-version.py: which version tags the release workflow accepts, and why it refuses others."""
+"""release-version.py: which version tags the release workflow accepts, and why it refuses
+others."""
 
 import contextlib
 import importlib.util
@@ -176,12 +177,13 @@ class Bump(unittest.TestCase):
         ]
         for base, messages, tag, refused in cases:
             with self.subTest(tag=tag, messages=messages):
-                run = lambda: check(tag, [base], changes_since=titles(*messages))
+                changes = titles(*messages)
                 if refused:
                     with self.assertRaisesRegex(rv.Refused, refused):
-                        run()
+                        check(tag, [base], changes_since=changes)
                 else:
-                    self.assertEqual(run()["previous-tag"], base)
+                    result = check(tag, [base], changes_since=changes)
+                    self.assertEqual(result["previous-tag"], base)
 
     def test_a_pull_request_s_semver_label_outranks_its_title(self):
         # A deprecation is a fix by its title and a minor by its label.

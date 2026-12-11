@@ -69,7 +69,9 @@ class Applying(unittest.TestCase):
 
     def test_a_reason_with_no_message_is_its_detail_or_body(self):
         m = load()
-        self.assertEqual(m.message({"errors": [{"field": "name", "code": "missing"}]}), "name missing")
+        self.assertEqual(
+            m.message({"errors": [{"field": "name", "code": "missing"}]}), "name missing"
+        )
         self.assertEqual(m.message({"documentation_url": "u"}), '{"documentation_url": "u"}')
 
     def test_one_area_failing_leaves_the_others_running(self):
@@ -199,9 +201,10 @@ class FeaturesAndMerging(unittest.TestCase):
     def test_the_wiki_check_passes_the_token_to_git_by_environment_only(self):
         m = load()
         answer = SimpleNamespace(returncode=0, stdout="", stderr="")
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "not-a-real-token"}), mock.patch.object(
-            m.subprocess, "run", return_value=answer
-        ) as git:
+        with (
+            mock.patch.dict("os.environ", {"GH_TOKEN": "not-a-real-token"}),
+            mock.patch.object(m.subprocess, "run", return_value=answer) as git,
+        ):
             found = m.Repository(Fake(), repo(m, has_wiki=True), "x").uses_features()
         self.assertIs(found["wiki"], False)  # a wiki with no pages has no branches
         args, kwargs = git.call_args
@@ -400,9 +403,7 @@ class CodeScanning(unittest.TestCase):
         )
         run = m.Repository(fake, repo(m), "x")
         run.run()
-        self.assertFalse(
-            any(v != "GET" and "code-scanning" in path for v, path, _ in fake.calls)
-        )
+        self.assertFalse(any(v != "GET" and "code-scanning" in path for v, path, _ in fake.calls))
         self.assertIn(
             "Actions is off, so CodeQL default setup stays as it is until a run turns Actions on",
             run.notes,

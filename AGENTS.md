@@ -69,8 +69,12 @@ uvx check-jsonschema --builtin-schema vendor.github-discussion <form.yml>
 actionlint
 uvx zizmor --offline .
 
-# A change to the settings script or its tests, as the test check runs them
+# A change to .github/scripts/, tests/ or a workflow, as the test check runs them
 python3 -m unittest discover --start-directory tests
+
+# Every change to the Python, as the lint check runs them
+uvx ruff@0.16.9 check --select E,F,B --line-length 100 .github/scripts tests
+uvx ruff@0.16.9 format --check --line-length 100 .github/scripts tests
 ```
 
 A change is done when these pass on its branch, this repository's own callers pass on its push, and
