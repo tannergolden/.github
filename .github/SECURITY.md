@@ -32,8 +32,7 @@ _Report privately. Fix first. Disclose by agreement._
 ## 💡 Overview
 
 A vulnerability is a flaw that lets someone see, change or disrupt what they should not. Ideas that
-only harden something belong in the [forum](https://github.com/tannergolden/.github/discussions),
-or in this repository's issues if it is private. A flaw in someone else's code, such as a
+only harden something belong in this repository's discussions or issues. A flaw in someone else's code, such as a
 dependency, goes to its owner.
 
 > [!IMPORTANT]

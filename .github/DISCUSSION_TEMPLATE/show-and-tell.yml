@@ -19,11 +19,6 @@ body:
     validations:
       required: true
   - type: input
-    id: repository
-    attributes:
-      label: Repository
-      description: The repository your work builds on, its name or link. If it builds on more than one, list them.
-  - type: input
     id: link
     attributes:
       label: Link

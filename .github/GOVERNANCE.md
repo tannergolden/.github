@@ -42,7 +42,8 @@ _One maintainer. Every decision in the open._
 
 - **The maintainer decides**, after hearing from anyone taking part, and says why where the
   decision is made: in the issue, discussion or pull request.
-- **A proposal starts in the open**, in the forum's **Ideas** category or a feature request. The
+- **A proposal starts in the open**, in the **Ideas** category of this repository's discussions, or in a
+  feature request. The
   maintainer answers there, with a yes, a no or a question.
 - **A rule changes by pull request** to the [standards](https://github.com/tannergolden/standards),
   so every rule keeps a record of why it changed.

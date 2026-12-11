@@ -5,11 +5,6 @@ body:
         Talk an idea through before it becomes a feature request. Start from the problem rather than the solution, and search these discussions first, since someone may have raised the idea already.
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your idea, and if these discussions are public, anything from a private repository.
-  - type: input
-    id: repository
-    attributes:
-      label: Repository
-      description: If the idea is about a repository, its name or link. If it covers more than one, list them.
   - type: dropdown
     id: kind
     attributes:

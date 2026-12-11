@@ -13,7 +13,7 @@ body:
         - Something you can't use with a keyboard, screen reader or other assistive technology: **♿ Accessibility Report**
         - Works, but is confusing or tiring to use, with no specific change in mind: **💡 Feedback Report**
         - Docs that are wrong, unclear or missing: **📚 Documentation Report**
-        - Still shaping the idea? If this repository is public, talk it through in the [forum](https://github.com/tannergolden/.github/discussions) first.
+        - Still shaping the idea? Talk it through first in the **Ideas** category of this repository's discussions.
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
   - type: checkboxes

@@ -5,11 +5,6 @@ body:
         Ask how to do something, or get help with something that isn't working. Search these discussions first, since your question may already have an answer, and when a reply answers it, mark that reply as the answer for the next reader.
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your question, and if these discussions are public, anything from a private repository.
-  - type: input
-    id: repository
-    attributes:
-      label: Repository
-      description: If the question is about a repository, its name or link. If it covers more than one, list them.
   - type: dropdown
     id: topic
     attributes:
