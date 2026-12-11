@@ -357,6 +357,7 @@ BY_HAND = [
     "updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
     "Each repository's About box: description, website, topics and social preview.",
+    "Each repository's Discussions category Show and tell, deleted: no form serves it.",
     "Push protection for your own account: Settings > Code security > Push protection, kept on "
     "(Security & Secrets).",
 ]

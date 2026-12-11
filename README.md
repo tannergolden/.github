@@ -66,9 +66,10 @@ Keep these true, or the defaults send people somewhere that doesn't work:
 
 - **This repository stays public.** A private `.github` serves no defaults, and a public repository
   can call only public workflows.
-- **Discussions stay on in every repository**, with the Announcements, General, Ideas, Q&A and
-  Show and tell categories the forms are named after, since the defaults send questions, ideas and
-  some bug reports to them, and each release starts a discussion in Announcements.
+- **Discussions stay on in every repository**, with the Announcements, General, Ideas and Q&A
+  categories the forms are named after, since the defaults send questions, ideas and some bug
+  reports to them, and each release starts a discussion in Announcements. GitHub also starts a
+  repository with Show and tell, which no form serves, so delete it by hand.
 - **Private vulnerability reporting stays on here**, since the security policy sends reports here
   if a repository doesn't take them.
 - **The [@tannergolden](https://github.com/tannergolden) profile lists a contact** the code of

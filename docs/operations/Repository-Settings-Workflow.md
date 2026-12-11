@@ -290,9 +290,10 @@ The run changes only what the standards set, and reports what it finds beside it
 - **A setting the run cannot read** is listed (⚠️), never passed over, so "Already in line" means
   every setting was read and matched.
 - **What the run leaves to the owner** is listed at the end of each summary, to set by hand:
-  Dependabot malware alerts, the account's own **Code security** settings and push protection,
-  which have no API; each repository's **About** box; and the default branch, which moves only with
-  the repository's phase, as [Branching Strategy & Workflow][branching] sets out.
+  Dependabot malware alerts, the account's own **Code security** settings and push protection, which
+  have no API; each repository's **About** box; its Discussions category Show and tell, deleted
+  since no form serves it; and the default branch, which moves only with the repository's phase, as
+  [Branching Strategy & Workflow][branching] sets out.
 - **Rulesets without GitHub Pro, secret scanning, CodeQL and dependency review are skipped** on a
   private repository, which cannot have them on a personal account.
 
