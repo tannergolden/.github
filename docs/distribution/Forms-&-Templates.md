@@ -44,8 +44,8 @@ and _Syntax for discussion category forms_ define every key.
   `status: needs triage`, so the owner sees each new issue and the
   [Triage Workflows](../references/Triage-Workflows.md) can move it on from there.
 - **`config.yml` shapes the chooser.** It turns blank issues off, so every issue starts from a form,
-  and adds contact links for what never belongs in an issue, such as a question for the forum or a
-  vulnerability for the security policy.
+  and adds contact links for what never belongs in an issue, such as a question for the discussions or
+  a vulnerability for the security policy.
 - **The forms go all or nothing.** A repository with one issue template or `config.yml` of its own
   uses none from here, so a repository that needs one change copies them all.
 
@@ -53,14 +53,14 @@ and _Syntax for discussion category forms_ define every key.
 
 ## 💬 Discussion Forms
 
-- **Each form is a file in `.github/DISCUSSION_TEMPLATE/`** named for a forum category's slug, such
+- **Each form is a file in `.github/DISCUSSION_TEMPLATE/`** named for a category's slug, such
   as `q-a.yml` for Q&A. A form serves only the category whose slug matches its file name, so
   renaming or deleting a category means doing the same to its form.
-- **The forum is this repository's
-  [Discussions](https://github.com/tannergolden/.github/discussions)**, shared by every repository
-  on the account. The forum is public and the defaults also serve private repositories, so each form
-  says what to do about a private one, as the [README](../../README.md) requires of every default.
-- **A discussion form may set labels too**, and each must exist here, where the forum lives.
+- **Each repository runs its own forum** in its Discussions, and the forms serve them all, as
+  they serve each repository's issues. A public repository's discussions are public, so each form
+  asks posters to keep anything from a private repository out of them.
+- **A discussion form may set labels too**, and each must exist here and in every repository that
+  takes the forms.
 
 ---
 
@@ -116,7 +116,7 @@ label a form sets must exist in this repository and in each repository that take
 | Source            | Labels                                                    |
 | :---------------- | :-------------------------------------------------------- |
 | Each issue form   | The `type:` label of its kind, and `status: needs triage` |
-| A discussion form | Any label it names, here only                             |
+| A discussion form | Any label it names                                        |
 | `config.yml`      | None                                                      |
 
 Take each label, with its color and description, from [Repository Labels][labels], and list it for

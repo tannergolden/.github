@@ -41,8 +41,7 @@ same: plain words, text that tools can read, and nothing that works only by sigh
 Report anything you can't use, read or reach the way you work, even if you're not sure it counts:
 
 - **In a new issue here**, if this repository's issues are on.
-- **In the [forum](https://github.com/tannergolden/.github/discussions)**, naming this repository,
-  if they're off and this repository is public.
+- **In this repository's discussions**, if its issues are off.
 - **Privately**, through any contact listed on the [@tannergolden](https://github.com/tannergolden)
   profile, if you'd rather not post in public.
 

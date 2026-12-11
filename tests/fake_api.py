@@ -125,7 +125,7 @@ def repo(module, public=True, open_pull_requests=False, default="Development", *
         "has_pull_requests": True,
         "has_wiki": False,
         "has_projects": False,
-        "has_discussions": False,
+        "has_discussions": True,
         "pull_request_creation_policy": "all" if open_pull_requests else "collaborators_only",
     }
     data.update(module.MERGE)
@@ -172,11 +172,7 @@ class Fake:
                 return answer
         if "issueCreationPolicy" in query:
             return 200, {"data": {"repository": {"issueCreationPolicy": "COLLABORATORS_ONLY"}}}
-        return 200, {
-            "data": {
-                "repository": {"discussions": {"totalCount": 0}, "projectsV2": {"totalCount": 0}}
-            }
-        }
+        return 200, {"data": {"repository": {"projectsV2": {"totalCount": 0}}}}
 
     def _read(self, path):
         plain = path.split("?")[0]

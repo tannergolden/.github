@@ -2,7 +2,7 @@
 title: '🙋 SUPPORT'
 description: 'Where to ask a question, report a problem or request a change in this repository, and what help to expect. Read it before you post.'
 type: guide
-keywords: [help, questions, forum, discussions, bug reports, feature requests, issue forms]
+keywords: [help, questions, discussions, bug reports, feature requests, issue forms]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -32,8 +32,8 @@ _Ask once. Ask in the right place._
 
 | You have                          | Go to                                                                                                                                              |
 | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A "how do I" question             | 💬 The [forum](https://github.com/tannergolden/.github/discussions)'s **Q&A** category                                                             |
-| An idea to talk through           | 💡 The forum's **Ideas** category, before you open a request                                                                                       |
+| A "how do I" question             | 💬 The **Q&A** category of this repository's discussions                                                                                           |
+| An idea to talk through           | 💡 The discussions' **Ideas** category, before you open a request                                                                                  |
 | A bug you can reproduce           | 🐛 **Issues > Bug Report**                                                                                                                         |
 | A change you'd like               | ✨ **Issues > Feature Request**                                                                                                                    |
 | Feedback on how something works   | 💡 **Issues > Feedback Report**                                                                                                                    |
@@ -43,13 +43,12 @@ _Ask once. Ask in the right place._
 | A security vulnerability          | 🔐 A private report, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says; never an issue          |
 | A problem with someone's behavior | 📣 A private report, as the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) says                   |
 
-The forum is shared by every repository on the account, so name this repository in your post. It is
-public, though: if this repository is private, keep its name and contents out of it, and ask
-[@tannergolden](https://github.com/tannergolden) through any contact listed on that profile instead.
+If this repository has no discussions, ask [@tannergolden](https://github.com/tannergolden)
+through any contact listed on that profile instead.
 
-If this repository's issues are off, report a bug in the forum's **General** category, or ask for a
-change in its **Ideas** category. If the cause is in someone else's project, such as a dependency,
-report it there.
+If this repository's issues are off, report a bug in the discussions' **General** category, or ask
+for a change in their **Ideas** category. If the cause is in someone else's project, such as a
+dependency, report it there.
 
 ---
 
@@ -63,7 +62,7 @@ Most questions are answered faster by what already exists than by waiting for a 
 - **Its `docs/` folder**, where it has one, for deeper guides.
 - **The [contributing guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md)**,
   for how to propose and make a change.
-- **Its issues, closed ones included, and the forum**, for answers already given.
+- **Its issues, closed ones included, and its discussions**, for answers already given.
 
 If an issue already covers your problem or request, add anything new you know to it, such as
 another way to reproduce it, and use a reaction rather than a comment that only says it affects you
@@ -80,8 +79,8 @@ too.
   where it is, never what it is.
 - When a reply solves it, say so there for the next reader.
 
-Questions belong in the forum, not in issues, which track work: one opened as an issue may be
-closed with a pointer to the forum.
+Questions belong in discussions, not in issues, which track work: one opened as an issue may be
+closed with a pointer to the discussions.
 
 ---
 

@@ -357,6 +357,7 @@ BY_HAND = [
     "updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
     "Each repository's About box: description, website, topics and social preview.",
+    "Each repository's Discussions category Show and tell, deleted: no form serves it.",
     "Push protection for your own account: Settings > Code security > Push protection, kept on "
     "(Security & Secrets).",
 ]
@@ -548,7 +549,7 @@ class Repository:
                     for k, v in body.items()
                 )
                 self.change(f"set {shown}", "PATCH", self.path, body)
-        self.discussions(uses.get("discussions"))
+        self.discussions()
         self.issue_creation()
 
     def set_up_before(self):
@@ -584,21 +585,19 @@ class Repository:
         return True
 
     def uses_features(self):
-        """Whether the repository uses its wiki, projects and discussions; None where unknown."""
+        """Whether the repository uses its wiki and projects; None where unknown."""
         found = {}
         owner, name = self.repo["full_name"].split("/", 1)
-        # Counted apart, so a token that cannot see projects still counts discussions.
-        for feature, field in (("discussions", "discussions"), ("projects", "projectsV2")):
-            try:
-                data = self.api.graphql(
-                    f"""query($owner: String!, $name: String!) {{
-                      repository(owner: $owner, name: $name) {{ {field} {{ totalCount }} }} }}""",
-                    owner=owner,
-                    name=name,
-                )["repository"]
-                found[feature] = data[field]["totalCount"] > 0
-            except (RuntimeError, KeyError, TypeError) as error:
-                self.note(f"could not count its {feature}, so the setting stays as it is: {error}")
+        try:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!) {
+                  repository(owner: $owner, name: $name) { projectsV2 { totalCount } } }""",
+                owner=owner,
+                name=name,
+            )["repository"]
+            found["projects"] = data["projectsV2"]["totalCount"] > 0
+        except (RuntimeError, KeyError, TypeError) as error:
+            self.note(f"could not count its projects, so the setting stays as it is: {error}")
         if self.repo.get("has_wiki"):
             # A wiki with no pages has no Git repository behind it.
             url = f"https://github.com/{self.repo['full_name']}.wiki.git"
@@ -630,10 +629,10 @@ class Repository:
             found["wiki"] = False
         return found
 
-    def discussions(self, used):
-        # This one runs the account's forum; any other keeps Discussions only if it has any.
-        want = True if self.repo["full_name"] == DOT_GITHUB_REPOSITORY else used
-        if want is None or self.repo.get("has_discussions") == want:
+    def discussions(self):
+        # Every repository runs its own forum, where each of its releases starts a discussion.
+        want = True
+        if self.repo.get("has_discussions") == want:
             return
         what = f"set has_discussions = {json.dumps(want)}"
         if not APPLY:

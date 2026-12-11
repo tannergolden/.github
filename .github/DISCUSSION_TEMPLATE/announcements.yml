@@ -20,11 +20,6 @@ body:
     validations:
       required: true
   - type: input
-    id: repository
-    attributes:
-      label: Repository
-      description: If the announcement is about a repository, its name or link. If it covers more than one, list them.
-  - type: input
     id: version
     attributes:
       label: Version

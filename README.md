@@ -38,8 +38,8 @@ for every repository on the account:
 The [standards](https://github.com/tannergolden/standards) set the rules, and this repository
 carries out the ones every repository shares. The [docs](docs/README.md) explain how.
 
-Its [Discussions](https://github.com/tannergolden/.github/discussions) are the forum for every
-repository on this account, where the defaults send questions and ideas.
+Every repository on this account runs its own forum in its Discussions, where the defaults send
+questions and ideas and each release starts a discussion.
 
 ---
 
@@ -66,9 +66,10 @@ Keep these true, or the defaults send people somewhere that doesn't work:
 
 - **This repository stays public.** A private `.github` serves no defaults, and a public repository
   can call only public workflows.
-- **Discussions stay on here**, with the Announcements, General, Ideas, Q&A and Show and tell
+- **Discussions stay on in every repository**, with the Announcements, General, Ideas and Q&A
   categories the forms are named after, since the defaults send questions, ideas and some bug
-  reports to them.
+  reports to them, and each release starts a discussion in Announcements. GitHub also starts a
+  repository with Show and tell, which no form serves, so delete it by hand.
 - **Private vulnerability reporting stays on here**, since the security policy sends reports here
   if a repository doesn't take them.
 - **The [@tannergolden](https://github.com/tannergolden) profile lists a contact** the code of
@@ -87,9 +88,6 @@ adds what the shared workflows need.
 - **Write as the repository it shows in.** A default reads as that repository's own file, so it
   says "this repository", not every repository on the account, and promises nothing a repository
   might not have, such as Issues or Discussions.
-- **Keep private repositories out of the forum.** The defaults also serve private repositories,
-  and the forum is public, so wherever a default sends people to the forum, it says what to do in
-  a private one.
 - **Keep the note that opens the first section of each document.** GitHub often links to this
   repository's copy of a default, so the note tells readers that "this repository" means the one
   they came from.

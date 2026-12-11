@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: 💬 Questions & Ideas
-    url: https://github.com/tannergolden/.github/discussions
-    about: Ask, or talk an idea through, in the public forum, naming this repository. Keep private repositories out of it.
+    url: https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md
+    about: Ask, or talk an idea through, in this repository's discussions, as the support guide says.
   - name: 🔐 Security Vulnerability
     url: https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md
     about: Never in a public issue. Report it privately, as the security policy says.

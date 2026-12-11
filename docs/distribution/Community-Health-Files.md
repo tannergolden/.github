@@ -51,7 +51,7 @@ for it.
 | `.github/pull_request_template.md` | The starting text of every pull request                         |
 | `.github/VULNERABILITY_REPORT.yml` | The form for private vulnerability reports                      |
 | `.github/ISSUE_TEMPLATE/`          | The issue forms, and `config.yml` for the chooser's links       |
-| `.github/DISCUSSION_TEMPLATE/`     | One form for each forum category that takes one                 |
+| `.github/DISCUSSION_TEMPLATE/`     | One form for each Discussions category that takes one           |
 
 [Forms & Templates](Forms-&-Templates.md) covers the last four.
 

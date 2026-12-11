@@ -184,19 +184,12 @@ class FeaturesAndMerging(unittest.TestCase):
         run = area(m, Fake(), repo(m, has_projects=True), "features_and_merging")
         self.assertEqual(run.changes, ["Would set has_projects = false"])
 
-    def test_a_failed_projects_count_leaves_discussions_counted(self):
+    def test_a_failed_projects_count_leaves_projects_as_they_are(self):
         m = load()
-        fake = Fake(
-            graphql={
-                "projectsV2": (200, {"errors": [{"message": "no"}]}),
-                "discussions {": (
-                    200,
-                    {"data": {"repository": {"discussions": {"totalCount": 3}}}},
-                ),
-            }
-        )
-        found = m.Repository(fake, repo(m), "x").uses_features()
-        self.assertEqual(found, {"discussions": True, "wiki": False})
+        fake = Fake(graphql={"projectsV2": (200, {"errors": [{"message": "no"}]})})
+        r = m.Repository(fake, repo(m), "x")
+        self.assertEqual(r.uses_features(), {"wiki": False})
+        self.assertTrue(r.notes[0].startswith("could not count its projects"), r.notes)
 
     def test_the_wiki_check_passes_the_token_to_git_by_environment_only(self):
         m = load()
@@ -289,33 +282,27 @@ class WhoMayOpen(unittest.TestCase):
 
 
 class Discussions(unittest.TestCase):
-    def count(self, total):
-        return {
-            "discussions {": (200, {"data": {"repository": {"discussions": {"totalCount": total}}}})
-        }
-
-    def test_the_dot_github_repository_always_has_them(self):
+    def test_every_repository_has_them(self):
         m = load()
-        data = repo(m, full_name=DOT_GITHUB, name=".github")
-        run = area(m, Fake(graphql=self.count(0)), data, "features_and_merging")
-        self.assertIn("Would set has_discussions = true", run.changes)
+        for full_name in (f"{OWNER}/x", DOT_GITHUB):
+            name = full_name.split("/")[1]
+            data = repo(m, full_name=full_name, name=name, has_discussions=False)
+            run = area(m, Fake(), data, "features_and_merging")
+            self.assertIn("Would set has_discussions = true", run.changes)
 
-    def test_another_repository_keeps_them_only_if_it_has_any(self):
+    def test_a_repository_that_has_them_is_left_as_it_is_and_not_counted(self):
         m = load()
-        on = repo(m, has_discussions=True)
-        self.assertIn(
-            "Would set has_discussions = false",
-            area(m, Fake(graphql=self.count(0)), on, "features_and_merging").changes,
-        )
-        self.assertEqual(
-            area(m, Fake(graphql=self.count(2)), on, "features_and_merging").changes, []
-        )
+        fake = Fake()
+        run = area(m, fake, repo(m), "features_and_merging")
+        self.assertFalse(any("has_discussions" in change for change in run.changes))
+        queries = [body["query"] for _, path, body in fake.calls if path == "graphql"]
+        self.assertFalse(any("discussions" in query for query in queries))
 
     def test_applying_uses_the_graphql_mutation(self):
         m = load(apply=True)
-        fake = Fake(graphql=self.count(0))
-        run = area(m, fake, repo(m, has_discussions=True), "features_and_merging")
-        self.assertIn("Did set has_discussions = false", run.changes)
+        fake = Fake()
+        run = area(m, fake, repo(m, has_discussions=False), "features_and_merging")
+        self.assertIn("Did set has_discussions = true", run.changes)
         self.assertTrue(any("hasDiscussionsEnabled" in q for q in fake.mutations()))
 
 
