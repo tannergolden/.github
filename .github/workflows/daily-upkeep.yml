@@ -22,8 +22,10 @@ name: Daily Upkeep
 # filled from facts about the change: Summary in the shape Pull Requests & Code Reviews sets, from
 # why the bot opened it, its own first paragraph or the title and the files, then a bullet per
 # commit led by any emoji it wrote and its type(scope), and what its configuration leaves out;
-# Linked Work from the issues its commits name; Validation from the checks that run on it; Risk &
-# Rollback from the kinds of file it changes, the version jump and any breaking change; Footers from
+# Linked Work from the issues its commits name; Validation, in the shape that standard sets, from
+# the checks that run on it and what they leave unverified; Risk & Rollback, likewise, from the
+# branch it merges into, the kinds of file it changes, each version jump, any breaking change and
+# how to undo it, saying where it cannot see; Footers from
 # the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by lines its commits carry, or
 # left out. A checklist stays for the reviewer, any other section says why it is empty, and the
 # bot's own notes follow, folded. The template's guidance comments are left out and the prose is
@@ -295,18 +297,34 @@ jobs:
                       add("a file that may hold settings or secrets")
               return found
 
+          # "from 1.2.3 to 2.0.0", as dependency bots write it. Both sides must read as version
+          # numbers, so a bump between commit hashes, such as from 11bd719 to 08c6903, is no jump.
+          version_pair = re.compile(
+              r"\bfrom `?v?(\d+(?:\.\d+)*)([-+][\w.]+)?`? to `?v?(\d+(?:\.\d+)*)([-+][\w.]+)?`?"
+              r"(?=[\s,;:)]|\.(?:\s|$)|$)")
           def version_jump(title, summary):
-              # A "from 1.2.3 to 2.0.0" in the title or the bot's first paragraph, as dependency bots write it.
-              m = re.search(r"\bfrom v?(\d+)(?:\.(\d+))?\S* to v?(\d+)(?:\.(\d+))?\S*", f"{title}\n{summary}")
-              if not m:
+              # Every jump the title or the bot's first paragraph names, each once, so a major one
+              # is never hidden behind a minor one named first.
+              found = []
+              for m in version_pair.finditer(f"{title}\n{summary}"):
+                  old = m.group(1) + (m.group(2) or "").rstrip(".")
+                  new = m.group(3) + (m.group(4) or "").rstrip(".")
+                  a, b = ([int(x) for x in m.group(i).split(".")] + [0] for i in (1, 3))
+                  # Semantic Versioning lets a major version, or a minor one before 1.0, break.
+                  breaks = a[0] != b[0] or (a[0] == 0 and a[1] != b[1])
+                  if (old, new, breaks) not in found:
+                      found.append((old, new, breaks))
+              if not found:
                   return None
-              old, new = (int(m.group(1)), int(m.group(2) or 0)), (int(m.group(3)), int(m.group(4) or 0))
-              words = re.search(r"from (\S+) to (\S+?)\.?(\s|$)", f"{title}\n{summary}")
-              span = f"from {words.group(1)} to {words.group(2)}"
-              # Semantic Versioning lets a major version, or a minor one before 1.0, break.
-              if new[0] != old[0] or (old[0] == 0 and new[1] != old[1]):
-                  return f"It is a major update, {span}, which can break: read what changed first."
-              return f"It is a minor or patch update, {span}, which should not break anything."
+              major = [f"from {o} to {n}" for o, n, x in found if x]
+              if major:
+                  kind = "a major update" if len(major) == 1 else "major updates"
+                  return (f"It holds {kind}, {listed(major, code=False)}, which Semantic Versioning "
+                          "allows to break: read what changed before it merges.")
+              rest = [f"from {o} to {n}" for o, n, x in found]
+              kind = "a minor or patch update" if len(rest) == 1 else "minor or patch updates"
+              return (f"It holds {kind}, {listed(rest, code=False)}, which Semantic Versioning does not "
+                      "allow to break, if the project follows it.")
 
           def checks(sha):
               runs = json.loads(gh(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout).get("check_runs", [])
@@ -317,6 +335,10 @@ jobs:
               # "One commit:", as Pull Requests & Code Reviews ends a Summary's opening paragraph.
               word = numbers[n] if n < len(numbers) else str(n)
               return f"{word} commit{'' if n == 1 else 's'}:"
+
+          def bullet(text):
+              # A list item wrapped at 72 with a hanging indent, as wrap() leaves lists alone.
+              return textwrap.fill(f"- {text}", 72, subsequent_indent="  ", break_long_words=False, break_on_hyphens=False)
 
           def commit_bullet(c, first):
               # One commit as the Summary lists it: its emoji, if it has one, and its type(scope),
@@ -342,8 +364,7 @@ jobs:
               elif not lead:
                   what = what[:1].upper() + what[1:]
               start = " Start the review here." if first else ""
-              text = f"- {lead} {what}{start}" if lead else f"- {what}{start}"
-              return textwrap.fill(text, 72, subsequent_indent="  ", break_long_words=False, break_on_hyphens=False)
+              return bullet(f"{lead} {what}{start}" if lead else f"{what}{start}")
 
           def fill(heading, content, f):
               h, bot = heading.lower(), f["bot"]
@@ -372,27 +393,56 @@ jobs:
                       return f"Footers names the issues it {verbs}."
                   return f"None: {bot} opened it from its configuration, not from an issue or discussion."
               if "valid" in h or "test" in h:
-                  ran = ((f"These checks run against it on this pull request: {listed(f['checks'], 20)}."
-                          if len(f["checks"]) > 1 else f"This check runs against it on this pull request: `{f['checks'][0]}`.")
-                         if f["checks"] else
-                         "No check ran on it in its first hour, so the evidence is the diff: read all of it.")
-                  links = [k for k in ("release notes", "changelog", "commits") if k in f["body"].lower()]
-                  notes = f" The {listed(links, code=False)} it links are in its notes below." if links else ""
-                  return ran + notes
-              if "risk" in h or "rollback" in h:
-                  lines = []
-                  if f["areas"]:
-                      lines.append(f"It changes {listed(f['areas'], code=False)}.")
+                  # Laid out as Pull Requests & Code Reviews sets Validation, with only what this
+                  # workflow knows: which checks run, not their results, which change after it writes.
+                  items, checks = [], f["checks"]
+                  if checks:
+                      runs = "These checks run" if len(checks) > 1 else "This check runs"
+                      items.append(bullet(f"{runs} against it on this pull request, and its checks list "
+                                          f"shows each result: {listed(checks, 20)}."))
+                      unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
+                                    "test of its own, so the reviewer judges the rest from the diff.")
                   else:
-                      lines.append("It changes no dependency, workflow, ownership or secret file.")
+                      items.append(bullet("No check ran on it in its first hour, so the evidence is the "
+                                          "diff: read all of it."))
+                      unverified = "Not verified: all of it, since no check ran on it."
+                  links = [k for k in ("release notes", "changelog", "commits")
+                           if re.search(rf"(?i)<summary>\s*{k}\s*</summary>|\[{k}\]\(", f["body"])]
+                  if links:
+                      items.append(bullet(f"{bot}'s notes below hold its {listed(links, code=False)}."))
+                  return "\n".join(items) + "\n\n" + unverified
+              if "risk" in h or "rollback" in h:
+                  # Laid out as Pull Requests & Code Reviews sets Risk & Rollback, with only what this
+                  # workflow knows from the files, the title and the commits.
+                  items = [bullet(f"It takes effect when it merges into `{f['base']}`.")]
+                  if f["areas"]:
+                      items.append(bullet(f"It changes {listed(f['areas'], code=False)}."))
+                  else:
+                      items.append(bullet("It changes no file this workflow knows as a dependency, "
+                                          "workflow, ownership or secret file."))
                   if f["jump"]:
-                      lines.append(f["jump"])
+                      items.append(bullet(f["jump"]))
                   if f["breaking"]:
-                      lines.append("It is marked as a breaking change: Footers says what breaks.")
+                      if any(l.lower().startswith("breaking change") for l in f["footers"]):
+                          items.append(bullet("It is marked as a breaking change, and Footers says what breaks."))
+                      else:
+                          items.append(bullet("Its title marks it as a breaking change, but no commit "
+                                              "carries a `BREAKING CHANGE:` footer saying what breaks."))
+                  if f["checks"]:
+                      items.append(bullet("A break the checks catch fails one of them here; one they "
+                                          "miss shows only once the change is in use."))
+                  else:
+                      items.append(bullet("No check ran on it, so a break shows only once the change "
+                                          "is in use."))
+                  notes = f"; any {bot} gives are in its notes below" if f["body"] else ""
+                  items.append(bullet(f"Steps after it merges: none that this workflow can see{notes}."))
                   undo = "To undo it, revert the commit it lands as."
+                  if any(a.startswith("workflows") for a in f["areas"]):
+                      undo += " A revert does not undo what its workflows did while it was merged."
                   if f["dependency"]:
                       undo += f" {bot} may open the update again; to stop it, ignore that version in its configuration."
-                  return " ".join(lines) + "\n\n" + undo
+                  items.append(bullet(undo))
+                  return "\n".join(items)
               if re.search(r"\bai\b", h):
                   return f"None: {bot}, a bot, opened it, and its notes below say how it made the change."
               # A checklist stays for the reviewer. Any other section, such as one the template adds later,
@@ -462,7 +512,7 @@ jobs:
               footers = trailers(commits)
               facts = {
                   "bot": bot, "body": body, "subject": subject, "summary": summary, "files": files,
-                  "commits": commits, "footers": footers, "checks": ran, "areas": areas(files),
+                  "commits": commits, "base": pr["base"]["ref"], "footers": footers, "checks": ran, "areas": areas(files),
                   "dependency": bool(re.match(r"^\w+\(deps(-dev)?\)", title)
                                      or login in ("dependabot[bot]", "renovate[bot]")
                                      or (files and all(dependency_files.search(x) for x in files))),

@@ -1,5 +1,6 @@
-"""Bot Pull Requests: the Summary it lays out for a bot's pull request, run as the workflow runs
-it, with a fake gh that serves one open pull request and records the description it writes."""
+"""Bot Pull Requests: the Summary, Validation and Risk & Rollback it lays out for a bot's pull
+request, run as the workflow runs it, with a fake gh that serves one open pull request and records
+the description it writes."""
 
 import json
 import os
@@ -39,7 +40,9 @@ FAKE_GH = textwrap.dedent(
     elif path.startswith("repos/owner/repo/pulls?"):
         print(json.dumps([[pr]]))
     elif "/check-runs" in path:
-        print(json.dumps({"check_runs": [{"name": "lint", "app": {"slug": "github-actions"}}]}))
+        names = json.loads(os.environ["FAKE_CHECKS"])
+        runs = [{"name": n, "app": {"slug": "github-actions"}} for n in names]
+        print(json.dumps({"check_runs": runs}))
     elif path.endswith("/commits?per_page=100"):
         print(json.dumps([json.loads(os.environ["FAKE_COMMITS"])]))
     elif path.endswith("/files?per_page=100"):
@@ -84,8 +87,7 @@ def script():
     return step["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 
 
-@needs_yq
-class Summary(unittest.TestCase):
+class BotRun(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -97,14 +99,24 @@ class Summary(unittest.TestCase):
         self.out = Path(self.dir.name, "body.md")
         self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
-    def summary(self, commits, login="dependabot[bot]", title=None, body=DEPENDABOT_BODY):
-        """The Summary section the job writes for one open pull request with these commits."""
+    def section(
+        self,
+        heading,
+        commits,
+        login="dependabot[bot]",
+        title=None,
+        body=DEPENDABOT_BODY,
+        checks=("lint",),
+        file=".github/workflows/ci.yml",
+    ):
+        """One section the job writes for one open pull request with these commits."""
         pr = {
             "number": 5,
             "title": title or "build(deps): 📦 bump actions/checkout from 4.1.0 to 4.2.0",
             "body": body,
             "user": {"login": login, "type": "Bot"},
             "head": {"sha": "f" * 64},
+            "base": {"ref": "Development"},
             "created_at": "2026-01-01T00:00:00Z",
         }
         env = {
@@ -113,7 +125,8 @@ class Summary(unittest.TestCase):
             "FAKE_OUT": str(self.out),
             "FAKE_TEMPLATE": str(TEMPLATE),
             "FAKE_COMMITS": json.dumps(commits),
-            "FAKE_FILES": json.dumps([{"filename": ".github/workflows/ci.yml"}]),
+            "FAKE_FILES": json.dumps([{"filename": file}]),
+            "FAKE_CHECKS": json.dumps(list(checks)),
             "GITHUB_STEP_SUMMARY": str(Path(self.dir.name, "summary.md")),
             "REPOSITORY": "owner/repo",
             "OWNER": "owner",
@@ -124,7 +137,13 @@ class Summary(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         written = self.out.read_text()
-        return written.split("## 📝 Summary\n\n", 1)[1].split("\n## ", 1)[0].strip()
+        return written.split(f"## {heading}\n\n", 1)[1].split("\n## ", 1)[0].strip()
+
+
+@needs_yq
+class Summary(BotRun):
+    def summary(self, commits, **kwargs):
+        return self.section("📝 Summary", commits, **kwargs)
 
     def test_one_commit_is_counted_listed_and_marked_as_the_place_to_start(self):
         text = self.summary([bump("actions/checkout", "4.1.0", "4.2.0")])
@@ -179,6 +198,94 @@ class Summary(unittest.TestCase):
         self.assertGreater(len(lines), 1)
         self.assertTrue(all(len(line) <= 72 for line in lines), lines)
         self.assertTrue(all(line.startswith("  ") for line in lines[1:]), lines)
+
+
+def flat(text):
+    """The text with its wrapping undone, to compare against one line."""
+    return " ".join(text.split())
+
+
+@needs_yq
+class Validation(BotRun):
+    def validation(self, **kwargs):
+        return self.section("✅ Validation", [bump("actions/checkout", "4.1.0", "4.2.0")], **kwargs)
+
+    def test_it_names_the_checks_and_leaves_their_results_to_the_checks_list(self):
+        text = self.validation(checks=("lint", "test"))
+        self.assertIn(
+            "- These checks run against it on this pull request, and its checks list shows each "
+            "result: `lint` and `test`.",
+            flat(text),
+        )
+        self.assertTrue(
+            flat(text).endswith(
+                "Not verified: whatever these checks do not cover. Dependabot reports no test of "
+                "its own, so the reviewer judges the rest from the diff."
+            ),
+            text,
+        )
+
+    def test_with_no_check_all_of_it_is_unverified(self):
+        text = self.validation(checks=())
+        self.assertIn("No check ran on it in its first hour", flat(text))
+        self.assertTrue(text.endswith("Not verified: all of it, since no check ran on it."), text)
+
+    def test_notes_are_named_only_when_they_hold_that_section(self):
+        self.assertIn("Dependabot's notes below hold its release notes.", flat(self.validation()))
+        text = self.validation(body="It changes the commits and the changelog wording.")
+        self.assertNotIn("notes below hold", text)
+
+
+@needs_yq
+class RiskAndRollback(BotRun):
+    def risk(self, title, commits=None, **kwargs):
+        commits = commits or [commit(title)]
+        return flat(self.section("💥 Risk & Rollback", commits, title=title, body="", **kwargs))
+
+    def test_it_says_where_it_takes_effect_and_what_a_revert_leaves(self):
+        text = self.risk("build(deps): bump actions/checkout from 4.1.0 to 4.2.0")
+        self.assertIn("- It takes effect when it merges into `Development`.", text)
+        self.assertIn("- It changes workflows that run with this repository's token", text)
+        self.assertIn("- Steps after it merges: none that this workflow can see.", text)
+        self.assertIn(
+            "- To undo it, revert the commit it lands as. A revert does not undo what its "
+            "workflows did while it was merged. Dependabot may open the update again",
+            text,
+        )
+
+    def test_a_minor_update_is_not_called_safe_outright(self):
+        text = self.risk("build(deps): bump a from 4.1.0 to 4.2.0", file="package.json")
+        self.assertIn(
+            "It holds a minor or patch update, from 4.1.0 to 4.2.0, which Semantic Versioning "
+            "does not allow to break, if the project follows it.",
+            text,
+        )
+        self.assertNotIn("should not break anything", text)
+
+    def test_a_major_update_named_after_a_minor_one_is_still_major(self):
+        text = self.risk("build(deps): bump a from 1.0.0 to 1.1.0 and b from 2.0.0 to 3.0.0")
+        self.assertIn("It holds a major update, from 2.0.0 to 3.0.0, which Semantic", text)
+
+    def test_a_minor_jump_before_one_is_major(self):
+        self.assertIn("major update, from 0.3.0 to 0.4.0", self.risk("bump a from 0.3.0 to 0.4.0"))
+
+    def test_a_bump_between_commit_hashes_is_no_version_jump(self):
+        text = self.risk("build(deps): bump actions/x from 11bd719 to 08c6903")
+        self.assertNotIn("Semantic Versioning", text)
+        self.assertNotIn("update, from", text)
+
+    def test_a_breaking_title_without_a_footer_says_none_says_what_breaks(self):
+        text = self.risk("feat(deps)!: drop the old client")
+        self.assertIn(
+            "Its title marks it as a breaking change, but no commit carries a `BREAKING CHANGE:` "
+            "footer saying what breaks.",
+            text,
+        )
+
+    def test_a_breaking_footer_is_pointed_to(self):
+        message = "feat(deps)!: drop the old client\n\nBREAKING CHANGE: the old client is gone"
+        text = self.risk("feat(deps)!: drop the old client", commits=[commit(message)])
+        self.assertIn("It is marked as a breaking change, and Footers says what breaks.", text)
 
 
 if __name__ == "__main__":
