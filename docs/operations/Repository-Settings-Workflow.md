@@ -64,7 +64,6 @@ The token needs these repository permissions, on all of the account's repositori
 | **Administration** | Read and write | Features, merging, security features, Actions settings and rulesets                                                                                 |
 | **Contents**       | Read and write | Reading the workflows that name the required checks. GitHub returns the merge settings only to a token that can write contents. The run writes none |
 | **Issues**         | Read and write | Creating and correcting labels                                                                                                                      |
-| **Discussions**    | Read-only      | Counting discussions, to keep the tab on where a repository uses it                                                                                 |
 | **Metadata**       | Read-only      | Required by every token                                                                                                                             |
 
 ---
@@ -89,7 +88,7 @@ token's name is only a label for you.
 |                 | **Expiration**             | **30 days**, GitHub's default; never **No expiration**              |
 |                 | **Repository access**      | **All repositories**                                                |
 |                 | **Repository permissions** | Administration, Contents and Issues: **Read and write**             |
-|                 |                            | Discussions and Metadata: **Read-only**                             |
+|                 |                            | Metadata: **Read-only**                                             |
 |                 | **Account permissions**    | None                                                                |
 | **Environment** | Name                       | `repository-settings`                                               |
 |                 | **Deployment branches**    | **Selected branches and tags**                                      |
@@ -124,11 +123,10 @@ environment's purpose is written here and in the workflow's opening comment.
      replace the token before it, as [Replacing The Token](#replacing-the-token) says.
    - **Repository access**: **All repositories**, so the token also reaches a repository created
      later.
-   - **Repository permissions**: set these five, and leave every other one at **No access**:
+   - **Repository permissions**: set these four, and leave every other one at **No access**:
      - **Administration**: **Read and write**
      - **Contents**: **Read and write**
      - **Issues**: **Read and write**
-     - **Discussions**: **Read-only**
      - **Metadata**: **Read-only**, which GitHub sets for every token
    - **Account permissions**: none.
 3. Choose **Generate token**, then copy it. GitHub shows it only this once, so go straight on to
@@ -235,7 +233,7 @@ Each repository the account owns, except an archived repository or a fork, gets 
 
 | Area                  | What the run sets                                                                                                                                                                                                                                                                                                                                                        |
 | :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Features**          | Issues and pull requests on, open to collaborators only, the first time a run sets the repository up; an opening the owner makes by hand afterwards stays, and is noted. Wiki, projects and discussions on only where the repository uses them, and discussions always on here, for the account's forum                                                                  |
+| **Features**          | Issues and pull requests on, open to collaborators only, the first time a run sets the repository up; an opening the owner makes by hand afterwards stays, and is noted. Wiki and projects on only where the repository uses them. Discussions always on: each repository runs its own forum, where its releases start their discussions                                 |
 | **Merging & commits** | Squash merges and merge commits with the pull request's title as their default message; no rebase merging; update branch, auto-merge, branch deletion and web sign-off on                                                                                                                                                                                                |
 | **Actions**           | Selected actions only, pinned by full commit SHA: GitHub's, the account's own, and each outside action and reusable workflow the default branch already runs. The workflow token reads only and never approves. Checks, runs, statuses, artifacts and logs kept for GitHub's default 90 days. On a public repository, every outside contributor's run waits for approval |
 | **Security**          | Dependabot alerts, which turn on the dependency graph, and security updates; release immutability. On a public repository, also private vulnerability reporting, secret scanning, push protection and CodeQL default setup, which waits for Actions to be on, or default setup off where the repository runs CodeQL from a workflow of its own                           |
