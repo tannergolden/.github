@@ -24,14 +24,16 @@ _A tag is checked before anyone can ship it._
 ## 💡 What It Covers
 
 `release.yml` checks a pushed version tag and drafts its GitHub release, for
-[Releases & Versioning][releases]. The Release caller runs it on every `v*.*.*` tag, as
+[Releases & Versioning][releases]. The Release caller runs it on every `v*.*.*` tag, and on each
+release once it is published, as
 [Caller Layout](../distribution/Caller-Layout.md) sets out. It builds nothing and uploads no
-assets: a job that does goes after it in the caller, with `needs: release`, so it runs only once the
-tag passes.
+assets: a job that does goes after it in the caller, with `needs: release` and
+`if: github.event_name == 'push'`, so it runs only once the tag passes, and not again when the
+release is published.
 
-| Check name          | Acts on    | Calling job grants                                        |
-| :------------------ | :--------- | :-------------------------------------------------------- |
-| `release / Release` | A tag push | `actions: read`, `contents: write`, `pull-requests: read` |
+| Check name          | Acts on                            | Calling job grants                                        |
+| :------------------ | :--------------------------------- | :-------------------------------------------------------- |
+| `release / Release` | A tag push, or a release published | `actions: read`, `contents: write`, `pull-requests: read` |
 
 ---
 
@@ -87,15 +89,30 @@ merges.
 
 ---
 
+## 💬 What It Links
+
+Each release starts a discussion in the `release-discussion-category`, Announcements by default, so
+callers can ask about it in one place. A draft can't hold one: GitHub starts no discussion when a
+draft that names a category is published. So the caller also runs this workflow when a release is
+published, and that run only links the discussion. A release published at once, with `draft` off,
+gets its discussion in the same run, since a release this run's token publishes starts no new run.
+
+GitHub links a discussion once, so a release whose discussion was started by hand keeps it. A link
+that fails warns and passes, since the release is already out: the warning says to check that
+Discussions is on and the category exists. An empty category starts none.
+
+---
+
 ## 🔧 Inputs And Outputs
 
-| Input                | Default            | Sets                                                       |
-| :------------------- | :----------------- | :--------------------------------------------------------- |
-| `release-branch`     | The default branch | The branch every release tag must sit on                   |
-| `prerelease-branch`  | The release branch | The branch every pre-release tag must sit on               |
-| `require-signed-tag` | `true`             | Refuse a tag that is lightweight, unsigned or not Verified |
-| `allow-prerelease`   | `true`             | Accept a pre-release version, and mark its release as one  |
-| `draft`              | `true`             | Leave the release as a draft; false publishes it at once   |
+| Input                         | Default            | Sets                                                                                      |
+| :---------------------------- | :----------------- | :---------------------------------------------------------------------------------------- |
+| `release-branch`              | The default branch | The branch every release tag must sit on                                                  |
+| `prerelease-branch`           | The release branch | The branch every pre-release tag must sit on                                              |
+| `require-signed-tag`          | `true`             | Refuse a tag that is lightweight, unsigned or not Verified                                |
+| `allow-prerelease`            | `true`             | Accept a pre-release version, and mark its release as one                                 |
+| `draft`                       | `true`             | Leave the release as a draft; false publishes it at once                                  |
+| `release-discussion-category` | `Announcements`    | The Discussions category each published release starts a discussion in; empty starts none |
 
 | Output         | Holds                                                       |
 | :------------- | :---------------------------------------------------------- |
