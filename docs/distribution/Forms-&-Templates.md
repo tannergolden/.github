@@ -85,9 +85,14 @@ this repository. GitHub's page _Customizing the vulnerability reporting form_ de
   counting the commits, a bullet per commit led by its emoji and `type(scope)`, where to start the
   review, and a closing `Left out:` line, each naming the files, cases, reasons, edges and docs it
   covers, as [Pull Requests & Code Reviews][prs] sets out.
+- **The Validation and Risk & Rollback comments give their shapes**: Validation lists the tests
+  that pin the change, the checks it passed by name and result, any run against real input, any
+  `Not breaking:` line, and a closing `Not verified:` line; Risk & Rollback says who the change
+  reaches and when, what could break and the sign it did, the steps after it merges, and whether a
+  revert is enough.
 - **Every section asks only what a bot can answer too**, since a bot's pull request is laid out in
   the same sections. So each is answered in prose, with no checkbox or field only a person can
-  fill, such as a risk level. What to check before review sits in the guidance comment instead,
+  fill, such as a risk level, and where a bot cannot know a part, it says so rather than guess. What to check before review sits in the guidance comment instead,
   and a section is added only with a way for Bot Pull Requests to fill it.
 - **The squash commit is the title alone**, with the pull request's number, which links back to
   the description. So the description is the record a later reader follows the link to, and is
