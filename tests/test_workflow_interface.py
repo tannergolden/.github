@@ -265,6 +265,21 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1, log)
         self.assertIn("the workflow is removed or renamed", log)
 
+    def test_a_base_with_no_workflows_has_nothing_a_change_can_break(self):
+        # A long-lived branch still at its empty first commit, as Preview is before its first
+        # promotion, holds no workflow a caller could call.
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: 🌱 start")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("shared.yml", self.reusable())
+        self.commit()
+        code, log = self.run_main(base)
+        self.assertEqual(code, 0, log)
+        self.assertIn("No reusable workflow changed in a way that could break a caller.", log)
+
+    def test_a_base_that_is_not_a_commit_still_fails(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_main("0" * 64)
+
 
 @needs_yq
 class ThisRepository(unittest.TestCase):

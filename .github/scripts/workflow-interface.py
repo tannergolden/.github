@@ -159,6 +159,12 @@ def git(*args):
 def changes(base, folder):
     """{workflow path: (breaking, notes)} for each workflow on base that callers can call."""
     found = {}
+    git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")  # a base that is no commit fails
+    # A base without the folder, such as a long-lived branch still at its empty first commit,
+    # holds no workflow a caller could call, so no change can break one.
+    exists = subprocess.run(["git", "cat-file", "-e", f"{base}:{folder}"], capture_output=True)
+    if exists.returncode:
+        return found
     for path in git("ls-tree", "--name-only", f"{base}:{folder}").split():
         if not path.endswith((".yml", ".yaml")):
             continue
