@@ -1,0 +1,9 @@
+# Nothing here is built or installed, so this keeps out only what a person's own tools leave
+# behind. Each person's global ignore file is the better home for these; they are listed here too.
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Python writes compiled copies of a script it runs, such as the repository settings script.
+__pycache__/

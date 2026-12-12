@@ -1,0 +1,7 @@
+# zizmor's settings for this repository's own workflows.
+rules:
+  # self-repository asks for '$/' in place of './'. For a reusable workflow GitHub resolves both
+  # to the caller's own commit, so the change adds no protection here, and actionlint 1.7.12
+  # rejects '$/'. Turn this back on once actionlint accepts it.
+  self-repository:
+    disable: true
