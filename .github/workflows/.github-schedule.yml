@@ -1,8 +1,10 @@
 name: ⏰ Schedule
 
-# The daily sweeps: scans the whole history for secrets and the workflows and root files for drift,
-# and catches up the labels that runs with a read-only token, as Dependabot's and a fork's are, left
-# alone.
+# The daily sweeps: scans the whole history for secrets and the workflows and root files for
+# drift, hands an item back to triage once its author answers, then closes what is left waiting,
+# and catches up the labels and issue statuses that runs with a read-only token, as Dependabot's
+# and a fork's are, left alone. The sweeps run on a schedule, since a comment trigger would run
+# with the commenter's input.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -20,6 +22,23 @@ jobs:
     uses: ./.github/workflows/baseline-checks.yml
     with:
       zizmor-online: true
+
+  daily-upkeep:
+    name: daily-upkeep
+    permissions:
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      issues: write # swap an issue's labels, and mark and close stale issues
+      pull-requests: write # the same for pull requests, and rewrite a bot's description
+    uses: ./.github/workflows/daily-upkeep.yml
+
+  issue-status:
+    name: issue-status
+    permissions:
+      contents: read # read the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
 
   pull-request-triage:
     name: pull-request-triage
