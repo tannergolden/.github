@@ -41,7 +41,9 @@ https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Reque
 1. One paragraph on why: the problem as a chain of cause and effect, the decision it leads to and
    what changes as a result. End it by counting the commits, such as "Three commits:".
 2. One bullet per commit, in the order they land: the commit's emoji and its `type(scope)` as code,
-   then what it does and why. Where a commit does several things, give each a nested bullet.
+   then what it does and why. Where a commit does several things, give each a nested bullet. In a
+   promotion, give no bullet to the merge commit of an earlier promotion or back-merge: its commits
+   have their own. Name it under "Left out:" and count bullets, not commits.
 3. In the bullet of the commit to read first, say where to start: the file, and where in it.
 4. A closing line that starts "Left out:", naming what the change leaves alone on purpose and why,
    or "Left out: nothing."
