@@ -1,5 +1,5 @@
 <!--
-title: '🩺 COMMUNITY HEALTH DEFAULTS'
+title: '🩺 REPOSITORY DEFAULTS'
 description: 'What this repository gives every repository on the account: the default community health files and forms GitHub serves, and the shared workflows each repository calls. Read it before you add, change or override a default, or call a workflow.'
 type: index
 keywords: [dot-github, community health files, inheritance, reusable workflows, callers, issue forms, discussion forms]
@@ -9,7 +9,7 @@ keywords: [dot-github, community health files, inheritance, reusable workflows, 
 
 <div align="center">
 
-# 🩺 COMMUNITY HEALTH DEFAULTS
+# 🩺 REPOSITORY DEFAULTS
 
 <a name="top"></a>
 

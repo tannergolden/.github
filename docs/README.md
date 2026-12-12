@@ -97,7 +97,7 @@ What to look up while you work: each reusable workflow's checks, inputs, permiss
 
 ## 🔗 See Also
 
-- [Community Health Defaults](../README.md): this repository's front page, with the rules every
+- [Repository Defaults](../README.md): this repository's front page, with the rules every
   default follows and the rights reserved.
 - [Agent Instructions](../AGENTS.md): how AI agents change this repository.
 - [Standards Documentation][index]: every engineering rule on this account.
