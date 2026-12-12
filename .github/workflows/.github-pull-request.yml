@@ -1,0 +1,36 @@
+name: 🔀 Pull Request
+
+# Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets: the
+# shared checks, and whether it conflicts with its base. It runs on 'edited' too, so a base changed
+# after the last push is checked again before the merge. Every job runs on every event here, so no
+# check shows as skipped.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  # One group per pull request, so its next event cancels the run it supersedes.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  baseline-checks:
+    name: baseline-checks
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/baseline-checks.yml
+
+  content-checks:
+    name: content-checks
+    permissions:
+      contents: read # check out the repository
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/content-checks.yml
+    with:
+      check-external-links: false
+      expected-license: none
