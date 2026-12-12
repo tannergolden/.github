@@ -1,18 +1,19 @@
 name: 🔀 Pull Request
 
 # Every gate a pull request passes before it merges, as Continuous Integration & Delivery sets: the
-# shared checks, its commits and title, the path its branch takes, whether it conflicts with its
-# base, the scripts' tests, whether a change to a reusable workflow could break a caller without
-# saying so, and whether the Python passes ruff. It runs on 'edited' too, so a title or base changed
-# after the last push is checked again before the squash merge. Every job runs on every event here,
-# so no check shows as skipped: the tests job passes without running them when neither the scripts,
-# their tests nor the workflows they read changed.
+# shared checks, its commits and title, the path its branch takes, its labels, whether it conflicts
+# with its base, the scripts' tests, whether a change to a reusable workflow could break a caller
+# without saying so, and whether the Python passes ruff. It runs on 'edited' too, so a title or base
+# changed after the last push is checked again before the squash merge, and on label changes, since
+# 'type: deprecation' moves the semver label. Every job runs on every event here, so no check shows
+# as skipped: the tests job passes without running them when neither the scripts, their tests nor
+# the workflows they read changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
 
 permissions: {}
 
@@ -50,6 +51,22 @@ jobs:
     with:
       check-external-links: false
       expected-license: none
+
+  pull-request-triage:
+    name: pull-request-triage
+    permissions:
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
+      issues: read # read the labels of the issues a pull request closes
+      pull-requests: write # set the size, type and semver labels, and the version note
+    uses: ./.github/workflows/pull-request-triage.yml
+    with:
+      # This repository ships its reusable workflows and the scripts they check out, such as the
+      # release workflow's release-version.py. The pattern takes in every script, so a change to
+      # one only these callers run errs toward a release. The callers, named .github-*, ship nothing.
+      shipped-paths: |-
+        .github/workflows/[!.]*.yml
+        .github/scripts/*
 
   test:
     name: test

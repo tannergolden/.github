@@ -1,0 +1,38 @@
+name: ⏰ Schedule
+
+# The daily sweeps: scans the whole history for secrets and the workflows and root files for drift,
+# and catches up the labels that runs with a read-only token, as Dependabot's and a fork's are, left
+# alone.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+
+permissions: {}
+
+jobs:
+  schedule-baseline-checks:
+    name: schedule-baseline-checks
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/baseline-checks.yml
+    with:
+      zizmor-online: true
+
+  pull-request-triage:
+    name: pull-request-triage
+    permissions:
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
+      issues: read # read the labels of the issues a pull request closes
+      pull-requests: write # set the size, type and semver labels, and the version note
+    uses: ./.github/workflows/pull-request-triage.yml
+    with:
+      # This repository ships its reusable workflows and the scripts they check out, such as the
+      # release workflow's release-version.py. The pattern takes in every script, so a change to
+      # one only these callers run errs toward a release. The callers, named .github-*, ship nothing.
+      shipped-paths: |-
+        .github/workflows/[!.]*.yml
+        .github/scripts/*
