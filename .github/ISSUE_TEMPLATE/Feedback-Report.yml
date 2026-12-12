@@ -1,0 +1,122 @@
+name: 💡 Feedback Report
+description: Something that works but is confusing, tiring or harder to use than it should be.
+labels: ['type: feedback', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for something that works but is confusing, tedious or harder to use than it should be. Describe it in your own words: you don't need a solution.
+
+        **Something else? Another form fits better:**
+
+        - Something broken, such as an error or a crash: **🐛 Bug Report**
+        - Something slow: **⚡ Performance Report**
+        - Something you can't use with a keyboard, screen reader or other assistive technology: **♿ Accessibility Report**
+        - A specific change you have in mind: **✨ Feature Request**
+        - Docs that are wrong, unclear or missing: **📚 Documentation Report**
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
+          required: true
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a feedback report is the right place for this.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🧭 Your Experience
+
+        Walk through what you were doing and where it got harder than it should be.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What Were You Trying To Do?
+      description: The task, and where you did it, such as a page, screen or command.
+      placeholder: Set up a new project from the getting started guide.
+    validations:
+      required: true
+  - type: textarea
+    id: obstacle
+    attributes:
+      label: What Got In The Way?
+      description: What was confusing, tedious or tiring, and what you did about it.
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How Much Did It Hold You Up?
+      options:
+        - It slowed me down
+        - I needed help or a workaround
+        - I gave up
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How Often Do You Run Into It?
+      options:
+        - Every time I do this task
+        - Often
+        - Now and then
+        - This was the first time
+  - type: markdown
+    attributes:
+      value: |
+        ### 💡 What Would Help
+
+        A rough idea is fine. If you have a specific change in mind, a feature request suits it better.
+  - type: textarea
+    id: improvement
+    attributes:
+      label: What Would Make It Better?
+      description: What a better experience would look like for you.
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How Do You Get Around It Now?
+      description: Anything you do instead, and what it costs you.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🧰 Your Setup
+
+        Fill these in if the experience could depend on where you use it. Leave them blank if not.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where Do You Use It?
+      multiple: true
+      options:
+        - A website or web app
+        - A desktop app
+        - A mobile app
+        - A command-line tool or script
+        - A library, package or API
+        - A build, test or deploy setup
+        - The docs
+        - Something else
+  - type: input
+    id: version
+    attributes:
+      label: Which Version?
+      description: The release, tag or commit you used, or the page's address for a website.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: Screenshots or a recording, with a sentence on what they show, or your device or setup if it matters.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every report needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: This report covers one experience, and I said what I was trying to do and what got in the way.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.
