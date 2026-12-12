@@ -1,0 +1,87 @@
+name: Branch Cleanup
+
+# Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets. A
+# merged branch is the repository setting's to delete. GitHub can restore the branch from the pull
+# request if the work returns. A branch another open pull request uses, as its head or as the base
+# it stacks on, stays, and so do long-lived branches and branches in forks. Dependabot deletes the
+# branches of the pull requests it closes itself. Reads only the pull request event and the
+# repository's open pull requests. Runs only when a pull request closes.
+
+on:
+  workflow_call:
+    inputs:
+      long-lived-branches:
+        description: Comma-separated branches that are never deleted.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release, Archived
+
+permissions: {}
+
+jobs:
+  cleanup:
+    name: Branch cleanup
+    # Every closed pull request runs this job, so its check passes rather than shows as skipped. The
+    # script leaves a merged, forked or Dependabot-closed pull request's branch alone, and says why.
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # delete the branch
+      pull-requests: read # find other pull requests that use it
+    steps:
+      - name: Delete the unmerged branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          ACTOR: ${{ github.actor }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse
+
+          repo, branch = os.environ["REPOSITORY"], os.environ["HEAD_REF"]
+          long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          def done(message):
+              print(message)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write(f"### Branch cleanup: {message}\n")
+              sys.exit(0)
+
+          if os.environ["MERGED"] == "true":
+              done(f"{branch} merged, so GitHub's automatic deletion removes it.")
+          if os.environ["HEAD_REPOSITORY"] != repo:
+              done(f"{branch} lives in a fork, which this run cannot change.")
+          if os.environ["ACTOR"] == "dependabot[bot]":
+              done(f"Dependabot closed it, and removes {branch} itself.")
+          if branch in long_lived:
+              done(f"{branch} is a long-lived branch, so it stays.")
+          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
+          users = [p["number"] for page in pages for p in page
+                   if p["number"] != int(os.environ["NUMBER"])
+                   and (p["base"]["ref"] == branch
+                        or (p["head"]["ref"] == branch and p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo))]
+          if users:
+              done(f"{branch} stays: open pull requests {', '.join(f'#{n}' for n in users)} use it.")
+          ref = urllib.parse.quote(f"heads/{branch}", safe="/")
+          current = gh(f"repos/{repo}/git/ref/{ref}", check=False)
+          if current.returncode:
+              done(f"{branch} is already gone.")
+          if json.loads(current.stdout)["object"]["sha"] != os.environ["HEAD_SHA"]:
+              done(f"{branch} has moved since the pull request closed, so it stays.")
+          gh("-X", "DELETE", f"repos/{repo}/git/refs/{ref}")
+          done(f"deleted {branch}; restore it from the pull request if the work returns.")
+          PY

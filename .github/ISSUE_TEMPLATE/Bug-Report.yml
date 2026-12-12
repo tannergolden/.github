@@ -1,0 +1,172 @@
+name: 🐛 Bug Report
+description: Something that is wrong or broken, such as an error, a crash or a wrong result.
+labels: ['type: bug', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for an error, a crash, a wrong result, or something that used to work and has stopped. A report with steps that someone else can follow gets fixed fastest.
+
+        **Something else? Another form fits better:**
+
+        - Slow, or heavy on memory, processor or battery: **⚡ Performance Report**
+        - Hard to use with a keyboard, screen reader or other assistive technology: **♿ Accessibility Report**
+        - Docs that are wrong, unclear or missing: **📚 Documentation Report**
+        - Works, but is confusing or tiring to use: **💡 Feedback Report**
+        - A new capability, or a change to how something works: **✨ Feature Request**
+        - A question: ask where the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md) says.
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
+          required: true
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a bug report is the right place for this.
+  - type: markdown
+    attributes:
+      value: |
+        ### 📝 The Problem
+
+        Say what you saw and what you expected, in your own words.
+  - type: textarea
+    id: actual
+    attributes:
+      label: What Happened?
+      description: What you saw, with any error message word for word.
+      placeholder: After I select Save, the page shows "Something went wrong" and the change is lost.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What Did You Expect?
+      description: What should have happened instead.
+      placeholder: The change is saved and the page shows it.
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How Much Does It Affect You?
+      options:
+        - It stops me completely, and I have no workaround
+        - It stops me, but I have a workaround
+        - It gets in the way, but I can carry on
+        - It's minor or cosmetic
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Is There A Workaround?
+      description: Anything you found that avoids the problem for now, so others can use it too.
+  - type: markdown
+    attributes:
+      value: |
+        ### 🔁 Reproducing It
+
+        Steps from a fresh start let someone see the problem for themselves. The fewer the steps, the faster the fix.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How Can It Be Reproduced?
+      description: Numbered steps from a fresh start, or a link to the page, file or line.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How Often Does It Happen?
+      options:
+        - Every time
+        - Most times
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which Version?
+      description: The release, tag or commit you used, or the page's address for a website. If it used to work, add the last version that did.
+      placeholder: 2.4.1, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did It Work Before?
+      options:
+        - Yes, in an earlier version
+        - No, it has never worked
+        - I don't know
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        ### 🧰 Your Setup
+
+        Fill these in when the problem could depend on where it runs. Leave them blank if you're not sure.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where Does It Happen?
+      multiple: true
+      options:
+        - A website or web app
+        - A desktop app
+        - A mobile app
+        - A command-line tool or script
+        - A library, package or API
+        - A build, test or deploy setup
+        - Something else
+  - type: textarea
+    id: environment
+    attributes:
+      label: What Are You Running It On?
+      description: Your operating system, browser, device or runtime, with versions, and anything you changed from the defaults.
+      placeholder: |
+        Operating system and version:
+        Browser, runtime or app, and version:
+        Device, if it matters:
+  - type: markdown
+    attributes:
+      value: |
+        ### 📎 Evidence
+
+        Check logs, screenshots and recordings for private information before you add them.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Any Error Or Log Output?
+      description: Paste it in full. It's shown as code, so leave out backticks.
+      render: text
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: Screenshots or a recording, with a sentence on what they show, and any related issues or links.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would You Like To Help?
+      options:
+        - label: I'd like to fix this myself once a fix is agreed.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every report needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, logs and screenshots included.
+          required: true
+        - label: This report covers one problem, and I gave the steps, version and output someone needs to see it for themselves.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.

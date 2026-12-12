@@ -1,0 +1,55 @@
+name: ⏰ Schedule
+
+# The daily sweeps: scans the whole history for secrets and the workflows and root files for
+# drift, hands an item back to triage once its author answers, then closes what is left waiting,
+# and catches up the labels and issue statuses that runs with a read-only token, as Dependabot's
+# and a fork's are, left alone. The sweeps run on a schedule, since a comment trigger would run
+# with the commenter's input.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+
+permissions: {}
+
+jobs:
+  baseline-checks:
+    name: baseline-checks
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/baseline-checks.yml
+
+  daily-upkeep:
+    name: daily-upkeep
+    permissions:
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      issues: write # swap an issue's labels, and mark and close stale issues
+      pull-requests: write # the same for pull requests, and rewrite a bot's description
+    uses: ./.github/workflows/daily-upkeep.yml
+
+  issue-status:
+    name: issue-status
+    permissions:
+      contents: read # read the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
+
+  pull-request-triage:
+    name: pull-request-triage
+    permissions:
+      actions: read # find the commit of the triage workflow, to run its release script
+      contents: read # read .gitattributes, the version tags, the releases and their commits
+      issues: read # read the labels of the issues a pull request closes
+      pull-requests: write # set the size, type and semver labels, and the version note
+    uses: ./.github/workflows/pull-request-triage.yml
+    with:
+      # This repository ships its reusable workflows and the scripts they check out, such as the
+      # release workflow's release-version.py. The pattern takes in every script, so a change to
+      # one only these callers run errs toward a release. The callers, named .github-*, ship nothing.
+      shipped-paths: |-
+        .github/workflows/[!.]*.yml
+        .github/scripts/*

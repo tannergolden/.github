@@ -1,0 +1,417 @@
+name: Pull Request Checks
+
+# The shared jobs a caller runs on every pull request, held in one file so the Actions list stays
+# short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
+# own permissions and inputs. What each one does:
+#
+# Sign-off: Checks that every commit a pull request adds ends with its author's 'Signed-off-by:',
+# which certifies the Developer Certificate of Origin, as Conventional Commits and Continuous
+# Integration & Delivery set: the sign-off is the last line, and it names the commit's author email,
+# or for a bot the address it signs off with. Bots are held to it like people. Reads only commit
+# messages, through the API. Runs only on pull requests.
+#
+# Commit Lint: Checks a pull request's title and description, and every commit it adds, against
+# Conventional Commits as the account's standard narrows the specification: a known type, a
+# kebab-case scope, one emoji before a lowercase subject with no full stop, a body, and a breaking
+# change marked by both a '!' and a 'BREAKING CHANGE:' first footer. A commit title is at most 72
+# characters; a pull request title at most 65, so the squash merge's '(#123)' still fits. The squash
+# merge makes the title the whole commit on the base branch, linked to the description, so both are
+# held to the same rules. A merge commit is held to the same rules, so a branch is brought up to
+# date by a rebase or by a merge whose message follows them, never by the Update branch button's
+# 'Merge branch ...' message. Sign-off is Sign-off's job. Reads only commit messages, through the
+# API. Runs only on pull requests.
+#
+# Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
+# allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
+# Experimental or the branch it stacks on, never Preview or Release; a hotfix into Release, the one
+# exception; and each promotion one tier up. Reads only the pull request's head and base branch
+# names. Runs only on pull requests.
+
+on:
+  workflow_call:
+    inputs:
+      sign-off-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits are left out. Empty by default: bots sign off like
+          people.
+        type: string
+        required: false
+        default: ''
+      bot-sign-offs:
+        description: >-
+          Newline-separated 'login=email' pairs: the address a bot's sign-off names where it differs
+          from the bot's commit email. Dependabot signs off as support@github.com.
+        type: string
+        required: false
+        default: dependabot[bot]=support@github.com
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests are promotions. A promotion's commits were
+          checked when they merged, so Sign-off passes it and Commit Lint checks only its title and
+          description.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+      types:
+        description: >-
+          Comma-separated commit types a title may use, and a topic branch's name may start with.
+        type: string
+        required: false
+        default: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security
+      require-scope:
+        description: Every title names a scope.
+        type: boolean
+        required: false
+        default: true
+      require-emoji:
+        description: Every title puts one emoji between the colon and the subject.
+        type: boolean
+        required: false
+        default: true
+      emoji-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits may leave out the emoji, because their tool has no
+          setting for it. Their pull request titles still need one, since the squash merge makes
+          that title the commit.
+        type: string
+        required: false
+        default: dependabot[bot]
+      max-title-length:
+        description: The longest a commit title may be, in characters, type, scope and emoji included.
+        type: number
+        required: false
+        default: 72
+      max-pull-request-title-length:
+        description: >-
+          The longest a pull request title may be. The squash merge adds ' (#123)', and the result
+          must fit in max-title-length.
+        type: number
+        required: false
+        default: 65
+      require-body:
+        description: Every commit, and the pull request's description, has a body.
+        type: boolean
+        required: false
+        default: true
+      commit-lint-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits are left out, and whose pull request titles may be
+          longer. Empty by default: bots follow the same rules as people, and Dependabot's settings
+          give it Conventional Commits titles. Their titles' form is still checked.
+        type: string
+        required: false
+        default: ''
+      tool-branch-authors:
+        description: >-
+          Comma-separated logins of tools that name their own branches from a setting, such as
+          Dependabot's pull-request-branch-name. Their branch names must start with '<type>/' and be
+          in lowercase, as Dependency Management sets, since the rest holds the dependency's name
+          and version.
+        type: string
+        required: false
+        default: dependabot[bot]
+
+permissions: {}
+
+jobs:
+  sign-off:
+    name: Sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    steps:
+      - name: Check every commit's sign-off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          EXEMPT: ${{ inputs.sign-off-exempt-authors }}
+          BOT_SIGN_OFFS: ${{ inputs.bot-sign-offs }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          # Branch names hold no spaces, so the list is matched with its spaces removed.
+          if [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+            echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
+            echo "### Sign-off: a promotion, so nothing to check" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The API lists at most 250 commits of a pull request.
+          if [ "$COMMITS" -gt 250 ]; then
+            echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+            exit 1
+          fi
+          gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+            --jq '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}' \
+            > "${RUNNER_TEMP}/commits.jsonl"
+          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          import json, os, re, sys
+
+          exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
+          bot_emails = {}
+          for pair in os.environ["BOT_SIGN_OFFS"].splitlines():
+              if "=" in pair:
+                  login, email = pair.split("=", 1)
+                  bot_emails[login.strip()] = email.strip().lower()
+          sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
+          problems = []
+          checked = 0
+          for line in open(sys.argv[1], encoding="utf-8"):
+              c = json.loads(line)
+              if c["parents"] > 1 or c["login"] in exempt:
+                  continue
+              checked += 1
+              where = f"Commit {c['sha'][:12]}"
+              lines = [l.rstrip() for l in c["message"].replace("\r\n", "\n").strip().split("\n")]
+              m = sign_off.match(lines[-1]) if len(lines) > 1 else None
+              if not m:
+                  anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
+                  if anywhere:
+                      problems.append(f"{where}: 'Signed-off-by:' is not the last line")
+                  else:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
+              elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
+                  problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Sign-off: {len(problems)} problems in {checked} commits\n\n")
+              for p in problems:
+                  out.write(f"- {p}\n")
+          for p in problems:
+              print(f"::error title=Sign-off::{p}")
+          sys.exit(1 if problems else 0)
+          PY
+
+  commit-lint:
+    name: Conventional commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    steps:
+      - name: Check the title, description and commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          TYPES: ${{ inputs.types }}
+          REQUIRE_SCOPE: ${{ inputs.require-scope }}
+          REQUIRE_EMOJI: ${{ inputs.require-emoji }}
+          EMOJI_EXEMPT: ${{ inputs.emoji-exempt-authors }}
+          MAX_LENGTH: ${{ inputs.max-title-length }}
+          MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
+          REQUIRE_BODY: ${{ inputs.require-body }}
+          EXEMPT: ${{ inputs.commit-lint-exempt-authors }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          : > "${RUNNER_TEMP}/commits.jsonl"
+          # Branch names hold no spaces, so the list is matched with its spaces removed.
+          if [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
+            # The API lists at most 250 commits of a pull request.
+            if [ "$COMMITS" -gt 250 ]; then
+              echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+              exit 1
+            fi
+            gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+              --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
+              > "${RUNNER_TEMP}/commits.jsonl"
+          fi
+          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          import json, os, re, sys, unicodedata
+
+          types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
+          require_scope = os.environ["REQUIRE_SCOPE"] == "true"
+          require_emoji = os.environ["REQUIRE_EMOJI"] == "true"
+          emoji_exempt = {a.strip() for a in os.environ["EMOJI_EXEMPT"].split(",") if a.strip()}
+          max_length = int(float(os.environ["MAX_LENGTH"]))
+          max_pr_length = int(float(os.environ["MAX_PR_LENGTH"]))
+          require_body = os.environ["REQUIRE_BODY"] == "true"
+          exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
+          header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
+          scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+          # Conventional Commits (the standard): 'BREAKING CHANGE' is the one key with a space.
+          trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
+          problems = []
+
+          def is_emoji(word):
+              # One emoji, which may be several code points: symbols joined by U+200D, a U+FE0F
+              # variation selector, skin tones or a keycap. At least one is a symbol.
+              if not word:
+                  return False
+              kinds = {unicodedata.category(c) for c in word}
+              return "So" in kinds and kinds <= {"So", "Sk", "Mn", "Me", "Cf"}
+
+          def check_title(title, limit, emoji=True):
+              found = []
+              if limit and len(title) > limit:
+                  found.append(f"is {len(title)} characters; the most is {limit}")
+              m = header.match(title)
+              if not m:
+                  return found + ["is not '<type>(<scope>): <subject>'"], None
+              if m.group("type") not in types:
+                  found.append(f"type '{m.group('type')}' is not one of: {', '.join(sorted(types))}")
+              scope = m.group("scope")
+              if scope is None and require_scope:
+                  found.append("has no scope")
+              elif scope is not None and not scope_form.match(scope):
+                  found.append(f"scope '{scope}' is not a kebab-case noun")
+              subject = m.group("subject")
+              words = subject.split(" ", 1)
+              if len(words) == 2 and is_emoji(words[0]):
+                  subject = words[1]
+              elif require_emoji and emoji:
+                  found.append("has no emoji between the colon and the subject")
+              if not subject.strip():
+                  found.append("has no subject")
+              else:
+                  if subject[0].isupper():
+                      found.append("subject starts with a capital")
+                  if subject.rstrip().endswith("."):
+                      found.append("subject ends with a full stop")
+              return found, m
+
+          def footer_block(body):
+              # The trailers are the last paragraph, when every line in it is 'Key: value'.
+              paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
+              if paragraphs and all(trailer.match(line) for line in paragraphs[-1].splitlines()):
+                  return paragraphs[:-1], paragraphs[-1].splitlines()
+              return paragraphs, []
+
+          def check_breaking(where, m, body, strict):
+              if not m:
+                  return
+              _, footers = footer_block(body)
+              if strict:
+                  marked = [i for i, line in enumerate(footers) if line.startswith("BREAKING CHANGE: ")]
+              else:
+                  # A description is free-form until the squash merge, so its footer is matched loosely.
+                  marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
+              if m.group("bang") and not marked:
+                  problems.append(f"{where}: marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer")
+              if marked and not m.group("bang"):
+                  problems.append(f"{where}: has a 'BREAKING CHANGE:' footer but no '!' before the colon")
+              if strict and marked and marked[0] != 0:
+                  problems.append(f"{where}: the 'BREAKING CHANGE:' footer is not the first footer")
+              if re.search(r"^BREAKING-CHANGE: ", body, re.M):
+                  problems.append(f"{where}: writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
+
+          title = os.environ["TITLE"]
+          body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
+          pr_exempt = os.environ["PR_AUTHOR"] in exempt
+          found, m = check_title(title, None if pr_exempt else max_pr_length)
+          problems.extend(f"Pull request: title {item}" for item in found)
+          check_breaking("Pull request", m, body, strict=False)
+          if require_body and not body.strip():
+              problems.append("Pull request: the description is empty, and it is the record the squash commit links to")
+
+          for line in open(sys.argv[1], encoding="utf-8"):
+              c = json.loads(line)
+              if c["login"] in exempt:
+                  continue
+              where = f"Commit {c['sha'][:12]}"
+              message = c["message"].replace("\r\n", "\n")
+              ctitle, _, cbody = message.partition("\n")
+              found, m = check_title(ctitle, max_length, emoji=c["login"] not in emoji_exempt)
+              problems.extend(f"{where}: title {item}" for item in found)
+              check_breaking(where, m, cbody, strict=True)
+              text, _ = footer_block(cbody)
+              if require_body and not text:
+                  problems.append(f"{where}: has no body saying why")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Commit lint: {len(problems)} problems\n\n")
+              for p in problems:
+                  out.write(f"- {p}\n")
+          for p in problems:
+              print(f"::error title=Commit lint::{p}")
+          sys.exit(1 if problems else 0)
+          PY
+
+  branch-flow:
+    name: Branch flow
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the branch name and the path
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          TYPES: ${{ inputs.types }}
+          TOOLS: ${{ inputs.tool-branch-authors }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+
+          head, base = os.environ["HEAD_REF"], os.environ["BASE_REF"]
+          default = os.environ["DEFAULT_BRANCH"]
+          types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
+          tools = {a.strip() for a in os.environ["TOOLS"].split(",") if a.strip()}
+          long_lived = ["Experimental", "Development", "Preview", "Release", "Archived"]
+          # The promotions and the back-merge, each one tier up except the back-merge.
+          promotions = {("Experimental", "Development"), ("Development", "Preview"),
+                        ("Preview", "Release"), ("Release", "Development")}
+          topic = re.compile(r"^(?P<type>[a-z]+)/[a-z0-9]+(?:-[a-z0-9]+)*$")
+          problems = []
+
+          def look_alike(name):
+              # No other branch takes a long-lived name in any letter case.
+              return any(name.lower() == n.lower() and name != n for n in long_lived)
+
+          for name in (head, base):
+              if look_alike(name):
+                  problems.append(f"'{name}' differs from a long-lived branch's name only in letter case")
+
+          if base == "Archived":
+              problems.append("Archived takes no pull requests")
+          elif head in long_lived:
+              if (head, base) not in promotions:
+                  problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and only Release merges back, into Development")
+          else:
+              if os.environ["PR_AUTHOR"] in tools:
+                  m = re.match(r"^(?P<type>[a-z]+)/", head)
+                  if not m or head != head.lower():
+                      problems.append(f"'{head}' must start with '<type>/' and be in lowercase; set the tool's branch name prefix")
+                  elif m.group("type") not in types:
+                      problems.append(f"'{head}' starts with '{m.group('type')}', which is not one of: {', '.join(sorted(types))}")
+              else:
+                  m = topic.match(head)
+                  if not m:
+                      problems.append(f"'{head}' is not '<type>/<topic>' in lowercase words joined by hyphens, such as feat/sign-in-page")
+                  elif m.group("type") not in types and m.group("type") != "hotfix":
+                      problems.append(f"'{head}' starts with '{m.group('type')}', which is not one of: hotfix, {', '.join(sorted(types))}")
+              is_hotfix = head.startswith("hotfix/")
+              if is_hotfix and base != "Release":
+                  problems.append(f"a hotfix branch merges into Release, not {base}")
+              # Experimental takes spikes by pull request once it is no longer the default. Only a
+              # hotfix reaches Preview or Release, whichever branch is the default.
+              elif not is_hotfix and base in long_lived and (
+                  base not in (default, "Experimental") or base in ("Preview", "Release")
+              ):
+                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, never into {base}: only a hotfix goes into Release")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### Branch flow: {head} into {base}, {len(problems)} problems\n\n")
+              for p in problems:
+                  out.write(f"- {p}\n")
+          for p in problems:
+              print(f"::error title=Branch flow::{p}")
+          sys.exit(1 if problems else 0)
+          PY

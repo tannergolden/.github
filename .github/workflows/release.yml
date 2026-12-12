@@ -1,0 +1,226 @@
+name: Release
+
+# Checks a pushed version tag against Semantic Versioning 2.0.0 and the commits it releases, then
+# drafts the GitHub release with notes drawn from the merged pull requests, as Releases & Versioning
+# sets. The tag must be annotated, signed and Verified, and sit on the release branch, or a release
+# candidate (-rc.N, counting up from 1) on the pre-release branch. It must rise above every released
+# version, move one step from the highest version tag, and move from the previous release by at
+# least the step its changes call for: each pull request's semver label, or a commit's Conventional
+# Commits title where no pull request merged it. Nothing that ships is no release. A hotfix is a
+# patch, a candidate holds every hotfix on the release branch, and a release holds its last
+# candidate's code. The checks are in release-version.py beside this workflow, which the job checks
+# out at this workflow's commit. A draft the caller's build already made gets its notes filled in.
+# Builds nothing and uploads no assets. When a release is published, it links a discussion to it,
+# which a draft cannot hold.
+
+on:
+  workflow_call:
+    inputs:
+      release-branch:
+        description: >-
+          The branch every release tag must sit on, such as Release. Empty uses the repository's
+          default branch.
+        type: string
+        required: false
+        default: ''
+      prerelease-branch:
+        description: >-
+          The branch every pre-release tag, such as v1.5.0-rc.1, must sit on, such as Preview.
+          Empty uses the release branch.
+        type: string
+        required: false
+        default: ''
+      require-signed-tag:
+        description: Refuse a tag that is lightweight, unsigned or not Verified by GitHub.
+        type: boolean
+        required: false
+        default: true
+      allow-prerelease:
+        description: Accept a pre-release version, such as v1.5.0-rc.1, and mark its release as one.
+        type: boolean
+        required: false
+        default: true
+      draft:
+        description: >-
+          Leave the release as a draft for a person to read and publish. False publishes it at
+          once.
+        type: boolean
+        required: false
+        default: true
+      release-discussion-category:
+        description: >-
+          The Discussions category each published release starts a discussion in, which must
+          already exist. Empty starts none. The caller runs this workflow on 'release: published'
+          too, since a draft cannot hold a discussion.
+        type: string
+        required: false
+        default: Announcements
+    outputs:
+      version:
+        description: The version the tag names, without its leading v.
+        value: ${{ jobs.release.outputs.version }}
+      previous-tag:
+        description: The previous stable release tag, empty for a first release.
+        value: ${{ jobs.release.outputs.previous-tag }}
+      bump:
+        description: How the version moved from the previous tag, major, minor, patch or first.
+        value: ${{ jobs.release.outputs.bump }}
+      release-url:
+        description: The address of the release, draft or published.
+        value: ${{ jobs.release.outputs.release-url }}
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    # A published release starts its discussion: the run is not a tag push, so only that step runs.
+    if: github.ref_type == 'tag' || github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # find the commit this workflow runs from, to run its script
+      contents: write # create the draft release
+      pull-requests: read # read the semver label of each pull request the release holds
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      previous-tag: ${{ steps.verify.outputs.previous-tag }}
+      bump: ${{ steps.verify.outputs.bump }}
+      release-url: ${{ steps.publish.outputs.release-url }}
+    steps:
+      - name: Check out the full history and tags
+        if: github.event_name != 'release'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        if: github.event_name != 'release'
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The run lists each reusable workflow it calls with the commit it resolved to, so the
+          # script below runs from the same commit as this file. (job.workflow_sha says the same,
+          # but actionlint does not know it yet.)
+          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
+            [.referenced_workflows[]
+              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/release\\.yml@"))
+              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
+            | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
+            message="The run does not name one release workflow to run the script of"
+            echo "::error title=Release::${message}: ${sources:-none}."
+            exit 1
+          fi
+          read -r repository sha <<< "$sources"
+          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the script beside this workflow
+        if: github.event_name != 'release'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Verify the tag
+        if: github.event_name != 'release'
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_BRANCH: ${{ inputs.release-branch || github.event.repository.default_branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
+          REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
+          ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+        run: python3 -I .release-workflow/.github/scripts/release-version.py
+
+      - name: Draft the release
+        if: github.event_name != 'release'
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          existing="$(gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | [.id, .draft, (.body // "" | length), .html_url] | @tsv' \
+            | head -n 1)"
+          if [ -n "$existing" ]; then
+            IFS=$'\t' read -r id draft body_length url <<< "$existing"
+            echo "release-url=${url}" >> "$GITHUB_OUTPUT"
+            if [ "$draft" = true ] && [ "$body_length" -eq 0 ]; then
+              # The build drafted this release before the tag existed: fill in its notes.
+              notes_args=(-f "tag_name=${TAG}")
+              if [ -n "$PREVIOUS" ]; then
+                notes_args+=(-f "previous_tag_name=${PREVIOUS}")
+              fi
+              gh api -X POST "repos/${REPOSITORY}/releases/generate-notes" "${notes_args[@]}" --jq .body \
+                > "${RUNNER_TEMP}/notes.md"
+              gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" -F "body=@${RUNNER_TEMP}/notes.md" > /dev/null
+              echo "### Release: notes filled in on the draft ${url}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "The release for ${TAG} already has notes or is published, so it is left as it is: ${url}"
+            fi
+            exit 0
+          fi
+          args=(release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes)
+          if [ -n "$PREVIOUS" ]; then
+            args+=(--notes-start-tag "$PREVIOUS")
+          fi
+          if [ "$DRAFT" = true ]; then
+            args+=(--draft)
+          fi
+          # A hyphen before any build metadata marks a pre-release.
+          if [[ "${TAG%%+*}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          url="$(gh "${args[@]}")"
+          echo "release-url=${url}" >> "$GITHUB_OUTPUT"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+          echo "### Release: ${url}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the release's discussion
+        # A release published with this run's token starts no new run, so one published at once
+        # starts its discussion here.
+        if: >-
+          inputs.release-discussion-category != '' && (github.event_name == 'release' ||
+          (!inputs.draft && steps.publish.outputs.created == 'true'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          CATEGORY: ${{ inputs.release-discussion-category }}
+        run: |
+          set -uo pipefail
+          # A missing discussion should not fail a release that is already out, so this warns.
+          warn() {
+            local why="${1//$'\n'/ }"
+            echo "::warning title=Release discussion::No discussion started for ${TAG} in" \
+              "'${CATEGORY}': ${why}. Check that Discussions is on and the category exists, then" \
+              "link one from the release's edit page."
+            exit 0
+          }
+          id="${RELEASE_ID}"
+          if [ -z "$id" ]; then
+            id="$(gh api "repos/${REPOSITORY}/releases/tags/${TAG}" --jq .id 2>&1)" || warn "$id"
+          fi
+          # GitHub links a discussion once: asking again for a release that has one changes nothing.
+          url="$(gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" \
+            -f "discussion_category_name=${CATEGORY}" --jq '.discussion_url // ""' 2>&1)" || warn "$url"
+          [ -n "$url" ] || warn "GitHub linked none"
+          echo "### Release discussion: ${url}" >> "$GITHUB_STEP_SUMMARY"

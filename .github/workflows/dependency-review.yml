@@ -1,0 +1,70 @@
+name: Dependency Review
+
+# Blocks a pull request that adds a dependency with a known vulnerability, or one whose license is
+# outside the allowlist, as Dependency Management's license policy sets. GitHub reads the
+# manifests and lockfiles itself, so nothing here knows the caller's language. Runs only on
+# pull requests.
+
+on:
+  workflow_call:
+    inputs:
+      fail-on-severity:
+        description: >-
+          The lowest advisory severity that fails the review: low, moderate, high or critical.
+          Dependency Management blocks a known vulnerability of any severity, so the default is low.
+        type: string
+        required: false
+        default: low
+      fail-on-scopes:
+        description: >-
+          Comma-separated dependency scopes that can fail the review: runtime, development or
+          unknown.
+        type: string
+        required: false
+        default: runtime
+      allow-licenses:
+        description: >-
+          Comma-separated SPDX identifiers a new dependency may carry. The default is the
+          permissive allowlist of Dependency Management.
+        type: string
+        required: false
+        default: 0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT, Unlicense, Zlib
+      allow-dependencies-licenses:
+        description: >-
+          Comma-separated package URLs, such as pkg:npm/example, whose license the owner approved
+          even though it is outside the allowlist.
+        type: string
+        required: false
+        default: ''
+      run-on-private:
+        description: >-
+          Run on a private repository. Leave false unless the repository has a GitHub Code Security
+          license, without which dependency review refuses to run.
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+jobs:
+  review:
+    name: Dependency review
+    if: >-
+      github.event_name == 'pull_request' &&
+      (!github.event.repository.private || inputs.run-on-private)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # compare the dependency manifests
+    steps:
+      - name: Review the dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          fail-on-scopes: ${{ inputs.fail-on-scopes }}
+          allow-licenses: ${{ inputs.allow-licenses }}
+          allow-dependencies-licenses: ${{ inputs.allow-dependencies-licenses }}
+          license-check: true
+          vulnerability-check: true
+          show-openssf-scorecard: true
+          comment-summary-in-pr: never

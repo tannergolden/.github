@@ -1,0 +1,105 @@
+name: CI Failure
+
+# Tracks a workflow failing on a long-lived branch in an issue, as Repository Labels and Continuous
+# Integration & Delivery set: the first failed run opens an issue labeled 'ci: failure', each later
+# failure adds the run to it, and the first passing run closes it. The caller runs it as its last
+# job, after every other job with 'if: always()', on a push. Reads only the run's own job results.
+
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: The label the tracking issue carries. It is added only if it already exists.
+        type: string
+        required: false
+        default: 'ci: failure'
+      long-lived-branches:
+        description: Comma-separated branches whose failures are tracked.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+
+permissions: {}
+
+jobs:
+  track:
+    name: CI failure
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # read the results of this run's other jobs
+      issues: write # open, comment on and close the tracking issue
+    steps:
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW: ${{ github.workflow }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          SERVER: ${{ github.server_url }}
+          LABEL: ${{ inputs.label }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          # Branch names hold no spaces, so the list is matched with its spaces removed.
+          if [[ ",${LONG_LIVED// /}," != *",${BRANCH},"* ]]; then
+            echo "${BRANCH} is not a long-lived branch, so its failures are not tracked."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse
+
+          repo, branch, workflow = os.environ["REPOSITORY"], os.environ["BRANCH"], os.environ["WORKFLOW"]
+          run_url = f"{os.environ['SERVER']}/{repo}/actions/runs/{os.environ['RUN_ID']}"
+          title = f"{workflow} is failing on {branch}"
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+              return r
+
+          pages = json.loads(gh("--paginate", "--slurp",
+                                f"repos/{repo}/actions/runs/{os.environ['RUN_ID']}/attempts/{os.environ['RUN_ATTEMPT']}/jobs?per_page=100").stdout)
+          failed = sorted(j["name"] for page in pages for j in page["jobs"]
+                          if j.get("conclusion") in ("failure", "timed_out"))
+
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
+              if failed:
+                  print(f"::warning title=CI failure::This repository has issues turned off, so no issue tracks the failure of {', '.join(failed)}.")
+              sys.exit(0)
+          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100").stdout)
+          tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i]
+
+          if failed:
+              jobs = "\n".join(f"- `{name}`" for name in failed)
+              if tracking:
+                  number = tracking[0]["number"]
+                  gh("-X", "POST", f"repos/{repo}/issues/{number}/comments",
+                     "-f", f"body=It failed again at {os.environ['SHA']}, in [this run]({run_url}):\n\n{jobs}\n")
+                  print(f"#{number}: added this failed run.")
+              else:
+                  body = (f"{workflow} failed on `{branch}` at {os.environ['SHA']}, in [this run]({run_url}).\n\n"
+                          f"The jobs that failed:\n\n{jobs}\n\n"
+                          "A failed check on a long-lived branch comes before any other work: whoever merged the "
+                          "change fixes it or reverts it. This issue closes when the branch passes again.\n")
+                  args = ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}"]
+                  if gh(f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}", check=False).returncode == 0:
+                      args += ["-f", f"labels[]={os.environ['LABEL']}"]
+                  else:
+                      print(f"::warning title=CI failure::The label '{os.environ['LABEL']}' does not exist here, so the issue has none.")
+                  number = json.loads(gh(*args).stdout)["number"]
+                  print(f"#{number}: opened for this failure.")
+          else:
+              for issue in tracking:
+                  gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
+                     "-f", f"body={workflow} passes again on `{branch}` at {os.environ['SHA']}, in [this run]({run_url}).")
+                  gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
+                  print(f"#{issue['number']}: closed, since the branch passes again.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(f"### CI failure: {len(failed)} failed jobs on {branch}\n")
+          PY
