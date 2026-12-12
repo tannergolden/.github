@@ -84,7 +84,9 @@ this repository. GitHub's page _Customizing the vulnerability reporting form_ de
 - **The Summary's comment gives its shape and its detail**: a paragraph on why that ends by
   counting the commits, a bullet per commit led by its emoji and `type(scope)`, where to start the
   review, and a closing `Left out:` line, each naming the files, cases, reasons, edges and docs it
-  covers, as [Pull Requests & Code Reviews][prs] sets out.
+  covers, as [Pull Requests & Code Reviews][prs] sets out. In a promotion, the merge commit of an
+  earlier promotion or back-merge gets no bullet, since each commit it brought has one; the
+  `Left out:` line names it, and the count is of bullets.
 - **The Validation and Risk & Rollback comments give their shapes**: Validation lists the tests
   that pin the change, the checks it passed by name and result, any run against real input, any
   `Not breaking:` line, and a closing `Not verified:` line; Risk & Rollback says who the change
