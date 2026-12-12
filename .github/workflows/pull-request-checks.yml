@@ -6,9 +6,9 @@ name: Pull Request Checks
 #
 # Sign-off: Checks that every commit a pull request adds ends with its author's 'Signed-off-by:',
 # which certifies the Developer Certificate of Origin, as Conventional Commits and Continuous
-# Integration & Delivery set: the sign-off is the last line, and it names the commit's author email,
-# or for a bot the address it signs off with. Bots are held to it like people. Reads only commit
-# messages, through the API. Runs only on pull requests.
+# Integration & Delivery set: the sign-off ends the message, beside any 'Co-Authored-By:' lines, and
+# it names the commit's author email, or for a bot the address it signs off with. Bots are held to
+# it like people. Reads only commit messages, through the API. Runs only on pull requests.
 #
 # Commit Lint: Checks a pull request's title and description, and every commit it adds, against
 # Conventional Commits as the account's standard narrows the specification: a known type, a
@@ -161,6 +161,7 @@ jobs:
                   login, email = pair.split("=", 1)
                   bot_emails[login.strip()] = email.strip().lower()
           sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
+          co_author = re.compile(r"^Co-authored-by: ", re.IGNORECASE)
           problems = []
           checked = 0
           for line in open(sys.argv[1], encoding="utf-8"):
@@ -170,11 +171,16 @@ jobs:
               checked += 1
               where = f"Commit {c['sha'][:12]}"
               lines = [l.rstrip() for l in c["message"].replace("\r\n", "\n").strip().split("\n")]
-              m = sign_off.match(lines[-1]) if len(lines) > 1 else None
+              # The sign-off and the co-author lines may come in either order, as Conventional
+              # Commits sets, so the co-authors below the sign-off are set aside first.
+              end = len(lines)
+              while end > 1 and co_author.match(lines[end - 1]):
+                  end -= 1
+              m = sign_off.match(lines[end - 1]) if end > 1 else None
               if not m:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
                   if anywhere:
-                      problems.append(f"{where}: 'Signed-off-by:' is not the last line")
+                      problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors")
                   else:
                       problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
