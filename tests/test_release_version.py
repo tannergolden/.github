@@ -637,6 +637,21 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("is not on Release", log)
 
+    def test_a_tag_s_name_is_checked_before_its_branch(self):
+        # The caller's tag filter, v*.*.*, lets through names that are no version. Each is
+        # refused for its name, so the tag pushed again on the right branch has the right name too.
+        self.commit("feat(a): ✨ one")
+        for tag, reason in (
+            ("v01.0.0", "is not 'v' followed by a Semantic Versioning 2.0.0 version"),
+            ("v0.1.0-beta.1", "is not a release candidate"),
+        ):
+            with self.subTest(tag=tag):
+                self.tag(tag, "Development")
+                code, log, _ = self.run_main(tag)
+                self.assertEqual(code, 1)
+                self.assertIn(reason, log)
+                self.assertNotIn("is not on", log)
+
     def test_each_version_a_note_proposes_is_one_the_release_workflow_accepts(self):
         self.commit("feat(a): ✨ one")
         self.pull(1, "Development", "Preview")

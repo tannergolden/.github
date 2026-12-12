@@ -148,6 +148,24 @@ def ladder(tags, released):
     return stable, anchor, base
 
 
+def check_name(tag, allow_prerelease=True):
+    """The checks the tag's name alone settles. Returns its Version, or raises Refused."""
+    current = parse(tag)
+    if current is None:
+        raise Refused(
+            f"{tag} is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0."
+        )
+    if current.pre is not None:
+        if not allow_prerelease:
+            raise Refused(f"{tag} is a pre-release, and this repository does not release them.")
+        if current.candidate is None:
+            raise Refused(
+                f"{tag} is not a release candidate: a pre-release is -rc.N, such as "
+                f"v{text(current.core)}-rc.1."
+            )
+    return current
+
+
 def verify(
     tag,
     tags,
@@ -167,19 +185,8 @@ def verify(
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
     tree matches tag name's, and changes_since(name) gives the Changes from tag name to the tag.
     Returns the outputs, or raises Refused."""
-    current = parse(tag)
-    if current is None:
-        raise Refused(
-            f"{tag} is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0."
-        )
+    current = check_name(tag, allow_prerelease)
     if current.pre is not None:
-        if not allow_prerelease:
-            raise Refused(f"{tag} is a pre-release, and this repository does not release them.")
-        if current.candidate is None:
-            raise Refused(
-                f"{tag} is not a release candidate: a pre-release is -rc.N, such as "
-                f"v{text(current.core)}-rc.1."
-            )
         if missing_hotfixes:
             raise Refused(
                 f"{tag} lacks {len(missing_hotfixes)} hotfix commit(s) on the release branch, "
@@ -547,8 +554,13 @@ def check_tag():
         print(f"::error title=Release::{message}")
         sys.exit(1)
 
-    current = parse(tag)
-    if current is not None and os.environ.get("REQUIRE_SIGNED") == "true":
+    # The name first, so a tag pushed again on the right branch, or signed, has the right name too.
+    allow_prerelease = os.environ.get("ALLOW_PRERELEASE") == "true"
+    try:
+        current = check_name(tag, allow_prerelease)
+    except Refused as refusal:
+        fail(str(refusal))
+    if os.environ.get("REQUIRE_SIGNED") == "true":
         ref = api(f"repos/{repo}/git/ref/tags/{tag}")
         if ref["object"]["type"] != "tag":
             fail(f"{tag} is a lightweight tag. Release tags are annotated and signed: git tag -s.")
@@ -558,7 +570,7 @@ def check_tag():
             fail(f"GitHub does not show {tag} as Verified ({reason}).")
 
     commit = git("rev-parse", f"{tag}^{{commit}}").strip()
-    branch = prerelease_branch if current is not None and current.pre else release_branch
+    branch = prerelease_branch if current.pre else release_branch
     on_branch = subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit, f"refs/remotes/origin/{branch}"]
     )
@@ -571,13 +583,11 @@ def check_tag():
             tag,
             history.tags(leave_out=tag),
             history.released(),
-            allow_prerelease=os.environ.get("ALLOW_PRERELEASE") == "true",
+            allow_prerelease=allow_prerelease,
             # A single parent marks a hotfix only where promotions merge a separate pre-release
             # branch in; on one branch every squash commit has a single parent.
             hotfix=len(parents) == 1 and release_branch != prerelease_branch,
-            missing_hotfixes=history.missing_hotfixes(commit)
-            if current is not None and current.pre
-            else (),
+            missing_hotfixes=history.missing_hotfixes(commit) if current.pre else (),
             same_tree=lambda name: history.same_tree(tag, name),
             changes_since=lambda name: history.changes(name, commit),
         )
