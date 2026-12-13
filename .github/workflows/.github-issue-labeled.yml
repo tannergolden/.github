@@ -1,0 +1,30 @@
+name: 💬 Issue Labeled
+
+# Carries an issue into Discussions when it takes a label that calls for it: a help label posts it
+# to General as looking for help, the idea label opens it in Ideas for the conversation it needs,
+# and the question label moves it to Q&A. Any other label does nothing.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the
+# same commit, so a change is checked by the versions it changes.
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  # One group per issue, so two labels added at once post one after the other, and the second
+  # finds the first's post rather than racing it.
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  discussion-posts:
+    name: discussion-posts
+    permissions:
+      actions: read # find the commit of the discussion posts workflow, to run its script
+      contents: read # read the discussion and issue forms
+      discussions: write # start the post
+      issues: write # comment on the issue, and close a question that moves
+      pull-requests: read # unused on an issue; the workflow's job asks for it
+    uses: ./.github/workflows/discussion-posts.yml

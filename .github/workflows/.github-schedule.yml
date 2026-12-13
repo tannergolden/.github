@@ -3,7 +3,8 @@ name: ⏰ Schedule
 # The daily sweeps: scans the whole history for secrets and the workflows and root files for
 # drift, hands an item back to triage once its author answers, then closes what is left waiting,
 # and catches up the labels and issue statuses that runs with a read-only token, as Dependabot's
-# and a fork's are, left alone. The sweeps run on a schedule, since a comment trigger would run
+# and a fork's are, left alone. It also posts last month's summary to Discussions on the first of
+# the month, and closes the automated discussion posts that are done. The sweeps run on a schedule, since a comment trigger would run
 # with the commenter's input.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
@@ -55,3 +56,13 @@ jobs:
       shipped-paths: |-
         .github/workflows/[!.]*.yml
         .github/scripts/*
+
+  discussion-posts:
+    name: discussion-posts
+    permissions:
+      actions: read # find the commit of the discussion posts workflow, to run its script
+      contents: read # read the forms and the releases
+      discussions: write # post the monthly summary, and close the automated posts that are done
+      issues: write # read the issue behind each help and idea post; the workflow's job asks for write
+      pull-requests: read # read the pull requests the monthly summary lists
+    uses: ./.github/workflows/discussion-posts.yml
