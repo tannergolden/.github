@@ -100,7 +100,13 @@ class FakeGitHub:
                     "url": f"{SERVER}/{REPO}/discussions/{number}",
                 }
                 self.discussions.append(
-                    {**made, "body": variables["body"], "category": variables["category"]}
+                    {
+                        **made,
+                        "body": variables["body"],
+                        "category": variables["category"],
+                        "createdAt": NOW.isoformat(),
+                        "comments": {"nodes": []},
+                    }
                 )
                 return {"createDiscussion": {"discussion": made}}
             return {name: {}}
@@ -647,6 +653,118 @@ class MonthlySummary(unittest.TestCase):
     def test_a_quiet_month_gets_no_summary(self):
         fake = self.fake()
         fake.routes[f"repos/{REPO}/releases"] = []
+        run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.mutations, [])
+
+    def owned(self, number, title, labels=()):
+        """A merged pull request by the repository's owner."""
+        made = pull(number, title, labels)
+        made["user"]["login"] = "tannergolden"
+        return made
+
+    def bot(self, number, title, labels=()):
+        made = pull(number, title, labels)
+        made["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+        return made
+
+    def quiet(self, merged, opened=()):
+        """A fake month with MERGED and OPENED and no release."""
+        fake = self.fake(merged)
+        fake.routes[f"repos/{REPO}/releases"] = []
+        q = f"search/issues?q=repo:{REPO}"
+        fake.routes[f"{q}+is:issue+created:{self.SPAN}&per_page=100"] = {"items": list(opened)}
+        return fake
+
+    def test_the_summary_is_on_unless_the_posts_input_leaves_it_out(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        run(fake, "schedule", {})
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_month_of_upkeep_by_the_owner_and_bots_gets_no_summary(self):
+        merged = [
+            self.owned(12, "chore: 🧰 tidy", ["type: chore"]),
+            self.owned(13, "ci: 👷 cache", ["type: ci"]),
+            self.owned(14, "docs: 📚 typo", ["type: documentation"]),
+            self.bot(15, "chore(deps): 📦 bump x", ["type: chore"]),
+        ]
+        opened = [issue(30, "Note to self", user={"login": "tannergolden"})]
+        fake = self.quiet(merged, opened)
+        _, out = run(fake, "schedule", {})
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(
+            "November 2026 had 4 changes merged (Docs 1, Build and CI 1, Chores 2), 1 issue "
+            "opened and 0 closed, with no release, no change readers would notice and nobody else "
+            "taking part, so there is no summary.",
+            out,
+        )
+
+    def test_a_month_of_docs_alone_gets_no_summary(self):
+        fake = self.quiet([self.owned(12, "docs: 📚 reword", ["type: documentation"])])
+        run(fake, "schedule", {})
+        self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_release_is_news_even_in_a_month_of_upkeep(self):
+        fake = self.fake([self.owned(12, "chore: 🧰 tidy", ["type: chore"])])
+        run(fake, "schedule", {})
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_change_readers_notice_is_news(self):
+        for title, labels in [
+            ("fix: 🐛 stop the crash", ["type: bug"]),
+            ("feat: ✨ add a flag", []),
+            ("revert: ⏪ undo the flag", ["type: revert"]),
+            ("Update the thing", []),
+        ]:
+            with self.subTest(title):
+                fake = self.quiet([self.owned(12, "chore: 🧰 tidy"), self.owned(13, title, labels)])
+                run(fake, "schedule", {})
+                self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_someone_else_taking_part_is_news(self):
+        for merged, opened in [
+            ([self.owned(12, "chore: 🧰 tidy")], [issue(30, "It breaks")]),
+            ([pull(12, "docs: 📚 fix a link", ["type: documentation"])], []),
+        ]:
+            with self.subTest(merged=merged[0]["user"]["login"], opened=len(opened)):
+                fake = self.quiet(merged, opened)
+                run(fake, "schedule", {})
+                self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_bot_taking_part_is_not_news(self):
+        opened = [issue(30, "Weekly report", user={"login": "github-actions[bot]", "type": "Bot"})]
+        fake = self.quiet([self.bot(12, "chore(deps): 📦 bump x", ["type: chore"])], opened)
+        run(fake, "schedule", {})
+        self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_new_summary_closes_the_one_before_it(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {"id": "D_1", "number": 1, "url": "u1", "body": marker.format("summary 2026-10")},
+            {"id": "D_2", "number": 2, "url": "u2", "body": marker.format("release v1.4.0")},
+            {"id": "D_3", "number": 3, "url": "u3", "body": "by hand"},
+        ]
+        run(fake, "schedule", {}, POSTS="summary")
+        (made,) = fake.made("createDiscussion")
+        self.assertIn("summary 2026-11", made["body"])
+        self.assertEqual(fake.made("closeDiscussion"), [{"id": "D_1", "reason": "OUTDATED"}])
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("The summary for November 2026 is up, so this one is closing:", note)
+        self.assertIn(f"{SERVER}/{REPO}/discussions/", note)
+
+    def test_a_summary_that_exists_closes_nothing(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {"id": "D_1", "number": 1, "url": "u1", "body": marker.format("summary 2026-10")},
+            {
+                "id": "D_2",
+                "number": 2,
+                "url": "u2",
+                "body": marker.format("summary 2026-11"),
+                "category": "C_gen",
+            },
+        ]
         run(fake, "schedule", {}, POSTS="summary")
         self.assertEqual(fake.mutations, [])
 

@@ -10,7 +10,9 @@ the work from the event:
   hand, gets the post as a reply instead, without the form's checkboxes.
 - An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
   closes. The asker starts the discussion, so they can mark its answer.
-- The daily schedule: on the first of the month, a summary of the month before goes to General.
+- The daily schedule: on the first of the month, a summary of the month before goes to General,
+  and the summary before it closes. A month with no news for readers gets none: news is a release,
+  a change readers would notice, or someone other than the owner or a bot taking part.
   Every day, each automated post that has served its purpose closes: a release post or summary
   once nobody has commented for the set number of days.
 
@@ -91,6 +93,19 @@ GROUPS = (
     ("Chores", {"chore"}, {"chore"}),
 )
 OTHER = "Other changes"
+# The groups of change a month's summary is worth posting for. Docs, refactors, tests, build and
+# CI, style and chores alone are upkeep readers don't need a post about. A change in no group
+# counts, so a missing label never hides news.
+NEWS = {
+    "Features",
+    "Fixes",
+    "Security",
+    "Performance",
+    "Accessibility",
+    "Deprecations",
+    "Reverts",
+    OTHER,
+}
 # Each group's emoji where a post lists it, as .github/release.yml heads the same group.
 GROUP_EMOJI = {
     "Features": "✨",
@@ -1164,6 +1179,22 @@ class Run:
         if not (merged or releases or opened or closed):
             print(f"Nothing happened in {month}, so there is no summary.")
             return
+        news = [p for p in merged if group_of(p) in NEWS]
+        others = [
+            item
+            for item in merged + opened
+            if self.is_person(item.get("user")) and item["user"]["login"] != self.owner
+        ]
+        if not (releases or news or others):
+            kinds = [f"{name} {len(group)}" for name, group in grouped(merged)]
+            print(
+                f"{month} had {plural(len(merged), 'change')} merged"
+                + (f" ({', '.join(kinds)})" if kinds else "")
+                + f", {plural(len(opened), 'issue')} opened and {len(closed)} closed, with no "
+                "release, no change readers would notice and nobody else taking part, so there is "
+                "no summary."
+            )
+            return
         counts = []
         if releases:
             counts.append(plural(len(releases), "release"))
@@ -1378,10 +1409,21 @@ class Run:
             "when": f"All of {month}: {start:%B} 1 to {last.day}, {start.year}.",
             "links": "\n".join(links),
         }
-        self.create("summary", start.strftime("%Y-%m"), f"{month} in {self.name}", values)
+        key = start.strftime("%Y-%m")
+        made, new = self.create("summary", key, f"{month} in {self.name}", values)
+        if new:
+            # One summary stays open at a time: the new one takes over from any before it.
+            for node, kind, earlier in self.automated():
+                if kind == "summary" and earlier != key:
+                    self.close(
+                        node,
+                        "OUTDATED",
+                        f"The summary for {month} is up, so this one is closing: {made['url']}. "
+                        "Everything in it still stands.",
+                    )
 
-    def sweep(self):
-        """Close each automated post that has served its purpose."""
+    def automated(self):
+        """Each open automated post, with the kind and key its marker names."""
         owner, name = self.repo.split("/")
         cursor, nodes = None, []
         for _ in range(10):
@@ -1405,10 +1447,17 @@ class Run:
             if not data["pageInfo"]["hasNextPage"]:
                 break
             cursor = data["pageInfo"]["endCursor"]
+        found = []
         for node in nodes:
             marker = MARKER_RE.search(node["body"])
             if marker:
-                self.close_if_done(node, marker.group("kind"), marker.group("key"))
+                found.append((node, marker.group("kind"), marker.group("key")))
+        return found
+
+    def sweep(self):
+        """Close each automated post that has served its purpose."""
+        for node, kind, key in self.automated():
+            self.close_if_done(node, kind, key)
 
     def quiet_days(self, node):
         times = [node["createdAt"], node.get("answerChosenAt") or node["createdAt"]]
