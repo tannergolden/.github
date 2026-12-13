@@ -1,0 +1,111 @@
+name: 📚 Documentation Report
+description: Docs that are wrong, unclear, missing or out of date.
+labels: ['type: documentation', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for docs that are wrong, out of date, unclear or missing, and for broken links, examples, typos or formatting in them. Report one problem per issue.
+
+        **Something else? Another form fits better:**
+
+        - The thing the docs describe is broken: **🐛 Bug Report**
+        - Docs you can't read with a screen reader or other assistive technology: **♿ Accessibility Report**
+        - A new capability, or a change to how something works: **✨ Feature Request**
+        - Need help using something, rather than a fix to its docs: ask where the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md) says.
+
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before You Start
+      options:
+        - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
+          required: true
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a documentation report is the right place for this.
+  - type: markdown
+    attributes:
+      value: |
+        ### 📍 Where It Is
+
+        Point to the exact place, so the fix lands where you saw the problem.
+  - type: textarea
+    id: location
+    attributes:
+      label: Where Is It?
+      description: A link to the page, or the file, and the heading or section. If it's in more than one place, list them; if something is missing, say where you looked for it.
+      placeholder: |
+        Page or file:
+        Heading or section:
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which Version Of The Docs?
+      description: If the docs differ between versions, the release, branch or commit you read.
+  - type: markdown
+    attributes:
+      value: |
+        ### 📝 The Problem
+
+        Quote the text if you can, and say what it got wrong for you.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What's Wrong With It?
+      multiple: true
+      options:
+        - It's wrong
+        - It's out of date
+        - It's unclear
+        - Something is missing
+        - A link or example is broken
+        - It has a typo or formatting problem
+        - It's hard to find
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What's The Problem?
+      description: Quote the text if you can, and say how it misled you or held you up.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: What Did It Cost You?
+      description: What went wrong because of it, such as a failed setup step or time spent searching, so the fix can be weighed.
+  - type: markdown
+    attributes:
+      value: |
+        ### ✏️ The Fix
+
+        A suggestion helps even if it's rough. Leave these blank if you don't have one.
+  - type: textarea
+    id: fix
+    attributes:
+      label: What Should It Say?
+      description: Your suggested wording or change, if you have one.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything Else?
+      description: Screenshots, the behavior you saw that the docs got wrong, release notes or other sources that show what's right, or related issues.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would You Like To Help?
+      options:
+        - label: I'd like to make this fix myself once it's agreed.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before You Submit
+      description: The required box is what every report needs. Tick each other one that is true.
+      options:
+        - label: I left out private information, such as personal details and access keys, screenshots included.
+          required: true
+        - label: This report covers one problem, and I linked or named the exact place it's in.
+        - label: If an AI tool helped write this, I checked everything it wrote and can answer for it.
