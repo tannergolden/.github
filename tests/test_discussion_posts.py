@@ -515,6 +515,33 @@ class ReleasePost(unittest.TestCase):
         (made,) = fake.made("createDiscussion")
         self.assertEqual((made["category"], made["title"]), ("C_ann", "v2.0.0"))
 
+    def test_a_discussion_a_person_started_gets_the_post_as_a_reply(self):
+        # A release published by hand links a discussion its publisher wrote, which the
+        # workflow's token can't edit; the post goes under it once, without the checkboxes.
+        fake = self.fake()
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.made("updateDiscussion"), [])
+        self.assertEqual(fake.made("createDiscussion"), [])
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertEqual(reply["id"], "D_5")
+        body = reply["body"]
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is required")
+        self.assertIn("rename it in each caller", section(body, "✅ Action Needed"))
+        self.assertNotIn("☑️ Before You Post", body)
+        self.assertNotIn("- [X]", body)
+        self.assertTrue(body.endswith("<!-- discussion-posts: release v2.0.0 -->"))
+        self.assertIn(f"Replied with the release post v2.0.0: {SERVER}/{REPO}/discussions/5", out)
+
+    def test_a_release_reply_is_not_made_twice(self):
+        fake = self.fake()
+        fake.discussions[0].update(
+            viewerCanUpdate=False,
+            comments={"nodes": [{"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->"}]},
+        )
+        run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+
     def test_a_pre_release_posts_nothing(self):
         fake = self.fake()
         run(fake, "release", self.event(prerelease=True))

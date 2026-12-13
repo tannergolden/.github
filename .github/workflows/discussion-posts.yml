@@ -10,7 +10,9 @@ name: Discussion Posts
 # A published release (not a pre-release): fills in the discussion the release workflow linked to
 # it, as Announcements' "A release", from the pull requests the release holds: what breaks, what it
 # deprecates or fixes for security, who it affects, how urgent it is, what to do before updating,
-# and links. It lists the changes only when the release has no notes. Call it after that workflow.
+# and links. It lists the changes only when the release has no notes. A discussion it can't edit,
+# such as one a person started by publishing the release by hand, gets the post as a reply. Call it
+# after that workflow.
 #
 # A push to the default branch: an Announcements post for each merged pull request it brings in
 # that breaks compatibility (the breaking label, a "!" title or a BREAKING CHANGE footer), carries
