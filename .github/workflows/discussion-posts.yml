@@ -1,0 +1,171 @@
+name: Discussion Posts
+
+# Posts to the repository's discussions what its own activity calls for, and closes each automated
+# post once it has served its purpose, so the forum keeps up without anyone copying news into it.
+# Each post fills in its category's discussion form, read from the default branch at run time: the
+# repository's own form, or else its owner's default. Fields are matched by id, so a form can change
+# its wording, order and options and the posts follow; a post skips with a warning when the form
+# requires a field the workflow has nothing for. What each event posts:
+#
+# A published release (not a pre-release): fills in the discussion the release workflow linked to
+# it, as Announcements' "A release", from the pull requests the release holds: what breaks, what it
+# deprecates or fixes for security, who it affects, how urgent it is, what to do before updating,
+# and links. It lists the changes only when the release has no notes. Call it after that workflow.
+#
+# A push to the default branch: an Announcements post for each merged pull request it brings in
+# that breaks compatibility (the breaking label, a "!" title or a BREAKING CHANGE footer), carries
+# the deprecation label, or changes a policy (the policy label, or a code of conduct, contributing
+# guide, governance, security policy, support guide or license). A promotion counts the pull
+# requests it carries.
+#
+# An issue taking a label: a help label posts it to General as looking for help; the idea label
+# opens it in Ideas for the conversation it needs, keeping the issue open; the question label moves
+# it to Q&A and closes the issue as not planned. The idea and question posts carry the issue's
+# form answers into their own form, since the conversation moves there; the help post gives the
+# issue's gist and links it.
+#
+# The daily schedule: on the first of the month, a summary of the month before in General. Every
+# day, closes each automated post that is done: an announcement or summary after the set number of
+# days with no new comments, an answered question likewise, a help post once its issue is assigned
+# or closed, and an idea once its issue closes. A note says why before each one closes.
+#
+# Each post adds what readers can't get where the facts already live, and links the rest: it gives
+# the gist of a pull request or issue, never a copy of its description, diff, notes or body.
+#
+# The logic is in discussion-posts.py beside this workflow, which the job checks out at this
+# workflow's commit. Posting needs Discussions on and the categories in place; a category the
+# repository lacks is skipped with a warning.
+
+on:
+  workflow_call:
+    inputs:
+      posts:
+        description: >-
+          Comma-separated posts to make: release, breaking, deprecation, policy, help, idea,
+          question, summary and close. Empty makes all of them.
+        type: string
+        required: false
+        default: ''
+      announcements-category:
+        description: The slug of the category for releases, breaking changes, deprecations and policy changes.
+        type: string
+        required: false
+        default: announcements
+      general-category:
+        description: The slug of the category for help wanted posts and the monthly summary.
+        type: string
+        required: false
+        default: general
+      ideas-category:
+        description: The slug of the category issues needing a conversation open in.
+        type: string
+        required: false
+        default: ideas
+      questions-category:
+        description: The slug of the category questions move to.
+        type: string
+        required: false
+        default: q-a
+      breaking-label:
+        description: The label of a pull request that breaks compatibility.
+        type: string
+        required: false
+        default: 'semver: major'
+      deprecation-label:
+        description: The label of a pull request that deprecates or removes something.
+        type: string
+        required: false
+        default: 'type: deprecation'
+      policy-label:
+        description: The label of a pull request that changes a policy or guideline.
+        type: string
+        required: false
+        default: 'area: governance'
+      help-labels:
+        description: Comma-separated labels that post an issue as looking for help.
+        type: string
+        required: false
+        default: 'help wanted,good first issue'
+      idea-label:
+        description: The label that opens an issue in Ideas, for the conversation it needs.
+        type: string
+        required: false
+        default: 'type: discussion'
+      question-label:
+        description: The label that moves an issue to Q&A and closes it.
+        type: string
+        required: false
+        default: question
+      close-after-days:
+        description: >-
+          Days with no new comment before an announcement, a monthly summary or an answered
+          question closes.
+        type: number
+        required: false
+        default: 30
+
+permissions: {}
+
+jobs:
+  discussion-posts:
+    name: Discussion posts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # find the commit this workflow runs from, to run its script
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # start, fill in, comment on and close the posts
+      issues: write # comment on an issue that moves, and close a question that moves
+      pull-requests: read # read the labels, description and files of each merged pull request
+    steps:
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The run lists each reusable workflow it calls with the commit it resolved to, so the
+          # script below runs from the same commit as this file.
+          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
+            [.referenced_workflows[]
+              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/discussion-posts\\.yml@"))
+              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
+            | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
+            message="The run does not name one discussion posts workflow to run the script of"
+            echo "::error title=Discussion posts::${message}: ${sources:-none}."
+            exit 1
+          fi
+          read -r repository sha <<< "$sources"
+          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the script beside this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: .discussion-posts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Post and close discussions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          POSTS: ${{ inputs.posts }}
+          ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
+          GENERAL_CATEGORY: ${{ inputs.general-category }}
+          IDEAS_CATEGORY: ${{ inputs.ideas-category }}
+          QUESTIONS_CATEGORY: ${{ inputs.questions-category }}
+          BREAKING_LABEL: ${{ inputs.breaking-label }}
+          DEPRECATION_LABEL: ${{ inputs.deprecation-label }}
+          POLICY_LABEL: ${{ inputs.policy-label }}
+          HELP_LABELS: ${{ inputs.help-labels }}
+          IDEA_LABEL: ${{ inputs.idea-label }}
+          QUESTION_LABEL: ${{ inputs.question-label }}
+          CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
+        run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py

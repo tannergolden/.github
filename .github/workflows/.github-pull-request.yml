@@ -76,7 +76,7 @@ jobs:
       contents: read # check out the scripts and their tests
       pull-requests: read # list the files the pull request changes
     steps:
-      - name: Look for a change to the scripts, their tests or the workflows
+      - name: Look for a change to the scripts, their tests, the workflows or the forms
         id: changed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,14 +85,15 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
-          if grep -qE '^(\.github/scripts/|\.github/workflows/|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/(DISCUSSION|ISSUE)_TEMPLATE/|tests/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Neither \`.github/scripts/\`, \`.github/workflows/\` nor \`tests/\` changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "No script, test, workflow or form changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Check out the scripts, their tests and the workflows
+      # The discussion posts tests read the real forms, so a form change is checked against them.
+      - name: Check out the scripts, their tests, the workflows and the forms
         if: steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +101,8 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .github/workflows
+            .github/DISCUSSION_TEMPLATE
+            .github/ISSUE_TEMPLATE
             tests
 
       - name: Run the tests

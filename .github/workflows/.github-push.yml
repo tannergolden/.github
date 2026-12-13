@@ -4,7 +4,8 @@ name: 📤 Push
 # A topic branch is checked through its pull request, so its pushes run nothing here and its
 # pull request shows each check once. A promotion's head is a long-lived branch's tip, so its
 # pull request also lists the checks this push ran. Pushes also relabel the open pull requests
-# a change to their base puts in conflict.
+# a change to their base puts in conflict, and a push to the default branch announces in
+# Discussions each breaking change, deprecation and policy change it brings in.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -36,11 +37,22 @@ jobs:
       check-external-links: false
       expected-license: none
 
+  discussion-posts:
+    name: discussion-posts
+    permissions:
+      actions: read # find the commit of the discussion posts workflow, to run its script
+      contents: read # read the forms and the releases
+      discussions: write # post each breaking change, deprecation and policy change
+      issues: write # unused on a push; the workflow's job asks for it
+      pull-requests: read # read each merged pull request's labels, description and files
+    uses: ./.github/workflows/discussion-posts.yml
+
   ci-failure:
     name: ci-failure
     needs:
       - push-baseline-checks
       - push-content-checks
+      - discussion-posts
     # Runs after every check, whatever their results.
     if: always()
     permissions:
