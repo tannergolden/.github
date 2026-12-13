@@ -8,7 +8,7 @@ body:
   - type: dropdown
     id: kind
     attributes:
-      label: What Kind Of Idea Is It?
+      label: 🏷️ What Kind Of Idea Is It?
       options:
         - A new capability
         - A change to something that exists
@@ -31,19 +31,19 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: Problem
+      label: 🎯 Problem
       description: What is hard or missing today, who runs into it and how often.
     validations:
       required: true
   - type: textarea
     id: impact
     attributes:
-      label: Who It Would Help
+      label: 👥 Who It Would Help
       description: Who would notice the change, and what it would save or make possible for them.
   - type: textarea
     id: alternatives
     attributes:
-      label: Workarounds & Alternatives
+      label: 🔀 Workarounds & Alternatives
       description: How you get by today, and other ways to solve it that you considered.
   - type: markdown
     attributes:
@@ -54,24 +54,24 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: Idea
+      label: 💡 Idea
       description: What you would change, as someone using it would see it.
     validations:
       required: true
   - type: textarea
     id: success
     attributes:
-      label: How You'd Know It Worked
+      label: "🏁 How You'd Know It Worked"
       description: What people could do, or do faster, once it's done.
   - type: textarea
     id: links
     attributes:
-      label: Links & Examples
+      label: 🔗 Links & Examples
       description: Sketches, similar features elsewhere, or related issues and discussions.
   - type: checkboxes
     id: looking
     attributes:
-      label: What Are You Looking For?
+      label: 🙋 What Are You Looking For?
       options:
         - label: Feedback on the idea
         - label: Others who have the same problem
@@ -80,7 +80,7 @@ body:
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Post
+      label: ☑️ Before You Post
       description: The required boxes are what every idea needs. Tick the other one if it is true.
       options:
         - label: I searched these discussions and the issues, and this idea isn't raised yet.

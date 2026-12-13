@@ -8,7 +8,7 @@ body:
   - type: dropdown
     id: kind
     attributes:
-      label: What Kind Of Post Is It?
+      label: 🏷️ What Kind Of Post Is It?
       options:
         - A general discussion
         - A problem report
@@ -23,25 +23,25 @@ body:
   - type: textarea
     id: message
     attributes:
-      label: Message
+      label: 💬 Message
       description: What you want to talk about. Reporting a problem? Say what happened, what you expected, how to reproduce it and the version or page.
     validations:
       required: true
   - type: input
     id: when
     attributes:
-      label: When & Where
+      label: 📍 When & Where
       description: For an event, the date, the time with its time zone, and the place or link.
       placeholder: 6 March 2027, 3:30 pm UTC, online
   - type: textarea
     id: links
     attributes:
-      label: Links
+      label: 🔗 Links
       description: Related issues, discussions, docs or pages, or for an event, where to sign up.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Post
+      label: ☑️ Before You Post
       description: The required boxes are what every post needs. Tick the other one if it is true.
       options:
         - label: I'll follow the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) here.
