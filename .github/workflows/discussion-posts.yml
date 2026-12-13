@@ -14,13 +14,13 @@ name: Discussion Posts
 # such as one a person started by publishing the release by hand, gets the post as a reply. Call it
 # after that workflow.
 #
-# An issue taking the question label: moves it to Q&A, carrying the issue's form answers into the
-# Q&A form, and closes the issue as not planned.
+# An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
+# closes as not planned. The workflow starts no discussion for it: the asker does, so they can mark
+# the reply that answers them, which only a discussion's author or a maintainer can.
 #
 # The daily schedule: on the first of the month, a summary of the month before in General. Every
 # day, closes each automated post that is done: a release post or summary after the set number of
-# days with no new comments, and an answered question likewise. A note says why before each one
-# closes.
+# days with no new comments. A note says why before each one closes.
 #
 # Each post adds what readers can't get where the facts already live, and links the rest: it gives
 # the gist of a pull request, never a copy of its description, diff or notes.
@@ -50,7 +50,7 @@ on:
         required: false
         default: general
       questions-category:
-        description: The slug of the category questions move to.
+        description: The slug of the category a question asked as an issue is pointed to.
         type: string
         required: false
         default: q-a
@@ -74,14 +74,13 @@ on:
         required: false
         default: 'help wanted,good first issue'
       question-label:
-        description: The label that moves an issue to Q&A and closes it.
+        description: The label that points an issue's author to Q&A and closes the issue.
         type: string
         required: false
         default: question
       close-after-days:
         description: >-
-          Days with no new comment before a release post, a monthly summary or an answered
-          question closes.
+          Days with no new comment before a release post or a monthly summary closes.
         type: number
         required: false
         default: 30
@@ -97,7 +96,7 @@ jobs:
       actions: read # find the commit this workflow runs from, to run its script
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start, fill in, comment on and close the posts
-      issues: write # comment on an issue that moves, and close a question that moves
+      issues: write # point a question's author to Q&A, and close the issue
       pull-requests: read # read the labels and description of each pull request a release holds
     steps:
       - name: Find the commit this workflow runs from

@@ -8,11 +8,11 @@ the work from the event:
   is filled in from the Announcements form as "A release", from the pull requests the release holds.
   A discussion the workflow can't edit, such as one a person started by publishing the release by
   hand, gets the post as a reply instead, without the form's checkboxes.
-- An issue taking the question label: it moves to Q&A and the issue closes.
+- An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
+  closes. The asker starts the discussion, so they can mark its answer.
 - The daily schedule: on the first of the month, a summary of the month before goes to General.
   Every day, each automated post that has served its purpose closes: a release post or summary
-  once nobody has commented for the set number of days, and an answered question once it goes
-  quiet.
+  once nobody has commented for the set number of days.
 
 Each post follows the category's form as it stands on the default branch when the post is made:
 the repository's own form, or else its owner's default from the owner's .github repository. Each
@@ -27,8 +27,8 @@ only when the workflow itself makes it true; any other promise, such as having c
 tool's work, stays unticked.
 
 Each post adds what readers can't get where the facts already live, and links the rest: who a
-change affects, what to do and by when, what happens next, related issues and discussions, and
-what a month or a release came to. It doesn't copy a pull request's description, a file's text,
+change affects, what to do and by when, what happens next, and what a month or a release came
+to. It doesn't copy a pull request's description, a file's text,
 a diff, release notes or an issue's body; it gives the gist and links the source.
 
 Each post carries a hidden marker naming what it is about, so a run that repeats does not post
@@ -71,7 +71,6 @@ MAINTAINERS = re.compile(
     r"(?:reaches\b|blast radius\b|no step\b|steps? after\b|after (?:it )?merges?\b|merge order\b)",
     re.IGNORECASE,
 )
-HEADING = re.compile(r"^(#{1,6})(?= )", re.MULTILINE)
 # The posts a run may make, as the workflow's posts input names them.
 POSTS = ("release", "question", "summary", "close")
 # The groups a change falls in, in the order posts list them: by its "type:" label, or else by the
@@ -128,27 +127,6 @@ COUNTED = {
 }
 # How each kind of automated post closes, read by the daily sweep.
 TIMED = ("release", "summary")
-
-# The labels that pick a dropdown option, in order of preference, for posts moved from an issue.
-QUESTION_TOPICS = (
-    ("type: security", "Security or privacy practices"),
-    ("type: accessibility", "Accessibility"),
-    ("area: i18n", "Languages, translation or regional formats"),
-    ("type: performance", "Performance"),
-    ("type: documentation", "Docs or examples"),
-    ("type: ci", "Tools, builds or automation"),
-    ("type: build", "Tools, builds or automation"),
-    ("type: bug", "An error or an unexpected result"),
-)
-# Issue form fields that answer a Q&A form field, by id: the first one the issue has wins.
-QUESTION_FIELDS = {
-    "goal": ("goal", "task", "expected"),
-    "tried": ("workaround", "tried"),
-    "happened": ("actual", "obstacle", "barrier", "symptom", "slow", "problem"),
-    "example": ("steps", "example"),
-    "output": ("logs", "measurements", "output"),
-    "version": ("version", "environment", "setup"),
-}
 
 
 def warn(message):
@@ -321,29 +299,6 @@ def strip_comments(text):
     return SIGNATURE.sub("", text).strip()
 
 
-def demote(text, top=4):
-    """TEXT with its headings shifted so the largest is level TOP, outside code blocks, so a quoted
-    description sits under the form's own headings."""
-    lines, in_code, levels = text.split("\n"), False, []
-    for line in lines:
-        if line.lstrip().startswith(("```", "~~~")):
-            in_code = not in_code
-        elif not in_code and HEADING.match(line):
-            levels.append(len(HEADING.match(line).group(1)))
-    if not levels:
-        return text
-    shift = max(0, top - min(levels))
-    out, in_code = [], False
-    for line in lines:
-        if line.lstrip().startswith(("```", "~~~")):
-            in_code = not in_code
-        elif not in_code and HEADING.match(line):
-            hashes = HEADING.match(line).group(1)
-            line = "#" * min(6, len(hashes) + shift) + line[len(hashes) :]
-        out.append(line)
-    return "\n".join(out)
-
-
 def sections(body):
     """A Markdown body's sections, keyed by heading text in lower case, emoji and marks removed."""
     found, name, lines = {}, None, []
@@ -432,41 +387,9 @@ def listed(words):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-# Words too common to tell one issue from another in a search.
-STOP_WORDS = frozenset(
-    "about after also another because been before being both cannot could does doesn't each "
-    "every from have having here into isn't it's just like make makes more most much must need "
-    "needs only other over same should some such than that their them then there these they "
-    "this those through until very want when where which while will with without would your "
-    "what wrong right work works working come comes came goes gets keep keeps still using used "
-    "show shows seem seems".split()
-)
-# A file path quoted in code: a name with an extension, or a path with a slash.
-QUOTED_FILE = re.compile(r"`([\w.-]*[\w-]\.[A-Za-z][A-Za-z0-9]{0,7}|[\w.-]+(?:/[\w.-]+)+/?)`")
-VERSION = re.compile(r"^v?\d+(?:\.\d+)+")
 # How a closed issue's reason reads in a list.
 CLOSED_AS = {"completed": "done", "not_planned": "not planned", "duplicate": "a duplicate"}
 FIRST_TIMERS = {"FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"}
-
-
-def keywords(title, count=3):
-    """The longest words of TITLE that say what it is about, for a search that finds the same
-    subject elsewhere."""
-    words = []
-    for word in re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", subject(title)):
-        if word.lower() not in STOP_WORDS and word.lower() not in {w.lower() for w in words}:
-            words.append(word)
-    return sorted(words, key=len, reverse=True)[:count]
-
-
-def quoted_files(text, most=8):
-    """The file paths TEXT quotes in code, such as `theme.css`, in the order it names them."""
-    found = []
-    for match in QUOTED_FILE.finditer(strip_comments(text)):
-        path = match.group(1)
-        if not VERSION.match(path) and path not in found:
-            found.append(path)
-    return found[:most]
 
 
 def size(count):
@@ -541,11 +464,6 @@ def more(shown, total, what):
     """The line that says how many of TOTAL a list leaves out, if any."""
     left = total - shown
     return f"\n\nAnd {left} more {what if left == 1 else what + 's'}." if left > 0 else ""
-
-
-def pick(labels, table):
-    """The options in TABLE whose label is among LABELS, in TABLE's order."""
-    return [option for label, option in table if label in labels]
 
 
 def footers(*texts):
@@ -628,71 +546,6 @@ class Run:
 
     def is_person(self, user):
         return bool(user) and user.get("type") != "Bot" and not user["login"].endswith("[bot]")
-
-    def ago(self, stamp):
-        days = (self.now.date() - datetime.date.fromisoformat(stamp[:10])).days
-        return "today" if days <= 0 else "yesterday" if days == 1 else f"{days} days ago"
-
-    def related(self, title, skip=()):
-        """Issues and discussions that share TITLE's main words, as a list: likely the same
-        subject, raised or answered before."""
-        words = keywords(title)
-        if len(words) < 2:
-            return []
-        found = []
-        terms = "+".join(urllib.parse.quote(w) for w in words)
-        data = (
-            self.maybe(f"search/issues?q=repo:{self.repo}+is:issue+in:title+{terms}&per_page=6")
-            or {}
-        )
-        for item in data.get("items") or []:
-            if item["number"] not in skip:
-                state = "open" if item["state"] == "open" else "closed"
-                found.append(
-                    f"- Issue [#{item['number']}: {item['title']}]({item['html_url']}), {state}"
-                )
-        data = self.maybe_graphql(
-            """query($q: String!) {
-              search(query: $q, type: DISCUSSION, first: 5) {
-                nodes { ... on Discussion { number title url isAnswered closed } }
-              }
-            }""",
-            q=f"repo:{self.repo} in:title " + " ".join(words),
-        )
-        for node in (data or {}).get("search", {}).get("nodes") or []:
-            if node and node["number"] not in skip:
-                state = (
-                    "answered" if node.get("isAnswered") else "closed" if node["closed"] else "open"
-                )
-                found.append(
-                    f"- Discussion [#{node['number']}: {node['title']}]({node['url']}), {state}"
-                )
-        return found[:8]
-
-    def issue_facts(self, issue, opener=True, interest=True):
-        """An issue at a glance, as a list: who opened it and when, its milestone, the interest it
-        has drawn, and the files it names."""
-        created = issue.get("created_at") or self.now.isoformat()
-        facts = []
-        if opener:
-            facts.append(
-                f"Opened by {self.who(issue['user'])} on {human_date(created)} "
-                f"({self.ago(created)})"
-            )
-        milestone = issue.get("milestone")
-        if milestone:
-            due = f", due {human_date(milestone['due_on'])}" if milestone.get("due_on") else ""
-            facts.append(f"Milestone: [{milestone['title']}]({milestone['html_url']}){due}")
-        thumbs = (issue.get("reactions") or {}).get("+1") or 0
-        if interest:
-            facts.append(
-                f"Interest so far: {plural(issue.get('comments') or 0, 'comment')} and "
-                f"{plural(thumbs, '👍 reaction')}"
-            )
-        files = quoted_files(issue.get("body") or "")
-        if files:
-            facts.append("Files it names: " + ", ".join(f"`{f}`" for f in files))
-        return "\n".join(f"- {fact}" for fact in facts)
 
     def latest(self):
         """The newest published release that is not a pre-release, or None."""
@@ -1203,47 +1056,7 @@ class Run:
         if "pull_request" in issue or issue.get("state") != "open":
             return
         if label == self.env.get("QUESTION_LABEL", "question") and "question" in self.posts:
-            self.question_post(issue)
-
-    def issue_fields(self, issue):
-        """The issue's form answers keyed by field id, as its form's labels map them."""
-        labels = {}
-        for path in (f"repos/{self.repo}", f"repos/{self.owner}/.github"):
-            try:
-                listing = self.api.get(f"{path}/contents/.github/ISSUE_TEMPLATE")
-            except subprocess.CalledProcessError:
-                continue
-            for entry in listing if isinstance(listing, list) else []:
-                if not entry["name"].endswith((".yml", ".yaml")) or entry["name"] == "config.yml":
-                    continue
-                text = self.api.raw(f"{path}/contents/{entry['path']}")
-                form = (parse_yaml(text) or {}) if text else {}
-                for field in form.get("body") or []:
-                    label = field.get("attributes", {}).get("label")
-                    if field.get("id") and label:
-                        key = re.sub(r"[^\w &]+", "", label).strip().lower()
-                        labels.setdefault(key, field["id"])
-            if labels:
-                break
-        found = {}
-        for heading, text in sections(issue.get("body") or "").items():
-            if heading in labels and text and text != NO_RESPONSE:
-                found[labels[heading]] = text
-        return found
-
-    def moved_from(self, issue, why, moved=True):
-        """Where a post came from and why, for its links field. A post that replaces its issue,
-        which closes, also carries what the issue had drawn; one whose issue stays open links it
-        for that."""
-        author = issue["user"]["login"]
-        when = human_date(issue.get("created_at") or self.now.isoformat())
-        text = (
-            f"- {'Moved from' if moved else 'From'} #{issue['number']}: {issue['html_url']}\n\n"
-            f"**📍 Where this came from**\n\n@{author} opened #{issue['number']} on {when}. {why}"
-        )
-        if moved:
-            text += f"\n\n**📊 The issue at a glance**\n\n{self.issue_facts(issue, False)}"
-        return text
+            self.question(issue)
 
     def wanting_help(self, skip=()):
         """Up to five other open issues that ask for a hand."""
@@ -1255,67 +1068,33 @@ class Run:
                     found.setdefault(item["number"], item)
         return [found[n] for n in sorted(found)][:5]
 
-    def question_post(self, issue):
+    def question(self, issue):
+        """Point a question asked as an issue to Q&A, and close the issue. The asker starts the
+        discussion rather than the workflow, as only a discussion's author or a maintainer can
+        mark its answer."""
+        found = self.category(self.slug_for("question"))
+        if not found:
+            return
         number = issue["number"]
-        fields = self.issue_fields(issue)
-        values = {
-            key: next((fields[i] for i in ids if fields.get(i)), "")
-            for key, ids in QUESTION_FIELDS.items()
-        }
-        if not values["goal"]:
-            # Only an issue with no form answers to carry across gives its whole text here.
-            whole = demote(strip_comments(issue.get("body")))
-            values["goal"] = (whole if not fields else "") or issue["title"]
-        latest = self.latest()
-        if latest:
-            newest = (
-                f"the latest release is {latest['tag_name']}, published "
-                f"{human_date(latest['published_at'])}"
-            )
-            version = " ".join(values["version"].split())
-            values["version"] = f"{version} ({newest})" if version else f"Not given; {newest}."
-        links = [
-            self.moved_from(
-                issue,
-                "It's a question rather than a bug or a request, so it moved here, where "
-                "anyone can answer and the answer can be marked so others find it. "
-                f"@{issue['user']['login']}, replies come here; mark the one that answers you.",
-            )
-        ]
-        found = self.related(issue["title"], skip={number})
-        if found:
-            links.append(
-                "**🔗 Possibly related**\n\nThese share its main words, and may already hold "
-                "the answer:\n\n" + "\n".join(found)
-            )
-        links.append(
-            f"**🔍 Where else to look**\n\nThe [README]({self.server}/{self.repo}#readme) "
-            f"and the [closed issues]({self.server}/{self.repo}/issues?q=is%3Aissue+is%3Aclosed) "
-            "cover a lot of what gets asked."
+        where = f"{self.server}/{self.repo}/discussions/categories/{found['slug']}"
+        self.api.write(
+            "POST",
+            f"repos/{self.repo}/issues/{number}/comments",
+            {
+                "body": "Thanks for asking. Questions are answered in this repository's "
+                "discussions, where anyone can help and you can mark the reply that answers you, "
+                f"so others find it later. Please ask it in {found['name']}: {where}\n\n"
+                "This issue closes as not planned. If it turns out to be a bug, open a bug report "
+                "and link this issue."
+            },
         )
-        values.update(
-            topic=pick(labels_of(issue), QUESTION_TOPICS) or [FALLBACK],
-            question=issue["title"],
-            links="\n\n".join(links),
+        self.api.write(
+            "PATCH",
+            f"repos/{self.repo}/issues/{number}",
+            {"state": "closed", "state_reason": "not_planned"},
         )
-        made, new = self.create("question", f"issue-{number}", issue["title"], values)
-        if new:
-            self.api.write(
-                "POST",
-                f"repos/{self.repo}/issues/{number}/comments",
-                {
-                    "body": "Thanks for asking. Questions are answered in Discussions, where "
-                    "anyone can help and the answer can be marked so others find it later, so "
-                    f"this one has moved there, with everything you wrote: {made['url']}\n\n"
-                    "Replies come there, and this issue closes. If it turns out to be a bug, "
-                    "it can come back as one."
-                },
-            )
-            self.api.write(
-                "PATCH",
-                f"repos/{self.repo}/issues/{number}",
-                {"state": "closed", "state_reason": "not_planned"},
-            )
+        self.made.append(f"Pointed #{number} to {found['name']} and closed it: {where}")
+        print(self.made[-1])
 
     # Schedule.
 
@@ -1639,26 +1418,15 @@ class Run:
 
     def close_if_done(self, node, kind, key):
         days = self.close_after
-        if kind in TIMED:
-            if self.quiet_days(node) >= days:
-                what = {"release": "release announcement", "summary": "monthly summary"}[kind]
-                self.close(
-                    node,
-                    "OUTDATED",
-                    f"This {what} has had no new comments for {plural(days, 'day')}, so it's "
-                    "closing to keep these discussions current. Everything in it still stands. "
-                    "If you have a question about it, start a new discussion and link this one.",
-                )
-            return
-        if kind == "question":
-            if node.get("isAnswered") and self.quiet_days(node) >= days:
-                self.close(
-                    node,
-                    "RESOLVED",
-                    "This question has a marked answer and no new comments for "
-                    f"{plural(days, 'day')}, so it's closing as answered. If the answer stops "
-                    "working for you, start a new discussion and link this one.",
-                )
+        if kind in TIMED and self.quiet_days(node) >= days:
+            what = {"release": "release announcement", "summary": "monthly summary"}[kind]
+            self.close(
+                node,
+                "OUTDATED",
+                f"This {what} has had no new comments for {plural(days, 'day')}, so it's "
+                "closing to keep these discussions current. Everything in it still stands. "
+                "If you have a question about it, start a new discussion and link this one.",
+            )
 
     # Entry.
 
