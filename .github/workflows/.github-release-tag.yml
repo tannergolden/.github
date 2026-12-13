@@ -1,0 +1,30 @@
+name: 🏷️ Release Tag
+
+# Checks each version tag against Semantic Versioning and drafts its release, and starts a
+# discussion for each full release once it is published, but not for a pre-release. Callers pin a
+# release, so each one is checked before anyone can use it.
+
+on:
+  push:
+    tags: ['v*.*.*']
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    permissions:
+      actions: read # find the commit of the release workflow, to run its script
+      contents: write # draft the release, fill in its notes, or link its discussion
+      discussions: write # start the release's discussion
+      pull-requests: read # read the semver label of each pull request the release holds
+    uses: ./.github/workflows/release.yml
+    with:
+      release-branch: Release
+      prerelease-branch: Preview
