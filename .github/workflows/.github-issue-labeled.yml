@@ -1,8 +1,7 @@
 name: 💬 Issue Labeled
 
-# Carries an issue into Discussions when it takes a label that calls for it: a help label posts it
-# to General as looking for help, the idea label opens it in Ideas for the conversation it needs,
-# and the question label moves it to Q&A. Any other label does nothing.
+# Carries an issue into Discussions when it takes the question label, which moves it to Q&A. Any
+# other label does nothing.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 

@@ -14,25 +14,16 @@ name: Discussion Posts
 # such as one a person started by publishing the release by hand, gets the post as a reply. Call it
 # after that workflow.
 #
-# A push to the default branch: an Announcements post for each merged pull request it brings in
-# that breaks compatibility (the breaking label, a "!" title or a BREAKING CHANGE footer), carries
-# the deprecation label, or changes a policy (the policy label, or a code of conduct, contributing
-# guide, governance, security policy, support guide or license). A promotion counts the pull
-# requests it carries.
-#
-# An issue taking a label: a help label posts it to General as looking for help; the idea label
-# opens it in Ideas for the conversation it needs, keeping the issue open; the question label moves
-# it to Q&A and closes the issue as not planned. The idea and question posts carry the issue's
-# form answers into their own form, since the conversation moves there; the help post gives the
-# issue's gist and links it.
+# An issue taking the question label: moves it to Q&A, carrying the issue's form answers into the
+# Q&A form, and closes the issue as not planned.
 #
 # The daily schedule: on the first of the month, a summary of the month before in General. Every
-# day, closes each automated post that is done: an announcement or summary after the set number of
-# days with no new comments, an answered question likewise, a help post once its issue is assigned
-# or closed, and an idea once its issue closes. A note says why before each one closes.
+# day, closes each automated post that is done: a release post or summary after the set number of
+# days with no new comments, and an answered question likewise. A note says why before each one
+# closes.
 #
 # Each post adds what readers can't get where the facts already live, and links the rest: it gives
-# the gist of a pull request or issue, never a copy of its description, diff, notes or body.
+# the gist of a pull request, never a copy of its description, diff or notes.
 #
 # The logic is in discussion-posts.py beside this workflow, which the job checks out at this
 # workflow's commit. Posting needs Discussions on and the categories in place; a category the
@@ -43,56 +34,45 @@ on:
     inputs:
       posts:
         description: >-
-          Comma-separated posts to make: release, breaking, deprecation, policy, help, idea,
-          question, summary and close. Empty makes all of them.
+          Comma-separated posts to make: release, question, summary and close. Empty makes all of
+          them.
         type: string
         required: false
         default: ''
       announcements-category:
-        description: The slug of the category for releases, breaking changes, deprecations and policy changes.
+        description: The slug of the category for release posts.
         type: string
         required: false
         default: announcements
       general-category:
-        description: The slug of the category for help wanted posts and the monthly summary.
+        description: The slug of the category for the monthly summary.
         type: string
         required: false
         default: general
-      ideas-category:
-        description: The slug of the category issues needing a conversation open in.
-        type: string
-        required: false
-        default: ideas
       questions-category:
         description: The slug of the category questions move to.
         type: string
         required: false
         default: q-a
       breaking-label:
-        description: The label of a pull request that breaks compatibility.
+        description: >-
+          The label of a pull request that breaks compatibility, for the release post.
         type: string
         required: false
         default: 'semver: major'
       deprecation-label:
-        description: The label of a pull request that deprecates or removes something.
+        description: >-
+          The label of a pull request that deprecates or removes something, for the release
+          post.
         type: string
         required: false
         default: 'type: deprecation'
-      policy-label:
-        description: The label of a pull request that changes a policy or guideline.
-        type: string
-        required: false
-        default: 'area: governance'
       help-labels:
-        description: Comma-separated labels that post an issue as looking for help.
+        description: >-
+          Comma-separated labels of the issues the monthly summary lists as wanting a hand.
         type: string
         required: false
         default: 'help wanted,good first issue'
-      idea-label:
-        description: The label that opens an issue in Ideas, for the conversation it needs.
-        type: string
-        required: false
-        default: 'type: discussion'
       question-label:
         description: The label that moves an issue to Q&A and closes it.
         type: string
@@ -100,7 +80,7 @@ on:
         default: question
       close-after-days:
         description: >-
-          Days with no new comment before an announcement, a monthly summary or an answered
+          Days with no new comment before a release post, a monthly summary or an answered
           question closes.
         type: number
         required: false
@@ -118,7 +98,7 @@ jobs:
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start, fill in, comment on and close the posts
       issues: write # comment on an issue that moves, and close a question that moves
-      pull-requests: read # read the labels, description and files of each merged pull request
+      pull-requests: read # read the labels and description of each pull request a release holds
     steps:
       - name: Find the commit this workflow runs from
         id: source
@@ -161,13 +141,10 @@ jobs:
           POSTS: ${{ inputs.posts }}
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
           GENERAL_CATEGORY: ${{ inputs.general-category }}
-          IDEAS_CATEGORY: ${{ inputs.ideas-category }}
           QUESTIONS_CATEGORY: ${{ inputs.questions-category }}
           BREAKING_LABEL: ${{ inputs.breaking-label }}
           DEPRECATION_LABEL: ${{ inputs.deprecation-label }}
-          POLICY_LABEL: ${{ inputs.policy-label }}
           HELP_LABELS: ${{ inputs.help-labels }}
-          IDEA_LABEL: ${{ inputs.idea-label }}
           QUESTION_LABEL: ${{ inputs.question-label }}
           CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
         run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py

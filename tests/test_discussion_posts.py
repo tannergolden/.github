@@ -345,16 +345,6 @@ class FormContract(unittest.TestCase):
             "checklist",
         },
         "general": {"kind", "message", "when", "links"},
-        "ideas": {
-            "kind",
-            "problem",
-            "impact",
-            "alternatives",
-            "idea",
-            "success",
-            "links",
-            "looking",
-        },
         "q-a": {
             "topic",
             "question",
@@ -368,19 +358,13 @@ class FormContract(unittest.TestCase):
         },
     }
     OPTIONS = {
-        ("announcements", "kind"): [
-            "A release",
-            "A breaking change",
-            "A deprecation or removal",
-            "A change to policies or guidelines",
-        ],
+        ("announcements", "kind"): ["A release"],
         ("announcements", "urgency"): [
             "No action is needed",
             "Action is recommended",
             "Action is required",
         ],
-        ("general", "kind"): ["A general discussion", "Looking for help or collaborators"],
-        ("ideas", "kind"): [option for _, option in posts.IDEA_KINDS] + [posts.FALLBACK],
+        ("general", "kind"): ["A general discussion"],
         ("q-a", "topic"): [option for _, option in posts.QUESTION_TOPICS] + [posts.FALLBACK],
     }
 
@@ -402,10 +386,7 @@ class FormContract(unittest.TestCase):
                 self.assertLessEqual(set(options), set(form(slug).options(field)))
 
     def test_the_words_that_tick_a_box_each_match_one_option(self):
-        for slug, field, words in (
-            ("announcements", "checklist", ["who is affected"]),
-            ("ideas", "looking", ["feedback on the idea", "decision on whether it fits"]),
-        ):
+        for slug, field, words in (("announcements", "checklist", ["who is affected"]),):
             labels = [o.lower() for o in form(slug).options(field)]
             for word in words:
                 with self.subTest(word=word):
@@ -417,10 +398,9 @@ class FormContract(unittest.TestCase):
             if path.name != "config.yml":
                 data = posts.parse_yaml(path.read_text("utf-8"))
                 ids |= {f.get("id") for f in data["body"]}
-        for table in (posts.IDEA_FIELDS, posts.QUESTION_FIELDS):
-            for target, sources in table.items():
-                with self.subTest(target=target):
-                    self.assertTrue(set(sources) & ids, sources)
+        for target, sources in posts.QUESTION_FIELDS.items():
+            with self.subTest(target=target):
+                self.assertTrue(set(sources) & ids, sources)
 
 
 @needs_yq
@@ -571,113 +551,16 @@ class ReleasePost(unittest.TestCase):
 
 
 @needs_yq
-class ChangePosts(unittest.TestCase):
-    def fake(self, pulls, files=()):
-        routes = {
-            f"repos/{REPO}/commits/abc/pulls": pulls,
-            f"repos/{REPO}/releases": [
-                {"tag_name": "v1.4.0", "published_at": "2026-11-01T09:00:00Z"}
-            ],
-        }
-        for item in pulls:
-            routes[f"repos/{REPO}/pulls/{item['number']}/files"] = [
-                {"filename": name, "status": "modified"} for name in files
-            ]
-        return FakeGitHub(routes=routes)
-
-    def push(self, ref="refs/heads/Development"):
-        return {"ref": ref, "after": "abc", "commits": [{"id": "abc"}]}
-
-    def test_a_breaking_change_is_announced_with_its_footer_and_risk(self):
-        fake = self.fake(
-            [pull(12, "feat(api)!: ✨ rename the token input", body=PULL_BODY, sha="abc")]
-        )
-        run(fake, "push", self.push())
-        (made,) = fake.made("createDiscussion")
-        self.assertEqual(made["title"], "Breaking change: Rename the token input")
-        body = made["body"]
-        self.assertEqual(section(body, "🏷️ What Kind Of Announcement Is It?"), "A breaking change")
-        self.assertEqual(section(body, "🔖 Version"), "The release after v1.4.0")
-        self.assertIn("Renames the `token` input", section(body, "📢 Announcement"))
-        self.assertNotIn("guidance", body)
-        self.assertTrue(
-            section(body, "👥 Who It Affects").startswith(
-                "- Every caller that passes `token` fails until it passes `app-token`.\n\n"
-                "Anyone who relies on what it changes"
-            )
-        )
-        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is required")
-        self.assertIn("rename it in each caller", section(body, "✅ Action Needed"))
-        self.assertIn(f"- Issue it closes, #7: {SERVER}/{REPO}/issues/7", section(body, "🔗 Links"))
-
-    def test_a_post_that_exists_is_not_made_again(self):
-        fake = self.fake([pull(12, "feat(api)!: ✨ x", sha="abc")])
-        run(fake, "push", self.push())
-        run(fake, "push", self.push())
-        self.assertEqual(len(fake.made("createDiscussion")), 1)
-
-    def test_a_push_to_another_branch_posts_nothing(self):
-        fake = self.fake([pull(12, "feat(api)!: ✨ x", sha="abc")])
-        run(fake, "push", self.push("refs/heads/Experimental"))
-        run(fake, "push", self.push("refs/tags/v1.0.0"))
-        self.assertEqual(fake.mutations, [])
-
-    def test_an_ordinary_change_posts_nothing(self):
-        fake = self.fake([pull(12, "fix(api): 🐛 x", ["semver: patch"], sha="abc")])
-        run(fake, "push", self.push())
-        self.assertEqual(fake.mutations, [])
-
-    def test_a_deprecation_and_a_policy_change_are_each_announced(self):
-        fake = self.fake(
-            [pull(12, "docs(security): 📝 retire the old form", ["type: deprecation"], sha="abc")],
-            files=[".github/SECURITY.md", "README.md", "docs/deep/CONTRIBUTING.md"],
-        )
-        run(fake, "push", self.push())
-        deprecation, policy = fake.made("createDiscussion")
-        self.assertEqual(
-            section(deprecation["body"], "🏷️ What Kind Of Announcement Is It?"),
-            "A deprecation or removal",
-        )
-        self.assertEqual(
-            section(deprecation["body"], "🚦 Do Readers Need To Act?"), "Action is recommended"
-        )
-        self.assertEqual(policy["title"], "Policy change: Retire the old form")
-        announcement = section(policy["body"], "📢 Announcement")
-        self.assertIn("The security policy for `x` changed on", announcement)
-        policies = announcement.split("#### 📄 The policies\n\n")[1].split("\n\n")[0]
-        self.assertTrue(
-            policies.startswith(
-                f"- [The security policy]({SERVER}/{REPO}/blob/Development/.github/SECURITY.md)"
-            )
-        )
-        self.assertNotIn("README", policies)
-        self.assertNotIn("deep", policies)
-        self.assertEqual(
-            section(policy["body"], "✅ Action Needed"),
-            "Read the policy listed under The policies before you next take part. If something "
-            "in it is unclear, or you disagree with it, say so here.",
-        )
-        self.assertEqual(section(policy["body"], "🔖 Version"), "_No response_")
-
-    def test_a_promotion_announces_the_changes_it_carries(self):
-        fake = self.fake([pull(20, "chore(promotion): 🚀 promote", ["type: release"], sha="abc")])
-        fake.routes[f"repos/{REPO}/pulls/20/commits"] = [{"sha": "s12"}]
-        fake.routes[f"repos/{REPO}/commits/s12/pulls"] = [
-            pull(12, "feat(api): ✨ rename it", ["semver: major"], sha="s12")
-        ]
-        fake.routes[f"repos/{REPO}/pulls/12/files"] = []
-        run(fake, "push", self.push())
-        (made,) = fake.made("createDiscussion")
-        self.assertIn("discussion-posts: breaking pull-12", made["body"])
-
+class PostsInput(unittest.TestCase):
     def test_the_posts_input_turns_a_post_off(self):
-        fake = self.fake([pull(12, "feat(api)!: ✨ x", sha="abc")])
-        run(fake, "push", self.push(), POSTS="release,policy")
+        fake = ReleasePost("run").fake()
+        run(fake, "release", ReleasePost("run").event(), POSTS="summary,close")
         self.assertEqual(fake.mutations, [])
 
     def test_an_unknown_post_fails_the_run(self):
-        with self.assertRaises(SystemExit):
-            posts.Run(FakeGitHub(), {"REPOSITORY": REPO, "POSTS": "release,polls"})
+        for gone in ("polls", "breaking", "policy", "help", "idea"):
+            with self.subTest(post=gone), self.assertRaises(SystemExit):
+                posts.Run(FakeGitHub(), {"REPOSITORY": REPO, "POSTS": f"release,{gone}"})
 
 
 @needs_yq
@@ -690,98 +573,6 @@ class IssuePosts(unittest.TestCase):
 
     def labeled(self, item, label):
         return {"action": "labeled", "issue": item, "label": {"name": label}}
-
-    FEATURE = textwrap.dedent(
-        """\
-        ### Before You Start
-
-        - [X] I searched
-
-        ### What Problem Would This Solve?
-
-        I retype the same filter each day.
-
-        ### How Much Would It Matter To You?
-
-        It would save me real time or effort
-
-        ### What Else Did You Consider?
-
-        _No response_
-
-        ### What Should Change?
-
-        Save filters by name.
-
-        ### How Would You Know It Works?
-
-        A saved filter shows in the list.
-
-        ### Anything Else?
-
-        Like a browser bookmark.
-        """
-    )
-
-    def test_a_help_label_posts_the_issue_as_looking_for_help(self):
-        fake = self.fake()
-        item = issue(3, "Add a dark theme", ["good first issue"], "### Details\n\nColors.")
-        run(fake, "issues", self.labeled(item, "good first issue"))
-        (made,) = fake.made("createDiscussion")
-        self.assertEqual(
-            (made["category"], made["title"]), ("C_gen", "Help wanted: Add a dark theme")
-        )
-        body = made["body"]
-        self.assertEqual(
-            section(body, "🏷️ What Kind Of Post Is It?"), "Looking for help or collaborators"
-        )
-        message = section(body, "💬 Message")
-        self.assertIn("good first issue", message)
-        # The gist, quoted, and the issue for the rest: the post doesn't copy the issue.
-        self.assertIn(
-            "#### 📌 What it's about\n\n> Colors.\n\nThe issue has the rest, and what's been "
-            "said so far.",
-            message,
-        )
-        self.assertNotIn("Details", message)
-        self.assertIn("#### 🛠️ How to pick it up\n\n1. Read the issue", message)
-        self.assertIn("3. Open a pull request that says `Closes #3`", message)
-        self.assertEqual(
-            section(body, "📍 When & Where"),
-            "Open now, until someone takes #3 on: this post closes once the issue is assigned or "
-            "closed, or loses its `good first issue` label.",
-        )
-        self.assertEqual(fake.writes, [])
-
-    def test_the_idea_label_opens_the_feature_request_in_ideas_and_keeps_the_issue(self):
-        fake = self.fake()
-        item = issue(4, "Saved filters", ["type: feature", "type: discussion"], self.FEATURE)
-        run(fake, "issues", self.labeled(item, "type: discussion"))
-        (made,) = fake.made("createDiscussion")
-        body = made["body"]
-        self.assertEqual(made["category"], "C_ide")
-        self.assertEqual(section(body, "🏷️ What Kind Of Idea Is It?"), "A new capability")
-        self.assertEqual(section(body, "🎯 Problem"), "I retype the same filter each day.")
-        self.assertEqual(section(body, "💡 Idea"), "Save filters by name.")
-        self.assertEqual(
-            section(body, "🏁 How You'd Know It Worked"), "A saved filter shows in the list."
-        )
-        self.assertEqual(section(body, "🔀 Workarounds & Alternatives"), "_No response_")
-        self.assertIn("It would save me real time", section(body, "👥 Who It Would Help"))
-        links = section(body, "🔗 Links & Examples")
-        self.assertIn("Like a browser bookmark.", links)
-        self.assertIn("**📍 Where this came from**\n\n@asker opened #4 on December 1, 2026.", links)
-        looking = section(body, "🙋 What Are You Looking For?")
-        self.assertIn("- [X] Feedback on the idea", looking)
-        self.assertIn("- [X] A decision on whether it fits", looking)
-        self.assertIn("- [ ] I'd like to help build it", looking)
-        self.assertEqual(
-            [line[:6] for line in section(body, "☑️ Before You Post").split("\n")],
-            ["- [X] ", "- [X] ", "- [ ] "],
-        )
-        ((method, path, fields),) = fake.writes
-        self.assertEqual((method, path), ("POST", f"repos/{REPO}/issues/4/comments"))
-        self.assertIn(f"{SERVER}/{REPO}/discussions/", fields["body"])
 
     def test_the_question_label_moves_a_bug_report_to_q_a_and_closes_the_issue(self):
         fake = self.fake()
@@ -835,7 +626,7 @@ class IssuePosts(unittest.TestCase):
     def test_the_owner_s_forms_serve_a_repository_without_its_own(self):
         fake = self.fake()
         fake.files = {k.replace(REPO, "tannergolden/.github"): v for k, v in fake.files.items()}
-        run(fake, "issues", self.labeled(issue(3, "Help", ["help wanted"], "x"), "help wanted"))
+        run(fake, "issues", self.labeled(issue(3, "Why?", ["question"], "x"), "question"))
         self.assertEqual(len(fake.made("createDiscussion")), 1)
 
 
@@ -949,7 +740,7 @@ class Sweep(unittest.TestCase):
         self.assertIn("no new comments for 30 days", note["body"])
 
     def test_the_close_after_days_input_sets_the_wait(self):
-        fake = FakeGitHub(discussions=[self.node(1, "policy", "pull-2", "2026-11-20T00:00:00Z")])
+        fake = FakeGitHub(discussions=[self.node(1, "release", "v1.0.0", "2026-11-20T00:00:00Z")])
         run(fake, "schedule", {}, POSTS="close", CLOSE_AFTER_DAYS="7")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
 
@@ -969,46 +760,6 @@ class Sweep(unittest.TestCase):
         )
         run(fake, "schedule", {}, POSTS="close")
         self.assertEqual(self.closed(fake), [("D_1", "RESOLVED")])
-
-    def test_help_and_idea_posts_follow_their_issue(self):
-        fake = FakeGitHub(
-            routes={
-                f"repos/{REPO}/issues/2": issue(
-                    2, "a", ["help wanted"], assignees=[{"login": "z"}]
-                ),
-                f"repos/{REPO}/issues/3": issue(3, "b", ["help wanted"]),
-                f"repos/{REPO}/issues/4": issue(4, "c", [], state="closed"),
-                f"repos/{REPO}/issues/5": issue(5, "d", state="closed", state_reason="not_planned"),
-                f"repos/{REPO}/issues/6": issue(6, "e", state="closed", state_reason="completed"),
-                f"repos/{REPO}/issues/7": issue(7, "f"),
-            },
-            discussions=[
-                self.node(12, "help", "issue-2", "2026-11-30T00:00:00Z"),
-                self.node(13, "help", "issue-3", "2026-11-30T00:00:00Z"),
-                self.node(14, "help", "issue-4", "2026-11-30T00:00:00Z"),
-                self.node(15, "idea", "issue-5", "2026-11-30T00:00:00Z"),
-                self.node(16, "idea", "issue-6", "2026-11-30T00:00:00Z"),
-                self.node(17, "idea", "issue-7", "2026-01-01T00:00:00Z"),
-            ],
-        )
-        run(fake, "schedule", {}, POSTS="close")
-        self.assertEqual(
-            self.closed(fake),
-            [
-                ("D_12", "RESOLVED"),
-                ("D_14", "RESOLVED"),
-                ("D_15", "OUTDATED"),
-                ("D_16", "RESOLVED"),
-            ],
-        )
-
-    def test_a_help_post_closes_when_its_issue_stops_asking(self):
-        fake = FakeGitHub(
-            routes={f"repos/{REPO}/issues/2": issue(2, "a", ["type: bug"])},
-            discussions=[self.node(12, "help", "issue-2", "2026-11-30T00:00:00Z")],
-        )
-        run(fake, "schedule", {}, POSTS="close")
-        self.assertEqual(self.closed(fake), [("D_12", "OUTDATED")])
 
     def test_a_note_says_why_before_each_close(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
@@ -1079,38 +830,6 @@ class TrialFindings(unittest.TestCase):
 
 @needs_yq
 class TrialPosts(unittest.TestCase):
-    def test_a_deprecation_title_does_not_say_it_twice(self):
-        fake = FakeGitHub(
-            routes={
-                f"repos/{REPO}/commits/abc/pulls": [
-                    pull(
-                        9,
-                        "refactor(api): ♻️ deprecate the v1 endpoints",
-                        ["type: deprecation"],
-                        sha="abc",
-                    )
-                ],
-                f"repos/{REPO}/pulls/9/files": [],
-                f"repos/{REPO}/releases": [],
-            }
-        )
-        run(fake, "push", {"ref": "refs/heads/Development", "after": "abc", "commits": []})
-        self.assertEqual(fake.made("createDiscussion")[0]["title"], "Deprecate the v1 endpoints")
-
-    def test_a_help_post_quotes_the_issue_s_gist_and_drops_its_signature(self):
-        fake = FakeGitHub()
-        item = issue(
-            1,
-            "Add a dark theme",
-            ["help wanted"],
-            "### Details\n\nColors." + "\n\n---\n_Generated by x_",
-        )
-        run(fake, "issues", {"action": "labeled", "issue": item, "label": {"name": "help wanted"}})
-        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
-        self.assertIn("#### 📌 What it's about\n\n> Colors.\n\n", message)
-        self.assertNotIn("### Details", message)
-        self.assertNotIn("Generated by", message)
-
     def test_a_moved_bug_report_s_goal_is_what_it_expected_and_its_log_is_fenced_once(self):
         files, listing = issue_form_files()
         fake = FakeGitHub(files={**form_files(), **files})
@@ -1231,24 +950,12 @@ INFO = {
     "forks_count": 3,
     "subscribers_count": 1,
 }
-GUIDE = "## 🧰 Setup\n\nx\n\n## Tests\n\ny\n\n## Commits\n\nz\n"
 
 
 def rich(fake):
-    """FAKE, with the details a real repository gives: its description, languages, contributing
-    guide and the other issues that ask for help."""
+    """FAKE, with the details a real repository gives: its description and the other issues that
+    ask for help."""
     fake.routes[f"repos/{REPO}"] = INFO
-    fake.routes[f"repos/{REPO}/languages"] = {"Python": 750, "Shell": 250}
-    fake.routes[f"repos/{REPO}/community/profile"] = {
-        "files": {
-            "contributing": {
-                "html_url": f"{SERVER}/tannergolden/.github/blob/Development/CONTRIBUTING.md",
-                # GitHub's API link for an inherited guide names this repository's path.
-                "url": f"https://api.github.com/repos/{REPO}/contents/.github/CONTRIBUTING.md",
-            }
-        }
-    }
-    fake.files["repos/tannergolden/.github/contents/CONTRIBUTING.md"] = GUIDE
     fake.routes[f"repos/{REPO}/issues?labels=help%20wanted&state=open&per_page=10"] = [
         issue(3, "Add a dark theme"),
         issue(40, "Add a high-contrast theme"),
@@ -1311,26 +1018,11 @@ class FollowsTheForms(unittest.TestCase):
         fake = ReleasePost("run").fake()
         run(fake, "release", ReleasePost("run").event())
         bodies.append(("announcements", fake.made("updateDiscussion")[0]["body"]))
-        # Breaking change, deprecation and policy change.
-        change = ChangePosts("run")
-        fake = change.fake([pull(12, "feat(api)!: ✨ rename it", body=PULL_BODY, sha="abc")])
-        run(fake, "push", change.push())
-        bodies += [("announcements", d["body"]) for d in fake.discussions]
-        fake = change.fake(
-            [pull(13, "docs: 📝 retire it", ["type: deprecation"], sha="abc")],
-            files=[".github/SECURITY.md"],
-        )
-        run(fake, "push", change.push())
-        bodies += [("announcements", d["body"]) for d in fake.discussions]
-        # Help, idea and question, with every detail.
+        # Question, with every detail.
         issues = IssuePosts("run")
         fake = rich(issues.fake())
-        item = issue(3, "Add a dark theme", ["help wanted"], "### Details\n\n`theme.css`")
-        run(fake, "issues", issues.labeled(item, "help wanted"))
-        feature = issue(4, "Saved filters", ["type: feature"], IssuePosts.FEATURE)
-        run(fake, "issues", issues.labeled(feature, "type: discussion"))
         run(fake, "issues", issues.labeled(issue(5, "Why?", ["type: bug"], BUG), "question"))
-        bodies += [(None, d["body"]) for d in fake.discussions]
+        bodies += [("q-a", d["body"]) for d in fake.discussions]
         # Monthly summary.
         fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")], opened=2, closed=1)
         run(fake, "schedule", {}, POSTS="summary")
@@ -1340,14 +1032,8 @@ class FollowsTheForms(unittest.TestCase):
     def test_every_post_has_every_field_of_its_form_in_order_and_nothing_else(self):
         bodies = self.made()
         kinds = [posts.MARKER_RE.search(body).group("kind") for _, body in bodies]
-        self.assertEqual(
-            kinds,
-            ["release", "breaking", "deprecation", "policy", "help", "idea", "question", "summary"],
-        )
+        self.assertEqual(kinds, ["release", "question", "summary"])
         for slug, body in bodies:
-            if slug is None:
-                kind = posts.MARKER_RE.search(body).group("kind")
-                slug = {"help": "general", "idea": "ideas", "question": "q-a"}[kind]
             follows(self, body, slug)
 
     def test_a_form_s_prefilled_text_default_option_and_one_line_input_are_kept(self):
@@ -1369,78 +1055,6 @@ class FollowsTheForms(unittest.TestCase):
 @needs_yq
 class PostDetails(unittest.TestCase):
     """Each post carries the facts a reader would otherwise go and look up."""
-
-    def test_a_help_post_gives_the_gist_the_guide_and_other_issues_not_copies(self):
-        issues = IssuePosts("run")
-        fake = rich(issues.fake())
-        item = issue(
-            3,
-            "Add a dark theme",
-            ["help wanted"],
-            "### Details\n\nThe colours are in `theme.css` and `src/ui/`; see `v1.2.0`.",
-            created_at="2026-11-21T08:00:00Z",
-            comments=2,
-            reactions={"+1": 3},
-            milestone={"title": "v2", "html_url": f"{SERVER}/{REPO}/milestone/1", "due_on": None},
-        )
-        run(fake, "issues", issues.labeled(item, "help wanted"))
-        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
-        self.assertIn("It has been waiting since November 21, 2026 (10 days ago).", message)
-        self.assertIn(
-            "#### 📌 What it's about\n\n> The colours are in `theme.css` and `src/ui/`; see "
-            "`v1.2.0`.\n\nThe issue has the rest",
-            message,
-        )
-        # The issue's facts are on the issue, and the project's on its page.
-        self.assertNotIn("at a glance", message)
-        self.assertNotIn("About the project", message)
-        self.assertNotIn("12 stars", message)
-        self.assertIn("for how changes are made here: it covers Setup, Tests and Commits.", message)
-        others = message.split("#### 🙋 Other issues that need a hand\n\n", 1)[1]
-        self.assertEqual(others, f"- [#40: Add a high-contrast theme]({SERVER}/{REPO}/issues/40)")
-        links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
-        self.assertIn(f"- README: {SERVER}/{REPO}#readme", links)
-
-    def test_an_idea_gives_its_interest_related_items_and_what_happens_next(self):
-        issues = IssuePosts("run")
-        fake = issues.fake()
-        words = "+".join(posts.keywords("Saved search filters"))
-        fake.routes[f"search/issues?q=repo:{REPO}+is:issue+in:title+{words}&per_page=6"] = {
-            "items": [
-                issue(4, "Saved search filters"),
-                issue(9, "Share search filters", state="closed"),
-            ]
-        }
-        fake.search[f"repo:{REPO} in:title " + " ".join(posts.keywords("Saved search filters"))] = [
-            {
-                "number": 2,
-                "title": "Filters by name?",
-                "url": f"{SERVER}/{REPO}/discussions/2",
-                "isAnswered": True,
-                "closed": False,
-            }
-        ]
-        item = issue(4, "Saved search filters", ["type: feature"], IssuePosts.FEATURE, comments=1)
-        item["reactions"] = {"+1": 5}
-        run(fake, "issues", issues.labeled(item, "type: discussion"))
-        body = fake.made("createDiscussion")[0]["body"]
-        self.assertIn(
-            "Interest so far on #4: 5 👍 reactions and 1 comment. A 👍 on this post counts too.",
-            section(body, "👥 Who It Would Help"),
-        )
-        links = section(body, "🔗 Links & Examples")
-        self.assertIn(
-            f"- Issue [#9: Share search filters]({SERVER}/{REPO}/issues/9), closed\n"
-            f"- Discussion [#2: Filters by name?]({SERVER}/{REPO}/discussions/2), answered",
-            links,
-        )
-        self.assertNotIn("#4: Saved", links)
-        # The issue stays open and is linked, so the post doesn't repeat what it shows.
-        self.assertTrue(links.startswith(f"- From #4: {SERVER}/{REPO}/issues/4"))
-        self.assertNotIn("at a glance", links)
-        self.assertNotIn("Labels", links)
-        self.assertEqual(section(body, "🔗 Links & Examples").count("Interest so far"), 0)
-        self.assertIn("2. The maintainers weigh it up, and record the decision on #4.", links)
 
     def test_a_question_says_which_release_is_latest(self):
         issues = IssuePosts("run")
@@ -1508,66 +1122,6 @@ class PostDetails(unittest.TestCase):
         self.assertIn(
             f"- Downloads:\n  - [x.zip]({SERVER}/x.zip) (2.4 MB)", section(body, "🔗 Links")
         )
-
-    def test_a_change_post_links_the_pull_request_and_lists_the_policies_it_changes(self):
-        change = ChangePosts("run")
-        fake = change.fake(
-            [pull(12, "docs: 📝 tighten the policy", ["area: governance"], PULL_BODY, sha="abc")]
-        )
-        fake.routes[f"repos/{REPO}/pulls/12"] = {
-            "user": {"login": "person12", "type": "User"},
-            "merged_by": {"login": "keeper", "type": "User"},
-            "merged_at": "2026-11-20T10:00:00Z",
-            "base": {"ref": "Development"},
-            "changed_files": 2,
-            "additions": 70,
-            "deletions": 4,
-            "commits": 3,
-        }
-        fake.routes[f"repos/{REPO}/pulls/12/reviews"] = [
-            {"state": "APPROVED", "user": {"login": "reviewer", "type": "User"}},
-            {"state": "COMMENTED", "user": {"login": "other", "type": "User"}},
-        ]
-        fake.routes[f"repos/{REPO}/issues/7"] = {"title": "The policy is vague"}
-        patch = "\n".join(f"+line {n}" for n in range(65))
-        fake.routes[f"repos/{REPO}/pulls/12/files"] = [
-            {
-                "filename": "SECURITY.md",
-                "status": "modified",
-                "additions": 65,
-                "deletions": 4,
-                "patch": patch,
-            },
-            {"filename": "README.md", "status": "modified", "additions": 5, "deletions": 0},
-        ]
-        run(fake, "push", change.push())
-        made = {
-            posts.MARKER_RE.search(d["body"]).group("kind"): d["body"] for d in fake.discussions
-        }
-        announcement = section(made["policy"], "📢 Announcement")
-        self.assertIn(
-            "#### 🔄 What changes\n\nRenames the `token` input to `app-token`, so the name says "
-            f"which token it takes.\n\nThe [pull request]({SERVER}/{REPO}/pull/12) has the full "
-            "detail.",
-            announcement,
-        )
-        self.assertIn(
-            "#### 📄 The policies\n\n"
-            f"- [The security policy]({SERVER}/{REPO}/blob/Development/SECURITY.md): 65 lines "
-            f"added and 4 removed. [See exactly what changed]({SERVER}/{REPO}/pull/12/files).",
-            announcement,
-        )
-        # What the pull request already shows stays there.
-        for copied in ("```diff", "+line", "Size:", "Written by", "at a glance"):
-            self.assertNotIn(copied, announcement)
-        breaking = section(made["breaking"], "📢 Announcement")
-        self.assertNotIn("Files it changes", breaking)
-        self.assertNotIn("README.md", breaking)
-        self.assertIn(
-            f"- Issue it closes, #7: {SERVER}/{REPO}/issues/7",
-            section(made["breaking"], "🔗 Links"),
-        )
-        self.assertIn("The latest release, v1.4.0, published November 1, 2026,", breaking)
 
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
@@ -1693,45 +1247,6 @@ class AddsValue(unittest.TestCase):
             posts.for_readers(risk), "- What could break: a caller that passes `token`."
         )
 
-    def test_a_new_policy_is_linked_with_what_it_covers_not_copied(self):
-        patch = "\n".join(
-            [
-                "@@ -0,0 +1,12 @@",
-                "+<!-- title: x -->",
-                "+# 📜 CODE OF CONDUCT",
-                "+## 🤝 Our Pledge",
-                "+```",
-                "+## not a heading",
-                "+```",
-                "+### 1. Correction",
-                "+## 📣 Reporting",
-                "+## 🔗 See Also",
-            ]
-        )
-        self.assertEqual(posts.outline(patch.split("\n")), ["Our Pledge", "Reporting"])
-        change = ChangePosts("run")
-        fake = change.fake([pull(12, "docs: 📝 add the code of conduct", sha="abc")])
-        fake.routes[f"repos/{REPO}/pulls/12/files"] = [
-            {
-                "filename": "CODE_OF_CONDUCT.md",
-                "status": "added",
-                "additions": 160,
-                "deletions": 0,
-                "patch": patch,
-            }
-        ]
-        run(fake, "push", change.push())
-        (made,) = fake.made("createDiscussion")
-        announcement = section(made["body"], "📢 Announcement")
-        self.assertTrue(announcement.startswith("`x` has a new code of conduct as of "))
-        self.assertIn(
-            f"- [The code of conduct]({SERVER}/{REPO}/blob/Development/CODE_OF_CONDUCT.md): new, "
-            "160 lines. It covers Our Pledge and Reporting.",
-            announcement,
-        )
-        self.assertNotIn("CODE OF CONDUCT", announcement)
-        follows(self, made["body"], "announcements")
-
     def test_the_first_release_holds_every_change_up_to_its_tag(self):
         release = ReleasePost("run")
         fake = release.fake()
@@ -1790,15 +1305,6 @@ class AddsValue(unittest.TestCase):
             "published October 3, 2026.",
             message,
         )
-
-    def test_an_issue_s_gist_is_its_first_paragraph_that_says_something(self):
-        body = (
-            "### Details\n\n_No response_\n\n### More\n\n- [x] Agreed\n\nIt fails. " + "Word " * 100
-        )
-        self.assertEqual(posts.excerpt(body, most=40), "It fails.")
-        self.assertEqual(posts.excerpt("### Only\n\n_No response_"), "")
-        long = "Word " * 30
-        self.assertTrue(posts.excerpt(long, most=40).endswith("..."))
 
 
 class Wording(unittest.TestCase):
