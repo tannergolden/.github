@@ -19,7 +19,7 @@ body:
   - type: checkboxes
     id: search
     attributes:
-      label: Before You Start
+      label: 🔎 Before You Start
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't requested yet.
           required: true
@@ -27,7 +27,7 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What Problem Would This Solve?
+      label: 🎯 What Problem Would This Solve?
       description: What is hard or impossible today, who runs into it and how often.
       placeholder: Every time I export a report I have to rename each file by hand, which takes most of an hour each week.
     validations:
@@ -35,7 +35,7 @@ body:
   - type: dropdown
     id: importance
     attributes:
-      label: How Much Would It Matter To You?
+      label: 🚦 How Much Would It Matter To You?
       options:
         - I can't use it for my purpose without this
         - It would save me real time or effort
@@ -45,19 +45,19 @@ body:
   - type: textarea
     id: alternatives
     attributes:
-      label: What Else Did You Consider?
+      label: 🔀 What Else Did You Consider?
       description: Workarounds you use now, or other ways to solve it, and why they fall short.
   - type: textarea
     id: proposal
     attributes:
-      label: What Should Change?
+      label: 💡 What Should Change?
       description: The result you want, as someone using it would see it.
     validations:
       required: true
   - type: textarea
     id: criteria
     attributes:
-      label: How Would You Know It Works?
+      label: 🏁 How Would You Know It Works?
       description: The checks that would show it's done, one per line. A list written this way becomes a checklist in the issue.
       placeholder: |
         - [ ] When I ..., then ...
@@ -65,12 +65,12 @@ body:
   - type: textarea
     id: tradeoffs
     attributes:
-      label: What Could It Affect?
+      label: ⚠️ What Could It Affect?
       description: Anything it could break, slow down or make harder, and anything it should leave out.
   - type: dropdown
     id: surface
     attributes:
-      label: Which Part Would It Change?
+      label: 🧩 Which Part Would It Change?
       multiple: true
       options:
         - A website or web app
@@ -84,23 +84,23 @@ body:
   - type: input
     id: version
     attributes:
-      label: Which Version Are You Using?
+      label: 🔖 Which Version Are You Using?
       description: The release, tag or commit, so it's clear a later one doesn't already have this.
   - type: textarea
     id: context
     attributes:
-      label: Anything Else?
+      label: 💬 Anything Else?
       description: Examples from elsewhere, sketches or mockups, or related issues and links.
   - type: checkboxes
     id: help
     attributes:
-      label: Would You Like To Help?
+      label: 🙋 Would You Like To Help?
       options:
         - label: I'd like to make this change myself once it's agreed.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Submit
+      label: ☑️ Before You Submit
       description: The required box is what every request needs. Tick each other one that is true.
       options:
         - label: I left out private information, such as personal details and access keys, screenshots included.

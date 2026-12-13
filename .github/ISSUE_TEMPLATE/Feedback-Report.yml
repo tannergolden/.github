@@ -19,7 +19,7 @@ body:
   - type: checkboxes
     id: search
     attributes:
-      label: Before You Start
+      label: 🔎 Before You Start
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
@@ -27,7 +27,7 @@ body:
   - type: textarea
     id: goal
     attributes:
-      label: What Were You Trying To Do?
+      label: 🧭 What Were You Trying To Do?
       description: The task, and where you did it, such as a page, screen or command.
       placeholder: Set up a new project from the getting started guide.
     validations:
@@ -35,14 +35,14 @@ body:
   - type: textarea
     id: obstacle
     attributes:
-      label: What Got In The Way?
+      label: 🚧 What Got In The Way?
       description: What was confusing, tedious or tiring, and what you did about it.
     validations:
       required: true
   - type: dropdown
     id: impact
     attributes:
-      label: How Much Did It Hold You Up?
+      label: 🚦 How Much Did It Hold You Up?
       options:
         - It slowed me down
         - I needed help or a workaround
@@ -52,7 +52,7 @@ body:
   - type: dropdown
     id: frequency
     attributes:
-      label: How Often Do You Run Into It?
+      label: 📆 How Often Do You Run Into It?
       options:
         - Every time I do this task
         - Often
@@ -61,17 +61,17 @@ body:
   - type: textarea
     id: improvement
     attributes:
-      label: What Would Make It Better?
+      label: 💡 What Would Make It Better?
       description: What a better experience would look like for you.
   - type: textarea
     id: workaround
     attributes:
-      label: How Do You Get Around It Now?
+      label: 🔀 How Do You Get Around It Now?
       description: Anything you do instead, and what it costs you.
   - type: dropdown
     id: surface
     attributes:
-      label: Where Do You Use It?
+      label: 🖥️ Where Do You Use It?
       multiple: true
       options:
         - A website or web app
@@ -85,17 +85,17 @@ body:
   - type: input
     id: version
     attributes:
-      label: Which Version?
+      label: 🔖 Which Version?
       description: The release, tag or commit you used, or the page's address for a website.
   - type: textarea
     id: context
     attributes:
-      label: Anything Else?
+      label: 💬 Anything Else?
       description: Screenshots or a recording, with a sentence on what they show, or your device or setup if it matters.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Submit
+      label: ☑️ Before You Submit
       description: The required box is what every report needs. Tick each other one that is true.
       options:
         - label: I left out private information, such as personal details and access keys, screenshots included.

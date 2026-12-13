@@ -17,7 +17,7 @@ body:
   - type: checkboxes
     id: search
     attributes:
-      label: Before You Start
+      label: 🔎 Before You Start
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
@@ -25,7 +25,7 @@ body:
   - type: textarea
     id: slow
     attributes:
-      label: What Is Slow?
+      label: 🐢 What Is Slow?
       description: The action, page or command, and what you notice.
       placeholder: Opening a project with about 2,000 files takes around 40 seconds before I can type.
     validations:
@@ -33,7 +33,7 @@ body:
   - type: dropdown
     id: symptom
     attributes:
-      label: What Do You Notice?
+      label: 👀 What Do You Notice?
       multiple: true
       options:
         - A long wait or delay
@@ -49,14 +49,14 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: What Did You Expect?
+      label: ✅ What Did You Expect?
       description: How fast or light it should be, and why you expect that, such as an earlier version or a similar tool.
     validations:
       required: true
   - type: dropdown
     id: impact
     attributes:
-      label: How Much Does It Affect You?
+      label: 🚦 How Much Does It Affect You?
       options:
         - It stops me completely, and I have no workaround
         - It stops me, but I have a workaround
@@ -67,7 +67,7 @@ body:
   - type: textarea
     id: steps
     attributes:
-      label: How Can It Be Reproduced?
+      label: 🔁 How Can It Be Reproduced?
       description: Numbered steps from a fresh start, with the size of any data involved.
       placeholder: |
         1.
@@ -78,7 +78,7 @@ body:
   - type: dropdown
     id: frequency
     attributes:
-      label: How Often Is It Slow?
+      label: 📆 How Often Is It Slow?
       options:
         - Every time
         - Most times
@@ -89,7 +89,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Which Version?
+      label: 🔖 Which Version?
       description: The release, tag or commit you used, or the page's address for a website, and whether the latest one is slow too.
       placeholder: 2.4.1, or commit 1a2b3c4
     validations:
@@ -97,7 +97,7 @@ body:
   - type: dropdown
     id: regression
     attributes:
-      label: Was It Faster Before?
+      label: ⏪ Was It Faster Before?
       description: If it was, name the last fast version under Anything Else.
       options:
         - Yes, in an earlier version
@@ -108,7 +108,7 @@ body:
   - type: textarea
     id: measurements
     attributes:
-      label: What Did You Measure?
+      label: 📏 What Did You Measure?
       description: Timings, memory or processor readings, or a profile or trace, and how you took them.
       placeholder: |
         Time taken:
@@ -117,7 +117,7 @@ body:
   - type: textarea
     id: environment
     attributes:
-      label: What Are You Running It On?
+      label: 🧰 What Are You Running It On?
       description: Your device, operating system, browser or runtime, with versions, your network if it matters, and whether it's still slow with extensions or plugins turned off.
       placeholder: |
         Device and operating system:
@@ -126,18 +126,18 @@ body:
   - type: textarea
     id: context
     attributes:
-      label: Anything Else?
+      label: 💬 Anything Else?
       description: The last version that was fast, what you think could be causing it, or related issues and links.
   - type: checkboxes
     id: help
     attributes:
-      label: Would You Like To Help?
+      label: 🙋 Would You Like To Help?
       options:
         - label: I'd like to work on a fix myself once it's agreed.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Submit
+      label: ☑️ Before You Submit
       description: The required box is what every report needs. Tick each other one that is true.
       options:
         - label: I left out private information, such as personal details and access keys, profiles, traces and logs included.

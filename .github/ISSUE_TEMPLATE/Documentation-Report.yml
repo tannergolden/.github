@@ -18,7 +18,7 @@ body:
   - type: checkboxes
     id: search
     attributes:
-      label: Before You Start
+      label: 🔎 Before You Start
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
@@ -26,7 +26,7 @@ body:
   - type: textarea
     id: location
     attributes:
-      label: Where Is It?
+      label: 📍 Where Is It?
       description: A link to the page, or the file, and the heading or section. If it's in more than one place, list them; if something is missing, say where you looked for it.
       placeholder: |
         Page or file:
@@ -36,12 +36,12 @@ body:
   - type: input
     id: version
     attributes:
-      label: Which Version Of The Docs?
+      label: 🔖 Which Version Of The Docs?
       description: If the docs differ between versions, the release, branch or commit you read.
   - type: dropdown
     id: kind
     attributes:
-      label: What's Wrong With It?
+      label: 🏷️ What's Wrong With It?
       multiple: true
       options:
         - It's wrong
@@ -56,35 +56,35 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What's The Problem?
+      label: 📝 What's The Problem?
       description: Quote the text if you can, and say how it misled you or held you up.
     validations:
       required: true
   - type: textarea
     id: impact
     attributes:
-      label: What Did It Cost You?
+      label: ⏳ What Did It Cost You?
       description: What went wrong because of it, such as a failed setup step or time spent searching, so the fix can be weighed.
   - type: textarea
     id: fix
     attributes:
-      label: What Should It Say?
+      label: ✏️ What Should It Say?
       description: Your suggested wording or change, if you have one.
   - type: textarea
     id: context
     attributes:
-      label: Anything Else?
+      label: 💬 Anything Else?
       description: Screenshots, the behavior you saw that the docs got wrong, release notes or other sources that show what's right, or related issues.
   - type: checkboxes
     id: help
     attributes:
-      label: Would You Like To Help?
+      label: 🙋 Would You Like To Help?
       options:
         - label: I'd like to make this fix myself once it's agreed.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Submit
+      label: ☑️ Before You Submit
       description: The required box is what every report needs. Tick each other one that is true.
       options:
         - label: I left out private information, such as personal details and access keys, screenshots included.
