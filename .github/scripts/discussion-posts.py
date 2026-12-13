@@ -6,6 +6,8 @@ the work from the event:
 
 - A published release (not a pre-release): its discussion, linked when the release was published,
   is filled in from the Announcements form as "A release", from the pull requests the release holds.
+  A discussion the workflow can't edit, such as one a person started by publishing the release by
+  hand, gets the post as a reply instead, without the form's checkboxes.
 - A push to the default branch: each merged pull request it brings in that breaks compatibility,
   deprecates or removes something, or changes a policy, gets an Announcements post of that kind.
   A promotion counts the pull requests it carries.
@@ -293,7 +295,7 @@ class Form:
                 return [o["label"] if isinstance(o, dict) else o for o in options]
         return []
 
-    def render(self, title, values):
+    def render(self, title, values, promises=True):
         """The title and body of a post that fills the form with VALUES, keyed by field id.
 
         The body is what GitHub makes of a submitted form: every field but the markdown blocks,
@@ -303,6 +305,9 @@ class Form:
         keeps the form's default. A checkbox list takes words, and ticks each option whose label
         holds one of them, and every required option, since GitHub submits a form only once
         those are ticked. Raises Missing for a required field left empty.
+
+        Without PROMISES, the checkbox lists are left out: a reply makes none of the promises a
+        form asks of a post.
         """
         sections, missing = [], []
         for field in self.fields:
@@ -311,6 +316,8 @@ class Form:
             required = bool(field.get("validations", {}).get("required"))
             value = values.get(field.get("id"))
             kind = field.get("type")
+            if kind == "checkboxes" and not promises:
+                continue
             if kind == "checkboxes":
                 words = [w.lower() for w in value or []]
                 text = "\n".join(
@@ -1015,7 +1022,7 @@ class Run:
         composed = self.compose("release", key, release.get("name") or tag, values)
         if not composed:
             return
-        category, _, _, body = composed
+        category, form, _, body = composed
         discussion = None
         url = release.get("discussion_url")
         if url:
@@ -1023,13 +1030,21 @@ class Run:
             discussion = self.api.graphql(
                 """query($owner: String!, $name: String!, $number: Int!) {
                   repository(owner: $owner, name: $name) {
-                    discussion(number: $number) { id number url }
+                    discussion(number: $number) {
+                      id number url viewerCanUpdate
+                      comments(first: 100) { nodes { body } }
+                    }
                   }
                 }""",
                 owner=owner,
                 name=name,
                 number=int(url.rstrip("/").rsplit("/", 1)[1]),
             )["repository"]["discussion"]
+        if discussion and discussion.get("viewerCanUpdate") is False:
+            # Someone published the release by hand, so the discussion is theirs, and the
+            # workflow's token can't edit it: the post goes under it as a reply instead.
+            self.reply_to_release(discussion, form, release.get("name") or tag, values, key)
+            return
         if not discussion:
             discussion = self.find(category, "release", key)
         if discussion:
@@ -1046,6 +1061,18 @@ class Run:
             print(self.made[-1])
         else:
             self.create("release", key, release.get("name") or tag, values)
+
+    def reply_to_release(self, discussion, form, title, values, key):
+        """Post the release post as a reply on a discussion the workflow can't edit, once."""
+        marker = MARKER.format(kind="release", key=key)
+        replies = ((discussion.get("comments") or {}).get("nodes")) or []
+        if any(marker in (reply.get("body") or "") for reply in replies):
+            print(f"The release post {key} is a reply on {discussion['url']} already.")
+            return
+        _, text = form.render(title, values, promises=False)
+        self.comment(discussion["id"], text + "\n\n" + marker)
+        self.made.append(f"Replied with the release post {key}: {discussion['url']}")
+        print(self.made[-1])
 
     def history(self, ref, pages=5):
         """The commits up to REF, newest first, a page of 100 at a time up to PAGES pages: the
