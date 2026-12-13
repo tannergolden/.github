@@ -8,7 +8,7 @@ body:
   - type: dropdown
     id: topic
     attributes:
-      label: What Is It About?
+      label: 🏷️ What Is It About?
       options:
         - How to do something
         - Installing or setting it up
@@ -34,7 +34,7 @@ body:
   - type: textarea
     id: question
     attributes:
-      label: Question
+      label: ❓ Question
       description: What you want to know, in a sentence or two.
       placeholder: How do I run only the tests for one folder?
     validations:
@@ -42,7 +42,7 @@ body:
   - type: textarea
     id: goal
     attributes:
-      label: What Are You Trying To Do?
+      label: 🧭 What Are You Trying To Do?
       description: The bigger task behind the question, and what a good result looks like.
     validations:
       required: true
@@ -55,17 +55,17 @@ body:
   - type: textarea
     id: tried
     attributes:
-      label: What You Tried
+      label: 🔍 What You Tried
       description: What you did and what you expected, with any docs you followed.
   - type: textarea
     id: happened
     attributes:
-      label: What Happened Instead?
+      label: ⚠️ What Happened Instead?
       description: What you saw, with any message word for word.
   - type: textarea
     id: example
     attributes:
-      label: Steps Or A Small Example
+      label: 🪜 Steps Or A Small Example
       description: Numbered steps, or the smallest example that shows the problem, with nothing private in it.
       placeholder: |
         1.
@@ -74,23 +74,23 @@ body:
   - type: textarea
     id: output
     attributes:
-      label: Error Output
+      label: 🧾 Error Output
       description: Any error or log output, in full and without secrets or private information. It's shown as code, so leave out backticks.
       render: text
   - type: input
     id: version
     attributes:
-      label: Version And Setup
+      label: 🖥️ Version And Setup
       description: The version or commit you used, and your operating system, browser or runtime if they could matter.
   - type: textarea
     id: links
     attributes:
-      label: Related Links
+      label: 🔗 Related Links
       description: Docs, issues or other discussions you've already looked at.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Post
+      label: ☑️ Before You Post
       description: The required boxes are what every question needs. Tick each other one that is true.
       options:
         - label: I searched these discussions and the issues, and found no answer.

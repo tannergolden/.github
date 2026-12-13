@@ -6,7 +6,7 @@ body:
   - type: dropdown
     id: kind
     attributes:
-      label: What Kind Of Announcement Is It?
+      label: 🏷️ What Kind Of Announcement Is It?
       options:
         - A release
         - A breaking change
@@ -22,12 +22,12 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version
+      label: 🔖 Version
       description: The release, tag or milestone, if there is one.
   - type: input
     id: date
     attributes:
-      label: When It Takes Effect
+      label: 📅 When It Takes Effect
       description: The date, and the time with its time zone if it matters.
       placeholder: 6 March 2027
   - type: markdown
@@ -39,19 +39,19 @@ body:
   - type: textarea
     id: announcement
     attributes:
-      label: Announcement
+      label: 📢 Announcement
       description: What is changing, why, and when.
     validations:
       required: true
   - type: textarea
     id: impact
     attributes:
-      label: Who It Affects
+      label: 👥 Who It Affects
       description: Who will notice the change, and how.
   - type: dropdown
     id: urgency
     attributes:
-      label: Do Readers Need To Act?
+      label: 🚦 Do Readers Need To Act?
       options:
         - No action is needed
         - Action is recommended
@@ -61,17 +61,17 @@ body:
   - type: textarea
     id: action
     attributes:
-      label: Action Needed
+      label: ✅ Action Needed
       description: What readers need to do, and by when, if anything.
   - type: textarea
     id: links
     attributes:
-      label: Links
+      label: 🔗 Links
       description: Release notes, issues, pull requests or docs with the details.
   - type: checkboxes
     id: checklist
     attributes:
-      label: Before You Post
+      label: ☑️ Before You Post
       description: The required box is what every announcement needs. Tick the others that are true.
       options:
         - label: Nothing here is private, such as an unfixed vulnerability, personal details or access keys.
