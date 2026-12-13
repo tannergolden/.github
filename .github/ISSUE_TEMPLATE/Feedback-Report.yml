@@ -24,12 +24,6 @@ body:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
         - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a feedback report is the right place for this.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🧭 Your Experience
-
-        Walk through what you were doing and where it got harder than it should be.
   - type: textarea
     id: goal
     attributes:
@@ -64,12 +58,6 @@ body:
         - Often
         - Now and then
         - This was the first time
-  - type: markdown
-    attributes:
-      value: |
-        ### 💡 What Would Help
-
-        A rough idea is fine. If you have a specific change in mind, a feature request suits it better.
   - type: textarea
     id: improvement
     attributes:
@@ -80,12 +68,6 @@ body:
     attributes:
       label: How Do You Get Around It Now?
       description: Anything you do instead, and what it costs you.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🧰 Your Setup
-
-        Fill these in if the experience could depend on where you use it. Leave them blank if not.
   - type: dropdown
     id: surface
     attributes:

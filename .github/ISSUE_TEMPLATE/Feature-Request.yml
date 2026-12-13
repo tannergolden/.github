@@ -24,12 +24,6 @@ body:
         - label: I searched this repository's issues, closed ones included, and this isn't requested yet.
           required: true
         - label: I read the [contributing guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md), which ask for a yes before anyone writes code.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🎯 The Problem
-
-        Start with what is hard or impossible today, before any solution.
   - type: textarea
     id: problem
     attributes:
@@ -53,12 +47,6 @@ body:
     attributes:
       label: What Else Did You Consider?
       description: Workarounds you use now, or other ways to solve it, and why they fall short.
-  - type: markdown
-    attributes:
-      value: |
-        ### 💡 The Proposal
-
-        Describe the result you want. How it's built can be settled later.
   - type: textarea
     id: proposal
     attributes:
@@ -79,12 +67,6 @@ body:
     attributes:
       label: What Could It Affect?
       description: Anything it could break, slow down or make harder, and anything it should leave out.
-  - type: markdown
-    attributes:
-      value: |
-        ### 📎 Context
-
-        Anything that helps picture the change. Leave these blank if they don't apply.
   - type: dropdown
     id: surface
     attributes:

@@ -24,12 +24,6 @@ body:
         - label: I searched this repository's issues, closed ones included, and this barrier isn't reported yet.
           required: true
         - label: I read the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md), and I'm happy to report this in public.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🚧 The Barrier
-
-        Say where it is, what you were trying to do and what got in the way.
   - type: textarea
     id: location
     attributes:
@@ -67,12 +61,6 @@ body:
     attributes:
       label: What Would Work Better For You?
       description: What you expected, or what would let you do the task, if you know.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🧰 How You Use It
-
-        These help someone find the barrier again. Leave out anything you don't know or would rather not share.
   - type: dropdown
     id: assistive
     attributes:
@@ -106,12 +94,6 @@ body:
         1.
         2.
         3.
-  - type: markdown
-    attributes:
-      value: |
-        ### 📎 Evidence
-
-        Describe any screenshot or recording in words, so everyone can follow it.
   - type: input
     id: guideline
     attributes:

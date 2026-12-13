@@ -25,12 +25,6 @@ body:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
         - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a bug report is the right place for this.
-  - type: markdown
-    attributes:
-      value: |
-        ### 📝 The Problem
-
-        Say what you saw and what you expected, in your own words.
   - type: textarea
     id: actual
     attributes:
@@ -63,12 +57,6 @@ body:
     attributes:
       label: Is There A Workaround?
       description: Anything you found that avoids the problem for now, so others can use it too.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🔁 Reproducing It
-
-        Steps from a fresh start let someone see the problem for themselves. The fewer the steps, the faster the fix.
   - type: textarea
     id: steps
     attributes:
@@ -109,12 +97,6 @@ body:
         - I don't know
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### 🧰 Your Setup
-
-        Fill these in when the problem could depend on where it runs. Leave them blank if you're not sure.
   - type: dropdown
     id: surface
     attributes:
@@ -137,12 +119,6 @@ body:
         Operating system and version:
         Browser, runtime or app, and version:
         Device, if it matters:
-  - type: markdown
-    attributes:
-      value: |
-        ### 📎 Evidence
-
-        Check logs, screenshots and recordings for private information before you add them.
   - type: textarea
     id: logs
     attributes:

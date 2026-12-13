@@ -22,12 +22,6 @@ body:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
         - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a performance report is the right place for this.
-  - type: markdown
-    attributes:
-      value: |
-        ### 🐢 What Is Slow
-
-        Say what you were doing, what you noticed and how fast you expected it to be.
   - type: textarea
     id: slow
     attributes:
@@ -70,12 +64,6 @@ body:
         - It's minor
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### 🔁 Reproducing It
-
-        Steps from a fresh start, with the size of any data, let someone measure the same thing you did.
   - type: textarea
     id: steps
     attributes:
@@ -117,12 +105,6 @@ body:
         - I don't know
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### 📏 Measurements & Setup
-
-        Numbers make a slowdown possible to compare and to confirm fixed. Rough timings are fine.
   - type: textarea
     id: measurements
     attributes:
