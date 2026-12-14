@@ -7,6 +7,9 @@ name: Issue Status
 # change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
 # issue and release events, and on a schedule catches up every open pull request's
 # issues, since a pull request from a fork or Dependabot runs with a read-only token.
+# An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
+# are while either is on. When a merged change closes it, the work is done, so it takes 'status:
+# awaiting release' in place of every other status label, those two included.
 
 on:
   workflow_call:
@@ -113,8 +116,14 @@ jobs:
                   existing[label] = gh(f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", check=False).returncode == 0
               return existing[label]
 
-          def set_status(number, labels, wanted):
-              """Give one issue the status label wanted, or none, removing every other status label."""
+          def set_status(number, labels, wanted, done=False):
+              """Give one issue the status label wanted, or none, removing every other status label.
+              An issue a person marked blocked or on hold keeps its labels, so its status stays theirs,
+              unless it is done: a merged change closed it, so neither mark holds it back any more."""
+              marked = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
+              if marked and not done:
+                  print(f"#{number} is marked '{marked[0]}' by hand, so its status labels stay.")
+                  return
               for label in labels:
                   if label.startswith(prefix) and label != wanted:
                       gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
@@ -164,7 +173,7 @@ jobs:
               number = os.environ["ISSUE_NUMBER"]
               if closer_commit(number):
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
-                  set_status(number, labels, os.environ["RELEASE"])
+                  set_status(number, labels, os.environ["RELEASE"], done=True)
               else:
                   print(f"#{number} was closed by hand, not by a merged change, so its labels stay.")
 

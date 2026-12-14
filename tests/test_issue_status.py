@@ -1,0 +1,133 @@
+"""Issue Status: the step that keeps each issue's status label true as its pull requests move, run
+as the workflow runs it with a fake gh."""
+
+import unittest
+import urllib.parse
+
+from fake_api import needs_yq
+from fake_gh import route, run, step
+
+REVIEW = "status: needs review"
+PROGRESS = "status: in progress"
+RELEASE = "status: awaiting release"
+ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "ACTION": "opened",
+    "PR_NUMBER": "12",
+    "PR_DRAFT": "false",
+    "PR_MERGED": "false",
+    "READ_ONLY": "false",
+    "ISSUE_NUMBER": "7",
+    "STATE_REASON": "completed",
+    "PRERELEASE": "false",
+    "TAG": "v1.2.0",
+    "REVIEW": REVIEW,
+    "PROGRESS": PROGRESS,
+    "RELEASE": RELEASE,
+    "PREFIX": "status: ",
+}
+SWEEP = {"EVENT": "schedule", "ACTION": ""}
+# Every repository has pull requests on and every label, and takes each label change.
+BASE = [
+    route(r"^repos/[^/]+/[^/]+$", {"has_pull_requests": True}),
+    route(r"^repos/[^/]+/[^/]+/labels/", {"name": "label"}),
+    route(r"/issues/\d+/labels/", method="DELETE"),
+    route(r"/issues/\d+/labels$", [], method="POST"),
+]
+
+
+def issue(number, *labels, state="OPEN", repo="owner/repo"):
+    """An issue as a pull request's closing references list it."""
+    return {
+        "number": number,
+        "state": state,
+        "repository": {"nameWithOwner": repo},
+        "labels": {"nodes": [{"name": label} for label in labels]},
+    }
+
+
+def pull(number, *issues, draft=False):
+    """An open pull request as the catch-up lists it, with the issues it closes."""
+    return {"number": number, "isDraft": draft, "closingIssuesReferences": {"nodes": list(issues)}}
+
+
+def graphql(closes=(), open_pulls=()):
+    """The answer to every GraphQL query, since the fake gh tells them apart only by path: each
+    query reads its own part, the issues the event's pull request closes or the open pull
+    requests."""
+    repository = {
+        "pullRequest": {"closingIssuesReferences": {"nodes": list(closes)}},
+        "pullRequests": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": list(open_pulls),
+        },
+    }
+    return route(r"^graphql$", {"data": {"repository": repository}})
+
+
+def added(result, number, label):
+    """Whether the step put the label on the issue."""
+    path = f"repos/owner/repo/issues/{number}/labels"
+    return any(path in args and f"labels[]={label}" in args for args in result.calls)
+
+
+def removed(result, number, label):
+    """Whether the step took the label off the issue."""
+    path = f"repos/owner/repo/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
+    return any("DELETE" in args and path in args for args in result.calls)
+
+
+@needs_yq
+class IssueStatus(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step("issue-status.yml", "status", "Set the status labels")
+
+    def status(self, routes=(), **env):
+        """Runs the step for this event, with these answers before the defaults."""
+        return run(self.script, {**ENV, **env}, [*routes, *BASE])
+
+    def test_an_issue_takes_needs_review_in_place_of_another_status(self):
+        result = self.status([graphql(closes=[issue(7, "status: ready", "type: bug")])])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(removed(result, 7, "status: ready"))
+        self.assertTrue(added(result, 7, REVIEW))
+        self.assertFalse(removed(result, 7, "type: bug"))
+
+    def test_an_issue_closed_by_a_merged_change_takes_only_awaiting_release(self):
+        # The work is done, so neither mark a person set holds the issue back any more.
+        merged = {
+            "__typename": "PullRequest",
+            "merged": True,
+            "mergeCommit": {"oid": "a" * 64},
+            "repository": {"nameWithOwner": "owner/repo"},
+        }
+        timeline = {"issue": {"timelineItems": {"nodes": [{"closer": merged}]}}}
+        closed = route(r"^graphql$", {"data": {"repository": timeline}})
+        for marked in ("status: blocked", "status: on hold"):
+            with self.subTest(marked):
+                labels = route(r"/issues/7/labels$", [marked, REVIEW, "type: bug"])
+                result = self.status([closed, labels], EVENT="issues", ACTION="closed")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(removed(result, 7, marked))
+                self.assertTrue(removed(result, 7, REVIEW))
+                self.assertTrue(added(result, 7, RELEASE))
+                self.assertFalse(removed(result, 7, "type: bug"))
+
+    def test_an_issue_marked_blocked_or_on_hold_keeps_its_labels(self):
+        for marked in ("status: blocked", "status: on hold"):
+            cases = {
+                "pull request opened": ({}, graphql(closes=[issue(7, marked)])),
+                "catch-up": (SWEEP, graphql(open_pulls=[pull(12, issue(7, marked))])),
+            }
+            for case, (env, answer) in cases.items():
+                with self.subTest(marked=marked, case=case):
+                    result = self.status([answer], **env)
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertFalse(removed(result, 7, marked))
+                    self.assertFalse(added(result, 7, REVIEW))
+                    self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
+
+
+if __name__ == "__main__":
+    unittest.main()
