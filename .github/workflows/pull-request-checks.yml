@@ -27,8 +27,9 @@ name: Pull Request Checks
 # Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
 # allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
 # Experimental or the branch it stacks on, never Preview or Release; a hotfix into Release, the one
-# exception; and each promotion one tier up. Reads only the pull request's head and base branch
-# names. Runs only on pull requests.
+# exception; and each promotion one tier up. It follows the long-lived branches that standard
+# names, whatever the long-lived-branches input lists, since a list gives neither their order nor
+# their roles. Reads only the pull request's head and base branch names. Runs only on pull requests.
 
 on:
   workflow_call:
@@ -52,6 +53,7 @@ on:
           Comma-separated branches whose pull requests are promotions. A promotion's commits were
           checked when they merged, so Sign-off passes it and Commit Lint checks only its title and
           description. Commit Lint also leaves out any commit already on one of these branches.
+          Branch Flow follows the branches Branching Strategy & Workflow names, whatever this lists.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
