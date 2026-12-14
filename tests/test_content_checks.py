@@ -140,7 +140,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
         )
 
 
-# What typos 1.52.2 printed, run as the step runs it, over a repository holding a misspelled file
+# What typos 1.53.0 printed, run as the step runs it, over a repository holding a misspelled file
 # name and a misspelled word, and over one whose typos configuration sets a correction to
 # "the\n::warning::forged 100%". Each misspelling is written with an escape, so typos passes this
 # file.

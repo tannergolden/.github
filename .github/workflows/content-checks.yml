@@ -410,8 +410,8 @@ jobs:
         if: steps.files.outputs.count != '0' && inputs.check-spelling
         env:
           TYPOS_REQUIREMENT: >-
-            typos==1.52.2
-            --hash=sha256:b49520a7b8daaec6956441c841bbf53bc1b221877db3891a363e32c5d4be48a1
+            typos==1.53.0
+            --hash=sha256:c4bb011a3f73e7dcea6d5a8e753e5922219ac965df8a92973689c7c5644dcd74
         run: |
           set -euo pipefail
           python3 -m venv "${RUNNER_TEMP}/typos"
