@@ -36,7 +36,9 @@ to. It doesn't copy a pull request's description, a file's text,
 a diff, release notes or an issue's body; it gives the gist and links the source.
 
 Each post carries a hidden marker naming what it is about, so a run that repeats does not post
-twice, and the daily sweep knows which discussions are automated.
+twice, and the daily sweep knows which discussions are automated. A marker counts only in what the
+workflow's own account wrote, or in the discussion a release links to, which its release post fills
+in, so nothing else someone writes can stand in for an automated post or reply, or be closed as one.
 """
 
 import calendar
@@ -524,6 +526,7 @@ class Run:
         ]
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.made = []
+        self._me = None
         self._info = None
         self._categories = None
         self._forms = {}
@@ -627,15 +630,31 @@ class Run:
 
     # Discussions.
 
+    @property
+    def me(self):
+        """The login of the account this run posts as: for the workflow's token, a bot, whose
+        login ends in "[bot]"."""
+        if self._me is None:
+            self._me = self.api.graphql("query { viewer { login } }")["viewer"]["login"]
+        return self._me
+
+    def wrote(self, author):
+        """Whether AUTHOR is the account this run posts as, so a marker in what it wrote is the
+        workflow's own. A bot's login ends in "[bot]" as the viewer and in the REST API, but not
+        as an author in the GraphQL API, so either form counts."""
+        login = (author or {}).get("login")
+        return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
+
     def find(self, category, kind, key):
-        """The open or closed discussion in CATEGORY that carries the marker, if any."""
+        """The open or closed discussion in CATEGORY that the workflow's own account wrote and
+        that carries the marker, if any."""
         owner, name = self.repo.split("/")
         data = self.api.graphql(
             """query($owner: String!, $name: String!, $category: ID!) {
               repository(owner: $owner, name: $name) {
                 discussions(first: 100, categoryId: $category,
                             orderBy: {field: CREATED_AT, direction: DESC}) {
-                  nodes { id number url body }
+                  nodes { id number url body author { login } }
                 }
               }
             }""",
@@ -645,7 +664,7 @@ class Run:
         )
         marker = MARKER.format(kind=kind, key=key)
         for node in data["repository"]["discussions"]["nodes"]:
-            if marker in node["body"]:
+            if marker in node["body"] and self.wrote(node.get("author")):
                 return node
         return None
 
@@ -811,7 +830,7 @@ class Run:
                   repository(owner: $owner, name: $name) {
                     discussion(number: $number) {
                       id number url viewerCanUpdate
-                      comments(first: 100) { nodes { body } }
+                      comments(first: 100) { nodes { body author { login } } }
                     }
                   }
                 }""",
@@ -878,10 +897,11 @@ class Run:
 
     def reply_to_release(self, discussion, body, key):
         """Post the release post, composed as a reply, on a discussion the workflow can't edit,
-        once."""
+        once: a reply counts only if the workflow's own account wrote it."""
         marker = MARKER.format(kind="release", key=key)
         replies = ((discussion.get("comments") or {}).get("nodes")) or []
-        if any(marker in (reply.get("body") or "") for reply in replies):
+        mine = [reply for reply in replies if self.wrote(reply.get("author"))]
+        if any(marker in (reply.get("body") or "") for reply in mine):
             print(f"The release post {key} is a reply on {discussion['url']} already.")
             return
         self.comment(discussion["id"], body)
@@ -1484,7 +1504,9 @@ class Run:
                     )
 
     def automated(self):
-        """Each open automated post, with the kind and key its marker names."""
+        """Each open automated post, with the kind and key its marker names: a discussion that
+        carries a marker and that the workflow's own account wrote, or, for a release post, that
+        the release the marker names links to."""
         owner, name = self.repo.split("/")
         cursor, nodes = None, []
         for _ in range(10):
@@ -1495,6 +1517,7 @@ class Run:
                       pageInfo { hasNextPage endCursor }
                       nodes {
                         id number url body createdAt isAnswered answerChosenAt
+                        author { login }
                         comments(last: 10) {
                           nodes { createdAt replies(last: 1) { nodes { createdAt } } }
                         }
@@ -1513,9 +1536,20 @@ class Run:
         found = []
         for node in nodes:
             marker = MARKER_RE.search(node["body"])
-            if marker:
+            if marker and (self.wrote(node.get("author")) or self.linked(node, marker)):
                 found.append((node, marker.group("kind"), marker.group("key")))
         return found
+
+    def linked(self, node, marker):
+        """Whether the release a release post's MARKER names links to NODE. A release published
+        with a discussion links one its publisher wrote, which the release post fills in, so that
+        discussion is the release post though the publisher is its author."""
+        if marker.group("kind") != "release":
+            return False
+        tag = urllib.parse.quote(marker.group("key"))
+        release = self.maybe(f"repos/{self.repo}/releases/tags/{tag}") or {}
+        url = release.get("discussion_url") or ""
+        return url.rstrip("/").rsplit("/", 1)[-1] == str(node["number"])
 
     def sweep(self):
         """Close each automated post that has served its purpose."""

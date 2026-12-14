@@ -50,6 +50,11 @@ def form_files(repo=REPO):
     }
 
 
+# The account the workflow's token posts as: its login as the viewer, and as the author of what it
+# wrote, which the GraphQL API names without "[bot]".
+VIEWER = "github-actions[bot]"
+BOT = {"login": "github-actions"}
+
 CATEGORIES = [
     {"id": "C_ann", "slug": "announcements", "name": "Announcements"},
     {"id": "C_gen", "slug": "general", "name": "General"},
@@ -109,10 +114,13 @@ class FakeGitHub:
                         "category": variables["category"],
                         "createdAt": NOW.isoformat(),
                         "comments": {"nodes": []},
+                        "author": BOT,
                     }
                 )
                 return {"createDiscussion": {"discussion": made}}
             return {name: {}}
+        if "viewer { login }" in query:
+            return {"viewer": {"login": VIEWER}}
         if "type: DISCUSSION" in query:
             found = self.search.get(variables["q"])
             if "discussionCount" in query:
@@ -612,12 +620,52 @@ class ReleasePost(unittest.TestCase):
 
     def test_a_release_reply_is_not_made_twice(self):
         fake = self.fake()
-        fake.discussions[0].update(
-            viewerCanUpdate=False,
-            comments={"nodes": [{"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->"}]},
-        )
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [posted]})
         run(fake, "release", self.event())
         self.assertEqual(fake.mutations, [])
+
+    def test_a_marker_counts_only_in_the_workflow_s_own_reply(self):
+        # Someone's comment that copies the marker doesn't stand in for the release post.
+        fake = self.fake()
+        copied = {
+            "body": "...\n\n<!-- discussion-posts: release v2.0.0 -->",
+            "author": {"login": "someone"},
+        }
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [copied]})
+        run(fake, "release", self.event())
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertEqual(reply["id"], "D_5")
+        self.assertTrue(reply["body"].endswith("<!-- discussion-posts: release v2.0.0 -->"))
+
+    def test_a_filled_in_discussion_its_publisher_wrote_closes_when_quiet(self):
+        # The release links the discussion its publisher wrote, and the post fills it in, so the
+        # daily sweep closes it as the release post once it has been quiet.
+        fake = self.fake()
+        fake.discussions[0]["author"] = {"login": "publisher"}
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = fake.routes[f"repos/{REPO}/releases/9"]
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        quiet = (NOW - datetime.timedelta(days=40)).isoformat()
+        fake.discussions[0].update(body=update["body"], createdAt=quiet, comments={"nodes": []})
+        fake.mutations.clear()
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual([v["id"] for v in fake.made("closeDiscussion")], ["D_5"])
+
+    def test_a_post_someone_wrote_stays_open_when_its_release_links_another(self):
+        # The marker names v2.0.0, but that release links discussion 7, so discussion 5 is not
+        # its release post.
+        fake = self.fake(discussion_url=f"{SERVER}/{REPO}/discussions/7")
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = fake.routes[f"repos/{REPO}/releases/9"]
+        fake.discussions[0].update(
+            body="x\n\n<!-- discussion-posts: release v2.0.0 -->",
+            author={"login": "someone"},
+            createdAt=(NOW - datetime.timedelta(days=40)).isoformat(),
+            comments={"nodes": []},
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(fake.made("closeDiscussion"), [])
+        self.assertIn(f"repos/{REPO}/releases/tags/v2.0.0", fake.reads)
 
     def test_a_pre_release_posts_nothing(self):
         fake = self.fake()
@@ -879,6 +927,8 @@ class MonthlySummary(unittest.TestCase):
             {"id": "D_2", "number": 2, "url": "u2", "body": marker.format("release v1.4.0")},
             {"id": "D_3", "number": 3, "url": "u3", "body": "by hand"},
         ]
+        for discussion in fake.discussions:
+            discussion["author"] = BOT
         run(fake, "schedule", {}, POSTS="summary")
         (made,) = fake.made("createDiscussion")
         self.assertIn("summary 2026-11", made["body"])
@@ -900,8 +950,32 @@ class MonthlySummary(unittest.TestCase):
                 "category": "C_gen",
             },
         ]
+        for discussion in fake.discussions:
+            discussion["author"] = BOT
         run(fake, "schedule", {}, POSTS="summary")
         self.assertEqual(fake.mutations, [])
+
+    def test_a_marker_counts_only_in_a_post_the_workflow_wrote(self):
+        # Anyone can copy a marker into a post of their own: theirs neither stands in for this
+        # month's summary nor closes as an earlier one.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {
+                "id": "D_1",
+                "number": 1,
+                "url": "u1",
+                "body": marker.format("summary 2026-11"),
+                "category": "C_gen",
+            },
+            {"id": "D_2", "number": 2, "url": "u2", "body": marker.format("summary 2026-10")},
+        ]
+        for discussion in fake.discussions:
+            discussion["author"] = {"login": "someone"}
+        run(fake, "schedule", {}, POSTS="summary")
+        (made,) = fake.made("createDiscussion")
+        self.assertIn("discussion-posts: summary 2026-11", made["body"])
+        self.assertEqual(fake.made("closeDiscussion"), [])
 
     def on_day(self, day, fake):
         job = posts.Run(fake, {"REPOSITORY": REPO, "POSTS": "summary"})
@@ -946,6 +1020,7 @@ class Sweep(unittest.TestCase):
             "createdAt": created,
             "isAnswered": False,
             "answerChosenAt": None,
+            "author": BOT,
             "comments": {
                 "nodes": [
                     {"createdAt": at, "replies": {"nodes": [{"createdAt": r} for r in replies]}}
@@ -988,6 +1063,20 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
         note = fake.made("addDiscussionComment")[0]["body"]
         self.assertIn("has had no new comments or replies for 30 days", note)
+
+    def test_the_sweep_closes_only_posts_the_workflow_wrote(self):
+        # A marker in a post someone else wrote, or one whose author's account is gone, does not
+        # make it the workflow's to close.
+        old = "2026-10-01T00:00:00Z"
+        fake = FakeGitHub(
+            discussions=[
+                self.node(1, "release", "v1.0.0", old, author={"login": "someone"}),
+                self.node(2, "summary", "2026-09", old, author=None),
+                self.node(3, "release", "v0.9.0", old),
+            ]
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(self.closed(fake), [("D_3", "OUTDATED")])
 
     def test_the_close_after_days_input_sets_the_wait(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1.0.0", "2026-11-20T00:00:00Z")])
@@ -1506,8 +1595,8 @@ class StepRuns(unittest.TestCase):
         moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
         return moment.isoformat().replace("+00:00", "Z")
 
-    def post(self, number, comments):
-        """An open release post, made 90 days ago, with COMMENTS."""
+    def post(self, number, comments, author=BOT):
+        """An open release post AUTHOR made 90 days ago, with COMMENTS."""
         return {
             "id": f"D_{number}",
             "number": number,
@@ -1516,13 +1605,14 @@ class StepRuns(unittest.TestCase):
             "createdAt": self.ago(90),
             "isAnswered": False,
             "answerChosenAt": None,
+            "author": author,
             "comments": {"nodes": comments},
         }
 
     def sweep(self, *nodes):
         """Run the daily sweep on the open posts NODES."""
         found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
-        answer = {"data": {"repository": {"discussions": found}}}
+        answer = {"data": {"viewer": {"login": VIEWER}, "repository": {"discussions": found}}}
         return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)], POSTS="close")
 
     def test_the_sweep_counts_a_reply_as_activity(self):
@@ -1533,6 +1623,18 @@ class StepRuns(unittest.TestCase):
         self.assertEqual(done.code, 0, done.log)
         self.assertIn(f"Closed {SERVER}/{REPO}/discussions/2 as outdated", done.log)
         self.assertNotIn("discussions/1 as", done.log)
+
+    def test_the_sweep_closes_only_posts_the_workflow_wrote(self):
+        quiet = [{"createdAt": self.ago(60), "replies": {"nodes": []}}]
+        done = self.sweep(
+            self.post(1, quiet, author={"login": "someone"}),
+            self.post(2, quiet, author=None),
+            self.post(3, quiet),
+        )
+        self.assertEqual(done.code, 0, done.log)
+        self.assertIn(f"Closed {SERVER}/{REPO}/discussions/3 as outdated", done.log)
+        self.assertNotIn("discussions/1 as", done.log)
+        self.assertNotIn("discussions/2 as", done.log)
 
 
 if __name__ == "__main__":
