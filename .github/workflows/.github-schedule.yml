@@ -8,13 +8,15 @@ name: ⏰ Schedule
 # schedule, since a comment trigger would run with the commenter's input.
 # It runs at 12:41 UTC, the first time each day when midnight has passed in every time zone, so a
 # month is over everywhere before its summary posts. The odd minute keeps clear of the top of the
-# hour, when GitHub delays scheduled runs most.
+# hour, when GitHub delays scheduled runs most. Run Workflow on the Actions tab runs the same
+# sweeps by hand, after a run that failed or that GitHub dropped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
 on:
   schedule:
     - cron: '41 12 * * *'
+  workflow_dispatch:
 
 permissions: {}
 

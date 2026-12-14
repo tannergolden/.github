@@ -188,7 +188,9 @@ permissions: {}
 jobs:
   pr-size:
     name: Size label
-    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -323,7 +325,9 @@ jobs:
 
   pr-labels:
     name: Type and semver labels
-    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -598,7 +602,9 @@ jobs:
 
   release-preview:
     name: Release preview
-    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
