@@ -716,15 +716,20 @@ class PostsInput(unittest.TestCase):
 
 @needs_yq
 class IssuePosts(unittest.TestCase):
-    def fake(self):
-        return FakeGitHub(files={})
+    def fake(self, *now, comments=()):
+        """A fake whose issues are NOW, as the run reads them again, each with COMMENTS."""
+        fake = FakeGitHub(files={})
+        for item in now:
+            fake.routes[f"repos/{REPO}/issues/{item['number']}"] = item
+            fake.routes[f"repos/{REPO}/issues/{item['number']}/comments"] = list(comments)
+        return fake
 
     def labeled(self, item, label):
         return {"action": "labeled", "issue": item, "label": {"name": label}}
 
     def test_the_question_label_points_the_asker_to_q_a_and_closes_the_issue(self):
-        fake = self.fake()
         item = issue(5, "Why does it crash?", ["type: bug", "question"], "It crashed.")
+        fake = self.fake(item)
         _, out = run(fake, "issues", self.labeled(item, "question"))
         self.assertEqual(fake.mutations, [])
         comment, close = fake.writes
@@ -740,9 +745,9 @@ class IssuePosts(unittest.TestCase):
         self.assertIn(f"Pointed #5 to Q&A and closed it: {where}", out)
 
     def test_the_questions_category_input_picks_the_category(self):
-        fake = self.fake()
-        fake.categories = CATEGORIES + [{"id": "C_h", "slug": "help", "name": "Help"}]
         item = issue(5, "Why?", ["question"], "x")
+        fake = self.fake(item)
+        fake.categories = CATEGORIES + [{"id": "C_h", "slug": "help", "name": "Help"}]
         run(fake, "issues", self.labeled(item, "question"), QUESTIONS_CATEGORY="help")
         self.assertIn(
             f"Please ask it in Help: {SERVER}/{REPO}/discussions/categories/help",
@@ -761,6 +766,40 @@ class IssuePosts(unittest.TestCase):
         run(fake, "issues", self.labeled(issue(8, "x", state="closed"), "question"))
         run(fake, "issues", self.labeled(issue(9, "x", pull_request={}), "question"))
         self.assertEqual((fake.mutations, fake.writes), ([], []))
+
+    def test_an_issue_closed_or_relabeled_since_the_event_is_left_alone(self):
+        # The run reads the issue again before it acts, so a label taken off before the job
+        # starts, or the issue closed meanwhile, leaves it as it is.
+        asked = issue(5, "Why?", ["question"], "x")
+        for now in (issue(5, "Why?", ["type: bug"], "x"), dict(asked, state="closed")):
+            with self.subTest(labels=sorted(posts.labels_of(now)), state=now["state"]):
+                fake = self.fake(now)
+                _, out = run(fake, "issues", self.labeled(asked, "question"))
+                self.assertEqual((fake.mutations, fake.writes), ([], []))
+                self.assertIn("#5 is no longer an open issue labeled 'question'", out)
+
+    def test_a_run_that_repeats_points_the_asker_there_once(self):
+        # The comment carries a marker, so a run that repeats while the issue is still open, such
+        # as a re-run of a job whose close failed, closes it without saying it twice.
+        item = issue(5, "Why?", ["question"], "x")
+        fake = self.fake(item)
+        run(fake, "issues", self.labeled(item, "question"))
+        comment, close = fake.writes
+        self.assertTrue(comment[2]["body"].endswith("\n\n<!-- discussion-posts: question 5 -->"))
+        posted = {"body": comment[2]["body"], "user": {"login": VIEWER, "type": "Bot"}}
+        again = self.fake(item, comments=[posted])
+        _, out = run(again, "issues", self.labeled(item, "question"))
+        self.assertEqual(again.writes, [close])
+        self.assertIn("#5 was pointed to Q&A already.", out)
+
+    def test_a_marker_counts_only_in_the_workflow_s_own_comment(self):
+        item = issue(5, "Why?", ["question"], "x")
+        copied = {"body": "<!-- discussion-posts: question 5 -->", "user": {"login": "asker"}}
+        fake = self.fake(item, comments=[copied])
+        run(fake, "issues", self.labeled(item, "question"))
+        comment, _ = fake.writes
+        self.assertEqual(comment[1], f"repos/{REPO}/issues/5/comments")
+        self.assertIn("<!-- discussion-posts: question 5 -->", comment[2]["body"])
 
 
 @needs_yq
@@ -1635,6 +1674,45 @@ class StepRuns(unittest.TestCase):
         self.assertIn(f"Closed {SERVER}/{REPO}/discussions/3 as outdated", done.log)
         self.assertNotIn("discussions/1 as", done.log)
         self.assertNotIn("discussions/2 as", done.log)
+
+    def question(self, now, comments):
+        """Run the step on the question label added to issue 5, which reads as NOW when the run
+        reads it again, with COMMENTS."""
+        asked = issue(5, "Why?", ["question"], "x")
+        categories = {"nodes": [{"id": "C_qa", "slug": "q-a", "name": "Q&A"}]}
+        answer = {
+            "data": {
+                "viewer": {"login": VIEWER},
+                "repository": {"id": "R_1", "discussionCategories": categories},
+            }
+        }
+        routes = [
+            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5$", [now]),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5/comments\?", [list(comments)]),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5/comments$", {}, method="POST"),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5$", {}, method="PATCH"),
+        ]
+        event = {"action": "labeled", "issue": asked, "label": {"name": "question"}}
+        return run_step("issues", event, routes, POSTS="question")
+
+    def test_a_question_is_read_again_and_pointed_to_q_a_once(self):
+        asked = issue(5, "Why?", ["question"], "x")
+        ours = {
+            "body": "Ask in Q&A.\n\n<!-- discussion-posts: question 5 -->",
+            "user": {"login": VIEWER, "type": "Bot"},
+        }
+        for case, now, comments, commented, closed in (
+            ("still open and labeled", asked, [], True, True),
+            ("closed since", dict(asked, state="closed"), [], False, False),
+            ("label taken off", issue(5, "Why?", [], "x"), [], False, False),
+            ("pointed there already", asked, [ours], False, True),
+        ):
+            with self.subTest(case):
+                done = self.question(now, comments)
+                self.assertEqual(done.code, 0, done.log)
+                self.assertEqual(done.called("POST", "issues/5/comments"), commented)
+                self.assertEqual(done.called("PATCH", "issues/5"), closed)
 
 
 if __name__ == "__main__":

@@ -1155,23 +1155,35 @@ class Run:
     def question(self, issue):
         """Point a question asked as an issue to Q&A, and close the issue. The asker starts the
         discussion rather than the workflow, as only a discussion's author or a maintainer can
-        mark its answer."""
+        mark its answer. The issue is read again first, so one closed or no longer labeled since
+        the event is left as it is, and the comment carries a marker, so a run that repeats
+        doesn't make it twice."""
         found = self.category(self.slug_for("question"))
         if not found:
             return
         number = issue["number"]
+        label = self.env.get("QUESTION_LABEL", "question")
+        now = self.api.get(f"repos/{self.repo}/issues/{number}")
+        if now.get("state") != "open" or label not in labels_of(now):
+            print(f"#{number} is no longer an open issue labeled {label!r}, so it is left alone.")
+            return
         where = f"{self.server}/{self.repo}/discussions/categories/{found['slug']}"
-        self.api.write(
-            "POST",
-            f"repos/{self.repo}/issues/{number}/comments",
-            {
-                "body": "Thanks for asking. Questions are answered in this repository's "
-                "discussions, where anyone can help and you can mark the reply that answers you, "
-                f"so others find it later. Please ask it in {found['name']}: {where}\n\n"
-                "This issue closes as not planned. If it turns out to be a bug, open a bug report "
-                "and link this issue."
-            },
-        )
+        marker = MARKER.format(kind="question", key=number)
+        comments = self.api.get(f"repos/{self.repo}/issues/{number}/comments?per_page=100")
+        if any(marker in (c.get("body") or "") and self.wrote(c.get("user")) for c in comments):
+            print(f"#{number} was pointed to {found['name']} already.")
+        else:
+            self.api.write(
+                "POST",
+                f"repos/{self.repo}/issues/{number}/comments",
+                {
+                    "body": "Thanks for asking. Questions are answered in this repository's "
+                    "discussions, where anyone can help and you can mark the reply that answers "
+                    f"you, so others find it later. Please ask it in {found['name']}: {where}\n\n"
+                    "This issue closes as not planned. If it turns out to be a bug, open a bug "
+                    f"report and link this issue.\n\n{marker}"
+                },
+            )
         self.api.write(
             "PATCH",
             f"repos/{self.repo}/issues/{number}",
