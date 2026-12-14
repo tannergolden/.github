@@ -125,6 +125,11 @@ jobs:
           def quote(label):
               return urllib.parse.quote(label, safe="")
 
+          # The items waiting on their author are listed through the issues API, and GitHub does not
+          # document what it answers with issues turned off, so the job stops before it asks.
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
+              print("This repository has issues turned off, so nothing is handed back to triage.")
+              sys.exit(0)
           triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", check=False).returncode == 0
           handed_back = []
           for item in pages(f"repos/{repo}/issues?state=open&labels={quote(waiting)}&per_page=100"):
