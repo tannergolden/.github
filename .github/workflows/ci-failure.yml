@@ -2,8 +2,10 @@ name: CI Failure
 
 # Tracks a workflow failing on a long-lived branch in an issue, as Repository Labels and Continuous
 # Integration & Delivery set: the first failed run opens an issue labeled 'ci: failure', each later
-# failure adds the run to it, and the first passing run closes it. The caller runs it as its last
-# job, after every other job with 'if: always()', on a push. Reads only the run's own job results.
+# failure adds the run to it, and the first passing run closes it. A run in which another job was
+# cancelled or has not finished, and none failed, leaves the issue as it is, since it cannot tell
+# whether the branch passes. The caller runs it as its last job, after every other job with
+# 'if: always()', on a push. Reads only the run's own job results.
 
 on:
   workflow_call:
@@ -24,7 +26,9 @@ permissions: {}
 jobs:
   track:
     name: CI failure
-    if: github.event_name == 'push' && github.ref_type == 'branch'
+    # Names a status function, so GitHub adds no success(), which may see the calling job's failed
+    # needs and skip this job after every failure. A cancelled run is left alone.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'branch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,6 +41,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
           WORKFLOW: ${{ github.workflow }}
           BRANCH: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
@@ -63,15 +68,46 @@ jobs:
                   sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
               return r
 
+          notes = []
+
+          def say(note):
+              """Says in the log, and in the summary, why the tracking issue was left as it is."""
+              print(note)
+              notes.append(note)
+
+          def finish():
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write(f"### CI failure: {len(failed)} failed jobs on {branch}\n")
+                  out.writelines(f"\n{note}\n" for note in notes)
+              sys.exit(0)
+
           pages = json.loads(gh("--paginate", "--slurp",
                                 f"repos/{repo}/actions/runs/{os.environ['RUN_ID']}/attempts/{os.environ['RUN_ATTEMPT']}/jobs?per_page=100").stdout)
-          failed = sorted(j["name"] for page in pages for j in page["jobs"]
-                          if j.get("conclusion") in ("failure", "timed_out"))
+          listed = [j for page in pages for j in page["jobs"]]
+          # This job is among them, still running, so it leaves out its own entry, by its check run.
+          # Without that entry it would read itself as unfinished, and never close the issue.
+          me = os.environ["CHECK_RUN_ID"]
+          others = [j for j in listed if (j.get("check_run_url") or "").rsplit("/", 1)[-1] != me]
+          if not me or len(others) == len(listed):
+              why = f"no job has check run {me}, the ID job.check_run_id gives" if me else "job.check_run_id is empty"
+              error = (f"This job cannot find its own entry among the run's jobs, so it cannot tell "
+                       f"whether the others have finished: {why}.")
+              print("::error title=CI failure::" + error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+              sys.exit(1)
+          failed = sorted(j["name"] for j in others if j.get("conclusion") in ("failure", "timed_out"))
+          unsettled = sorted(f"{j['name']} ({j.get('conclusion') or j.get('status')})" for j in others
+                             if j.get("conclusion") in ("cancelled", None))
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
               if failed:
                   print(f"::warning title=CI failure::This repository has issues turned off, so no issue tracks the failure of {', '.join(failed)}.")
               sys.exit(0)
+          # A failed job settles that the branch fails, even when a fail-fast matrix cancels the rest.
+          # Without one, a job that was cancelled or has not finished leaves open whether it passes.
+          if not failed and unsettled:
+              say(f"Left the tracking issue as it is: {', '.join(unsettled)} did not finish, "
+                  f"so this run cannot tell whether {branch} passes.")
+              finish()
           pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100").stdout)
           tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i]
 
@@ -100,6 +136,5 @@ jobs:
                      "-f", f"body={workflow} passes again on `{branch}` at {os.environ['SHA']}, in [this run]({run_url}).")
                   gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
                   print(f"#{issue['number']}: closed, since the branch passes again.")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### CI failure: {len(failed)} failed jobs on {branch}\n")
+          finish()
           PY
