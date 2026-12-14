@@ -689,6 +689,40 @@ class ScheduledAttributes(SizeStep):
         self.assertEqual(changed(result)[0], {"7": {"size: large"}})
 
 
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
+
+
+@needs_yq
+class LabelsAlreadyGone(SizeStep):
+    """Two runs on one pull request can race to remove a label: the second finds it gone, which
+    is no failure. Any other failed removal still stops the job."""
+
+    def removal(self, stderr):
+        return route(r"/issues/\d+/labels/", method="DELETE", status=1, stderr=stderr)
+
+    def test_the_size_label_another_run_removed_is_no_failure(self):
+        files = [changed_file("a.py", 3)]
+        result = self.size(files, ["size: small"], routes=[self.removal(GONE)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+        result = self.size(files, ["size: small"], routes=[self.removal(FAILED)])
+        self.assertEqual(result.code, 1)
+        removal = "repos/owner/repo/issues/7/labels/size%3A%20small"
+        self.assertIn(f"gh api DELETE {removal} failed: {FAILED}", result.log)
+
+    def test_a_type_or_semver_label_another_run_removed_is_no_failure(self):
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        current = ["type: feature", "semver: minor"]
+        result = run(script, LABEL_ENV, label_routes(current, remove=self.removal(GONE)))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"type: bug", "semver: patch"}})
+        result = run(script, LABEL_ENV, label_routes(current, remove=self.removal(FAILED)))
+        self.assertEqual(result.code, 1)
+        removal = "repos/owner/repo/issues/7/labels/semver%3A%20minor"
+        self.assertIn(f"gh api DELETE {removal} failed: {FAILED}", result.log)
+
+
 @needs_yq
 class ScriptSource(unittest.TestCase):
     """Release Preview runs the release script from the commit the run resolved this workflow to,

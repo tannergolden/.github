@@ -299,7 +299,11 @@ jobs:
           def apply(number, current, wanted):
               for label in labels:
                   if label != wanted and label in current:
-                      gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+                      # A label already gone, as when two runs race, needs no removing.
+                      path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
+                      r = gh("-X", "DELETE", path, check=False)
+                      if r.returncode and "HTTP 404" not in r.stderr:
+                          sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
               if wanted not in current:
                   if exists(wanted):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
@@ -544,7 +548,11 @@ jobs:
 
           def apply(number, add, remove):
               for label in remove:
-                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+                  # A label already gone, as when two runs race, needs no removing.
+                  path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
+                  r = gh("-X", "DELETE", path, check=False)
+                  if r.returncode and "HTTP 404" not in r.stderr:
+                      sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
               for label in add:
                   if exists(label):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
