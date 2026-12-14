@@ -12,9 +12,11 @@ on:
 permissions: {}
 
 concurrency:
-  # One group per issue, so two labels added at once post one after the other, and the second
-  # finds the first's post rather than racing it.
-  group: ${{ github.workflow }}-${{ github.event.issue.number }}
+  # One group per issue and label. GitHub runs one run of a group at a time and keeps one more
+  # pending, cancelling an older pending run when a newer one queues, so a pending run can be
+  # replaced only by a run for the same label on the same issue, which does the same. Each run
+  # reads the issue again, so a later one finds it closed, or finds the comment an earlier one left.
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}-${{ github.event.label.name }}
   cancel-in-progress: false
 
 jobs:

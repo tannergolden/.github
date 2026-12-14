@@ -2,10 +2,12 @@ name: Discussion Posts
 
 # Posts to the repository's discussions what its own activity calls for, and closes each automated
 # post once it has served its purpose, so the forum keeps up without anyone copying news into it.
-# Each post fills in its category's discussion form, read from the default branch at run time: the
-# repository's own form, or else its owner's default. Fields are matched by id, so a form can change
-# its wording, order and options and the posts follow; a post skips with a warning when the form
-# requires a field the workflow has nothing for. What each event posts:
+# Each post fills in its category's discussion form, read at run time: the repository's own form
+# from its default branch, or else its owner's default. A form in the repository this workflow comes
+# from is read at this workflow's commit, so a caller pinned to a tag gets the forms that match the
+# script. Fields are matched by id, so a form can change its wording, order and options and the
+# posts follow; a post skips with a warning when the form requires a field the workflow has nothing
+# for. What each event posts:
 #
 # A published release (not a pre-release): a post in Announcements, as its form's "A release",
 # from the pull requests the release holds: what breaks, what it deprecates or fixes for security,
@@ -25,7 +27,7 @@ name: Discussion Posts
 # change in a group readers notice (features, fixes, security and the like) and nobody but the
 # owner and bots taking part.
 # Every day, closes each automated post that is done: a release post or summary after the set
-# number of days with no new comments. A note says why before each one closes.
+# number of days with no new comments or replies. A note says why before each one closes.
 #
 # Each post adds what readers can't get where the facts already live, and links the rest: it gives
 # the gist of a pull request, never a copy of its description, diff or notes.
@@ -85,7 +87,7 @@ on:
         default: question
       close-after-days:
         description: >-
-          Days with no new comment before a release post or a monthly summary closes.
+          Days with no new comment or reply before a release post or a monthly summary closes.
         type: number
         required: false
         default: 30
@@ -119,9 +121,19 @@ jobs:
               | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/discussion-posts\\.yml@"))
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
             | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
+            # A caller that also calls a file of its own by this name lists that one too: take the
+            # one from the other repository.
+            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
+            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              sources="$others"
+            fi
+          fi
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
             message="The run does not name one discussion posts workflow to run the script of"
-            echo "::error title=Discussion posts::${message}: ${sources:-none}."
+            # Every entry, on the one line a workflow command takes.
+            listed="${sources//$'\n'/, }"
+            echo "::error title=Discussion posts::${message}: ${listed:-none}."
             exit 1
           fi
           read -r repository sha <<< "$sources"
@@ -142,6 +154,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
+          SCRIPT_REPOSITORY: ${{ steps.source.outputs.repository }}
+          SCRIPT_SHA: ${{ steps.source.outputs.sha }}
           POSTS: ${{ inputs.posts }}
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
           GENERAL_CATEGORY: ${{ inputs.general-category }}

@@ -429,5 +429,19 @@ jobs:
         )
 
 
+@needs_yq
+class IssueLabeledRuns(unittest.TestCase):
+    def test_a_pending_run_is_replaced_only_by_one_for_the_same_label_and_issue(self):
+        # GitHub keeps one run of a group pending and cancels it when a newer one queues, so a
+        # group an issue's labels share would let another label's run cancel the question's.
+        concurrency = read(WORKFLOWS / ".github-issue-labeled.yml")["concurrency"]
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.workflow }}-${{ github.event.issue.number }}-"
+            "${{ github.event.label.name }}",
+        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

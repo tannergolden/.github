@@ -16,11 +16,13 @@ the work from the event:
   readers gets none: news is a release, a change readers would notice, or someone other than the
   owner or a bot taking part.
   Every day, each automated post that has served its purpose closes: a release post or summary
-  once nobody has commented for the set number of days.
+  once nobody has commented or replied for the set number of days.
 
-Each post follows the category's form as it stands on the default branch when the post is made:
-the repository's own form, or else its owner's default from the owner's .github repository. Each
-field is matched by its id, so a form can reword, reorder or add fields freely; the body lists
+Each post follows the category's form: the repository's own, as it stands on its default branch
+when the post is made, or else its owner's default from the owner's .github repository. A form in
+the repository this script comes from is read at the script's own commit instead, so a caller
+pinned to a tag gets the forms that match the script. Each field is matched by its id, so a form
+can reword, reorder or add fields freely; the body lists
 every field the form has, in its order, under its current label, as GitHub lays out a form someone
 submits: "_No response_" for an empty field, a fenced block for a field that renders as code, the
 exact option for a dropdown, and every option for a checkbox list. A post is skipped with a warning
@@ -36,7 +38,9 @@ to. It doesn't copy a pull request's description, a file's text,
 a diff, release notes or an issue's body; it gives the gist and links the source.
 
 Each post carries a hidden marker naming what it is about, so a run that repeats does not post
-twice, and the daily sweep knows which discussions are automated.
+twice, and the daily sweep knows which discussions are automated. A marker counts only in what the
+workflow's own account wrote, or in the discussion a release links to, which its release post fills
+in, so nothing else someone writes can stand in for an automated post or reply, or be closed as one.
 """
 
 import calendar
@@ -152,6 +156,11 @@ TIMED = ("release", "summary")
 
 def warn(message):
     print(f"::warning title=Discussion posts::{message}")
+
+
+def escaped(message):
+    """MESSAGE as a workflow command takes it: GitHub reads %, CR and LF in one as escapes."""
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 class GitHub:
@@ -524,6 +533,7 @@ class Run:
         ]
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.made = []
+        self._me = None
         self._info = None
         self._categories = None
         self._forms = {}
@@ -600,16 +610,29 @@ class Run:
         return found
 
     def form(self, slug):
-        """The category's form: the repository's own, or else its owner's default."""
+        """The category's form: the repository's own, or else its owner's default. One in the
+        repository this script came from is read at the script's commit, not where that
+        repository's default branch has moved on to, so its fields are the ones the script knows."""
         if slug not in self._forms:
             path = f".github/DISCUSSION_TEMPLATE/{slug}.yml"
-            text = self.api.raw(f"repos/{self.repo}/contents/{path}?ref={self.default_branch}")
+            ref = self.script_commit(self.repo) or self.default_branch
+            text = self.api.raw(f"repos/{self.repo}/contents/{path}?ref={ref}")
             if text is None and self.repo.split("/")[1] != ".github":
-                text = self.api.raw(f"repos/{self.owner}/.github/contents/{path}")
+                ref = self.script_commit(f"{self.owner}/.github")
+                text = self.api.raw(
+                    f"repos/{self.owner}/.github/contents/{path}" + (f"?ref={ref}" if ref else "")
+                )
             self._forms[slug] = Form(slug, parse_yaml(text)) if text else None
             if text is None:
                 warn(f"No form for the {slug!r} category, so nothing is posted to it.")
         return self._forms[slug]
+
+    def script_commit(self, repository):
+        """The commit this script came from, if it came from REPOSITORY, which the workflow finds
+        from the run."""
+        source = self.env.get("SCRIPT_REPOSITORY") or ""
+        sha = self.env.get("SCRIPT_SHA") or ""
+        return sha if sha and source.lower() == repository.lower() else None
 
     def slug_for(self, post):
         names = {
@@ -627,15 +650,31 @@ class Run:
 
     # Discussions.
 
+    @property
+    def me(self):
+        """The login of the account this run posts as: for the workflow's token, a bot, whose
+        login ends in "[bot]"."""
+        if self._me is None:
+            self._me = self.api.graphql("query { viewer { login } }")["viewer"]["login"]
+        return self._me
+
+    def wrote(self, author):
+        """Whether AUTHOR is the account this run posts as, so a marker in what it wrote is the
+        workflow's own. A bot's login ends in "[bot]" as the viewer and in the REST API, but not
+        as an author in the GraphQL API, so either form counts."""
+        login = (author or {}).get("login")
+        return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
+
     def find(self, category, kind, key):
-        """The open or closed discussion in CATEGORY that carries the marker, if any."""
+        """Of the 100 newest discussions in CATEGORY, open or closed, the one the workflow's own
+        account wrote that carries the marker, if any."""
         owner, name = self.repo.split("/")
         data = self.api.graphql(
             """query($owner: String!, $name: String!, $category: ID!) {
               repository(owner: $owner, name: $name) {
                 discussions(first: 100, categoryId: $category,
                             orderBy: {field: CREATED_AT, direction: DESC}) {
-                  nodes { id number url body }
+                  nodes { id number url body author { login } }
                 }
               }
             }""",
@@ -645,20 +684,23 @@ class Run:
         )
         marker = MARKER.format(kind=kind, key=key)
         for node in data["repository"]["discussions"]["nodes"]:
-            if marker in node["body"]:
+            if marker in node["body"] and self.wrote(node.get("author")):
                 return node
         return None
 
-    def compose(self, post, key, title, values, fitted=False):
+    def compose(self, post, key, title, values, fitted=False, promises=True):
         """The category, title and body of a post, or None when the form cannot take it. A FITTED
-        post fills only the fields that fit it: no checkbox lists, and no empty optional field."""
+        post fills only the fields that fit it: no checkbox lists, and no empty optional field.
+        Without PROMISES, as for a reply, the checkbox lists are left out too."""
         slug = self.slug_for(post)
         category = self.category(slug)
         form = self.form(slug) if category else None
         if not form:
             return None
         try:
-            title, body = form.render(title, values, promises=not fitted, fitted=fitted)
+            title, body = form.render(
+                title, values, promises=promises and not fitted, fitted=fitted
+            )
         except Missing as error:
             warn(f"Skipped the {post} post {key}: the {slug!r} form requires {error}.")
             return None
@@ -670,7 +712,11 @@ class Run:
         composed = self.compose(post, key, title, values, fitted)
         if not composed:
             return None, False
-        category, form, title, body = composed
+        return self.start(post, key, *composed)
+
+    def start(self, post, key, category, form, title, body):
+        """Start a post compose() made, unless it exists. Returns its discussion and whether this
+        run made it."""
         existing = self.find(category, post, key)
         if existing:
             print(f"The {post} post {key} exists: {existing['url']}")
@@ -785,8 +831,8 @@ class Run:
             compare = self.api.get(f"repos/{self.repo}/compare/{previous['tag_name']}...{tag}")
             commits = compare.get("commits") or []
         else:
-            commits = self.history(tag)
-            compare = {"total_commits": len(commits)}
+            commits, more = self.history(tag)
+            compare = {"total_commits": len(commits), "more": more}
         pulls, seen = [], set()
         for commit in commits:
             for pull in self.pulls_of(commit["sha"]):
@@ -795,10 +841,6 @@ class Run:
         values = self.release_values(release, previous, pulls, messages, compare)
         key = tag
         title = self.release_title(release, pulls)
-        composed = self.compose("release", key, title, values)
-        if not composed:
-            return
-        category, form, title, body = composed
         discussion = None
         url = release.get("discussion_url")
         if url:
@@ -808,7 +850,7 @@ class Run:
                   repository(owner: $owner, name: $name) {
                     discussion(number: $number) {
                       id number url viewerCanUpdate
-                      comments(first: 100) { nodes { body } }
+                      comments(first: 100) { nodes { body author { login } } }
                     }
                   }
                 }""",
@@ -816,10 +858,16 @@ class Run:
                 name=name,
                 number=int(url.rstrip("/").rsplit("/", 1)[1]),
             )["repository"]["discussion"]
-        if discussion and discussion.get("viewerCanUpdate") is False:
-            # Someone linked a discussion when publishing the release, so it is theirs, and the
-            # workflow's token can't edit it: the post goes under it as a reply instead.
-            self.reply_to_release(discussion, form, title, values, key)
+        # Someone linked a discussion when publishing the release, so it is theirs, and the
+        # workflow's token can't edit it: the post goes under it as a reply instead. The post is
+        # composed once, as what it will be, so the form's warnings come once.
+        reply = bool(discussion) and discussion.get("viewerCanUpdate") is False
+        composed = self.compose("release", key, title, values, promises=not reply)
+        if not composed:
+            return
+        category, form, title, body = composed
+        if reply:
+            self.reply_to_release(discussion, body, key)
             return
         if not discussion:
             discussion = self.find(category, "release", key)
@@ -837,7 +885,9 @@ class Run:
             self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
             print(self.made[-1])
         else:
-            self.create("release", key, title, values)
+            # The post as composed above, which the form's title prefix and warnings went into
+            # once already.
+            self.start("release", key, category, form, title, body)
 
     def release_title(self, release, pulls):
         """The release post's title: the release's name, then up to two of the kinds of change
@@ -858,35 +908,49 @@ class Run:
 
     def release_for_tag(self, tag):
         """Announce the release of a pushed TAG if the release workflow published it at once. A
-        published release starts no run of its own when this run's token published it."""
-        release = self.maybe(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
+        published release starts no run of its own when this run's token published it. Only a 404
+        means the tag has no release yet: any other error fails the run, rather than passing for
+        a release still to come and leaving a published one unannounced."""
+        try:
+            release = self.api.first(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
+        except subprocess.CalledProcessError as error:
+            if "HTTP 404" not in (error.stderr or ""):
+                raise
+            release = None
         if not release or release.get("draft"):
             print(f"{tag} has no published release yet; its post waits for it to be published.")
             return
         self.release({"release": release})
 
-    def reply_to_release(self, discussion, form, title, values, key):
-        """Post the release post as a reply on a discussion the workflow can't edit, once."""
+    def reply_to_release(self, discussion, body, key):
+        """Post the release post, composed as a reply, on a discussion the workflow can't edit,
+        once: a reply counts only if the workflow's own account wrote it."""
         marker = MARKER.format(kind="release", key=key)
         replies = ((discussion.get("comments") or {}).get("nodes")) or []
-        if any(marker in (reply.get("body") or "") for reply in replies):
+        mine = [reply for reply in replies if self.wrote(reply.get("author"))]
+        if any(marker in (reply.get("body") or "") for reply in mine):
             print(f"The release post {key} is a reply on {discussion['url']} already.")
             return
-        _, text = form.render(title, values, promises=False)
-        self.comment(discussion["id"], text + "\n\n" + marker)
+        self.comment(discussion["id"], body)
         self.made.append(f"Replied with the release post {key}: {discussion['url']}")
         print(self.made[-1])
 
     def history(self, ref, pages=5):
         """The commits up to REF, newest first, a page of 100 at a time up to PAGES pages: the
-        first release holds them all, and has no earlier release to compare with."""
+        first release holds them all, and has no earlier release to compare with. Also whether
+        there may be more: when the pages run out, or one fails to read. Reading on would cost a
+        pull request lookup per commit, more than a long history can have within the token's
+        1,000 requests an hour and the job's ten minutes, so the post says it holds at least
+        these instead."""
         commits = []
         for page in range(1, pages + 1):
             batch = self.maybe(f"repos/{self.repo}/commits?sha={ref}&per_page=100&page={page}")
             commits += batch or []
-            if not batch or len(batch) < 100:
-                break
-        return commits
+            if batch is None:
+                return commits, True
+            if len(batch) < 100:
+                return commits, False
+        return commits, True
 
     def release_values(self, release, previous_release, pulls, messages, compare=None):
         compare = compare or {}
@@ -915,8 +979,9 @@ class Run:
             opening += " It is the first release."
         if pulls:
             since = f" since {previous}" if previous else ""
+            floor = "at least " if compare.get("more") else ""
             opening += (
-                f" It holds {plural(len(pulls), 'change')}{since}: "
+                f" It holds {floor}{plural(len(pulls), 'change')}{since}: "
                 + listed(plural(len(g), *COUNTED[n]) for n, g in groups)
                 + "."
             )
@@ -968,6 +1033,12 @@ class Run:
                 glance.append(
                     f"{plural(compare['total_commits'], 'commit')}, {plural(len(files), 'file')} "
                     f"changed: {added} lines added and {removed} removed"
+                )
+            elif compare.get("more"):
+                read = compare["total_commits"]
+                glance.append(
+                    f"At least {plural(read, 'commit')}; this post counts the changes in the "
+                    f"newest {read}"
                 )
             else:
                 glance.append(plural(compare["total_commits"], "commit"))
@@ -1124,23 +1195,35 @@ class Run:
     def question(self, issue):
         """Point a question asked as an issue to Q&A, and close the issue. The asker starts the
         discussion rather than the workflow, as only a discussion's author or a maintainer can
-        mark its answer."""
+        mark its answer. The issue is read again first, so one closed or no longer labeled since
+        the event is left as it is, and the comment carries a marker, so a run that repeats
+        doesn't make it twice."""
         found = self.category(self.slug_for("question"))
         if not found:
             return
         number = issue["number"]
+        label = self.env.get("QUESTION_LABEL", "question")
+        now = self.api.get(f"repos/{self.repo}/issues/{number}")
+        if now.get("state") != "open" or label not in labels_of(now):
+            print(f"#{number} is no longer an open issue labeled {label!r}, so it is left alone.")
+            return
         where = f"{self.server}/{self.repo}/discussions/categories/{found['slug']}"
-        self.api.write(
-            "POST",
-            f"repos/{self.repo}/issues/{number}/comments",
-            {
-                "body": "Thanks for asking. Questions are answered in this repository's "
-                "discussions, where anyone can help and you can mark the reply that answers you, "
-                f"so others find it later. Please ask it in {found['name']}: {where}\n\n"
-                "This issue closes as not planned. If it turns out to be a bug, open a bug report "
-                "and link this issue."
-            },
-        )
+        marker = MARKER.format(kind="question", key=number)
+        comments = self.api.get(f"repos/{self.repo}/issues/{number}/comments?per_page=100")
+        if any(marker in (c.get("body") or "") and self.wrote(c.get("user")) for c in comments):
+            print(f"#{number} was pointed to {found['name']} already.")
+        else:
+            self.api.write(
+                "POST",
+                f"repos/{self.repo}/issues/{number}/comments",
+                {
+                    "body": "Thanks for asking. Questions are answered in this repository's "
+                    "discussions, where anyone can help and you can mark the reply that answers "
+                    f"you, so others find it later. Please ask it in {found['name']}: {where}\n\n"
+                    "This issue closes as not planned. If it turns out to be a bug, open a bug "
+                    f"report and link this issue.\n\n{marker}"
+                },
+            )
         self.api.write(
             "PATCH",
             f"repos/{self.repo}/issues/{number}",
@@ -1206,10 +1289,16 @@ class Run:
         span = f"{start.isoformat()}..{last.isoformat()}"
         key = start.strftime("%Y-%m")
         category = self.category(self.slug_for("summary"))
-        posted = category and self.find(category, "summary", key)
+        if not category:
+            # Nowhere to post it, as the warning says, so the month is not read for nothing.
+            return
+        posted = self.find(category, "summary", key)
         if posted:
             # A later run in the catch-up days: the month is summed up already.
             print(f"The {month} summary is posted already: {posted['url']}")
+            return
+        if not self.form(self.slug_for("summary")):
+            # Nor without a form to post it with, as that warning says.
             return
         q = f"search/issues?q=repo:{self.repo}"
         merged = self.api.get(
@@ -1289,11 +1378,13 @@ class Run:
         if merged:
             writers = {(p.get("user") or {}).get("login") for p in merged}
             one = merged[0]["user"] if len(writers) == 1 and merged[0].get("user") else None
+            # Merged is not released: a release holds only what reached the branch it was cut
+            # from, which with promotions is not the default branch.
             shipped = (
-                f" Those merged before {releases[0]['tag_name']} shipped in a release; the rest "
-                "ship with the next one."
+                f" Some may be in {listed(r['tag_name'] for r in reversed(releases))}; the rest "
+                "ship in a later release."
                 if releases
-                else " They ship with the next release."
+                else " They ship in a later release."
             )
             lines = [
                 f"#### 🔀 Changes merged ({len(merged)})\n\n"
@@ -1345,8 +1436,11 @@ class Run:
         busiest = self.maybe(f"{q}+updated:{span}&sort=comments&order=desc&per_page=3") or {}
         talked = [i for i in busiest.get("items") or [] if i.get("comments")]
         if talked:
+            # GitHub counts an item's comments over its whole life, not the month's alone.
             message.append(
                 "#### 💬 Most discussed\n\n"
+                f"Of the issues and pull requests updated in {start:%B}, these have the most "
+                "comments in all:\n\n"
                 + "\n".join(
                     f"- [#{i['number']}: {i['title']}]({i['html_url']}): "
                     f"{plural(i['comments'], 'comment')}"
@@ -1385,7 +1479,7 @@ class Run:
             message.append("#### 🙌 People\n\n" + line)
 
         coming = []
-        pulls = self.maybe(f"repos/{self.repo}/pulls?state=open&per_page=100") or []
+        pulls = self.maybe(f"repos/{self.repo}/pulls?state=open&per_page=100", True) or []
         if pulls:
             shown = pulls[:5]
             coming.append(
@@ -1473,7 +1567,9 @@ class Run:
                     )
 
     def automated(self):
-        """Each open automated post, with the kind and key its marker names."""
+        """Each open automated post, with the kind and key its marker names: a discussion that
+        carries a marker and that the workflow's own account wrote, or, for a release post, that
+        the release the marker names links to."""
         owner, name = self.repo.split("/")
         cursor, nodes = None, []
         for _ in range(10):
@@ -1484,7 +1580,10 @@ class Run:
                       pageInfo { hasNextPage endCursor }
                       nodes {
                         id number url body createdAt isAnswered answerChosenAt
-                        comments(last: 1) { nodes { createdAt } }
+                        author { login }
+                        comments(last: 10) {
+                          nodes { createdAt replies(last: 1) { nodes { createdAt } } }
+                        }
                       }
                     }
                   }
@@ -1500,9 +1599,20 @@ class Run:
         found = []
         for node in nodes:
             marker = MARKER_RE.search(node["body"])
-            if marker:
+            if marker and (self.wrote(node.get("author")) or self.linked(node, marker)):
                 found.append((node, marker.group("kind"), marker.group("key")))
         return found
+
+    def linked(self, node, marker):
+        """Whether the release a release post's MARKER names links to NODE. A release published
+        with a discussion links one its publisher wrote, which the release post fills in, so that
+        discussion is the release post though the publisher is its author."""
+        if marker.group("kind") != "release":
+            return False
+        tag = urllib.parse.quote(marker.group("key"))
+        release = self.maybe(f"repos/{self.repo}/releases/tags/{tag}") or {}
+        url = release.get("discussion_url") or ""
+        return url.rstrip("/").rsplit("/", 1)[-1] == str(node["number"])
 
     def sweep(self):
         """Close each automated post that has served its purpose."""
@@ -1510,8 +1620,14 @@ class Run:
             self.close_if_done(node, kind, key)
 
     def quiet_days(self, node):
+        """Days since anyone last took part in a post: since it was made, its answer chosen, or
+        its newest comment or reply made. GitHub lists a reply under the comment it answers, not
+        among the post's comments, so the sweep reads the newest reply under each of the ten
+        newest comments."""
         times = [node["createdAt"], node.get("answerChosenAt") or node["createdAt"]]
-        times += [c["createdAt"] for c in node["comments"]["nodes"]]
+        for comment in node["comments"]["nodes"]:
+            times.append(comment["createdAt"])
+            times += [reply["createdAt"] for reply in comment["replies"]["nodes"]]
         last = max(datetime.datetime.fromisoformat(t.replace("Z", "+00:00")) for t in times)
         return (self.now - last).days
 
@@ -1522,8 +1638,8 @@ class Run:
             self.close(
                 node,
                 "OUTDATED",
-                f"This {what} has had no new comments for {plural(days, 'day')}, so it's "
-                "closing to keep these discussions current. Everything in it still stands. "
+                f"This {what} has had no new comments or replies for {plural(days, 'day')}, so "
+                "it's closing to keep these discussions current. Everything in it still stands. "
                 "If you have a question about it, start a new discussion and link this one.",
             )
 
@@ -1556,7 +1672,8 @@ def main():
     try:
         Run(GitHub(), os.environ).main(os.environ["GITHUB_EVENT_NAME"], event)
     except subprocess.CalledProcessError as error:
-        print(f"::error title=Discussion posts::{' '.join(error.cmd[:3])} failed: {error.stderr}")
+        message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
+        print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
 
 
