@@ -2,7 +2,7 @@ name: Branch Cleanup
 
 # Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets. A
 # merged branch is the repository setting's to delete. GitHub can restore the branch from the pull
-# request if the work returns. A branch another open pull request uses, as its head or as the base
+# request if the work returns. A branch any open pull request uses, as its head or as the base
 # it stacks on, stays, and so do long-lived branches and branches in forks. Dependabot deletes the
 # branches of the pull requests it closes itself. Reads only the pull request event and the
 # repository's open pull requests. Runs only when a pull request closes.
@@ -34,7 +34,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -70,10 +69,10 @@ jobs:
           if branch in long_lived:
               done(f"{branch} is a long-lived branch, so it stays.")
           pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
+          # The pull request that closed counts too: reopened before this list, it uses the branch.
           users = [p["number"] for page in pages for p in page
-                   if p["number"] != int(os.environ["NUMBER"])
-                   and (p["base"]["ref"] == branch
-                        or (p["head"]["ref"] == branch and p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo))]
+                   if p["base"]["ref"] == branch
+                   or (p["head"]["ref"] == branch and p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo)]
           if users:
               done(f"{branch} stays: open pull requests {', '.join(f'#{n}' for n in users)} use it.")
           ref = urllib.parse.quote(f"heads/{branch}", safe="/")
