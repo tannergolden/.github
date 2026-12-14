@@ -71,8 +71,10 @@ class FakeGitHub:
         self.search = search or {}
         self.writes = []
         self.mutations = []
+        self.reads = []
 
     def get(self, path):
+        self.reads.append(path)
         for key in (path, path.split("?")[0]):
             if key in self.routes:
                 return copy.deepcopy(self.routes[key])
@@ -821,12 +823,33 @@ class MonthlySummary(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         self.assertEqual(fake.mutations, [])
 
-    def test_other_days_post_no_summary(self):
-        fake = self.fake([pull(12, "feat: ✨ x")])
+    def on_day(self, day, fake):
         job = posts.Run(fake, {"REPOSITORY": REPO, "POSTS": "summary"})
-        job.now = NOW.replace(day=2)
-        with contextlib.redirect_stdout(io.StringIO()):
+        job.now = NOW.replace(day=day)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
             job.main("schedule", {})
+        return out.getvalue()
+
+    def test_a_missed_first_is_made_up_for_in_the_first_week(self):
+        # GitHub can drop a busy day's scheduled run, and a run can fail: a later run that
+        # week posts the summary the 1st's run did not.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(7, fake)
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["title"], "📅 November 2026: 1 release and 1 change merged")
+
+    def test_a_posted_summary_is_not_counted_again(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(1, fake)
+        reads = len(fake.reads)
+        out = self.on_day(2, fake)
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+        self.assertIn("The November 2026 summary is posted already", out)
+        self.assertFalse(any("search/issues" in path for path in fake.reads[reads:]))
+
+    def test_later_days_post_no_summary(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(8, fake)
         self.assertEqual(fake.mutations, [])
 
 
