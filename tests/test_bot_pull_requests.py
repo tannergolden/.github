@@ -28,7 +28,7 @@ FAKE_GH = textwrap.dedent(
     path = next(a for a in args if a.startswith("repos/"))
     pr = json.loads(os.environ["FAKE_PR"])
     if "-X" in args and "PATCH" in args:
-        body = next(a for a in args if a.startswith("body="))[len("body="):]
+        body = json.load(sys.stdin)["body"]
         with open(os.environ["FAKE_OUT"], "w", encoding="utf-8") as out:
             out.write(body)
     elif path == "repos/owner/repo":
@@ -293,6 +293,10 @@ ABOVE = "A note from a person, above the layout."
 BELOW = "A note from a person, below the layout."
 START = "<!-- Laid out by the Bot Pull Requests workflow at "
 END = "<!-- End of the Bot Pull Requests layout."
+# A refusal from GitHub, on two lines, so the warning that names it has a break to escape.
+REFUSAL = "gh: Validation Failed (HTTP 422)\nbody is too long (maximum is 65536 characters)\n"
+# What gh says when the token may not write pull requests.
+DENIED = "gh: Resource not accessible by integration (HTTP 403)\n"
 
 
 def dependabot_pull(number, body, sha):
@@ -311,7 +315,7 @@ def written(result, number):
     """The description the step sent for this pull request, or None."""
     for args in result.calls:
         if "PATCH" in args and f"repos/owner/repo/pulls/{number}" in args:
-            return next(a for a in args if a.startswith("body="))[len("body=") :]
+            return json.loads(args[-1])["body"]
     return None
 
 
@@ -322,12 +326,14 @@ class LaidOutAgain(unittest.TestCase):
     def setUp(self):
         self.script, _ = step("daily-upkeep.yml", "bot-pull-requests", "Lay out bot pull requests")
 
-    def lay_out(self, *pulls):
-        """Runs the step over these open pull requests, each a bump of actions/checkout."""
+    def lay_out(self, *pulls, routes=()):
+        """Runs the step over these open pull requests, each a bump of actions/checkout. Routes
+        given here answer before the usual ones."""
         return run(
             self.script,
             {"REPOSITORY": "owner/repo", "OWNER": "owner", "BOTS": ""},
             [
+                *routes,
                 route(r"^repos/owner/repo$", {"has_pull_requests": True}),
                 route(r"/contents/\.github/pull_request_template\.md$", TEMPLATE.read_text()),
                 route(r"/pulls\?state=open", [list(pulls)]),
@@ -366,6 +372,105 @@ class LaidOutAgain(unittest.TestCase):
         self.assertNotIn("The old summary.", again)
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
+
+    def test_notes_too_long_for_github_are_cut_at_a_line_to_fit(self):
+        # Notes the bot could write, under GitHub's limit alone but over it with the layout.
+        lines = "\n".join(f"- Change {i:03}: " + "x" * 60 for i in range(870))
+        notes = f"{DEPENDABOT_BODY}\n\n{lines}"
+        self.assertLess(len(notes), 65536)
+        result = self.lay_out(dependabot_pull(5, notes, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertLessEqual(len(again), 65536)
+        self.assertIn("Bumps [actions/checkout](https://github.com/", again)
+        # Cut after a whole line, saying so, with the rest of the layout after the notes.
+        self.assertRegex(again, r"- Change \d{3}: x{60}\n\n_Cut here to fit GitHub's limit")
+        self.assertIn(
+            "edit history keeps all of Dependabot's notes._\n\n</details>\n\n## 🧾", again
+        )
+        self.assertTrue(again.endswith("stays. -->"), again[-200:])
+
+    def test_notes_of_several_bytes_a_character_are_sent_whole(self):
+        # Within GitHub's limit in characters, but past the 128 KiB one argument may hold.
+        lines = "\n".join(f"- Change {i:03}: " + "🐛" * 60 for i in range(600))
+        notes = f"{DEPENDABOT_BODY}\n\n{lines}"
+        self.assertLess(len(notes), 65536)
+        self.assertGreater(len(notes.encode()), 131072)
+        result = self.lay_out(dependabot_pull(5, notes, "a" * 64))
+        self.assertEqual(result.code, 0, result.log[-500:])
+        self.assertIn(notes, written(result, 5))
+
+    def test_a_cut_inside_the_bot_s_html_closes_it_before_the_footers(self):
+        # Release notes as Dependabot writes them, in a fold, a quote and a list, cut to fit.
+        items = "\n".join(
+            f"<li>Change {i:04} by a contributor in a pull request</li>" for i in range(1160)
+        )
+        notes = (
+            "Bumps [actions/checkout](https://github.com/actions/checkout) from 4.1.0 to 4.2.0.\n"
+            "<details>\n<summary>Release notes</summary>\n<blockquote>\n<h2>v4.2.0</h2>\n"
+            f"<ul>\n{items}\n</ul>\n</blockquote>\n</details>"
+        )
+        self.assertLess(len(notes), 65536)
+        result = self.lay_out(dependabot_pull(5, notes, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertLessEqual(len(again), 65536)
+        self.assertIn("_Cut here to fit GitHub's limit", again)
+        # The Footers, and the end marker after them, stay outside the folded notes.
+        folded = again[: again.index("## 🧾 Footers")]
+        for tag in ("details", "blockquote", "ul", "li"):
+            self.assertEqual(folded.count(f"<{tag}>"), folded.count(f"</{tag}>"), tag)
+        self.assertEqual(sum(line.startswith("```") for line in folded.splitlines()) % 2, 0)
+
+    def test_a_cut_inside_a_code_fence_closes_it_before_the_footers(self):
+        code = "\n".join(f"line {i:04}: " + "x" * 60 for i in range(900))
+        notes = f"{DEPENDABOT_BODY}\n\n```text\n{code}\n```"
+        self.assertLess(len(notes), 65536)
+        result = self.lay_out(dependabot_pull(5, notes, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertLessEqual(len(again), 65536)
+        self.assertIn("_Cut here to fit GitHub's limit", again)
+        folded = again[: again.index("## 🧾 Footers")]
+        self.assertEqual(sum(line.startswith("```") for line in folded.splitlines()) % 2, 0)
+
+    def test_a_refused_description_is_warned_of_and_the_rest_are_laid_out(self):
+        refused = route(r"/pulls/5$", method="PATCH", status=1, stderr=REFUSAL)
+        result = self.lay_out(
+            dependabot_pull(5, DEPENDABOT_BODY, "a" * 64),
+            dependabot_pull(6, DEPENDABOT_BODY, "b" * 64),
+            routes=[refused],
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::warning title=Bot pull requests::#5 was not laid out: gh: Validation Failed "
+            "(HTTP 422)%0Abody is too long (maximum is 65536 characters)\n",
+            result.log,
+        )
+        self.assertNotIn("#5: laid out in the template.", result.log)
+        self.assertIn("#6: laid out in the template.", result.log)
+        self.assertIsNotNone(written(result, 6))
+        self.assertTrue(result.summary.strip(), "no summary was written")
+        self.assertIn(
+            "::error title=Bot pull requests::Not laid out, as GitHub refused the update: #5.",
+            result.log,
+        )
+
+    def test_refused_updates_fail_the_job_once_every_pull_request_is_tried(self):
+        # A caller that grants only pull-requests: read, so GitHub refuses every update.
+        denied = route(r"/pulls/\d+$", method="PATCH", status=1, stderr=DENIED)
+        result = self.lay_out(
+            dependabot_pull(5, DEPENDABOT_BODY, "a" * 64),
+            dependabot_pull(6, DEPENDABOT_BODY, "b" * 64),
+            routes=[denied],
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertTrue(result.called("PATCH", "repos/owner/repo/pulls/5"), result.calls)
+        self.assertTrue(result.called("PATCH", "repos/owner/repo/pulls/6"), result.calls)
+        self.assertIn(
+            "::error title=Bot pull requests::Not laid out, as GitHub refused the update: #5, #6.",
+            result.log,
+        )
 
 
 if __name__ == "__main__":
