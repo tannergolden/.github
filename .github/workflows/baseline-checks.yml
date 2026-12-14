@@ -212,12 +212,14 @@ jobs:
           args=(git --no-banner --redact --exit-code 2 --report-format json --report-path "$report"
             --config "${rules}/config.toml" --gitleaks-ignore-path "$rules" --ignore-gitleaks-allow)
 
-          # Choose the commits to scan: the ones this event adds, or every commit.
-          scope=""
+          # Choose the commits to scan: the ones this event adds, or every commit. git log -p shows a
+          # merge with no changes, so --remerge-diff shows Gitleaks each merge's own changes, such
+          # as a conflict resolution.
+          scope="--full-history --all"
           if [ "$FULL_HISTORY" != true ]; then
             case "$EVENT" in
               pull_request)
-                scope="--no-merges ${BASE_SHA}..${HEAD_SHA}"
+                scope="${BASE_SHA}..${HEAD_SHA}"
                 ;;
               push)
                 if [[ "$AFTER" =~ ^0+$ ]]; then
@@ -226,12 +228,12 @@ jobs:
                   exit 0
                 fi
                 if [[ ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-                  scope="--no-merges ${BEFORE}..${AFTER}"
+                  scope="${BEFORE}..${AFTER}"
                 elif [ "$REF_TYPE" = branch ]; then
                   # An --exclude pattern for --remotes leaves out refs/remotes/, or Git ignores it.
-                  scope="--no-merges ${AFTER} --not --exclude=origin/${REF_NAME} --remotes=origin"
+                  scope="${AFTER} --not --exclude=origin/${REF_NAME} --remotes=origin"
                 else
-                  scope="--no-merges ${AFTER} --not --remotes=origin"
+                  scope="${AFTER} --not --remotes=origin"
                 fi
                 ;;
               schedule) ;;
@@ -240,12 +242,10 @@ jobs:
                 ;;
             esac
           fi
-          if [ -n "$scope" ]; then
-            args+=("--log-opts=${scope}")
-          fi
+          args+=("--log-opts=--remerge-diff ${scope}")
           # Gitleaks reports no leaks when its range holds no commits, and when its git log fails,
           # so the commits are counted first, and a range Git cannot list fails the scan.
-          read -r -a revisions <<< "${scope:---all}"
+          read -r -a revisions <<< "$scope"
           if ! count="$(git rev-list --count "${revisions[@]}")"; then
             echo "::error title=Secret scan::Git cannot list the commits to scan (${revisions[*]//%/%25}), so none were scanned."
             exit 1
@@ -264,15 +264,25 @@ jobs:
           fi
 
           python3 - "$report" <<'PY'
-          import json, os, sys
+          import json, os, subprocess, sys
           findings = json.load(open(sys.argv[1], encoding="utf-8"))
           def esc(value):
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          def exists(commit, path):
+              return subprocess.run(["git", "cat-file", "-e", f"{commit}:{path}"], capture_output=True).returncode == 0
+          # For a file with a conflict in a merge, git log --remerge-diff puts a line in the file's
+          # header that Gitleaks does not know, so Gitleaks keeps the b/ of git's +++ b/<path> line.
+          # So the b/ goes where the path with it is not in the commit but the path without it is.
+          for f in findings:
+              if f["File"].startswith("b/") and not exists(f["Commit"], f["File"]) and exists(f["Commit"], f["File"][2:]):
+                  f["File"] = f["File"][2:]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("### Secret scan: leaks found\n\n| Rule | File | Line | Commit |\n| :--- | :--- | ---: | :--- |\n")
               for f in findings:
                   summary.write(f"| `{f['RuleID']}` | `{f['File']}` | {f['StartLine']} | `{f['Commit'][:12]}` |\n")
-                  print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it.")
+                  # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
+                  fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
