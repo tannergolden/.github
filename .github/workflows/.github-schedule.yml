@@ -63,6 +63,6 @@ jobs:
       actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms and the releases
       discussions: write # post the monthly summary, and close the automated posts that are done
-      issues: write # read the issue behind each help and idea post; the workflow's job asks for write
+      issues: write # read the issues the monthly summary counts; the workflow's job asks for write
       pull-requests: read # read the pull requests the monthly summary lists
     uses: ./.github/workflows/discussion-posts.yml
