@@ -314,8 +314,11 @@ jobs:
             echo "No workflow files, so there is nothing to lint."
             exit 0
           fi
-          # actionlint turns \n into a newline before it parses the template.
-          actionlint -format '{{range .}}::error file={{.Filepath}},line={{.Line}},col={{.Column}},title=actionlint ({{.Kind}})::{{.Message}}\n{{end}}' \
+          # actionlint turns \n into a newline before it parses the template. actionlint 1.7.12
+          # predates the vulnerability-alerts permission GitHub added on 2026-09-03, so that one
+          # scope is let through; drop the -ignore once a release lists it.
+          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
+            -format '{{range .}}::error file={{.Filepath}},line={{.Line}},col={{.Column}},title=actionlint ({{.Kind}})::{{.Message}}\n{{end}}' \
             || { echo "actionlint found errors; see the annotations."; exit 1; }
 
       - name: Run zizmor

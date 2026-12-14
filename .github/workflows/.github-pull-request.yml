@@ -59,6 +59,7 @@ jobs:
       contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # set the size, type and semver labels, and the version note
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: ./.github/workflows/pull-request-triage.yml
     with:
       # This repository ships its reusable workflows and the scripts they check out, such as the

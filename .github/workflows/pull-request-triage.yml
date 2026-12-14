@@ -19,12 +19,18 @@ name: Pull Request Triage
 # ships changed whatever the title says. A changed title swaps the type label it set. A promotion
 # carries pull requests already labeled, so it takes only 'type: release', which keeps it out of the
 # release notes. A pull request also takes the labels the issues it closes carry that
-# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A run for a fork's
-# or Dependabot's pull request holds a read-only token, so it reports the labels. A scheduled run
+# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A Dependabot pull
+# request that fixes a Dependabot alert takes 'type: security', which its chore title doesn't show:
+# while open, when it moves a package to the first version an open alert names as fixed; once
+# merged, when an alert for a package it moves was fixed within a day of the merge. It reads the
+# packages and versions from the metadata Dependabot writes in each commit message. With alerts off
+# or unreadable it warns and labels by the title alone. A run for a fork's or Dependabot's pull
+# request holds a read-only token, so it reports the labels. A scheduled run
 # labels every open pull request, theirs included, and every one merged since the latest release, so
 # the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
-# issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, and
-# the latest release's date.
+# issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, the
+# latest release's date, and for Dependabot's pull requests their commit messages and the
+# repository's Dependabot alerts.
 #
 # Release Preview: Comments on each promotion and hotfix pull request with the version to tag once
 # it merges, and the commands that tag it, as Releases & Versioning sets: a release candidate for a
@@ -324,6 +330,7 @@ jobs:
       contents: read # find the latest release's date
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # add and remove the type and semver labels
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     steps:
       - name: Label by the title
         env:
@@ -335,6 +342,7 @@ jobs:
           READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
           BODY: ${{ github.event.pull_request.body }}
           TYPE_LABELS: ${{ inputs.type-labels }}
           NO_RELEASE: ${{ inputs.no-release-types }}
@@ -345,7 +353,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import fnmatch, json, os, re, subprocess, sys, urllib.parse
+          import datetime, fnmatch, json, os, re, subprocess, sys, urllib.parse
 
           repo = os.environ["REPOSITORY"]
           header = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: \S")
@@ -436,6 +444,72 @@ jobs:
                   for l in issue["labels"]["nodes"] if takes(l["name"])
               )
 
+          dependabot = "dependabot[bot]"
+          security_label = type_labels.get("security", "type: security")
+          alerts_cache = []
+
+          def alerts():
+              """The repository's open and fixed Dependabot alerts, read once a run."""
+              if not alerts_cache:
+                  r = gh("--paginate", "--slurp", f"repos/{repo}/dependabot/alerts?state=open,fixed&per_page=100", check=False)
+                  if r.returncode:
+                      print("::warning title=Pull request labels::The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. Check that Dependabot alerts are on and the caller grants vulnerability-alerts: read.")
+                      alerts_cache.append([])
+                  else:
+                      alerts_cache.append([a for page in json.loads(r.stdout) for a in page])
+              return alerts_cache[0]
+
+          def updates(number, title):
+              """{package: new version} for what a Dependabot pull request updates, from the
+              metadata Dependabot writes in each commit message, or else from a 'bump X from A to
+              B' title. A version is None where neither gives one."""
+              found = {}
+              r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/commits?per_page=100", check=False)
+              if r.returncode == 0:
+                  for c in (c for page in json.loads(r.stdout) for c in page):
+                      for block in re.split(r"\n(?=- dependency-name:)", c["commit"]["message"]):
+                          name = re.search(r"^-? *dependency-name: *['\"]?([^'\"\n]+?)['\"]?\s*$", block, re.M)
+                          if name:
+                              version = re.search(r"^ *dependency-version: *['\"]?([^'\"\n]+?)['\"]?\s*$", block, re.M)
+                              found[name.group(1)] = version.group(1) if version else None
+              bump = re.search(r"\bbump (\S+) from \S+ to (\S+)", title, re.I)
+              if bump and found.get(bump.group(1)) is None:
+                  found[bump.group(1)] = bump.group(2)
+              return found
+
+          def bare(version):
+              return (version or "").strip().lstrip("vV")
+
+          def when(stamp):
+              return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+          def fixes_alert(number, title, merged_at=None):
+              """Whether a Dependabot pull request fixes a Dependabot alert: while open, it moves a
+              package to the first version an open alert names as fixed; once merged, an alert for
+              a package it moves was fixed within a day of the merge."""
+              moved = updates(number, title)
+              if not moved:
+                  return False
+              for alert in alerts():
+                  package = ((alert.get("dependency") or {}).get("package") or {}).get("name")
+                  if package not in moved:
+                      continue
+                  if merged_at:
+                      fixed = alert.get("fixed_at")
+                      if alert.get("state") == "fixed" and fixed and datetime.timedelta(0) <= when(fixed) - when(merged_at) <= datetime.timedelta(days=1):
+                          return True
+                  elif alert.get("state") == "open":
+                      patched = ((alert.get("security_vulnerability") or {}).get("first_patched_version") or {}).get("identifier")
+                      if patched and moved[package] and bare(patched) == bare(moved[package]):
+                          return True
+              return False
+
+          def security(author, number, title, merged_at=None):
+              """The security type label for a Dependabot pull request that fixes an alert."""
+              if author == dependabot and fixes_alert(number, title, merged_at):
+                  return frozenset({security_label})
+              return frozenset()
+
           def promotion(current):
               """A promotion's pull requests are labeled already, so it takes only the promotion label."""
               wanted = {promotion_label} if promotion_label else set()
@@ -458,7 +532,7 @@ jobs:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
                   result = promotion(current)
               else:
-                  extra = from_issues(number)
+                  extra = from_issues(number) | security(os.environ.get("AUTHOR", ""), number, os.environ["TITLE"])
                   result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), extra, number)
               if result is None:
                   print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
@@ -482,7 +556,9 @@ jobs:
                   else:
                       # Open pull requests are few, so each is asked; a merged one only if it names an issue.
                       ask = not merged or closes.search(pr.get("body") or "")
-                      result = plan(pr["title"], pr.get("body"), current, extra=from_issues(pr["number"]) if ask else frozenset(), number=pr["number"])
+                      extra = from_issues(pr["number"]) if ask else frozenset()
+                      extra |= security((pr.get("user") or {}).get("login", ""), pr["number"], pr["title"], pr.get("merged_at") if merged else None)
+                      result = plan(pr["title"], pr.get("body"), current, extra=extra, number=pr["number"])
                   if result is None:
                       return
                   wanted, add, remove = result
