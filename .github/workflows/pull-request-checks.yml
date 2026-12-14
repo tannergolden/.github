@@ -18,8 +18,10 @@ name: Pull Request Checks
 # merge makes the title the whole commit on the base branch, linked to the description, so both are
 # held to the same rules. A merge commit is held to the same rules, so a branch is brought up to
 # date by a rebase or by a merge whose message follows them, never by the Update branch button's
-# 'Merge branch ...' message. Sign-off is Sign-off's job. Reads only commit messages, through the
-# API. Runs only on pull requests.
+# 'Merge branch ...' message. A commit already on another long-lived branch, such as one of
+# Development's squash commits on a branch cut from it into Experimental, was checked when it
+# merged there, so it is left out. Sign-off is Sign-off's job. Reads only commit messages, through
+# the API. Runs only on pull requests.
 #
 # Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
 # allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
@@ -48,7 +50,7 @@ on:
         description: >-
           Comma-separated branches whose pull requests are promotions. A promotion's commits were
           checked when they merged, so Sign-off passes it and Commit Lint checks only its title and
-          description.
+          description. Commit Lint also leaves out any commit already on one of these branches.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -212,6 +214,8 @@ jobs:
           COMMITS: ${{ github.event.pull_request.commits }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -227,6 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           : > "${RUNNER_TEMP}/commits.jsonl"
+          : > "${RUNNER_TEMP}/merged.txt"
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion, so its commits are checked.
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
@@ -238,8 +243,23 @@ jobs:
             gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
               --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
               > "${RUNNER_TEMP}/commits.jsonl"
+            # The commits on each other long-lived branch that the base lacks, so the ones this
+            # pull request carries from it are left out below. A branch the repository lacks
+            # holds none. One that cannot be compared leaves its commits to be checked.
+            for branch in ${LONG_LIVED//,/ }; do
+              if [ "$branch" = "$BASE_REF" ]; then
+                continue
+              fi
+              if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
+                --jq '.commits[].sha' > "${RUNNER_TEMP}/branch.txt" 2> "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
+              elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.err" >&2
+                echo "::warning title=Commit lint::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+              fi
+            done
           fi
-          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          python3 - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
           import json, os, re, sys, unicodedata
 
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
@@ -327,8 +347,15 @@ jobs:
           if require_body and not body.strip():
               problems.append("Pull request: the description is empty, and it is the record the squash commit links to")
 
+          # A commit already on another long-lived branch was checked when it merged there, as a
+          # promotion's commits were, and changes only if that branch is rewritten.
+          merged = set(open(sys.argv[2], encoding="utf-8").read().split())
+          carried = 0
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
+              if c["sha"] in merged:
+                  carried += 1
+                  continue
               if c["login"] in exempt:
                   continue
               where = f"Commit {c['sha'][:12]}"
@@ -340,6 +367,8 @@ jobs:
               text, _ = footer_block(cbody)
               if require_body and not text:
                   problems.append(f"{where}: has no body saying why")
+          if carried:
+              print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Commit lint: {len(problems)} problems\n\n")
