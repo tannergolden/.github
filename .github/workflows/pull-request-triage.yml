@@ -212,6 +212,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           LOCKFILES: ${{ inputs.lockfiles }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
@@ -290,7 +291,7 @@ jobs:
 
           summary = []
           if os.environ["EVENT"] == "pull_request":
-              if os.environ["HEAD_REF"] in long_lived:
+              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries changes already reviewed, so it is not sized.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                       o.write("label=\n")
@@ -343,6 +344,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
@@ -536,7 +538,7 @@ jobs:
           if os.environ["EVENT"] == "pull_request":
               number = os.environ["NUMBER"]
               current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
-              if os.environ["HEAD_REF"] in long_lived:
+              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
                   result = promotion(current)
               else:

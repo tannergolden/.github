@@ -347,6 +347,7 @@ LABEL_ENV = {
     "EVENT": "pull_request",
     "NUMBER": "7",
     "HEAD_REF": "fix/x",
+    "HEAD_REPOSITORY": "owner/repo",
     "READ_ONLY": "false",
     "TITLE": "fix(x): 🐛 a",
     "OLD_TITLE": "",
@@ -449,6 +450,96 @@ class TitleSwaps(unittest.TestCase):
         result = run(self.script, env, routes)
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(changed(result), ({}, {}))
+
+
+SIZE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "NUMBER": "7",
+    "HEAD_REF": "feat/x",
+    "HEAD_REPOSITORY": "owner/repo",
+    "READ_ONLY": "false",
+    "LOCKFILES": "package-lock.json",
+    "LONG_LIVED": "Experimental, Development, Preview, Release",
+    "SMALL_AT": "10",
+    "MEDIUM_AT": "50",
+    "LARGE_AT": "200",
+    "EXTRA_LARGE_ABOVE": "1000",
+    "FAIL_ON_EXTRA_LARGE": "false",
+    "LABELS": "size: extra small, size: small, size: medium, size: large, size: extra large",
+}
+
+
+def changed_file(name, lines, status="added"):
+    return {"filename": name, "status": status, "additions": lines, "deletions": 0}
+
+
+def git(folder, *args):
+    """git in folder, with an identity and no global settings."""
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "HOME": str(folder),
+        "PATH": os.environ["PATH"],
+    }
+    return subprocess.run(
+        ["git", *args], cwd=folder, env=env, check=True, capture_output=True, text=True
+    ).stdout
+
+
+class SizeStep(unittest.TestCase):
+    """Runs the size step in a checkout of its own, with the fake gh serving pull request 7's
+    files and labels."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-size", "Count and label")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.checkout = self.folder / "checkout"
+        self.checkout.mkdir()
+        git(self.checkout, "init", "-q", "--object-format=sha256", "-b", "main")
+        git(self.checkout, "commit", "-q", "--allow-empty", "-m", "start")
+
+    def size(self, files, current=(), routes=(), **env):
+        routes = [
+            *routes,
+            route(r"/pulls/7/files", [list(files)]),
+            route(r"/pulls/7$", {"labels": [{"name": name} for name in current]}),
+            route(r"^repos/owner/repo/labels/", {}),
+            route(r"/issues/\d+/labels/", method="DELETE"),
+            route(r"/issues/\d+/labels$", method="POST"),
+        ]
+        return run(self.script, {**SIZE_ENV, **env}, routes, cwd=self.checkout)
+
+
+@needs_yq
+class ForkPromotions(SizeStep):
+    """A fork's branch named like a long-lived branch is a topic branch, as on the schedule."""
+
+    def test_a_fork_s_development_branch_is_sized(self):
+        fork = dict(HEAD_REF="Development", HEAD_REPOSITORY="someone/repo", READ_ONLY="true")
+        result = self.size([changed_file("a.py", 1500)], FAIL_ON_EXTRA_LARGE="true", **fork)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("::error title=Pull request size::1500 counted lines", result.log)
+        self.assertEqual(result.outputs, "label=size: extra large\n")
+
+    def test_this_repository_s_development_branch_is_a_promotion(self):
+        result = self.size([changed_file("a.py", 1500)], HEAD_REF="Development")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("A promotion from Development carries changes already reviewed", result.log)
+        self.assertEqual(result.outputs, "label=\n")
+
+    def test_a_fork_s_development_branch_is_labeled_by_its_title(self):
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        fork = dict(HEAD_REF="Development", HEAD_REPOSITORY="someone/repo", READ_ONLY="true")
+        env = {**LABEL_ENV, "TITLE": "feat(x): ✨ a", **fork}
+        result = run(script, env, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("Wants ['semver: minor', 'type: feature']", result.log)
+        self.assertNotIn("type: release", result.log)
 
 
 @needs_yq
