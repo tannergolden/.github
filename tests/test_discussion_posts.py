@@ -1924,5 +1924,44 @@ class StepRuns(unittest.TestCase):
         self.assertIn(f"Posted release v2.0.0: {SERVER}/{REPO}/discussions/101", done.log)
 
 
+@needs_yq
+class ScriptSource(unittest.TestCase):
+    """The job runs discussion-posts.py from the commit the run resolved this workflow to, as the
+    run's referenced workflows list it."""
+
+    OWN = "someone/app " + "a" * 64
+    SHARED = "tannergolden/.github " + "b" * 64
+    REFUSED = (
+        "::error title=Discussion posts::The run does not name one discussion posts workflow to "
+        "run the script of"
+    )
+
+    def setUp(self):
+        self.script, _ = fake_gh.step(
+            "discussion-posts.yml", "discussion-posts", "Find the commit this workflow runs from"
+        )
+
+    def source(self, *entries):
+        """The step, for a run whose referenced workflows of this name give these entries."""
+        routes = [fake_gh.route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        return fake_gh.run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
+
+    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
+        result = self.source(self.OWN, self.SHARED)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
+
+    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
+        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
+        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
+        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
+            with self.subTest(entries=entries):
+                result = self.source(*entries)
+                self.assertEqual(result.code, 1)
+                # Every entry, on the one line an annotation shows.
+                listed = ", ".join(entries) or "none"
+                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
+
+
 if __name__ == "__main__":
     unittest.main()
