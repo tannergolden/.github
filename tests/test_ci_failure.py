@@ -91,7 +91,11 @@ class CIFailure(unittest.TestCase):
                     "cannot tell whether Development passes."
                 )
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    f"Left the tracking issue as it is: `{other['name']}` did not finish, so this "
+                    "run cannot tell whether `Development` passes.",
+                    result.summary,
+                )
         with self.subTest("only this job still running"):
             failed = job(8, "push-baseline-checks / Gitleaks", "failure")
             result = self.track([failed, PASSED], issues=[issue(3)])
@@ -161,7 +165,11 @@ class CIFailure(unittest.TestCase):
                     "so it decides whether the branch passes."
                 )
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    f"Left the tracking issue as it is: [a newer run]({NEWER}) on `Development` "
+                    "decides whether the branch passes.",
+                    result.summary,
+                )
 
     def test_a_rerun_adds_no_second_comment_for_its_run(self):
         failed = job(8, "push-baseline-checks / Gitleaks", "failure")
@@ -177,7 +185,11 @@ class CIFailure(unittest.TestCase):
                 self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
                 note = "#3: already names this run, so it gets no second comment."
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    "[#3](https://github.com/owner/repo/issues/3) already names this run, so it "
+                    "gets no second comment.",
+                    result.summary,
+                )
         with self.subTest("another run's link only starts with this one's"):
             listed = route(r"/issues/3/comments\?", [[{"body": f"In [this run]({RUN}0)."}]])
             result = self.track([failed], issues=[issue(3)], routes=[listed])

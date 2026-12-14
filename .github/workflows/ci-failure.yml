@@ -52,37 +52,66 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
-          # Branch names hold no spaces, so the list is matched with its spaces removed.
-          if [[ ",${LONG_LIVED// /}," != *",${BRANCH},"* ]]; then
-            echo "${BRANCH} is not a long-lived branch, so its failures are not tracked."
-            exit 0
-          fi
           python3 - <<'PY'
-          import json, os, subprocess, sys, urllib.parse
+          import json, os, re, secrets, subprocess, sys, urllib.parse
 
           repo, branch, workflow = os.environ["REPOSITORY"], os.environ["BRANCH"], os.environ["WORKFLOW"]
-          run_url = f"{os.environ['SERVER']}/{repo}/actions/runs/{os.environ['RUN_ID']}"
+          server, sha = os.environ["SERVER"], os.environ["SHA"]
+          run_url = f"{server}/{repo}/actions/runs/{os.environ['RUN_ID']}"
           title = f"{workflow} is failing on {branch}"
+          long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          jobs = []  # the run's other jobs, each with its result, for the summary
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(markdown):
+              """Markdown as a table cell: GFM splits cells at a pipe even inside code, unless escaped."""
+              return markdown.replace("|", "\\|")
+
+          def summary(icon, outcome, lead):
+              # The branch, commit and attempt it judged, then each other job's result.
+              lines = [f"### {icon} CI failure: {outcome}", "", lead, "",
+                       f"- **Branch:** {code(branch)}",
+                       f"- **Commit:** [`{sha[:12]}`]({server}/{repo}/commit/{sha})",
+                       f"- **Run attempt:** {os.environ['RUN_ATTEMPT']}"]
+              if jobs:
+                  lines += ["", f"#### Jobs ({len(jobs)})", "", "| Job | Result |", "| --- | --- |"]
+                  lines += [f"| {cell(code(name[:200]))} | {cell(code(result))} |" for name, result in jobs[:50]]
+                  if len(jobs) > 50:
+                      lines += ["", f"…and {len(jobs) - 50} more, listed in the log."]
+                      # The runner obeys a `##[command]` anywhere in a line, so the names print
+                      # with commands stopped, under a token no job name can know.
+                      token = secrets.token_hex(16)
+                      print(f"::stop-commands::{token}")
+                      print("Jobs: " + ", ".join(f"{' '.join(name.split())} ({result})" for name, result in jobs))
+                      print(f"::{token}::")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
                   method = args[args.index("-X") + 1] if "-X" in args else "GET"
                   path = next((a for a in args if a.startswith("repos/")), "")
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
                   sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
               return r
 
-          notes = []
-
-          def say(note):
-              """Says in the log, and in the summary, why the tracking issue was left as it is."""
+          def leave(note, icon, outcome, lead):
+              """Leaves the tracking issue as it is, and says why in the log and the summary."""
               print(note)
-              notes.append(note)
+              summary(icon, outcome, lead)
+              sys.exit(0)
 
-          def finish():
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                  out.write(f"### CI failure: {len(failed)} failed jobs on {branch}\n")
-                  out.writelines(f"\n{note}\n" for note in notes)
+          if branch not in long_lived:
+              print(f"{branch} is not a long-lived branch, so its failures are not tracked.")
+              summary("➖", "not tracked", f"{code(branch)} is not a long-lived branch, so its failures are not tracked.")
               sys.exit(0)
 
           pages = json.loads(gh("--paginate", "--slurp",
@@ -97,30 +126,47 @@ jobs:
               error = (f"This job cannot find its own entry among the run's jobs, so it cannot tell "
                        f"whether the others have finished: {why}.")
               print("::error title=CI failure::" + error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+              summary("❌", "could not finish", "This job cannot find its own entry among the run's jobs, so it "
+                      f"cannot tell whether the others have finished: {code(why)}.")
               sys.exit(1)
+          jobs[:] = [(j["name"], j.get("conclusion") or j.get("status") or "unknown") for j in others]
           failed = sorted(j["name"] for j in others if j.get("conclusion") in ("failure", "timed_out"))
+          waiting = sorted(j["name"] for j in others if j.get("conclusion") in ("cancelled", None))
           unsettled = sorted(f"{j['name']} ({j.get('conclusion') or j.get('status')})" for j in others
                              if j.get("conclusion") in ("cancelled", None))
+          head = f"{len(failed)} failed {'job' if len(failed) == 1 else 'jobs'} on {code(branch)}"
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
               if failed:
                   print(f"::warning title=CI failure::This repository has issues turned off, so no issue tracks the failure of {', '.join(failed)}.")
+                  summary("⚠️", head, "This repository has issues turned off, so no issue tracks the failure.")
+              elif unsettled:
+                  summary("⏸️", f"cannot tell whether {code(branch)} passes",
+                          f"{', '.join(code(name) for name in waiting)} did not finish, so this run cannot tell "
+                          f"whether {code(branch)} passes. This repository has issues turned off, so no issue "
+                          "tracks failures.")
+              else:
+                  summary("✅", f"{code(branch)} passes", "This repository has issues turned off, so no issue tracks failures.")
               sys.exit(0)
           # A failed job settles that the branch fails, even when a fail-fast matrix cancels the rest.
           # Without one, a job that was cancelled or has not finished leaves open whether it passes.
           if not failed and unsettled:
-              say(f"Left the tracking issue as it is: {', '.join(unsettled)} did not finish, "
-                  f"so this run cannot tell whether {branch} passes.")
-              finish()
+              leave(f"Left the tracking issue as it is: {', '.join(unsettled)} did not finish, "
+                    f"so this run cannot tell whether {branch} passes.",
+                    "⏸️", "left as it is",
+                    f"Left the tracking issue as it is: {', '.join(code(name) for name in waiting)} did not "
+                    f"finish, so this run cannot tell whether {code(branch)} passes.")
           # Only the newest push run on the branch tells whether it passes now, so runs that overlap
           # or finish out of order, and re-runs of an older one, leave the issue to it.
           workflow_id = json.loads(gh(f"repos/{repo}/actions/runs/{os.environ['RUN_ID']}").stdout)["workflow_id"]
           newest = json.loads(gh(f"repos/{repo}/actions/workflows/{workflow_id}/runs"
                                  f"?branch={urllib.parse.quote(branch, safe='')}&event=push&per_page=1").stdout)["workflow_runs"]
           if newest and newest[0]["id"] != int(os.environ["RUN_ID"]):
-              say(f"Left the tracking issue as it is: {newest[0]['html_url']} is a newer run on {branch}, "
-                  "so it decides whether the branch passes.")
-              finish()
+              leave(f"Left the tracking issue as it is: {newest[0]['html_url']} is a newer run on {branch}, "
+                    "so it decides whether the branch passes.",
+                    "⏭️", "left to a newer run",
+                    f"Left the tracking issue as it is: [a newer run]({server}/{repo}/actions/runs/{int(newest[0]['id'])}) "
+                    f"on {code(branch)} decides whether the branch passes.")
           pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100").stdout)
           tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i]
 
@@ -131,32 +177,43 @@ jobs:
               return any(f"({run_url})" in (text or "") for text in texts)
 
           if failed:
-              jobs = "\n".join(f"- `{name}`" for name in failed)
+              names = "\n".join(f"- `{name}`" for name in failed)
               if tracking:
                   number = tracking[0]["number"]
+                  link = f"[#{number}]({server}/{repo}/issues/{number})"
                   if names_this_run(tracking[0]):
-                      say(f"#{number}: already names this run, so it gets no second comment.")
+                      print(f"#{number}: already names this run, so it gets no second comment.")
+                      lead = f"{link} already names this run, so it gets no second comment."
                   else:
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/comments",
-                         "-f", f"body=It failed again at {os.environ['SHA']}, in [this run]({run_url}):\n\n{jobs}\n")
+                         "-f", f"body=It failed again at {sha}, in [this run]({run_url}):\n\n{names}\n")
                       print(f"#{number}: added this failed run.")
+                      lead = f"Added this run to {link}, which tracks the failure."
               else:
-                  body = (f"{workflow} failed on `{branch}` at {os.environ['SHA']}, in [this run]({run_url}).\n\n"
-                          f"The jobs that failed:\n\n{jobs}\n\n"
+                  body = (f"{workflow} failed on `{branch}` at {sha}, in [this run]({run_url}).\n\n"
+                          f"The jobs that failed:\n\n{names}\n\n"
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
                   args = ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}"]
                   if gh(f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}", check=False).returncode == 0:
                       args += ["-f", f"labels[]={os.environ['LABEL']}"]
+                      labeled = f", labeled {code(os.environ['LABEL'])}"
                   else:
                       print(f"::warning title=CI failure::The label '{os.environ['LABEL']}' does not exist here, so the issue has none.")
+                      labeled = f"; the label {code(os.environ['LABEL'])} does not exist here, so it has none"
                   number = json.loads(gh(*args).stdout)["number"]
                   print(f"#{number}: opened for this failure.")
+                  lead = f"Opened [#{number}]({server}/{repo}/issues/{number}) to track the failure{labeled}."
+              summary("⚠️", head, lead)
           else:
+              closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
-                     "-f", f"body={workflow} passes again on `{branch}` at {os.environ['SHA']}, in [this run]({run_url}).")
+                     "-f", f"body={workflow} passes again on `{branch}` at {sha}, in [this run]({run_url}).")
                   gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
                   print(f"#{issue['number']}: closed, since the branch passes again.")
-          finish()
+                  closed.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
+              lead = (f"Closed {', '.join(closed)}, since the branch passes again." if closed
+                      else "No issue tracks a failure here, so there is nothing to close.")
+              summary("✅", f"{code(branch)} passes", lead)
           PY
