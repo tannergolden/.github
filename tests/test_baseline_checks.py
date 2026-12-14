@@ -1,6 +1,7 @@
 """Baseline Checks: the secret scan's choice of commits, run as the workflow runs it on SHA-256
 fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs."""
 
+import ast
 import os
 import re
 import subprocess
@@ -254,6 +255,21 @@ class SecretScanRange(unittest.TestCase):
                 ("config.txt", f"{merge}:b/config.txt:test:1"),
             ],
         )
+
+
+@needs_yq
+class HygieneStep(unittest.TestCase):
+    def test_its_python_imports_only_what_it_uses(self):
+        script, _ = step("baseline-checks.yml", "hygiene", "Check the repository")
+        tree = ast.parse(re.search(r"<<'PY'\n(.*?)\nPY$", script, re.S).group(1))
+        imported = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        self.assertEqual(imported - used, set())
 
 
 if __name__ == "__main__":

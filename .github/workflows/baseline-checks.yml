@@ -387,7 +387,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, re, subprocess, sys
+          import os, subprocess, sys
 
           def git(*args):
               return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
