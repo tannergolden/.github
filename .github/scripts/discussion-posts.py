@@ -16,7 +16,7 @@ the work from the event:
   readers gets none: news is a release, a change readers would notice, or someone other than the
   owner or a bot taking part.
   Every day, each automated post that has served its purpose closes: a release post or summary
-  once nobody has commented for the set number of days.
+  once nobody has commented or replied for the set number of days.
 
 Each post follows the category's form as it stands on the default branch when the post is made:
 the repository's own form, or else its owner's default from the owner's .github repository. Each
@@ -1484,7 +1484,9 @@ class Run:
                       pageInfo { hasNextPage endCursor }
                       nodes {
                         id number url body createdAt isAnswered answerChosenAt
-                        comments(last: 1) { nodes { createdAt } }
+                        comments(last: 10) {
+                          nodes { createdAt replies(last: 1) { nodes { createdAt } } }
+                        }
                       }
                     }
                   }
@@ -1510,8 +1512,14 @@ class Run:
             self.close_if_done(node, kind, key)
 
     def quiet_days(self, node):
+        """Days since anyone last took part in a post: since it was made, its answer chosen, or
+        its newest comment or reply made. GitHub lists a reply under the comment it answers, not
+        among the post's comments, so the sweep reads the newest reply under each of the ten
+        newest comments."""
         times = [node["createdAt"], node.get("answerChosenAt") or node["createdAt"]]
-        times += [c["createdAt"] for c in node["comments"]["nodes"]]
+        for comment in node["comments"]["nodes"]:
+            times.append(comment["createdAt"])
+            times += [reply["createdAt"] for reply in comment["replies"]["nodes"]]
         last = max(datetime.datetime.fromisoformat(t.replace("Z", "+00:00")) for t in times)
         return (self.now - last).days
 
@@ -1522,8 +1530,8 @@ class Run:
             self.close(
                 node,
                 "OUTDATED",
-                f"This {what} has had no new comments for {plural(days, 'day')}, so it's "
-                "closing to keep these discussions current. Everything in it still stands. "
+                f"This {what} has had no new comments or replies for {plural(days, 'day')}, so "
+                "it's closing to keep these discussions current. Everything in it still stands. "
                 "If you have a question about it, start a new discussion and link this one.",
             )
 

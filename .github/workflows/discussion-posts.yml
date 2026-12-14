@@ -25,7 +25,7 @@ name: Discussion Posts
 # change in a group readers notice (features, fixes, security and the like) and nobody but the
 # owner and bots taking part.
 # Every day, closes each automated post that is done: a release post or summary after the set
-# number of days with no new comments. A note says why before each one closes.
+# number of days with no new comments or replies. A note says why before each one closes.
 #
 # Each post adds what readers can't get where the facts already live, and links the rest: it gives
 # the gist of a pull request, never a copy of its description, diff or notes.
@@ -85,7 +85,7 @@ on:
         default: question
       close-after-days:
         description: >-
-          Days with no new comment before a release post or a monthly summary closes.
+          Days with no new comment or reply before a release post or a monthly summary closes.
         type: number
         required: false
         default: 30

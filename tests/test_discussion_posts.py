@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import fake_gh
 from fake_api import needs_yq
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +158,25 @@ def run(fake, event_name, event, **env):
         job.now = NOW
         job.main(event_name, event)
     return job, out.getvalue()
+
+
+def run_step(event_name, event, routes, **env):
+    """Run the workflow's step as the runner runs it, on EVENT, with a fake gh that answers
+    ROUTES, and return the run."""
+    script, _ = fake_gh.step(
+        "discussion-posts.yml", "discussion-posts", "Post and close discussions"
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, ".discussion-posts").symlink_to(ROOT)
+        Path(folder, "event.json").write_text(json.dumps(event), encoding="utf-8")
+        values = {
+            "REPOSITORY": REPO,
+            "SERVER_URL": SERVER,
+            "GITHUB_EVENT_NAME": event_name,
+            "GITHUB_EVENT_PATH": str(Path(folder, "event.json")),
+        }
+        values.update(env)
+        return fake_gh.run(script, values, routes, cwd=folder)
 
 
 def section(body, label):
@@ -885,6 +905,9 @@ class MonthlySummary(unittest.TestCase):
 
 class Sweep(unittest.TestCase):
     def node(self, number, kind, key, created, comments=(), **extra):
+        """An open automated post. Each of COMMENTS is when it was made, or that and when the
+        newest reply under it was made, as the sweep reads them."""
+        threads = [(c, ()) if isinstance(c, str) else c for c in comments]
         return {
             "id": f"D_{number}",
             "number": number,
@@ -893,7 +916,12 @@ class Sweep(unittest.TestCase):
             "createdAt": created,
             "isAnswered": False,
             "answerChosenAt": None,
-            "comments": {"nodes": [{"createdAt": c} for c in comments]},
+            "comments": {
+                "nodes": [
+                    {"createdAt": at, "replies": {"nodes": [{"createdAt": r} for r in replies]}}
+                    for at, replies in threads
+                ]
+            },
             **extra,
         }
 
@@ -914,7 +942,22 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="close")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED"), ("D_3", "OUTDATED")])
         (note, _) = fake.made("addDiscussionComment")
-        self.assertIn("no new comments for 30 days", note["body"])
+        self.assertIn("no new comments or replies for 30 days", note["body"])
+
+    def test_a_reply_keeps_a_post_open_as_a_comment_does(self):
+        # GitHub lists a reply under the comment it answers, not among the discussion's comments,
+        # so a post whose talk is all in replies is still being talked about.
+        old, recent = "2026-10-01T00:00:00Z", "2026-11-25T00:00:00Z"
+        fake = FakeGitHub(
+            discussions=[
+                self.node(1, "release", "v1.0.0", old, [(old, [recent]), old]),
+                self.node(2, "summary", "2026-09", old, [(old, [old])]),
+            ]
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("has had no new comments or replies for 30 days", note)
 
     def test_the_close_after_days_input_sets_the_wait(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1.0.0", "2026-11-20T00:00:00Z")])
@@ -1423,6 +1466,43 @@ class Wording(unittest.TestCase):
         self.assertEqual(posts.more(10, 13, "issue"), "\n\nAnd 3 more issues.")
         self.assertEqual(posts.more(5, 6, "file"), "\n\nAnd 1 more file.")
         self.assertEqual(posts.more(5, 5, "file"), "")
+
+
+@needs_yq
+class StepRuns(unittest.TestCase):
+    """The workflow's step, run as the runner runs it, with a fake gh answering its calls."""
+
+    def ago(self, days):
+        moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        return moment.isoformat().replace("+00:00", "Z")
+
+    def post(self, number, comments):
+        """An open release post, made 90 days ago, with COMMENTS."""
+        return {
+            "id": f"D_{number}",
+            "number": number,
+            "url": f"{SERVER}/{REPO}/discussions/{number}",
+            "body": f"x\n\n<!-- discussion-posts: release v1.{number}.0 -->",
+            "createdAt": self.ago(90),
+            "isAnswered": False,
+            "answerChosenAt": None,
+            "comments": {"nodes": comments},
+        }
+
+    def sweep(self, *nodes):
+        """Run the daily sweep on the open posts NODES."""
+        found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
+        answer = {"data": {"repository": {"discussions": found}}}
+        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)], POSTS="close")
+
+    def test_the_sweep_counts_a_reply_as_activity(self):
+        # A reply two days old, under a comment from 60 days ago, keeps its post open.
+        replied = [{"createdAt": self.ago(60), "replies": {"nodes": [{"createdAt": self.ago(2)}]}}]
+        quiet = [{"createdAt": self.ago(60), "replies": {"nodes": []}}]
+        done = self.sweep(self.post(1, replied), self.post(2, quiet))
+        self.assertEqual(done.code, 0, done.log)
+        self.assertIn(f"Closed {SERVER}/{REPO}/discussions/2 as outdated", done.log)
+        self.assertNotIn("discussions/1 as", done.log)
 
 
 if __name__ == "__main__":
