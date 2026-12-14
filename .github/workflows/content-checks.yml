@@ -647,17 +647,34 @@ jobs:
               print(f"::warning title=Merge conflict::The label '{label}' does not exist here, so none is set.")
               sys.exit(0)
 
-          conflicts = 0
-          for number in numbers:
-              # GitHub works out mergeability in the background: null means not yet known.
-              pr = None
+          def settled():
+              """Yields each pull request's number with what GitHub reports about it once it knows the
+              mergeability, or with None if it does not in time. GitHub works it out in the
+              background: null means not yet known. Each round asks again about every pull request
+              still unknown, so they wait together, and asking stops after five minutes, well inside
+              the job's timeout."""
+              unknown, deadline = list(numbers), time.monotonic() + 300
               for wait in (0, 3, 5, 10, 15, 20):
-                  time.sleep(wait)
-                  pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
-                  if pr["mergeable"] is not None or pr["state"] != "open":
+                  if not unknown or time.monotonic() + wait > deadline:
                       break
-              if pr["state"] != "open" or pr["mergeable"] is None:
+                  time.sleep(wait)
+                  for number in list(unknown):
+                      if time.monotonic() > deadline:
+                          break
+                      pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
+                      if pr["mergeable"] is not None or pr["state"] != "open":
+                          unknown.remove(number)
+                          yield number, pr
+              for number in unknown:
+                  yield number, None
+
+          conflicts = 0
+          for number, pr in settled():
+              if pr is None:
                   print(f"#{number}: mergeability unknown, so its label is left as it is.")
+                  continue
+              if pr["state"] != "open":
+                  print(f"#{number}: closed, so its label is left as it is.")
                   continue
               has = label in {l["name"] for l in pr["labels"]}
               conflicting = pr["mergeable"] is False and pr.get("mergeable_state") == "dirty"

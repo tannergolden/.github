@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import WORKFLOWS, run, step
+from fake_gh import WORKFLOWS, route, run, step
 
 
 def action_step(job, name):
@@ -215,6 +215,125 @@ class CheckSpelling(unittest.TestCase):
                 ),
             ],
         )
+
+
+# A clock for the step's own Python, the one python3 - runs, so a test sees how long the step takes
+# without waiting for it: time.sleep moves the clock on, time.monotonic reads it, and each command
+# the step runs, such as a gh call, takes FAKE_CLOCK_COST seconds. The step's Python writes the
+# seconds it took to FAKE_CLOCK_LOG as it ends.
+FAKE_CLOCK = """\
+import sys
+
+if sys.argv == ["-"]:
+    import atexit, os, subprocess, time
+
+    now, cost, real_run = [0.0], float(os.environ["FAKE_CLOCK_COST"]), subprocess.run
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def run(*args, **kwargs):
+        now[0] += cost
+        return real_run(*args, **kwargs)
+
+    @atexit.register
+    def log():
+        with open(os.environ["FAKE_CLOCK_LOG"], "w", encoding="utf-8") as out:
+            out.write(str(now[0]))
+
+    time.sleep, time.monotonic, subprocess.run = sleep, lambda: now[0], run
+"""
+
+
+def pull(number, mergeable, state, labels=()):
+    """A pull request into main as GitHub reports it: mergeable is None until GitHub knows."""
+    return {
+        "number": number,
+        "state": "open",
+        "mergeable": mergeable,
+        "mergeable_state": state,
+        "labels": [{"name": name} for name in labels],
+        "base": {"ref": "main"},
+    }
+
+
+@needs_yq
+class MergeConflict(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(
+            "content-checks.yml", "merge-conflict", "Label conflicting pull requests"
+        )
+
+    def label(self, pulls, cost=1, **env):
+        """Runs the step for a push to main, or for the event env gives, over these pull requests
+        with each gh call taking `cost` seconds; returns the run and the seconds the step took."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "sitecustomize.py").write_text(FAKE_CLOCK, encoding="utf-8")
+            routes = [
+                route(r"^repos/acme/demo$", {"has_pull_requests": True}),
+                route(r"/pulls\?state=open&base=main&", [[{"number": p["number"]} for p in pulls]]),
+                route(r"/labels/status%3A%20conflict$", {"name": "status: conflict"}),
+                *(route(rf"/pulls/{p['number']}$", p) for p in pulls),
+                route(r"/issues/[0-9]+/labels$", "[]", method="POST"),
+                route(r"/issues/[0-9]+/labels/status%3A%20conflict$", "", method="DELETE"),
+            ]
+            event = {
+                "REPOSITORY": "acme/demo",
+                "EVENT": "push",
+                "ACTOR": "octocat",
+                "DELETED": "false",
+                "BRANCH": "main",
+                "NUMBER": "",
+                "FROM_FORK": "false",
+                "LABEL": "status: conflict",
+                "PYTHONPATH": folder,
+                "FAKE_CLOCK_COST": cost,
+                "FAKE_CLOCK_LOG": Path(folder, "clock"),
+            }
+            result = run(self.script, {**event, **env}, routes)
+            return result, float(Path(folder, "clock").read_text(encoding="utf-8"))
+
+    def test_pull_requests_github_has_not_worked_out_wait_together(self):
+        unknown = [pull(number, None, "unknown") for number in range(3, 15)]
+        result, seconds = self.label(
+            [pull(1, False, "dirty"), pull(2, True, "clean", ["status: conflict"]), *unknown]
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: conflicts with main; labeled.", result.log)
+        self.assertIn("#2: no longer conflicts; label removed.", result.log)
+        for number in range(3, 15):
+            self.assertIn(
+                f"#{number}: mergeability unknown, so its label is left as it is.", result.log
+            )
+            asked = [c for c in result.calls if c[-1] == f"repos/acme/demo/pulls/{number}"]
+            self.assertEqual(len(asked), 6)
+        self.assertEqual(result.summary, "### Merge conflict: 1 of 14 pull requests conflict\n")
+        # One set of waits, 53 seconds, for all twelve. Asked one at a time, they took 715 seconds,
+        # past the job's 10-minute timeout.
+        self.assertLess(seconds, 300)
+
+    def test_a_pull_request_that_closed_since_it_was_listed_is_reported_as_closed(self):
+        closed = {**pull(3, None, "unknown", ["status: conflict"]), "state": "closed"}
+        result, _ = self.label([pull(1, None, "unknown"), closed])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: mergeability unknown, so its label is left as it is.", result.log)
+        self.assertIn("#3: closed, so its label is left as it is.", result.log)
+        self.assertNotIn("#3: mergeability unknown", result.log)
+        self.assertEqual(sum(c[-1] == "repos/acme/demo/pulls/3" for c in result.calls), 1)
+        self.assertFalse(result.called("POST", "issues/3/") or result.called("DELETE", "issues/3/"))
+
+    def test_asking_stops_after_five_minutes_however_slow_github_is(self):
+        result, seconds = self.label(
+            [pull(number, None, "unknown") for number in range(1, 9)], cost=10
+        )
+        self.assertEqual(result.code, 0, result.log)
+        for number in range(1, 9):
+            self.assertIn(
+                f"#{number}: mergeability unknown, so its label is left as it is.", result.log
+            )
+        self.assertEqual(result.summary, "### Merge conflict: 0 of 8 pull requests conflict\n")
+        # The three calls before the asking, five minutes of it, and the call under way at the end.
+        self.assertLessEqual(seconds, 3 * 10 + 300 + 10)
 
 
 if __name__ == "__main__":
