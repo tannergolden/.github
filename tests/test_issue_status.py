@@ -135,6 +135,25 @@ class IssueStatus(unittest.TestCase):
         self.assertIn("::error title=Issue status::status-prefix must not be empty", result.log)
         self.assertEqual(result.calls, [])
 
+    def test_a_label_already_gone_counts_as_removed(self):
+        gone = route(
+            r"/issues/7/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"
+        )
+        result = self.status([gone, graphql(closes=[issue(7, "status: ready")])])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(removed(result, 7, "status: ready"))
+        self.assertTrue(added(result, 7, REVIEW))
+
+    def test_any_other_failure_to_remove_a_label_fails_the_run(self):
+        failed = route(
+            r"/issues/7/labels/", method="DELETE", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
+        result = self.status([failed, graphql(closes=[issue(7, "status: ready")])])
+        self.assertEqual(result.code, 1)
+        path = "repos/owner/repo/issues/7/labels/status%3A%20ready"
+        self.assertIn(f"gh api DELETE {path} failed: gh: Server Error (HTTP 502)", result.log)
+        self.assertFalse(added(result, 7, REVIEW))
+
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
         for repository in ("2048/game", "owner/2048", "owner/true", "null/repo"):
