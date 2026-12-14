@@ -1010,5 +1010,92 @@ class PostNote(unittest.TestCase):
         self.assertIn("::notice title=Release preview::#3: HTTP 403: Resource not accessible", log)
 
 
+@needs_yq
+class NoteWriteFailure(unittest.TestCase):
+    """The preview step when gh cannot write the note: only a 403 says the token cannot comment,
+    and any other failure is shown as it is."""
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-triage.yml", "release-preview", "Write the version note"
+        )
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = folder.name
+        self.git("init", "-q", "--object-format=sha256", "-b", "Development")
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: 🎉 start")
+        self.git("branch", "Preview")
+        self.git("branch", "Release")
+        self.git("commit", "-q", "--allow-empty", "-m", "feat(a): ✨ one")
+        for branch in ("Development", "Preview", "Release"):
+            self.git("update-ref", f"refs/remotes/origin/{branch}", branch)
+        # Where the job checks out the script beside the workflow.
+        scripts = Path(self.path, ".release-workflow", ".github", "scripts")
+        scripts.mkdir(parents=True)
+        (scripts / "release-version.py").symlink_to(SCRIPT)
+
+    def git(self, *args):
+        return fixture_git(self.path, *args)
+
+    def write_note(self, stderr):
+        """The step for promotion #3, with gh failing to add its note with this error."""
+        sha = self.git("rev-parse", "HEAD").strip()
+        pull = {
+            "number": 3,
+            "state": "open",
+            "title": "chore(release): 🔖 promote",
+            "head": {"ref": "Development", "sha": sha, "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "Preview"},
+        }
+        routes = [
+            route(r"/pulls/3$", [pull]),
+            route(r"/releases\?", [[]]),
+            route(r"/issues/3/comments\?", [[]]),
+            route(r"/issues/3/comments$", method="POST", status=1, stderr=stderr),
+        ]
+        env = {
+            "MODE": "preview",
+            "GH_TOKEN": "x",
+            "REPOSITORY": "owner/repo",
+            "NUMBER": "3",
+            "DEVELOPMENT_BRANCH": "Development",
+            "PRERELEASE_BRANCH": "Preview",
+            "RELEASE_BRANCH": "Release",
+        }
+        result = run(self.script, env, routes, cwd=self.path)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"), result.log)
+        return result.log
+
+    def test_a_403_says_the_token_cannot_comment(self):
+        log = self.write_note("gh: Resource not accessible by integration (HTTP 403)\n")
+        self.assertIn(
+            "::notice title=Release preview::#3: gh: Resource not accessible by integration "
+            "(HTTP 403)\n",
+            log,
+        )
+        self.assertIn(
+            "#3: v0.1.0-rc.1; the note is not written, since the token cannot comment.", log
+        )
+
+    def test_any_other_failure_is_shown_as_it_is(self):
+        cases = {
+            "a server error": "gh: Server Error (HTTP 502)\n",
+            "a rate limit": "gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n",
+            "an error of two lines": "gh: Validation Failed (HTTP 422)\nbody is too long\n",
+        }
+        for case, stderr in cases.items():
+            with self.subTest(case):
+                log = self.write_note(stderr)
+                # On one line, as a workflow command needs.
+                shown = stderr.strip().replace("\n", "%0A")
+                warning = "::warning title=Release preview::#3: the note could not be written: "
+                self.assertIn(f"{warning}{shown}\n", log)
+                self.assertIn(
+                    "#3: v0.1.0-rc.1; the note is not written, since the write failed.", log
+                )
+                self.assertNotIn("cannot comment", log)
+
+
 if __name__ == "__main__":
     unittest.main()

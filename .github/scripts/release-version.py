@@ -627,9 +627,16 @@ def post_note(repo, number, body):
         api_write("PATCH", f"repos/{repo}/issues/comments/{ours[0]['id']}", {"body": body})
         return "updated"
     except subprocess.CalledProcessError as error:
-        # A fork's or Dependabot's run holds a read-only token.
-        print(f"::notice title=Release preview::#{number}: {error.stderr.strip() or error}")
-        return "not written, since the token cannot comment"
+        reason = error.stderr.strip() or str(error)
+        # A workflow command ends at a line break and decodes %, so those are escaped.
+        shown = reason.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        if "HTTP 403" in reason and "rate limit" not in reason.lower():
+            # Short of a rate limit, a 403 means the token may not comment here.
+            print(f"::notice title=Release preview::#{number}: {shown}")
+            return "not written, since the token cannot comment"
+        # Any other failure, such as a server error, a rate limit or a note too long, is shown.
+        print(f"::warning title=Release preview::#{number}: the note could not be written: {shown}")
+        return "not written, since the write failed"
 
 
 def preview():
