@@ -25,12 +25,6 @@ body:
         - Something else
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### ❓ Your Question
-
-        Ask one question, then say what you want to achieve: the best answer is sometimes a different route to the same goal.
   - type: textarea
     id: question
     attributes:
@@ -46,12 +40,6 @@ body:
       description: The bigger task behind the question, and what a good result looks like.
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### 🔍 What You Tried
-
-        For something that isn't working, these let someone answer without guessing. Skip them for a plain how-to question.
   - type: textarea
     id: tried
     attributes:

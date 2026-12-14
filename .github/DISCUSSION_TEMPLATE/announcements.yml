@@ -30,12 +30,6 @@ body:
       label: 📅 When It Takes Effect
       description: The date, and the time with its time zone if it matters.
       placeholder: 6 March 2027
-  - type: markdown
-    attributes:
-      value: |
-        ### 📢 The Announcement
-
-        Write the first sentence for someone who reads nothing else.
   - type: textarea
     id: announcement
     attributes:

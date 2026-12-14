@@ -22,12 +22,6 @@ body:
         - Something else
     validations:
       required: true
-  - type: markdown
-    attributes:
-      value: |
-        ### 🎯 The Problem
-
-        Say what is hard or missing today, and for whom.
   - type: textarea
     id: problem
     attributes:
@@ -45,12 +39,6 @@ body:
     attributes:
       label: 🔀 Workarounds & Alternatives
       description: How you get by today, and other ways to solve it that you considered.
-  - type: markdown
-    attributes:
-      value: |
-        ### 💡 The Idea
-
-        A rough direction is enough: the discussion is where it takes shape.
   - type: textarea
     id: idea
     attributes:
