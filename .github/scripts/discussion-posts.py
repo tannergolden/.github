@@ -243,7 +243,7 @@ class Form:
                 return [o["label"] if isinstance(o, dict) else o for o in options]
         return []
 
-    def render(self, title, values, promises=True):
+    def render(self, title, values, promises=True, fitted=False):
         """The title and body of a post that fills the form with VALUES, keyed by field id.
 
         The body is what GitHub makes of a submitted form: every field but the markdown blocks,
@@ -255,7 +255,8 @@ class Form:
         those are ticked. Raises Missing for a required field left empty.
 
         Without PROMISES, the checkbox lists are left out: a reply makes none of the promises a
-        form asks of a post.
+        form asks of a post. FITTED leaves out an optional field with no value, rather than
+        showing it with no response, for a post that fills only the fields that fit it.
         """
         sections, missing = [], []
         for field in self.fields:
@@ -301,6 +302,8 @@ class Form:
             if not text:
                 if required:
                     missing.append(label)
+                elif fitted:
+                    continue
                 text = NO_RESPONSE
             sections.append(f"### {label}\n\n{text}")
         if missing:
@@ -640,24 +643,25 @@ class Run:
                 return node
         return None
 
-    def compose(self, post, key, title, values):
-        """The category, title and body of a post, or None when the form cannot take it."""
+    def compose(self, post, key, title, values, fitted=False):
+        """The category, title and body of a post, or None when the form cannot take it. A FITTED
+        post fills only the fields that fit it: no checkbox lists, and no empty optional field."""
         slug = self.slug_for(post)
         category = self.category(slug)
         form = self.form(slug) if category else None
         if not form:
             return None
         try:
-            title, body = form.render(title, values)
+            title, body = form.render(title, values, promises=not fitted, fitted=fitted)
         except Missing as error:
             warn(f"Skipped the {post} post {key}: the {slug!r} form requires {error}.")
             return None
         return category, form, title, body + "\n\n" + MARKER.format(kind=post, key=key)
 
-    def create(self, post, key, title, values):
+    def create(self, post, key, title, values, fitted=False):
         """Start the post unless it exists. Returns its discussion and whether this run made it,
         or None and False when the form cannot take it."""
-        composed = self.compose(post, key, title, values)
+        composed = self.compose(post, key, title, values, fitted)
         if not composed:
             return None, False
         category, form, title, body = composed
@@ -1200,7 +1204,8 @@ class Run:
             counts.append(plural(len(releases), "release"))
         counts.append(plural(len(merged), "change") + " merged")
         message = [
-            f"Here's what happened in `{self.name}` in {month}: {listed(counts)}, with "
+            f"Here's what happened in `{self.name}` in {month} ({start:%B} 1 to {last.day}): "
+            f"{listed(counts)}, with "
             f"{plural(len(opened), 'issue')} opened and {len(closed)} closed. This post sums it "
             "up for anyone who wasn't following along."
         ]
@@ -1406,11 +1411,12 @@ class Run:
         values = {
             "kind": "A general discussion",
             "message": "\n\n".join(message),
-            "when": f"All of {month}: {start:%B} 1 to {last.day}, {start.year}.",
             "links": "\n".join(links),
         }
         key = start.strftime("%Y-%m")
-        made, new = self.create("summary", key, f"{month} in {self.name}", values)
+        # The summary fills only the General form's fields that fit a report: not the event's
+        # date and place, and not the promises the form asks of a person posting.
+        made, new = self.create("summary", key, f"{month} in {self.name}", values, fitted=True)
         if new:
             # One summary stays open at a time: the new one takes over from any before it.
             for node, kind, earlier in self.automated():
