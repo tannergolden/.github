@@ -852,22 +852,108 @@ jobs:
           persist-credentials: false
 
       - name: Check the repository
+        id: check
         env:
           REQUIRED: ${{ inputs.required-files }}
           NEVER: ${{ inputs.never-committed }}
           ALLOWED: ${{ inputs.allowed-committed }}
           MAX_BYTES: ${{ inputs.max-file-bytes }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, subprocess, sys
+          import os, re, secrets, subprocess, sys
 
-          def git(*args):
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+          server, repo = os.environ["SERVER"], os.environ["REPOSITORY"]
+          tracked = None
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
 
           def lines(name):
               return [l.strip() for l in os.environ[name].splitlines() if l.strip()]
 
+          def summary(icon, outcome, stopped="", problems=()):
+              # Every outcome names the commit checked and the limits the rules ran with. On a pull
+              # request the checkout holds the merge GitHub tests, not the pull request's head.
+              head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+              sha = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head)
+              if os.environ["EVENT"] == "pull_request":
+                  number = os.environ["NUMBER"]
+                  commit = f"the merge commit `{head[:12]}`" if sha else "the merge commit"
+                  commit += f" of pull request [#{number}]({server}/{repo}/pull/{number}) into {code(os.environ['BASE_REF'])}"
+              else:
+                  commit = f"commit [`{head[:12]}`]({server}/{repo}/commit/{head})" if sha else "the checked-out commit"
+                  commit += f" on {code(os.environ['REF_NAME'])}"
+              never = ", ".join(code(g) for g in lines("NEVER")) or "nothing"
+              if lines("ALLOWED"):
+                  never += f", except {', '.join(code(g) for g in lines('ALLOWED'))}"
+              scope = f"the files Git tracks in {commit} against the Repository Hygiene rules"
+              lead = f"Could not finish checking {scope}: {stopped}" if stopped else f"Checked {scope}."
+              out = [f"### {icon} Repository hygiene: {outcome}", "", lead, ""]
+              if tracked is not None:
+                  out.append(f"- **Files tracked:** {len(tracked):,}")
+              out += [f"- **Required at the root:** {', '.join(code(name) for name in lines('REQUIRED')) or 'nothing'}",
+                      f"- **Never committed:** {never}",
+                      f"- **Size limit:** {int(float(os.environ['MAX_BYTES'])):,} bytes a file, unless Git LFS holds it"]
+              if problems:
+                  out += ["", f"#### Problems ({len(problems)})", "", "| File | Line | Problem |", "| --- | ---: | --- |"]
+                  out += [f"| {cell(code(path))} | {line or ''} | {text(message[:200])} |" for path, line, message in problems[:50]]
+                  if len(problems) > 50:
+                      # The annotations' log lines leave the path out, so the log lists them all here.
+                      out += ["", f"…and {len(problems) - 50} more, listed in the log."]
+                      logged("Problems:", (f"{path}: {message}" for path, _, message in problems))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write("\n".join(out) + "\n")
+
+          def git(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              if r.returncode:
+                  command, error = " ".join(("git",) + args), r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"the command {code(command)} failed with {code(error[:300])}.")
+                  # Git's error can quote a path from the repository.
+                  logged("Could not finish:", [f"{command} failed: {error}"])
+                  sys.exit(1)
+              return r.stdout
+
+          def crashed(kind, error, trace):
+              # An error no check expects still leaves a summary; the traceback follows in the log.
+              summary("❌", "could not finish", f"it stopped with {code(f'{kind.__name__}: {error}'[:300])}.")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
           problems = []  # (path, line, message)
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 
@@ -934,9 +1020,24 @@ jobs:
           for path, line, message in problems:
               where = f"file={esc(path)}" + (f",line={line}" if line else "")
               print(f"::error {where},title=Repository hygiene::{message}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Repository hygiene: {len(problems)} problems in {len(tracked)} files\n\n")
-              for path, _, message in problems:
-                  out.write(f"- `{path}`: {message}\n")
+          if problems:
+              files = len({path for path, _, _ in problems})
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(files, 'file')}", problems=problems)
+          else:
+              summary("✅", f"no problems in {plural(len(tracked), 'file')}")
           sys.exit(1 if problems else 0)
           PY
+
+      # The check step writes the summary. When the checkout fails, the check does not run, so
+      # this one says so.
+      - name: Summarize a check that did not run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECK" = skipped ]; then
+            printf '### ❌ Repository hygiene: could not finish\n\nCheck out failed, so nothing was checked; its log says why.\n' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi

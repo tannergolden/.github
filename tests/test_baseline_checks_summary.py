@@ -936,5 +936,197 @@ class WorkflowLint(unittest.TestCase):
         self.assertTrue(only_as_code(summary), summary)
 
 
+HYGIENE = {
+    "REQUIRED": "README.md\n.gitignore",
+    "NEVER": "**/node_modules/**\n**/.env",
+    "ALLOWED": "**/.env.example",
+    "MAX_BYTES": "1000",
+    "EVENT": "push",
+    "NUMBER": "",
+    "BASE_REF": "",
+    "REF_NAME": "Development",
+    "REPOSITORY": "owner/repo",
+    "SERVER": SERVER,
+}
+
+GOOD = {
+    "README.md": "# Repository\n",
+    ".gitignore": "*.log\n",
+    ".gitattributes": "* text=auto eol=lf\n",
+    ".editorconfig": "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\n"
+    "insert_final_newline = true\ntrim_trailing_whitespace = true\n",
+}
+
+
+@needs_yq
+class RepositoryHygiene(unittest.TestCase):
+    """The one step that checks the repository and writes the job's summary."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = Repo(self.folder / "repo")
+        self.script, _ = step("baseline-checks.yml", "hygiene", "Check the repository")
+
+    def check(self, cwd=None, **env):
+        return run(self.script, {**HYGIENE, **env}, cwd=cwd or self.repo.path)
+
+    def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
+        head = self.repo.commit(GOOD)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ Repository hygiene: no problems in 4 files\n\n"
+            f"Checked the files Git tracks in commit [`{head[:12]}`]({SERVER}/owner/repo/commit/"
+            f"{head}) on `Development` against the Repository Hygiene rules.\n\n"
+            "- **Files tracked:** 4\n"
+            "- **Required at the root:** `README.md`, `.gitignore`\n"
+            "- **Never committed:** `**/node_modules/**`, `**/.env`, except `**/.env.example`\n"
+            "- **Size limit:** 1,000 bytes a file, unless Git LFS holds it\n",
+        )
+
+    def test_on_a_pull_request_it_names_the_merge_commit_it_checked(self):
+        head = self.repo.commit(GOOD)
+        result = self.check(EVENT="pull_request", NUMBER="12", BASE_REF="Development")
+        self.assertIn(
+            f"Checked the files Git tracks in the merge commit `{head[:12]}` of pull request "
+            f"[#12]({SERVER}/owner/repo/pull/12) into `Development` against the Repository "
+            "Hygiene rules.",
+            result.summary,
+        )
+
+    def test_problems_fail_with_their_annotations_and_a_table(self):
+        files = {**GOOD, ".gitattributes": "# Shell scripts\n*.sh text eol=lf\n"}
+        del files["README.md"]
+        files["node_modules/pkg/index.js"] = "x\n"
+        files["big.txt"] = "x" * 2000
+        files["notes.txt"] = "a\r\nb\r\n"
+        self.repo.commit(files)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error file=.gitattributes,line=2,title=Repository hygiene::"
+            "the first rule must be '* text=auto eol=lf'",
+            result.log,
+        )
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 5 problems in 5 files\n")
+        )
+        self.assertIn(
+            "#### Problems (5)\n\n| File | Line | Problem |\n| --- | ---: | --- |\n"
+            "| `README.md` |  | README\\.md is missing from the repository's root |\n"
+            "| `.gitattributes` | 2 | the first rule must be '\\* text=auto eol=lf' |\n"
+            "| `node_modules/pkg/index.js` |  | is never committed: dependency folders, local "
+            "environment and OS files stay out of Git |\n"
+            "| `big.txt` |  | is 2,000 bytes, over 1,000: a release asset, Git LFS or storage "
+            "outside Git holds it |\n"
+            "| `notes.txt` |  | is stored with CRLF line endings; text files are stored with "
+            "LF |\n",
+            result.summary,
+        )
+
+    def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
+        self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 60 problems in 60 files\n")
+        )
+        self.assertIn("#### Problems (60)", result.summary)
+        self.assertEqual(result.summary.count("| `node_modules/"), 50)
+        self.assertIn("\n…and 10 more, listed in the log.\n", result.summary)
+        self.assertIn("Problems:\n", result.log)
+        self.assertIn("- node_modules/f9.js: is never committed:", result.log)
+
+    def test_the_problems_in_the_log_cannot_run_a_workflow_command(self):
+        # A name can hold a line break, which the list escapes, and the runner also reads ##[
+        # anywhere in a line as a command, so commands stay stopped while the list prints.
+        files = {f"node_modules/f{n}.js": "x\n" for n in range(49)}
+        files.update({f"node_modules/{INJECTED}": "x\n", f"node_modules/{FORGED}": "x\n"})
+        self.repo.commit({**GOOD, **files})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        for shown in ("y\\x0a::warning title=Injected::x", FORGED):
+            self.assertIn(f"\n- node_modules/{shown}: is never committed:", result.log)
+        # The annotations run, then the list prints with commands stopped under a random token.
+        ran = commands(result.log)
+        self.assertEqual(ran[:-1], [*["error"] * 51, "stop-commands"], ran)
+        self.assertRegex(ran[-1], r"^[0-9a-f]{32}$")
+
+    def test_a_failed_checkout_leaves_a_summary(self):
+        summarize = job_steps("hygiene")["Summarize a check that did not run"]
+        # Without a status function in its condition, a step does not run after a failed one.
+        self.assertEqual(summarize["if"], "${{ !cancelled() }}")
+        result = run(summarize["run"], {"CHECK": "skipped"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ Repository hygiene: could not finish\n\n"
+            "Check out failed, so nothing was checked; its log says why.\n",
+        )
+        # A check that ran wrote the summary itself.
+        for check in ("success", "failure"):
+            with self.subTest(check):
+                self.assertEqual(run(summarize["run"], {"CHECK": check}).summary, "")
+
+    def test_a_failed_git_command_leaves_a_summary(self):
+        outside = self.folder / "not-a-repository"
+        outside.mkdir()
+        result = self.check(cwd=outside, GIT_CEILING_DIRECTORIES=str(self.folder))
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("git ls-files -z failed: fatal: not a git repository", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Repository hygiene: could not finish\n"))
+        self.assertIn(
+            "Could not finish checking the files Git tracks in the checked-out commit on "
+            "`Development` against the Repository Hygiene rules: the command `git ls-files -z` "
+            "failed with `fatal: not a git repository",
+            result.summary,
+        )
+
+    def test_a_failed_git_command_s_error_cannot_run_a_workflow_command(self):
+        # Git quotes the path it could not use, as it may quote a path from the repository.
+        for name, shown in ((INJECTED, "y\\x0a::warning title=Injected::x"), (FORGED, FORGED)):
+            with self.subTest(name=name):
+                result = self.check(GIT_DIR=str(self.folder / name))
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(f"/{shown}'\n", result.log)
+                self.assertTrue(
+                    result.summary.startswith("### ❌ Repository hygiene: could not finish\n")
+                )
+                # Only stop-commands and the token that resumes them run.
+                ran = commands(result.log)
+                self.assertEqual(len(ran), 2, ran)
+                self.assertEqual(ran[0], "stop-commands", ran)
+                self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+
+    def test_an_unexpected_error_leaves_a_summary(self):
+        self.repo.commit({**GOOD, ".editorconfig": b"\xffroot = true\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("Traceback", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Repository hygiene: could not finish\n"))
+        self.assertIn(
+            "against the Repository Hygiene rules: it stopped with `UnicodeDecodeError: 'utf-8' "
+            "codec can't decode byte 0xff in position 0: invalid start byte`.",
+            result.summary,
+        )
+
+    def test_hostile_names_come_out_as_code(self):
+        self.repo.commit({**GOOD, "node_modules/x](evil.example)|<img src=x>@someone`": "x\n"})
+        result = self.check(REF_NAME=HOSTILE, REQUIRED=f"README.md\n{HOSTILE}")
+        self.assertIn(f"on {SHOWN} against the Repository Hygiene rules.", result.summary)
+        self.assertIn(f"- **Required at the root:** `README.md`, {SHOWN}\n", result.summary)
+        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https://evil\\.example\\)", result.summary)
+        tracked = "`` node_modules/x](evil.example)\\|<img src=x>@someone` ``"
+        self.assertIn(f"| {tracked} |  |", result.summary)
+        # Only ever inside a code span, which renders no link, tag or mention.
+        spans = result.summary.count(SHOWN) + result.summary.count(SHOWN_CELL)
+        self.assertEqual(
+            result.summary.count("evil.example"), spans + result.summary.count(tracked)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
