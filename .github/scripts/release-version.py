@@ -195,10 +195,12 @@ def verify(
             )
 
     others = {name: version for name, version in tags.items() if name != tag}
+    stable, anchor, base = ladder(others, released)
     for name in sorted(others, key=lambda n: precedence(others[n])):
         # A stable release may sit below a later version's candidate: a hotfix ships while the
-        # next minor is still a candidate.
-        if current.pre is None and others[name].pre is not None:
+        # next minor is still a candidate. A first release has no release to patch, so it rises
+        # above every released candidate too.
+        if current.pre is None and others[name].pre is not None and base is not None:
             continue
         if name in released and precedence(others[name]) >= precedence(current):
             raise Refused(
@@ -206,9 +208,14 @@ def verify(
                 "A version only grows, and is never reused."
             )
 
-    stable, anchor, base = ladder(others, released)
     if anchor is None:
         if current.core not in FIRST:
+            # A released 1.0.0 candidate leaves v0.1.0 below it.
+            if any(others[n].core == FIRST[-1] for n in released if n in others):
+                raise Refused(
+                    f"{tag} would be the first release, which is v1.0.0, since a candidate of it "
+                    "is released already."
+                )
             raise Refused(
                 f"{tag} would be the first release, which is v0.1.0, or v1.0.0 when others "
                 "already run it in production or build on its public API."
@@ -298,7 +305,7 @@ def propose(
     the Changes the pull request brings since release name, same_tree(name) says whether its head
     holds tag name's tree, and missing_hotfixes lists the release branch's commits its head lacks.
     Returns a dict: the tag, or why there is none in 'hold', 'problem' or a 'required' of none,
-    with the previous release and the changes that set the step."""
+    with the previous release, the changes that set the step and the first versions open."""
     stable, anchor, base = ladder(tags, released)
     proposal = {
         "kind": kind,
@@ -325,14 +332,18 @@ def propose(
             )
             return proposal
 
+    floor = max((tags[n].core for n in released if n in tags), default=None)
+    # The first versions that reach any candidate already released: v1.0.0 alone after
+    # v1.0.0-rc.1.
+    proposal["first"] = [first for first in FIRST if floor is None or first >= floor]
     if anchor is None:
-        core = FIRST[0]
+        # No stable tag yet: the smallest of them.
+        core = next(iter(proposal["first"]), FIRST[-1])
     elif kind == "hotfix":
         core = step_from(stable[anchor].core, "patch")
     else:
         # The smallest step from the highest version tag that still moves far enough from the
         # previous release, and reaches any candidate already released past it.
-        floor = max((tags[n].core for n in released if n in tags), default=None)
         for size in ("patch", "minor", "major"):
             core = step_from(stable[anchor].core, size)
             far_enough = (
@@ -426,7 +437,11 @@ def note(proposal, branches):
         lines += ["### ⚠️ No version yet", "", proposal["problem"]]
 
     lines.append("")
-    if proposal["base"] is None:
+    if proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
+        lines.append(
+            "This is the first release: `v1.0.0`, since a candidate of it is released already."
+        )
+    elif proposal["base"] is None:
         lines.append(
             "This is the first release: `v0.1.0`, or `v1.0.0` once others run it in production or "
             "build on its public API."

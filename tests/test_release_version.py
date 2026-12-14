@@ -57,6 +57,28 @@ class FirstRelease(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "first release"):
                 check(tag)
 
+    def test_a_first_release_rises_above_a_released_candidate(self):
+        with self.assertRaisesRegex(rv.Refused, "v0.1.0 is not above v1.0.0-rc.1"):
+            check("v0.1.0", ["v1.0.0-rc.1"])
+        self.assertEqual(check("v1.0.0", ["v1.0.0-rc.1"])["bump"], "first")
+        # A refused stable tag left in place is no release, so there is still none to patch.
+        with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v1.0.0-rc.1"):
+            check("v0.1.1", ["v0.1.0", "v1.0.0-rc.1"], released=["v1.0.0-rc.1"])
+
+    def test_after_a_released_1_0_0_candidate_the_refusal_offers_v1_0_0_alone(self):
+        for tag in ("v1.1.0", "v2.0.0-rc.1"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.0.0-rc.1"])
+                self.assertEqual(
+                    str(refused.exception),
+                    f"{tag} would be the first release, which is v1.0.0, since a candidate of it "
+                    "is released already.",
+                )
+        # A 0.1.0 candidate leaves both open.
+        with self.assertRaisesRegex(rv.Refused, "which is v0.1.0, or v1.0.0 when"):
+            check("v0.2.0", ["v0.1.0-rc.1"])
+
     def test_a_refused_first_tag_that_stays_is_followed_by_the_next_version(self):
         outputs = check("v0.1.1", ["v0.1.0"], released=[])
         self.assertEqual((outputs["previous-tag"], outputs["bump"]), ("", "first"))
@@ -246,6 +268,10 @@ class Propose(unittest.TestCase):
         self.assertEqual(propose("release")["tag"], "v0.1.0")
         self.assertEqual(propose("candidate", ["v0.1.0-rc.1"])["tag"], "v0.1.0-rc.2")
 
+    def test_a_released_1_0_0_candidate_makes_the_first_release_1_0_0(self):
+        self.assertEqual(propose("release", ["v1.0.0-rc.1"])["tag"], "v1.0.0")
+        self.assertEqual(propose("candidate", ["v1.0.0-rc.1"])["tag"], "v1.0.0-rc.2")
+
     def test_the_next_version_is_the_smallest_step_its_changes_allow(self):
         feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
         breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
@@ -361,6 +387,17 @@ class Note(unittest.TestCase):
         self.assertIn("### 🏷️ Nothing to release", nothing)
         first = rv.note(propose("candidate"), BRANCHES)
         self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+
+    def test_after_a_released_1_0_0_candidate_the_note_offers_v1_0_0_alone(self):
+        for kind in ("candidate", "release"):
+            with self.subTest(kind=kind):
+                text = rv.note(propose(kind, ["v1.0.0-rc.1"]), BRANCHES)
+                self.assertIn(
+                    "This is the first release: `v1.0.0`, since a candidate of it is released "
+                    "already.",
+                    text,
+                )
+                self.assertNotIn("v0.1.0", text)
 
 
 class Repository(unittest.TestCase):
@@ -679,6 +716,22 @@ class Repository(unittest.TestCase):
         self.commit("fix(a): 🐛 three")
         self.pull(5, "Development", "Preview")
         self.assertEqual(self.proposed(5), "v0.2.0-rc.2")
+
+    def test_a_released_1_0_0_candidate_is_released_as_1_0_0(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.promote("Preview", "Release")
+        self.pull(2, "Preview", "Release")
+        self.assertEqual(self.proposed(2), "v1.0.0")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.1.0 is not above v1.0.0-rc.1, which is released already", log)
+        self.tag("v1.0.0", "Release")
+        code, log, outputs = self.run_main("v1.0.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs, {"version": "1.0.0", "previous-tag": "", "bump": "first"})
 
     def test_a_release_whose_branch_moved_on_needs_another_candidate_first(self):
         self.commit("feat(a): ✨ one")
