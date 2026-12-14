@@ -441,6 +441,10 @@ class ReleasePost(unittest.TestCase):
         run(fake, "release", self.event())
         (update,) = fake.made("updateDiscussion")
         self.assertEqual(update["id"], "D_5")
+        # GitHub titles the discussion with the bare tag; the post retitles it by what it holds.
+        self.assertEqual(
+            update["title"], "💥 v2.0.0 released: 1 breaking change and 1 security fix"
+        )
         body = update["body"]
         self.assertEqual(section(body, "🏷️ What Kind Of Announcement Is It?"), "A release")
         self.assertEqual(section(body, "🔖 Version"), "v2.0.0")
@@ -476,7 +480,35 @@ class ReleasePost(unittest.TestCase):
         fake = self.fake(discussion_url=None)
         run(fake, "release", self.event())
         (made,) = fake.made("createDiscussion")
-        self.assertEqual((made["category"], made["title"]), ("C_ann", "v2.0.0"))
+        self.assertEqual(
+            (made["category"], made["title"]),
+            ("C_ann", "💥 v2.0.0 released: 1 breaking change and 1 security fix"),
+        )
+
+    def test_the_title_names_the_two_kinds_of_change_that_matter_most(self):
+        feature = pull(12, "feat(api): ✨ add a flag")
+        other_feature = pull(14, "feat(api): ✨ add a second flag", sha="sha12")
+        fix = pull(13, "fix(api): 🐛 keep the flag")
+        security = pull(15, "fix(api): 🔒 check the token's scope", ["type: security"], sha="sha13")
+        docs = pull(12, "docs(api): 📝 explain the flag")
+        chore = pull(13, "chore(deps): 🔧 bump a tool")
+        cases = [
+            ([feature, other_feature], [fix], "🚀 v2.0.0 released: 2 features and 1 fix"),
+            ([], [security], "🔒 v2.0.0 released: 1 security fix"),
+            ([feature], [fix, security], "🔒 v2.0.0 released: 1 security fix and 1 feature"),
+            ([docs], [chore], "🚀 v2.0.0 released: upkeep only"),
+            ([], [], "🚀 v2.0.0 released"),
+        ]
+        for first, second, title in cases:
+            with self.subTest(title=title):
+                fake = self.fake(
+                    extra_routes={
+                        f"repos/{REPO}/commits/sha12/pulls": first,
+                        f"repos/{REPO}/commits/sha13/pulls": second,
+                    }
+                )
+                run(fake, "release", self.event())
+                self.assertEqual(fake.made("updateDiscussion")[0]["title"], title)
 
     def test_a_discussion_a_person_started_gets_the_post_as_a_reply(self):
         # A release published by hand links a discussion its publisher wrote, which the
@@ -641,7 +673,10 @@ class MonthlySummary(unittest.TestCase):
         fake = self.fake(merged, opened=4, closed=2)
         run(fake, "schedule", {}, POSTS="summary")
         (made,) = fake.made("createDiscussion")
-        self.assertEqual((made["category"], made["title"]), ("C_gen", "November 2026 in x"))
+        self.assertEqual(
+            (made["category"], made["title"]),
+            ("C_gen", "📅 November 2026: 1 release and 2 changes merged"),
+        )
         message = section(made["body"], "💬 Message")
         self.assertIn("#### 🔀 Changes merged (2)", message)
         self.assertIn("- Add a flag (#12)", message)
