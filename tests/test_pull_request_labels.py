@@ -1,0 +1,329 @@
+"""Pull Request Labels: the semver label a pull request event sets, run as the workflow runs it,
+with a fake gh that serves the pull request's files and records the labels it adds."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from fake_api import needs_yq
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pull-request-triage.yml"
+
+FAKE_GH = textwrap.dedent(
+    """\
+    import json, os, sys
+
+    args = sys.argv[1:]
+    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(args) + "\\n")
+    if args[0] == "api":
+        args = args[1:]
+    path = next(a for a in args if a.startswith("repos/"))
+    if path.endswith("/labels") and "--jq" in args:
+        print("[]")
+    elif "/files" in path:
+        files = json.loads(os.environ["FAKE_FILES"])
+        if files == "fail":
+            sys.exit("gh: HTTP 502")
+        print(json.dumps([files]))
+    """
+)
+
+
+def workflow():
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOW)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)
+
+
+def label_script():
+    """The labels job's Python, as its step hands it to python3."""
+    job = workflow()["jobs"]["pr-labels"]
+    step = next(s for s in job["steps"] if s.get("name") == "Label by the title")
+    run = step["run"]
+    return run.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0], step["env"]
+
+
+@needs_yq
+class ShippedPaths(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        bin_dir = Path(self.dir.name, "bin")
+        bin_dir.mkdir()
+        fake = bin_dir / "gh"
+        fake.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+        fake.chmod(0o755)
+        self.log = Path(self.dir.name, "gh.log")
+        self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+    def labels(self, title, files, shipped):
+        """The labels the job adds to pull request 7 with this title, these changed files and
+        these shipped-paths."""
+        script, _ = label_script()
+        self.log.write_text("")
+        env = {
+            "PATH": self.path,
+            "FAKE_GH_LOG": str(self.log),
+            "FAKE_FILES": json.dumps(files),
+            "GITHUB_STEP_SUMMARY": str(Path(self.dir.name, "summary.md")),
+            "REPOSITORY": "owner/repo",
+            "EVENT": "pull_request",
+            "NUMBER": "7",
+            "HEAD_REF": "ci/topic",
+            "READ_ONLY": "false",
+            "TITLE": title,
+            "OLD_TITLE": "",
+            "BODY": "",
+            "TYPE_LABELS": "ci=type: ci\nfeat=type: feature\ndocs=type: documentation",
+            "NO_RELEASE": "docs, test, ci",
+            "LONG_LIVED": "Experimental, Development, Preview, Release",
+            "PROMOTION_LABEL": "type: release",
+            "INHERITED": "",
+            "SHIPPED": shipped,
+        }
+        run = subprocess.run(
+            [sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.stdout = run.stdout
+        added = set()
+        for line in self.log.read_text().splitlines():
+            args = json.loads(line)
+            if "POST" in args:
+                added.update(a.split("=", 1)[1] for a in args if a.startswith("labels[]="))
+        return added
+
+    def test_a_ci_title_on_a_shipped_file_takes_patch(self):
+        files = [{"filename": ".github/workflows/release.yml"}]
+        shipped = ".github/workflows/[!.]*.yml\n.github/scripts/*"
+        self.assertEqual(
+            self.labels("ci(release): 👷 a", files, shipped), {"semver: patch", "type: ci"}
+        )
+
+    def test_a_ci_title_on_files_nothing_ships_stays_none(self):
+        files = [
+            {"filename": ".github/workflows/.github-pull-request.yml"},
+            {"filename": "README.md"},
+        ]
+        shipped = ".github/workflows/[!.]*.yml\n.github/scripts/*"
+        self.assertEqual(self.labels("ci(x): 👷 a", files, shipped), {"semver: none", "type: ci"})
+
+    def test_a_file_moved_out_of_the_shipped_paths_still_counts(self):
+        files = [{"filename": "old/release.yml", "previous_filename": ".github/scripts/release.py"}]
+        self.assertEqual(
+            self.labels("docs(x): 📚 a", files, ".github/scripts/*"),
+            {"semver: patch", "type: documentation"},
+        )
+
+    def test_an_unreadable_file_list_warns_and_counts_as_shipping(self):
+        shipped = ".github/workflows/[!.]*.yml"
+        self.assertEqual(self.labels("ci(x): 👷 a", "fail", shipped), {"semver: patch", "type: ci"})
+        self.assertIn("::warning title=Pull request labels::The files #7 changes", self.stdout)
+
+    def test_without_shipped_paths_the_files_are_never_read(self):
+        files = [{"filename": ".github/workflows/release.yml"}]
+        self.assertEqual(self.labels("ci(x): 👷 a", files, ""), {"semver: none", "type: ci"})
+        self.assertNotIn("/files", self.log.read_text())
+
+    def test_a_title_that_already_ships_does_not_read_the_files(self):
+        files = [{"filename": "README.md"}]
+        added = self.labels("feat(x): ✨ a", files, ".github/scripts/*")
+        self.assertEqual(added, {"semver: minor", "type: feature"})
+        self.assertNotIn("/files", self.log.read_text())
+
+
+# A fake gh for Dependabot pull requests: it serves a pull request's commits, the repository's
+# Dependabot alerts and, for a scheduled run, the open and merged pull requests, from FAKE_STATE.
+FAKE_DEPENDABOT_GH = textwrap.dedent(
+    """\
+    import json, os, sys
+
+    args = sys.argv[1:]
+    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(args) + "\\n")
+    state = json.loads(os.environ["FAKE_STATE"])
+    path = next(a for a in args[1:] if a.startswith("repos/"))
+    if path.endswith("/labels") and "--jq" in args:
+        print("[]")
+    elif "/commits" in path:
+        print(json.dumps([[{"commit": {"message": m}} for m in state["commits"]]]))
+    elif "/dependabot/alerts" in path:
+        if state["alerts"] == "fail":
+            sys.exit("gh: Dependabot alerts are disabled for this repository. (HTTP 403)")
+        print(json.dumps([state["alerts"]]))
+    elif path.endswith("/releases/latest"):
+        sys.exit("gh: Not Found (HTTP 404)")
+    elif "pulls?state=open" in path:
+        print(json.dumps([state.get("open", [])]))
+    elif "pulls?state=closed" in path:
+        print(json.dumps(state.get("merged", [])))
+    elif path == "repos/owner/repo":
+        print(json.dumps({"has_pull_requests": True}))
+    """
+)
+
+METADATA = """Bumps [{name}](https://example.com) from {old} to {new}.
+
+---
+updated-dependencies:
+- dependency-name: {name}
+  dependency-version: {new}
+  dependency-type: direct:production
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>"""
+
+
+def alert(name, patched, state="open", fixed_at=None):
+    return {
+        "state": state,
+        "fixed_at": fixed_at,
+        "dependency": {"package": {"name": name}},
+        "security_vulnerability": {"first_patched_version": {"identifier": patched}},
+    }
+
+
+@needs_yq
+class SecurityUpdates(unittest.TestCase):
+    """A Dependabot pull request that fixes a Dependabot alert takes the security type."""
+
+    TITLE = "chore(deps): 📦 bump lodash from 4.17.20 to 4.17.21"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        bin_dir = Path(self.dir.name, "bin")
+        bin_dir.mkdir()
+        fake = bin_dir / "gh"
+        fake.write_text(f"#!{sys.executable}\n{FAKE_DEPENDABOT_GH}")
+        fake.chmod(0o755)
+        self.log = Path(self.dir.name, "gh.log")
+        self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+    def run_job(self, state, event="pull_request", author="dependabot[bot]", title=TITLE):
+        """The labels the job adds, by pull request number, with FAKE_STATE as STATE."""
+        script, _ = label_script()
+        self.log.write_text("")
+        env = {
+            "PATH": self.path,
+            "FAKE_GH_LOG": str(self.log),
+            "FAKE_STATE": json.dumps(state),
+            "GITHUB_STEP_SUMMARY": str(Path(self.dir.name, "summary.md")),
+            "REPOSITORY": "owner/repo",
+            "EVENT": event,
+            "NUMBER": "7",
+            "AUTHOR": author,
+            "HEAD_REF": "dependabot/npm_and_yarn/lodash-4.17.21",
+            "READ_ONLY": "false",
+            "TITLE": title,
+            "OLD_TITLE": "",
+            "BODY": "",
+            "TYPE_LABELS": "chore=type: chore\nsecurity=type: security",
+            "NO_RELEASE": "docs, test, ci",
+            "LONG_LIVED": "Experimental, Development, Preview, Release",
+            "PROMOTION_LABEL": "type: release",
+            "INHERITED": "",
+            "SHIPPED": "",
+        }
+        run = subprocess.run(
+            [sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.stdout = run.stdout
+        added = {}
+        for line in self.log.read_text().splitlines():
+            args = json.loads(line)
+            if "POST" in args:
+                number = next(a for a in args if a.startswith("repos/")).split("/")[4]
+                added.setdefault(number, set()).update(
+                    a.split("=", 1)[1] for a in args if a.startswith("labels[]=")
+                )
+        return added
+
+    def commits(self, name="lodash", new="4.17.21"):
+        return [METADATA.format(name=name, old="4.17.20", new=new)]
+
+    def test_an_update_to_the_version_an_open_alert_names_as_fixed_is_a_security_fix(self):
+        state = {"commits": self.commits(), "alerts": [alert("lodash", "4.17.21")]}
+        self.assertEqual(
+            self.run_job(state)["7"], {"semver: patch", "type: chore", "type: security"}
+        )
+
+    def test_a_v_before_the_version_still_matches(self):
+        commits = self.commits(name="actions/checkout", new="4.2.2")
+        state = {"commits": commits, "alerts": [alert("actions/checkout", "v4.2.2")]}
+        self.assertIn("type: security", self.run_job(state)["7"])
+
+    def test_an_update_past_the_fixed_version_is_a_version_update(self):
+        state = {"commits": self.commits(new="4.18.0"), "alerts": [alert("lodash", "4.17.21")]}
+        self.assertEqual(self.run_job(state)["7"], {"semver: patch", "type: chore"})
+
+    def test_an_alert_for_another_package_does_not_count(self):
+        state = {"commits": self.commits(), "alerts": [alert("left-pad", "4.17.21")]}
+        self.assertNotIn("type: security", self.run_job(state)["7"])
+
+    def test_the_title_gives_the_version_when_the_commits_do_not(self):
+        state = {"commits": ["Bump lodash"], "alerts": [alert("lodash", "4.17.21")]}
+        self.assertIn("type: security", self.run_job(state)["7"])
+
+    def test_a_person_s_pull_request_never_reads_the_alerts(self):
+        state = {"commits": self.commits(), "alerts": [alert("lodash", "4.17.21")]}
+        self.assertNotIn("type: security", self.run_job(state, author="someone")["7"])
+        self.assertNotIn("dependabot/alerts", self.log.read_text())
+
+    def test_unreadable_alerts_warn_and_label_by_the_title(self):
+        state = {"commits": self.commits(), "alerts": "fail"}
+        self.assertEqual(self.run_job(state)["7"], {"semver: patch", "type: chore"})
+        self.assertIn("::warning title=Pull request labels::The Dependabot alerts", self.stdout)
+
+    def test_the_sweep_labels_a_merged_update_whose_alert_closed_with_the_merge(self):
+        def pr(number, merged_at):
+            return {
+                "number": number,
+                "title": self.TITLE,
+                "body": "",
+                "labels": [],
+                "user": {"login": "dependabot[bot]"},
+                "head": {"ref": "dependabot/x", "repo": {"full_name": "owner/repo"}},
+                "updated_at": "2026-11-20T11:00:00Z",
+                "merged_at": merged_at,
+            }
+
+        state = {
+            "commits": self.commits(),
+            "alerts": [
+                alert("lodash", "4.17.21", state="fixed", fixed_at="2026-11-20T10:05:00Z"),
+            ],
+            # 8 merged just before the alert was fixed; 9 merged a week earlier, so the alert
+            # was fixed by something else.
+            "merged": [pr(8, "2026-11-20T10:00:00Z"), pr(9, "2026-11-13T10:00:00Z")],
+        }
+        added = self.run_job(state, event="schedule")
+        self.assertIn("type: security", added["8"])
+        self.assertNotIn("type: security", added["9"])
+        # One run reads the alerts once, however many pull requests it labels.
+        self.assertEqual(self.log.read_text().count("dependabot/alerts"), 1)
+
+
+@needs_yq
+class Inputs(unittest.TestCase):
+    def test_the_step_passes_the_shipped_paths_input(self):
+        _, env = label_script()
+        self.assertEqual(env["SHIPPED"], "${{ inputs.shipped-paths }}")
+        inputs = workflow()["on"]["workflow_call"]["inputs"]
+        self.assertEqual(inputs["shipped-paths"]["default"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

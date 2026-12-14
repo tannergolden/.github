@@ -1,0 +1,168 @@
+name: Discussion Posts
+
+# Posts to the repository's discussions what its own activity calls for, and closes each automated
+# post once it has served its purpose, so the forum keeps up without anyone copying news into it.
+# Each post fills in its category's discussion form, read at run time: the repository's own form
+# from its default branch, or else its owner's default. A form in the repository this workflow comes
+# from is read at this workflow's commit, so a caller pinned to a tag gets the forms that match the
+# script. Fields are matched by id, so a form can change its wording, order and options and the
+# posts follow; a post skips with a warning when the form requires a field the workflow has nothing
+# for. What each event posts:
+#
+# A published release (not a pre-release): a post in Announcements, as its form's "A release",
+# from the pull requests the release holds: what breaks, what it deprecates or fixes for security,
+# who it affects, how urgent it is, what to do before updating, and links. It lists the changes only
+# when the release has no notes. A version tag pushed does the same once the release workflow has
+# published its release at once, since that publishing starts no run; call it after that workflow.
+# A discussion a person linked to the release when publishing it is filled in instead, or gets the
+# post as a reply where the workflow can't edit it, so a release never has two.
+#
+# An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
+# closes as not planned. The workflow starts no discussion for it: the asker does, so they can mark
+# the reply that answers them, which only a discussion's author or a maintainer can.
+#
+# The daily schedule: on the first run of a month that finds none yet, up to the 7th, a summary of
+# the month before in General, which closes the summary before it. The later days make up for a
+# run GitHub dropped or that failed. A month with no news for readers gets none: no release, no
+# change in a group readers notice (features, fixes, security and the like) and nobody but the
+# owner and bots taking part.
+# Every day, closes each automated post that is done: a release post or summary after the set
+# number of days with no new comments or replies. A note says why before each one closes.
+#
+# Each post adds what readers can't get where the facts already live, and links the rest: it gives
+# the gist of a pull request, never a copy of its description, diff or notes.
+#
+# The logic is in discussion-posts.py beside this workflow, which the job checks out at this
+# workflow's commit. Posting needs Discussions on and the categories in place; a category the
+# repository lacks is skipped with a warning.
+
+on:
+  workflow_call:
+    inputs:
+      posts:
+        description: >-
+          Comma-separated posts to make: release, question, summary and close. Empty makes all of
+          them.
+        type: string
+        required: false
+        default: ''
+      announcements-category:
+        description: The slug of the category for release posts.
+        type: string
+        required: false
+        default: announcements
+      general-category:
+        description: The slug of the category for the monthly summary.
+        type: string
+        required: false
+        default: general
+      questions-category:
+        description: The slug of the category a question asked as an issue is pointed to.
+        type: string
+        required: false
+        default: q-a
+      breaking-label:
+        description: >-
+          The label of a pull request that breaks compatibility, for the release post.
+        type: string
+        required: false
+        default: 'semver: major'
+      deprecation-label:
+        description: >-
+          The label of a pull request that deprecates or removes something, for the release
+          post.
+        type: string
+        required: false
+        default: 'type: deprecation'
+      help-labels:
+        description: >-
+          Comma-separated labels of the issues the monthly summary lists as wanting a hand.
+        type: string
+        required: false
+        default: 'help wanted,good first issue'
+      question-label:
+        description: The label that points an issue's author to Q&A and closes the issue.
+        type: string
+        required: false
+        default: question
+      close-after-days:
+        description: >-
+          Days with no new comment or reply before a release post or a monthly summary closes.
+        type: number
+        required: false
+        default: 30
+
+permissions: {}
+
+jobs:
+  discussion-posts:
+    name: Discussion posts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # find the commit this workflow runs from, to run its script
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # start, fill in, comment on and close the posts
+      issues: write # point a question's author to Q&A, and close the issue
+      pull-requests: read # read the labels and description of each pull request a release holds
+    steps:
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The run lists each reusable workflow it calls with the commit it resolved to, so the
+          # script below runs from the same commit as this file.
+          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
+            [.referenced_workflows[]
+              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/discussion-posts\\.yml@"))
+              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
+            | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
+            # A caller that also calls a file of its own by this name lists that one too: take the
+            # one from the other repository.
+            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
+            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              sources="$others"
+            fi
+          fi
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
+            message="The run does not name one discussion posts workflow to run the script of"
+            # Every entry, on the one line a workflow command takes.
+            listed="${sources//$'\n'/, }"
+            echo "::error title=Discussion posts::${message}: ${listed:-none}."
+            exit 1
+          fi
+          read -r repository sha <<< "$sources"
+          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the script beside this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: .discussion-posts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Post and close discussions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          SCRIPT_REPOSITORY: ${{ steps.source.outputs.repository }}
+          SCRIPT_SHA: ${{ steps.source.outputs.sha }}
+          POSTS: ${{ inputs.posts }}
+          ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
+          GENERAL_CATEGORY: ${{ inputs.general-category }}
+          QUESTIONS_CATEGORY: ${{ inputs.questions-category }}
+          BREAKING_LABEL: ${{ inputs.breaking-label }}
+          DEPRECATION_LABEL: ${{ inputs.deprecation-label }}
+          HELP_LABELS: ${{ inputs.help-labels }}
+          QUESTION_LABEL: ${{ inputs.question-label }}
+          CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
+        run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py

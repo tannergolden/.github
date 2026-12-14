@@ -1,0 +1,1967 @@
+"""Discussion Posts: each post the script makes, read against the real discussion forms, with a fake
+GitHub that answers from fixed data and records every write."""
+
+import contextlib
+import copy
+import datetime
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import fake_gh
+from fake_api import needs_yq
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / ".github" / "scripts" / "discussion-posts.py"
+FORMS = ROOT / ".github" / "DISCUSSION_TEMPLATE"
+REPO = "tannergolden/x"
+SERVER = "https://github.com"
+NOW = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("discussion_posts", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+posts = load()
+
+
+def missing(path):
+    return subprocess.CalledProcessError(1, ["gh", "api", path], stderr="HTTP 404: Not Found")
+
+
+def form_files(repo=REPO):
+    """The real discussion forms, served as the repository's own."""
+    return {
+        f"repos/{repo}/contents/.github/DISCUSSION_TEMPLATE/{path.name}": path.read_text("utf-8")
+        for path in FORMS.glob("*.yml")
+    }
+
+
+# The account the workflow's token posts as: its login as the viewer, and as the author of what it
+# wrote, which the GraphQL API names without "[bot]".
+VIEWER = "github-actions[bot]"
+BOT = {"login": "github-actions"}
+
+CATEGORIES = [
+    {"id": "C_ann", "slug": "announcements", "name": "Announcements"},
+    {"id": "C_gen", "slug": "general", "name": "General"},
+    {"id": "C_ide", "slug": "ideas", "name": "Ideas"},
+    {"id": "C_qa", "slug": "q-a", "name": "Q&A"},
+]
+
+
+class FakeGitHub:
+    """Answers the script's calls from ROUTES (REST paths, query kept or dropped), FILES (raw file
+    paths, query dropped) and DISCUSSIONS, and records each write and mutation."""
+
+    def __init__(self, routes=None, files=None, discussions=None, categories=None, search=None):
+        self.routes = {"repos/" + REPO: {"default_branch": "Development", "full_name": REPO}}
+        self.routes.update(routes or {})
+        self.files = form_files() if files is None else files
+        self.discussions = discussions or []
+        self.categories = CATEGORIES if categories is None else categories
+        # Discussion search results: a query's words, joined, to its discussions or its count.
+        self.search = search or {}
+        self.writes = []
+        self.mutations = []
+        self.reads = []
+
+    def get(self, path):
+        self.reads.append(path)
+        for key in (path, path.split("?")[0]):
+            if key in self.routes:
+                return copy.deepcopy(self.routes[key])
+        raise missing(path)
+
+    # The fake has no pages: the first page is the whole answer.
+    first = get
+
+    def raw(self, path):
+        return self.files.get(path.split("?")[0])
+
+    def write(self, method, path, fields):
+        self.writes.append((method, path, fields))
+        return {}
+
+    def graphql(self, query, **variables):
+        if "mutation" in query:
+            name = query.split("{", 2)[1].split("(")[0].strip()
+            self.mutations.append((name, variables))
+            if name == "createDiscussion":
+                number = 100 + len(self.mutations)
+                made = {
+                    "id": f"D_{number}",
+                    "number": number,
+                    "url": f"{SERVER}/{REPO}/discussions/{number}",
+                }
+                self.discussions.append(
+                    {
+                        **made,
+                        "body": variables["body"],
+                        "category": variables["category"],
+                        "createdAt": NOW.isoformat(),
+                        "comments": {"nodes": []},
+                        "author": BOT,
+                    }
+                )
+                return {"createDiscussion": {"discussion": made}}
+            return {name: {}}
+        if "viewer { login }" in query:
+            return {"viewer": {"login": VIEWER}}
+        if "type: DISCUSSION" in query:
+            found = self.search.get(variables["q"])
+            if "discussionCount" in query:
+                return {"search": {"discussionCount": found or 0}}
+            return {"search": {"nodes": found or []}}
+        if "discussionCategories" in query:
+            return {
+                "repository": {
+                    "id": "R_1",
+                    "discussionCategories": {"nodes": self.categories},
+                }
+            }
+        if "categoryId: $category" in query:
+            nodes = [d for d in self.discussions if d.get("category") == variables["category"]]
+            return {"repository": {"discussions": {"nodes": nodes}}}
+        if "discussion(number" in query:
+            found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
+            return {"repository": {"discussion": found}}
+        if "states: [OPEN]" in query:
+            nodes = [d for d in self.discussions if not d.get("closed")]
+            return {
+                "repository": {
+                    "discussions": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": nodes,
+                    }
+                }
+            }
+        raise AssertionError(f"unexpected query: {query}")
+
+    def made(self, name):
+        return [v for n, v in self.mutations if n == name]
+
+
+def run(fake, event_name, event, **env):
+    """Run the script's entry on EVENT, and return the run and what it printed."""
+    values = {"REPOSITORY": REPO, "SERVER_URL": SERVER}
+    values.update(env)
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(out):
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        job = posts.Run(fake, values)
+        job.now = NOW
+        job.main(event_name, event)
+    return job, out.getvalue()
+
+
+def run_step(event_name, event, routes, **env):
+    """Run the workflow's step as the runner runs it, on EVENT, with a fake gh that answers
+    ROUTES, and return the run."""
+    script, _ = fake_gh.step(
+        "discussion-posts.yml", "discussion-posts", "Post and close discussions"
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, ".discussion-posts").symlink_to(ROOT)
+        Path(folder, "event.json").write_text(json.dumps(event), encoding="utf-8")
+        values = {
+            "REPOSITORY": REPO,
+            "SERVER_URL": SERVER,
+            "GITHUB_EVENT_NAME": event_name,
+            "GITHUB_EVENT_PATH": str(Path(folder, "event.json")),
+        }
+        values.update(env)
+        return fake_gh.run(script, values, routes, cwd=folder)
+
+
+def section(body, label):
+    """The text under '### LABEL' in a post body."""
+    head = f"### {label}\n\n"
+    assert head in body, f"no section {label!r} in:\n{body}"
+    rest = body.split(head, 1)[1]
+    return rest.split("\n\n### ", 1)[0].split("\n\n<!-- discussion-posts:", 1)[0]
+
+
+def form(slug):
+    return posts.Form(slug, posts.parse_yaml((FORMS / f"{slug}.yml").read_text("utf-8")))
+
+
+def pull(number, title, labels=(), body="", sha=None, merged="2026-11-20T10:00:00Z"):
+    return {
+        "number": number,
+        "title": title,
+        "labels": [{"name": n} for n in labels],
+        "body": body,
+        "html_url": f"{SERVER}/{REPO}/pull/{number}",
+        "merge_commit_sha": sha or f"sha{number}",
+        "merged_at": merged,
+        "user": {"login": f"person{number}", "type": "User"},
+    }
+
+
+def issue(number, title, labels=(), body="", **extra):
+    data = {
+        "number": number,
+        "title": title,
+        "labels": [{"name": n} for n in labels],
+        "body": body,
+        "html_url": f"{SERVER}/{REPO}/issues/{number}",
+        "state": "open",
+        "user": {"login": "asker"},
+        "assignees": [],
+    }
+    data.update(extra)
+    return data
+
+
+PULL_BODY = textwrap.dedent(
+    """\
+    ## 📝 Summary
+
+    <!-- guidance a reader never sees -->
+    Renames the `token` input to `app-token`, so the name says which token it takes.
+
+    ## 🔗 Linked Work
+
+    Closes #7
+
+    ## 💥 Risk & Rollback
+
+    - Every caller that passes `token` fails until it passes `app-token`.
+
+    ## 🧾 Footers
+
+    BREAKING CHANGE: the `token` input is now `app-token`; rename it in each caller.
+    """
+)
+
+
+@needs_yq
+class RenderForms(unittest.TestCase):
+    """The body follows the form exactly, as GitHub lays out a submitted form."""
+
+    def test_every_field_shows_in_order_under_its_label_and_markdown_is_left_out(self):
+        for slug in ("announcements", "general", "ideas", "q-a"):
+            with self.subTest(slug=slug):
+                data = posts.parse_yaml((FORMS / f"{slug}.yml").read_text("utf-8"))
+                fields = [f for f in data["body"] if f["type"] != "markdown"]
+                required = {
+                    f["id"]: (f["attributes"].get("options") or ["x"])[0]
+                    for f in fields
+                    if f.get("validations", {}).get("required") and f["type"] != "checkboxes"
+                }
+                _, body = posts.Form(slug, data).render("T", required)
+                self.assertEqual(
+                    [line[4:] for line in body.split("\n") if line.startswith("### ")],
+                    [f["attributes"]["label"] for f in fields],
+                )
+                for field in data["body"]:
+                    if field["type"] == "markdown":
+                        self.assertNotIn(field["attributes"]["value"].strip()[:40], body)
+
+    def test_empty_fields_say_no_response_and_only_required_boxes_are_ticked(self):
+        with self.assertRaises(posts.Missing) as caught:
+            form("general").render("T", {})
+        self.assertIn("Message", str(caught.exception))
+        _, body = form("general").render("T", {"kind": "A general discussion", "message": "Hello"})
+        self.assertEqual(section(body, "🔗 Links"), "_No response_")
+        checklist = section(body, "☑️ Before You Post").split("\n")
+        # GitHub submits the form only once its required boxes are ticked: here the first two.
+        self.assertEqual([line[:6] for line in checklist], ["- [X] ", "- [X] ", "- [ ] "])
+
+    def test_a_fitted_post_leaves_out_empty_optional_fields_and_the_checkboxes(self):
+        values = {"kind": "A general discussion", "message": "Hello", "links": "- a link"}
+        _, body = form("general").render("T", values, promises=False, fitted=True)
+        self.assertEqual(
+            body,
+            "### 🏷️ What Kind Of Post Is It?\n\nA general discussion\n\n"
+            "### 💬 Message\n\nHello\n\n### 🔗 Links\n\n- a link",
+        )
+        # A required field is still required.
+        with self.assertRaises(posts.Missing):
+            form("general").render("T", {"kind": "A general discussion"}, fitted=True)
+
+    def test_a_field_that_renders_as_code_is_fenced_and_a_fence_inside_is_outrun(self):
+        values = {
+            "topic": "Configuring it",
+            "question": "Why?",
+            "goal": "To know",
+            "output": "Error: ```bad```",
+        }
+        _, body = form("q-a").render("T", values)
+        self.assertEqual(section(body, "🧾 Error Output"), "````text\nError: ```bad```\n````")
+
+    def test_a_dropdown_takes_an_exact_option_or_falls_back_to_something_else(self):
+        values = {"kind": "Not an option", "message": "Hi"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            _, body = form("general").render("T", values)
+        self.assertEqual(section(body, "🏷️ What Kind Of Post Is It?"), "Something else")
+        self.assertIn("::warning", out.getvalue())
+        values = {"kind": ["Not an option", "Feedback"], "message": "Hi"}
+        _, body = form("general").render("T", values)
+        self.assertEqual(section(body, "🏷️ What Kind Of Post Is It?"), "Feedback")
+        values = {"kind": ["Feedback", "An introduction"], "message": "Hi"}
+        _, body = form("general").render("T", values)
+        self.assertEqual(section(body, "🏷️ What Kind Of Post Is It?"), "Feedback")
+
+    def test_a_required_dropdown_with_no_option_and_no_fallback_is_missing(self):
+        with self.assertRaises(posts.Missing) as caught:
+            form("announcements").render(
+                "T", {"kind": "A release", "announcement": "x", "urgency": "Maybe"}
+            )
+        self.assertIn("Do Readers Need To Act?", str(caught.exception))
+
+    def test_an_optional_checkbox_is_ticked_only_by_a_word_in_its_label(self):
+        values = {
+            "kind": "A release",
+            "announcement": "x",
+            "urgency": "No action is needed",
+            "checklist": ["who is affected"],
+        }
+        _, body = form("announcements").render("T", values)
+        lines = section(body, "☑️ Before You Post").split("\n")
+        # The first box is required, so it is always ticked; the second by its word.
+        self.assertEqual([line[:6] for line in lines], ["- [X] ", "- [X] ", "- [ ] "])
+        _, body = form("announcements").render("T", {**values, "checklist": []})
+        lines = section(body, "☑️ Before You Post").split("\n")
+        self.assertEqual([line[:6] for line in lines], ["- [X] ", "- [ ] ", "- [ ] "])
+
+    def test_the_form_title_prefix_and_labels_are_used(self):
+        data = {
+            "title": "[News] ",
+            "labels": "news",
+            "body": [{"type": "input", "id": "a", "attributes": {"label": "A"}}],
+        }
+        made = posts.Form("x", data)
+        self.assertEqual(made.render("Hello", {"a": "1"}), ("[News] Hello", "### A\n\n1"))
+        self.assertEqual(made.labels, ["news"])
+
+    def test_a_multiple_choice_dropdown_joins_its_options(self):
+        data = {
+            "body": [
+                {
+                    "type": "dropdown",
+                    "id": "d",
+                    "attributes": {"label": "D", "multiple": True, "options": ["a", "b", "c"]},
+                }
+            ]
+        }
+        self.assertEqual(posts.Form("x", data).render("T", {"d": ["c", "a"]})[1], "### D\n\nc, a")
+
+
+@needs_yq
+class FormContract(unittest.TestCase):
+    """Every field and option the script fills exists in the real forms, so a form change that
+    drops one fails here rather than in a post."""
+
+    FILLED = {
+        "announcements": {
+            "kind",
+            "version",
+            "date",
+            "announcement",
+            "impact",
+            "urgency",
+            "action",
+            "links",
+            "checklist",
+        },
+        "general": {"kind", "message", "when", "links"},
+    }
+    OPTIONS = {
+        ("announcements", "kind"): ["A release"],
+        ("announcements", "urgency"): [
+            "No action is needed",
+            "Action is recommended",
+            "Action is required",
+        ],
+        ("general", "kind"): ["A general discussion"],
+    }
+
+    def test_every_field_s_label_leads_with_an_emoji(self):
+        for slug in ("announcements", "general", "ideas", "q-a"):
+            for field in form(slug).fields:
+                label = field["attributes"]["label"]
+                with self.subTest(slug=slug, label=label):
+                    self.assertRegex(label, r"^[^\x00-\x7f]+ [A-Z]")
+
+    def test_every_field_filled_is_in_its_form(self):
+        for slug, ids in self.FILLED.items():
+            with self.subTest(slug=slug):
+                self.assertLessEqual(ids, form(slug).ids())
+
+    def test_every_option_chosen_is_in_its_dropdown(self):
+        for (slug, field), options in self.OPTIONS.items():
+            with self.subTest(slug=slug, field=field):
+                self.assertLessEqual(set(options), set(form(slug).options(field)))
+
+    def test_the_words_that_tick_a_box_each_match_one_option(self):
+        for slug, field, words in (("announcements", "checklist", ["who is affected"]),):
+            labels = [o.lower() for o in form(slug).options(field)]
+            for word in words:
+                with self.subTest(word=word):
+                    self.assertEqual(sum(word in label for label in labels), 1)
+
+
+@needs_yq
+class ReleasePost(unittest.TestCase):
+    def fake(self, discussion_url=f"{SERVER}/{REPO}/discussions/5", extra_routes=None):
+        promotion = pull(
+            20, "chore(promotion): 🚀 promote Experimental to Development", ["type: release"]
+        )
+        routes = {
+            f"repos/{REPO}/releases/9": {
+                "id": 9,
+                "tag_name": "v2.0.0",
+                "name": "v2.0.0",
+                "body": "## What's Changed\n\n* Rename token by @a in #12",
+                "html_url": f"{SERVER}/{REPO}/releases/tag/v2.0.0",
+                "published_at": "2026-12-01T09:00:00Z",
+                "discussion_url": discussion_url,
+                "prerelease": False,
+            },
+            f"repos/{REPO}/releases": [
+                {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"},
+                {"tag_name": "v1.4.0", "published_at": "2026-11-01T09:00:00Z"},
+                {
+                    "tag_name": "v1.5.0-rc.1",
+                    "published_at": "2026-11-15T09:00:00Z",
+                    "prerelease": True,
+                },
+            ],
+            f"repos/{REPO}/compare/v1.4.0...v2.0.0": {
+                "commits": [
+                    {"sha": "sha20", "commit": {"message": "chore(promotion): 🚀 promote"}},
+                    {"sha": "sha13", "commit": {"message": "fix(api): 🐛 x\n\nWhy."}},
+                ]
+            },
+            f"repos/{REPO}/commits/sha20/pulls": [promotion],
+            f"repos/{REPO}/pulls/20/commits": [{"sha": "sha12"}],
+            f"repos/{REPO}/commits/sha12/pulls": [
+                pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+            ],
+            f"repos/{REPO}/commits/sha13/pulls": [
+                pull(13, "fix(api): 🔒 check the token's scope", ["type: security"])
+            ],
+        }
+        routes.update(extra_routes or {})
+        discussions = [
+            {"id": "D_5", "number": 5, "url": f"{SERVER}/{REPO}/discussions/5", "body": "notes"}
+        ]
+        return FakeGitHub(routes=routes, discussions=discussions)
+
+    def event(self, **extra):
+        return {"release": {"id": 9, "prerelease": False, "draft": False, **extra}}
+
+    def test_the_linked_discussion_is_filled_in_from_the_form(self):
+        fake = self.fake()
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(update["id"], "D_5")
+        # GitHub titles the discussion with the bare tag; the post retitles it by what it holds.
+        self.assertEqual(
+            update["title"], "💥 v2.0.0 released: 1 breaking change and 1 security fix"
+        )
+        body = update["body"]
+        self.assertEqual(section(body, "🏷️ What Kind Of Announcement Is It?"), "A release")
+        self.assertEqual(section(body, "🔖 Version"), "v2.0.0")
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is required")
+        announcement = section(body, "📢 Announcement")
+        self.assertTrue(
+            announcement.startswith(
+                "**v2.0.0** of `x` is out, published on December 1, 2026. It holds 2 changes "
+                "since v1.4.0: 1 feature and 1 security fix."
+            )
+        )
+        self.assertIn("**It breaks compatibility.** Rename the token input (#12)", announcement)
+        self.assertIn("**It fixes a vulnerability** in #13.", announcement)
+        # The release page holds the notes; the post points there rather than copying them.
+        self.assertNotIn("What's Changed", announcement)
+        self.assertNotIn("What changed", announcement)
+        self.assertEqual(
+            section(body, "📅 When It Takes Effect"), "Now: it was published on December 1, 2026."
+        )
+        action = section(body, "✅ Action Needed")
+        self.assertIn("- The `token` input is now `app-token`; rename it in each caller.", action)
+        self.assertIn("- Update to v2.0.0 soon: it fixes a vulnerability (#13).", action)
+        self.assertTrue(action.startswith("Before you update to v2.0.0:"))
+        links = section(body, "🔗 Links")
+        self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
+        self.assertIn(f"- Release and its notes: {SERVER}/{REPO}/releases/tag/v2.0.0", links)
+        self.assertNotIn("#12", links)
+        self.assertNotIn("#20", links)
+        self.assertIn("<!-- discussion-posts: release v2.0.0 -->", body)
+        self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_release_with_no_linked_discussion_starts_one(self):
+        fake = self.fake(discussion_url=None)
+        run(fake, "release", self.event())
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(
+            (made["category"], made["title"]),
+            ("C_ann", "💥 v2.0.0 released: 1 breaking change and 1 security fix"),
+        )
+
+    def test_the_post_is_filled_in_from_the_form_once(self):
+        # A form's title prefix, and a warning about an option it lacks, each come once, whether
+        # the post starts a discussion or fills in the release's own.
+        path = f"repos/{REPO}/contents/.github/DISCUSSION_TEMPLATE/announcements.yml"
+        for url in (None, f"{SERVER}/{REPO}/discussions/5"):
+            with self.subTest(linked=bool(url)):
+                fake = self.fake(discussion_url=url)
+                form_text = fake.files[path].replace("- A release\n", "- A new version\n")
+                fake.files[path] = 'title: "[Release] "\n' + form_text
+                _, out = run(fake, "release", self.event())
+                (posted,) = fake.made("createDiscussion") + fake.made("updateDiscussion")
+                self.assertEqual(
+                    posted["title"],
+                    "[Release] 💥 v2.0.0 released: 1 breaking change and 1 security fix",
+                )
+                self.assertEqual(out.count("option matches 'A release'"), 1, out)
+
+    def test_a_reply_is_filled_in_from_the_form_once(self):
+        # A reply under a discussion someone else linked is composed once, without the checkboxes,
+        # so a warning about an option the form lacks comes once.
+        path = f"repos/{REPO}/contents/.github/DISCUSSION_TEMPLATE/announcements.yml"
+        fake = self.fake()
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+        fake.files[path] = fake.files[path].replace("- A release\n", "- A new version\n")
+        _, out = run(fake, "release", self.event())
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertNotIn("- [X]", reply["body"])
+        self.assertTrue(reply["body"].endswith("\n\n<!-- discussion-posts: release v2.0.0 -->"))
+        self.assertEqual(out.count("option matches 'A release'"), 1, out)
+
+    def tag_push(self, draft):
+        fake = self.fake(discussion_url=None)
+        release = dict(fake.routes[f"repos/{REPO}/releases/9"], draft=draft)
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = release
+        _, out = run(fake, "push", {"ref": "refs/tags/v2.0.0"})
+        return fake, out
+
+    def test_a_tag_push_announces_a_release_published_at_once(self):
+        # A release this run's token published starts no run of its own, so the tag push's run
+        # announces it.
+        fake, _ = self.tag_push(draft=False)
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["category"], "C_ann")
+        self.assertIn("<!-- discussion-posts: release v2.0.0 -->", made["body"])
+
+    def test_a_tag_push_leaves_a_draft_for_its_publishing(self):
+        fake, out = self.tag_push(draft=True)
+        self.assertEqual(fake.mutations, [])
+        self.assertIn("v2.0.0 has no published release yet", out)
+
+    def test_a_tag_push_fails_when_github_will_not_say_whether_its_release_is_out(self):
+        # Only a 404 means the tag has no release yet. A refused or failed read fails the run,
+        # rather than passing for a release still to come and leaving a published one
+        # unannounced.
+        path = r"^repos/tannergolden/x/releases/tags/v2\.0\.0$"
+        for code, message in (
+            (404, None),
+            (403, "Resource not accessible by integration"),
+            (502, "Server Error"),
+        ):
+            with self.subTest(code=code):
+                routes = (
+                    []
+                    if message is None
+                    else [fake_gh.route(path, status=1, stderr=f"gh: {message} (HTTP {code})\n")]
+                )
+                done = run_step("push", {"ref": "refs/tags/v2.0.0"}, routes, POSTS="release")
+                self.assertTrue(done.called("GET", "releases/tags/v2.0.0"))
+                if message is None:
+                    self.assertEqual(done.code, 0, done.log)
+                    self.assertIn("v2.0.0 has no published release yet", done.log)
+                else:
+                    self.assertEqual(done.code, 1, done.log)
+                    self.assertIn("::error title=Discussion posts::", done.log)
+                    self.assertIn(f"(HTTP {code})", done.log)
+                    self.assertNotIn("has no published release yet", done.log)
+
+    def test_a_failed_call_s_error_reaches_the_run_whole(self):
+        # GitHub reads %, CR and LF in a workflow command's message as escapes: a raw line break
+        # would cut the error short, and a raw % could turn into another character. gh's error
+        # reaches the script with each line break as LF, so CR is checked on its own.
+        self.assertEqual(posts.escaped("50%\r\nx"), "50%25%0D%0Ax")
+        path = r"^repos/tannergolden/x/releases/tags/v2\.0\.0$"
+        stderr = "gh: 50% of requests failed (HTTP 502)\nretry later\n"
+        routes = [fake_gh.route(path, status=1, stderr=stderr)]
+        done = run_step("push", {"ref": "refs/tags/v2.0.0"}, routes, POSTS="release")
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            [line for line in done.log.split("\n") if line.startswith("::error")],
+            [
+                "::error title=Discussion posts::gh api repos/tannergolden/x/releases/tags/v2.0.0 "
+                "failed: gh: 50%25 of requests failed (HTTP 502)%0Aretry later"
+            ],
+        )
+
+    def test_a_tag_push_and_its_published_release_post_once(self):
+        fake, _ = self.tag_push(draft=False)
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_branch_push_posts_nothing(self):
+        fake = self.fake(discussion_url=None)
+        run(fake, "push", {"ref": "refs/heads/Development"})
+        self.assertEqual(fake.mutations, [])
+
+    def test_the_title_names_the_two_kinds_of_change_that_matter_most(self):
+        feature = pull(12, "feat(api): ✨ add a flag")
+        other_feature = pull(14, "feat(api): ✨ add a second flag", sha="sha12")
+        fix = pull(13, "fix(api): 🐛 keep the flag")
+        security = pull(15, "fix(api): 🔒 check the token's scope", ["type: security"], sha="sha13")
+        docs = pull(12, "docs(api): 📝 explain the flag")
+        chore = pull(13, "chore(deps): 🔧 bump a tool")
+        cases = [
+            ([feature, other_feature], [fix], "🚀 v2.0.0 released: 2 features and 1 fix"),
+            ([], [security], "🔒 v2.0.0 released: 1 security fix"),
+            ([feature], [fix, security], "🔒 v2.0.0 released: 1 security fix and 1 feature"),
+            ([docs], [chore], "🚀 v2.0.0 released: upkeep only"),
+            ([], [], "🚀 v2.0.0 released"),
+        ]
+        for first, second, title in cases:
+            with self.subTest(title=title):
+                fake = self.fake(
+                    extra_routes={
+                        f"repos/{REPO}/commits/sha12/pulls": first,
+                        f"repos/{REPO}/commits/sha13/pulls": second,
+                    }
+                )
+                run(fake, "release", self.event())
+                self.assertEqual(fake.made("updateDiscussion")[0]["title"], title)
+
+    def test_a_discussion_a_person_started_gets_the_post_as_a_reply(self):
+        # A release published by hand links a discussion its publisher wrote, which the
+        # workflow's token can't edit; the post goes under it once, without the checkboxes.
+        fake = self.fake()
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.made("updateDiscussion"), [])
+        self.assertEqual(fake.made("createDiscussion"), [])
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertEqual(reply["id"], "D_5")
+        body = reply["body"]
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is required")
+        self.assertIn("rename it in each caller", section(body, "✅ Action Needed"))
+        self.assertNotIn("☑️ Before You Post", body)
+        self.assertNotIn("- [X]", body)
+        self.assertTrue(body.endswith("<!-- discussion-posts: release v2.0.0 -->"))
+        self.assertIn(f"Replied with the release post v2.0.0: {SERVER}/{REPO}/discussions/5", out)
+
+    def test_a_release_reply_is_not_made_twice(self):
+        fake = self.fake()
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [posted]})
+        run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+
+    def test_a_marker_counts_only_in_the_workflow_s_own_reply(self):
+        # Someone's comment that copies the marker doesn't stand in for the release post.
+        fake = self.fake()
+        copied = {
+            "body": "...\n\n<!-- discussion-posts: release v2.0.0 -->",
+            "author": {"login": "someone"},
+        }
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [copied]})
+        run(fake, "release", self.event())
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertEqual(reply["id"], "D_5")
+        self.assertTrue(reply["body"].endswith("<!-- discussion-posts: release v2.0.0 -->"))
+
+    def test_a_filled_in_discussion_its_publisher_wrote_closes_when_quiet(self):
+        # The release links the discussion its publisher wrote, and the post fills it in, so the
+        # daily sweep closes it as the release post once it has been quiet.
+        fake = self.fake()
+        fake.discussions[0]["author"] = {"login": "publisher"}
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = fake.routes[f"repos/{REPO}/releases/9"]
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        quiet = (NOW - datetime.timedelta(days=40)).isoformat()
+        fake.discussions[0].update(body=update["body"], createdAt=quiet, comments={"nodes": []})
+        fake.mutations.clear()
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual([v["id"] for v in fake.made("closeDiscussion")], ["D_5"])
+
+    def test_a_post_someone_wrote_stays_open_when_its_release_links_another(self):
+        # The marker names v2.0.0, but that release links discussion 7, so discussion 5 is not
+        # its release post.
+        fake = self.fake(discussion_url=f"{SERVER}/{REPO}/discussions/7")
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = fake.routes[f"repos/{REPO}/releases/9"]
+        fake.discussions[0].update(
+            body="x\n\n<!-- discussion-posts: release v2.0.0 -->",
+            author={"login": "someone"},
+            createdAt=(NOW - datetime.timedelta(days=40)).isoformat(),
+            comments={"nodes": []},
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(fake.made("closeDiscussion"), [])
+        self.assertIn(f"repos/{REPO}/releases/tags/v2.0.0", fake.reads)
+
+    def test_a_pre_release_posts_nothing(self):
+        fake = self.fake()
+        run(fake, "release", self.event(prerelease=True))
+        self.assertEqual(fake.mutations, [])
+
+    def test_a_plain_release_needs_no_action(self):
+        fake = self.fake(
+            extra_routes={
+                f"repos/{REPO}/commits/sha12/pulls": [pull(12, "feat(api): ✨ add a flag")],
+                f"repos/{REPO}/commits/sha13/pulls": [],
+            }
+        )
+        run(fake, "release", self.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+        self.assertEqual(
+            section(body, "✅ Action Needed"),
+            "None. Update to v2.0.0 when it suits you to get the changes above.",
+        )
+
+    def test_the_owner_s_form_serves_a_repository_without_its_own(self):
+        fake = self.fake()
+        fake.files = {k.replace(REPO, "tannergolden/.github"): v for k, v in fake.files.items()}
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("updateDiscussion")), 1)
+
+    def test_the_release_post_is_skipped_when_announcements_is_missing(self):
+        fake = self.fake()
+        fake.categories = [c for c in CATEGORIES if c["slug"] != "announcements"]
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn("no discussion category 'announcements'", out)
+
+
+@needs_yq
+class PostsInput(unittest.TestCase):
+    def test_the_posts_input_turns_a_post_off(self):
+        fake = ReleasePost("run").fake()
+        run(fake, "release", ReleasePost("run").event(), POSTS="summary,close")
+        self.assertEqual(fake.mutations, [])
+
+    def test_an_unknown_post_fails_the_run(self):
+        for gone in ("polls", "breaking", "policy", "help", "idea"):
+            with self.subTest(post=gone), self.assertRaises(SystemExit):
+                posts.Run(FakeGitHub(), {"REPOSITORY": REPO, "POSTS": f"release,{gone}"})
+
+
+@needs_yq
+class IssuePosts(unittest.TestCase):
+    def fake(self, *now, comments=()):
+        """A fake whose issues are NOW, as the run reads them again, each with COMMENTS."""
+        fake = FakeGitHub(files={})
+        for item in now:
+            fake.routes[f"repos/{REPO}/issues/{item['number']}"] = item
+            fake.routes[f"repos/{REPO}/issues/{item['number']}/comments"] = list(comments)
+        return fake
+
+    def labeled(self, item, label):
+        return {"action": "labeled", "issue": item, "label": {"name": label}}
+
+    def test_the_question_label_points_the_asker_to_q_a_and_closes_the_issue(self):
+        item = issue(5, "Why does it crash?", ["type: bug", "question"], "It crashed.")
+        fake = self.fake(item)
+        _, out = run(fake, "issues", self.labeled(item, "question"))
+        self.assertEqual(fake.mutations, [])
+        comment, close = fake.writes
+        self.assertEqual(comment[1], f"repos/{REPO}/issues/5/comments")
+        where = f"{SERVER}/{REPO}/discussions/categories/q-a"
+        self.assertIn(f"Please ask it in Q&A: {where}", comment[2]["body"])
+        self.assertIn("you can mark the reply that answers you", comment[2]["body"])
+        self.assertNotIn("It crashed.", comment[2]["body"])
+        self.assertEqual(
+            close,
+            ("PATCH", f"repos/{REPO}/issues/5", {"state": "closed", "state_reason": "not_planned"}),
+        )
+        self.assertIn(f"Pointed #5 to Q&A and closed it: {where}", out)
+
+    def test_the_questions_category_input_picks_the_category(self):
+        item = issue(5, "Why?", ["question"], "x")
+        fake = self.fake(item)
+        fake.categories = CATEGORIES + [{"id": "C_h", "slug": "help", "name": "Help"}]
+        run(fake, "issues", self.labeled(item, "question"), QUESTIONS_CATEGORY="help")
+        self.assertIn(
+            f"Please ask it in Help: {SERVER}/{REPO}/discussions/categories/help",
+            fake.writes[0][2]["body"],
+        )
+
+    def test_a_question_left_unposted_keeps_its_issue_open(self):
+        fake = self.fake()
+        fake.categories = [c for c in CATEGORIES if c["slug"] != "q-a"]
+        run(fake, "issues", self.labeled(issue(6, "Q", ["question"], "Body"), "question"))
+        self.assertEqual((fake.mutations, fake.writes), ([], []))
+
+    def test_other_labels_closed_issues_and_pull_requests_post_nothing(self):
+        fake = self.fake()
+        run(fake, "issues", self.labeled(issue(7, "x", ["type: bug"]), "type: bug"))
+        run(fake, "issues", self.labeled(issue(8, "x", state="closed"), "question"))
+        run(fake, "issues", self.labeled(issue(9, "x", pull_request={}), "question"))
+        self.assertEqual((fake.mutations, fake.writes), ([], []))
+
+    def test_an_issue_closed_or_relabeled_since_the_event_is_left_alone(self):
+        # The run reads the issue again before it acts, so a label taken off before the job
+        # starts, or the issue closed meanwhile, leaves it as it is.
+        asked = issue(5, "Why?", ["question"], "x")
+        for now in (issue(5, "Why?", ["type: bug"], "x"), dict(asked, state="closed")):
+            with self.subTest(labels=sorted(posts.labels_of(now)), state=now["state"]):
+                fake = self.fake(now)
+                _, out = run(fake, "issues", self.labeled(asked, "question"))
+                self.assertEqual((fake.mutations, fake.writes), ([], []))
+                self.assertIn("#5 is no longer an open issue labeled 'question'", out)
+
+    def test_a_run_that_repeats_points_the_asker_there_once(self):
+        # The comment carries a marker, so a run that repeats while the issue is still open, such
+        # as a re-run of a job whose close failed, closes it without saying it twice.
+        item = issue(5, "Why?", ["question"], "x")
+        fake = self.fake(item)
+        run(fake, "issues", self.labeled(item, "question"))
+        comment, close = fake.writes
+        self.assertTrue(comment[2]["body"].endswith("\n\n<!-- discussion-posts: question 5 -->"))
+        posted = {"body": comment[2]["body"], "user": {"login": VIEWER, "type": "Bot"}}
+        again = self.fake(item, comments=[posted])
+        _, out = run(again, "issues", self.labeled(item, "question"))
+        self.assertEqual(again.writes, [close])
+        self.assertIn("#5 was pointed to Q&A already.", out)
+
+    def test_a_marker_counts_only_in_the_workflow_s_own_comment(self):
+        item = issue(5, "Why?", ["question"], "x")
+        copied = {"body": "<!-- discussion-posts: question 5 -->", "user": {"login": "asker"}}
+        fake = self.fake(item, comments=[copied])
+        run(fake, "issues", self.labeled(item, "question"))
+        comment, _ = fake.writes
+        self.assertEqual(comment[1], f"repos/{REPO}/issues/5/comments")
+        self.assertIn("<!-- discussion-posts: question 5 -->", comment[2]["body"])
+
+
+@needs_yq
+class MonthlySummary(unittest.TestCase):
+    SPAN = "2026-11-01..2026-11-30"
+
+    def fake(self, merged=(), opened=0, closed=0):
+        q = f"search/issues?q=repo:{REPO}"
+        return FakeGitHub(
+            routes={
+                f"{q}+is:pr+is:merged+base:Development+merged:{self.SPAN}&per_page=100": {
+                    "items": list(merged)
+                },
+                f"{q}+is:issue+created:{self.SPAN}&per_page=100": {
+                    "items": [issue(30 + n, f"Opened {n}") for n in range(opened)]
+                },
+                f"{q}+is:issue+closed:{self.SPAN}&per_page=100": {
+                    "items": [
+                        issue(40 + n, f"Closed {n}", state="closed", state_reason="completed")
+                        for n in range(closed)
+                    ]
+                },
+                f"repos/{REPO}/releases": [
+                    {
+                        "tag_name": "v1.4.0",
+                        "name": "v1.4.0",
+                        "published_at": "2026-11-03T09:00:00Z",
+                        "html_url": f"{SERVER}/{REPO}/releases/tag/v1.4.0",
+                    }
+                ],
+            }
+        )
+
+    def test_the_first_of_the_month_sums_up_the_month_before(self):
+        merged = [
+            pull(12, "feat(api): ✨ add a flag", ["type: feature"]),
+            pull(13, "fix(api): 🐛 fix it", ["type: bug"]),
+            pull(20, "chore(promotion): 🚀 promote", ["type: release"]),
+        ]
+        fake = self.fake(merged, opened=4, closed=2)
+        run(fake, "schedule", {}, POSTS="summary")
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(
+            (made["category"], made["title"]),
+            ("C_gen", "📅 November 2026: 1 release and 2 changes merged"),
+        )
+        message = section(made["body"], "💬 Message")
+        self.assertIn("#### 🔀 Changes merged (2)", message)
+        self.assertIn("- Add a flag (#12)", message)
+        self.assertIn(
+            "in November 2026 (November 1 to 30): 1 release and 2 changes merged, with 4 issues "
+            "opened and 2 closed",
+            message,
+        )
+        self.assertNotIn("#20", message)
+        self.assertIn("[v1.4.0]", message)
+        # What the month's issues came to, not a copy of the list the links lead to.
+        self.assertIn(
+            "#### 🐞 Issues\n\nAll 2 closed were closed as done. All 4 opened are still open.",
+            message,
+        )
+        self.assertNotIn("#30", message)
+        self.assertNotIn("#40", message)
+        self.assertIn("[person12](https://github.com/person12)", message)
+        # Only the General form's fields that fit a report: not an event's date and place, and
+        # not the promises the form asks of a person posting.
+        self.assertIn("### 🔗 Links\n\n- Changes merged: ", made["body"])
+        self.assertNotIn("📍 When & Where", made["body"])
+        self.assertNotIn("☑️ Before You Post", made["body"])
+        self.assertNotIn("_No response_", made["body"])
+        self.assertIn("discussion-posts: summary 2026-11", made["body"])
+
+    def test_a_quiet_month_gets_no_summary(self):
+        fake = self.fake()
+        fake.routes[f"repos/{REPO}/releases"] = []
+        run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.mutations, [])
+
+    def owned(self, number, title, labels=()):
+        """A merged pull request by the repository's owner."""
+        made = pull(number, title, labels)
+        made["user"]["login"] = "tannergolden"
+        return made
+
+    def bot(self, number, title, labels=()):
+        made = pull(number, title, labels)
+        made["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+        return made
+
+    def quiet(self, merged, opened=()):
+        """A fake month with MERGED and OPENED and no release."""
+        fake = self.fake(merged)
+        fake.routes[f"repos/{REPO}/releases"] = []
+        q = f"search/issues?q=repo:{REPO}"
+        fake.routes[f"{q}+is:issue+created:{self.SPAN}&per_page=100"] = {"items": list(opened)}
+        return fake
+
+    def test_the_summary_is_on_unless_the_posts_input_leaves_it_out(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        run(fake, "schedule", {})
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_month_of_upkeep_by_the_owner_and_bots_gets_no_summary(self):
+        merged = [
+            self.owned(12, "chore: 🧰 tidy", ["type: chore"]),
+            self.owned(13, "ci: 👷 cache", ["type: ci"]),
+            self.owned(14, "docs: 📚 typo", ["type: documentation"]),
+            self.bot(15, "chore(deps): 📦 bump x", ["type: chore"]),
+        ]
+        opened = [issue(30, "Note to self", user={"login": "tannergolden"})]
+        fake = self.quiet(merged, opened)
+        _, out = run(fake, "schedule", {})
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(
+            "November 2026 had 4 changes merged (Docs 1, Build and CI 1, Chores 2), 1 issue "
+            "opened and 0 closed, with no release, no change readers would notice and nobody else "
+            "taking part, so there is no summary.",
+            out,
+        )
+
+    def test_a_month_of_docs_alone_gets_no_summary(self):
+        fake = self.quiet([self.owned(12, "docs: 📚 reword", ["type: documentation"])])
+        run(fake, "schedule", {})
+        self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_release_is_news_even_in_a_month_of_upkeep(self):
+        fake = self.fake([self.owned(12, "chore: 🧰 tidy", ["type: chore"])])
+        run(fake, "schedule", {})
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_change_readers_notice_is_news(self):
+        for title, labels in [
+            ("fix: 🐛 stop the crash", ["type: bug"]),
+            ("feat: ✨ add a flag", []),
+            ("revert: ⏪ undo the flag", ["type: revert"]),
+            ("Update the thing", []),
+        ]:
+            with self.subTest(title):
+                fake = self.quiet([self.owned(12, "chore: 🧰 tidy"), self.owned(13, title, labels)])
+                run(fake, "schedule", {})
+                self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_someone_else_taking_part_is_news(self):
+        for merged, opened in [
+            ([self.owned(12, "chore: 🧰 tidy")], [issue(30, "It breaks")]),
+            ([pull(12, "docs: 📚 fix a link", ["type: documentation"])], []),
+        ]:
+            with self.subTest(merged=merged[0]["user"]["login"], opened=len(opened)):
+                fake = self.quiet(merged, opened)
+                run(fake, "schedule", {})
+                self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_bot_taking_part_is_not_news(self):
+        opened = [issue(30, "Weekly report", user={"login": "github-actions[bot]", "type": "Bot"})]
+        fake = self.quiet([self.bot(12, "chore(deps): 📦 bump x", ["type: chore"])], opened)
+        run(fake, "schedule", {})
+        self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_new_summary_closes_the_one_before_it(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {"id": "D_1", "number": 1, "url": "u1", "body": marker.format("summary 2026-10")},
+            {"id": "D_2", "number": 2, "url": "u2", "body": marker.format("release v1.4.0")},
+            {"id": "D_3", "number": 3, "url": "u3", "body": "by hand"},
+        ]
+        for discussion in fake.discussions:
+            discussion["author"] = BOT
+        run(fake, "schedule", {}, POSTS="summary")
+        (made,) = fake.made("createDiscussion")
+        self.assertIn("summary 2026-11", made["body"])
+        self.assertEqual(fake.made("closeDiscussion"), [{"id": "D_1", "reason": "OUTDATED"}])
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("The summary for November 2026 is up, so this one is closing:", note)
+        self.assertIn(f"{SERVER}/{REPO}/discussions/", note)
+
+    def test_a_summary_that_exists_closes_nothing(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {"id": "D_1", "number": 1, "url": "u1", "body": marker.format("summary 2026-10")},
+            {
+                "id": "D_2",
+                "number": 2,
+                "url": "u2",
+                "body": marker.format("summary 2026-11"),
+                "category": "C_gen",
+            },
+        ]
+        for discussion in fake.discussions:
+            discussion["author"] = BOT
+        run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.mutations, [])
+
+    def test_a_marker_counts_only_in_a_post_the_workflow_wrote(self):
+        # Anyone can copy a marker into a post of their own: theirs neither stands in for this
+        # month's summary nor closes as an earlier one.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        marker = "<!-- discussion-posts: {} -->"
+        fake.discussions = [
+            {
+                "id": "D_1",
+                "number": 1,
+                "url": "u1",
+                "body": marker.format("summary 2026-11"),
+                "category": "C_gen",
+            },
+            {"id": "D_2", "number": 2, "url": "u2", "body": marker.format("summary 2026-10")},
+        ]
+        for discussion in fake.discussions:
+            discussion["author"] = {"login": "someone"}
+        run(fake, "schedule", {}, POSTS="summary")
+        (made,) = fake.made("createDiscussion")
+        self.assertIn("discussion-posts: summary 2026-11", made["body"])
+        self.assertEqual(fake.made("closeDiscussion"), [])
+
+    def on_day(self, day, fake):
+        job = posts.Run(fake, {"REPOSITORY": REPO, "POSTS": "summary"})
+        job.now = NOW.replace(day=day)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            job.main("schedule", {})
+        return out.getvalue()
+
+    def test_a_summary_with_nowhere_to_go_stops_before_it_reads_the_month(self):
+        # With no category or no form to post it with, the run says why at once rather than
+        # after reading the whole month.
+        for gone, why in (
+            ("category", f"{REPO} has no discussion category 'general'"),
+            ("form", "No form for the 'general' category"),
+        ):
+            with self.subTest(missing=gone):
+                fake = self.fake([pull(12, "feat: ✨ x")])
+                if gone == "category":
+                    fake.categories = [c for c in CATEGORIES if c["slug"] != "general"]
+                else:
+                    fake.files = {}
+                _, out = run(fake, "schedule", {}, POSTS="summary")
+                self.assertEqual(fake.mutations, [])
+                self.assertEqual([p for p in fake.reads if p != f"repos/{REPO}"], [])
+                self.assertIn(f"{why}, so nothing is posted to it.", out)
+
+    def test_a_missed_first_is_made_up_for_in_the_first_week(self):
+        # GitHub can drop a busy day's scheduled run, and a run can fail: a later run that
+        # week posts the summary the 1st's run did not.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(7, fake)
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["title"], "📅 November 2026: 1 release and 1 change merged")
+
+    def test_a_posted_summary_is_not_counted_again(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(1, fake)
+        reads = len(fake.reads)
+        out = self.on_day(2, fake)
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+        self.assertIn("The November 2026 summary is posted already", out)
+        self.assertFalse(any("search/issues" in path for path in fake.reads[reads:]))
+
+    def test_later_days_post_no_summary(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        self.on_day(8, fake)
+        self.assertEqual(fake.mutations, [])
+
+
+class Sweep(unittest.TestCase):
+    def node(self, number, kind, key, created, comments=(), **extra):
+        """An open automated post. Each of COMMENTS is when it was made, or that and when the
+        newest reply under it was made, as the sweep reads them."""
+        threads = [(c, ()) if isinstance(c, str) else c for c in comments]
+        return {
+            "id": f"D_{number}",
+            "number": number,
+            "url": f"{SERVER}/{REPO}/discussions/{number}",
+            "body": f"### A\n\nb\n\n<!-- discussion-posts: {kind} {key} -->",
+            "createdAt": created,
+            "isAnswered": False,
+            "answerChosenAt": None,
+            "author": BOT,
+            "comments": {
+                "nodes": [
+                    {"createdAt": at, "replies": {"nodes": [{"createdAt": r} for r in replies]}}
+                    for at, replies in threads
+                ]
+            },
+            **extra,
+        }
+
+    def closed(self, fake):
+        return [(v["id"], v["reason"]) for v in fake.made("closeDiscussion")]
+
+    def test_announcements_close_after_the_set_quiet_days(self):
+        fake = FakeGitHub(
+            discussions=[
+                self.node(1, "release", "v1.0.0", "2026-10-01T00:00:00Z"),
+                self.node(
+                    2, "breaking", "pull-3", "2026-10-01T00:00:00Z", ["2026-11-20T00:00:00Z"]
+                ),
+                self.node(3, "summary", "2026-10", "2026-11-01T12:00:00Z"),
+                {**self.node(4, "release", "v0.9.0", "2026-01-01T00:00:00Z"), "body": "by hand"},
+            ]
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(self.closed(fake), [("D_1", "OUTDATED"), ("D_3", "OUTDATED")])
+        (note, _) = fake.made("addDiscussionComment")
+        self.assertIn("no new comments or replies for 30 days", note["body"])
+
+    def test_a_reply_keeps_a_post_open_as_a_comment_does(self):
+        # GitHub lists a reply under the comment it answers, not among the discussion's comments,
+        # so a post whose talk is all in replies is still being talked about.
+        old, recent = "2026-10-01T00:00:00Z", "2026-11-25T00:00:00Z"
+        fake = FakeGitHub(
+            discussions=[
+                self.node(1, "release", "v1.0.0", old, [(old, [recent]), old]),
+                self.node(2, "summary", "2026-09", old, [(old, [old])]),
+            ]
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("has had no new comments or replies for 30 days", note)
+
+    def test_the_sweep_closes_only_posts_the_workflow_wrote(self):
+        # A marker in a post someone else wrote, or one whose author's account is gone, does not
+        # make it the workflow's to close.
+        old = "2026-10-01T00:00:00Z"
+        fake = FakeGitHub(
+            discussions=[
+                self.node(1, "release", "v1.0.0", old, author={"login": "someone"}),
+                self.node(2, "summary", "2026-09", old, author=None),
+                self.node(3, "release", "v0.9.0", old),
+            ]
+        )
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(self.closed(fake), [("D_3", "OUTDATED")])
+
+    def test_the_close_after_days_input_sets_the_wait(self):
+        fake = FakeGitHub(discussions=[self.node(1, "release", "v1.0.0", "2026-11-20T00:00:00Z")])
+        run(fake, "schedule", {}, POSTS="close", CLOSE_AFTER_DAYS="7")
+        self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
+
+    def test_a_note_says_why_before_each_close(self):
+        fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
+        run(fake, "schedule", {}, POSTS="close")
+        self.assertEqual(
+            [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
+        )
+
+
+class Helpers(unittest.TestCase):
+    def test_subject_drops_the_type_scope_emoji_and_number(self):
+        self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
+        self.assertEqual(posts.subject("fix: `x` breaks"), "`x` breaks")
+
+    def test_footers_keep_their_continuation_lines_and_stop_at_the_next_trailer(self):
+        text = (
+            "Title\n\nWhy.\n\nBREAKING CHANGE: the input is gone,\nso pass the other one.\n"
+            "Signed-off-by: A <a@b>"
+        )
+        self.assertEqual(posts.footers(text), ["The input is gone, so pass the other one."])
+
+    def test_sections_key_headings_without_emoji(self):
+        found = posts.sections(PULL_BODY)
+        self.assertIn("risk & rollback", found)
+        self.assertTrue(found["summary"].startswith("Renames"))
+
+
+class TrialFindings(unittest.TestCase):
+    """What the live trial showed a post got wrong."""
+
+    SIGNED = "Body text.\n\n---\n_Generated by [a tool](https://example.com)_\n"
+
+    def test_a_closing_signature_is_dropped_but_a_rule_mid_text_stays(self):
+        self.assertEqual(posts.strip_comments(self.SIGNED), "Body text.")
+        kept = "One.\n\n---\n\nTwo, a whole paragraph."
+        self.assertEqual(posts.strip_comments(kept), kept)
+        note = "One.\n\n---\n_Thanks for reading._"
+        self.assertEqual(posts.strip_comments(note), note)
+
+    def test_rollback_steps_are_left_out_of_who_it_affects(self):
+        risk = (
+            "- Every caller that passes `token` fails.\n  It fails at once.\n"
+            "- Roll back by reverting this pull request.\n* Rollback: revert it."
+        )
+        self.assertEqual(
+            posts.for_readers(risk),
+            "- Every caller that passes `token` fails.\n  It fails at once.",
+        )
+        self.assertEqual(posts.for_readers("- Revert it to undo."), "")
+
+    def test_changes_group_by_label_then_by_title_type_in_a_set_order(self):
+        pulls = [
+            pull(4, "docs(api): 📝 explain it"),
+            pull(3, "chore: 🔧 tidy", ["type: security"]),
+            pull(2, "feat(api): ✨ add it"),
+            pull(1, "update things"),
+        ]
+        self.assertEqual(
+            [(name, [p["number"] for p in group]) for name, group in posts.grouped(pulls)],
+            [("Features", [2]), ("Security", [3]), ("Docs", [4]), ("Other changes", [1])],
+        )
+
+
+@needs_yq
+class TrialPosts(unittest.TestCase):
+    def test_the_summary_thanks_others_but_not_the_owner(self):
+        q = f"search/issues?q=repo:{REPO}"
+        span = "2026-11-01..2026-11-30"
+        owner = pull(12, "feat: ✨ x")
+        owner["user"]["login"] = "tannergolden"
+        fake = FakeGitHub(
+            routes={
+                f"{q}+is:pr+is:merged+base:Development+merged:{span}&per_page=100": {
+                    "items": [owner, pull(13, "fix: 🐛 y")]
+                },
+                f"{q}+is:issue+created:{span}&per_page=100": {"items": []},
+                f"{q}+is:issue+closed:{span}&per_page=100": {"items": []},
+                f"repos/{REPO}/releases": [],
+            }
+        )
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        thanks = message.split("#### 🙌 People\n\n", 1)[1].split("\n\n", 1)[0]
+        self.assertTrue(thanks.startswith("Thanks to [person13]"), thanks)
+        self.assertNotIn("[tannergolden]", thanks)
+
+
+@needs_yq
+class Entry(unittest.TestCase):
+    """main() with a fake gh on the PATH, as the workflow runs it."""
+
+    def test_main_reads_the_event_and_calls_gh_as_the_runner_has_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "gh.log")
+            gh = Path(folder, "gh")
+            gh.write_text(
+                f"#!{sys.executable}\n"
+                + textwrap.dedent(
+                    f"""\
+                    import json, sys
+                    args = sys.argv[1:]
+                    data = sys.stdin.read() if "--input" in args else ""
+                    with open({str(log)!r}, "a") as out:
+                        out.write(json.dumps([args, data]) + "\\n")
+                    if args[-1] == "repos/{REPO}":
+                        print(json.dumps([{{"default_branch": "Development"}}]))
+                    elif args[1] == "graphql":
+                        print(json.dumps({{"data": {{"repository": {{"discussions": {{
+                            "pageInfo": {{"hasNextPage": False}}, "nodes": []}}}}}}}}))
+                    """
+                )
+            )
+            gh.chmod(0o755)
+            event = Path(folder, "event.json")
+            event.write_text(json.dumps({}))
+            summary = Path(folder, "summary.md")
+            env = {
+                "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_EVENT_NAME": "schedule",
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "REPOSITORY": REPO,
+                "POSTS": "close",
+            }
+            done = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            args, data = calls[0]
+            self.assertEqual(args[:3], ["api", "graphql", "--input"])
+            self.assertIn("states: [OPEN]", json.loads(data)["query"])
+            self.assertIn("Nothing to post or close.", summary.read_text())
+
+    def test_a_failed_gh_call_fails_the_run_with_its_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gh = Path(folder, "gh")
+            gh.write_text(
+                f"#!{sys.executable}\nimport sys\nsys.stderr.write('HTTP 403')\nsys.exit(1)\n"
+            )
+            gh.chmod(0o755)
+            event = Path(folder, "event.json")
+            event.write_text("{}")
+            env = {
+                "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_EVENT_NAME": "schedule",
+                "REPOSITORY": REPO,
+                "POSTS": "close",
+            }
+            done = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT)], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("::error title=Discussion posts::", done.stdout)
+            self.assertIn("HTTP 403", done.stdout)
+
+
+INFO = {
+    "default_branch": "Development",
+    "full_name": REPO,
+    "description": "Saves and shares search filters",
+    "topics": ["search", "filters"],
+    "homepage": "https://x.example",
+    "stargazers_count": 12,
+    "forks_count": 3,
+    "subscribers_count": 1,
+}
+
+
+def rich(fake):
+    """FAKE, with the details a real repository gives: its description and the other issues that
+    ask for help."""
+    fake.routes[f"repos/{REPO}"] = INFO
+    fake.routes[f"repos/{REPO}/issues?labels=help%20wanted&state=open&per_page=10"] = [
+        issue(3, "Add a dark theme"),
+        issue(40, "Add a high-contrast theme"),
+        issue(41, "Not an issue", pull_request={}),
+    ]
+    return fake
+
+
+def follows(test, body, slug, left_out=()):
+    """Check BODY is exactly what GitHub makes of the SLUG form, submitted: every field and only
+    those, in order, under their labels, each value the kind its field takes. LEFT_OUT names the
+    fields, by id, a post that fills only the fields that fit it leaves out."""
+    fields = [f for f in form(slug).fields if f.get("id") not in left_out]
+    labels = [f["attributes"]["label"] for f in fields]
+    outside, in_code = [], False
+    for line in body.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_code = not in_code
+        elif not in_code and re.match(r"^#{1,3} ", line):
+            outside.append(line)
+    test.assertEqual(outside, [f"### {label}" for label in labels])
+    test.assertTrue(body.startswith(f"### {labels[0]}\n\n"))
+    test.assertRegex(body, r"\n\n<!-- discussion-posts: [a-z]+ \S+ -->\Z")
+    for field in fields:
+        attributes = field["attributes"]
+        value = section(body, attributes["label"])
+        required = bool(field.get("validations", {}).get("required"))
+        with test.subTest(slug=slug, field=field["id"]):
+            if required:
+                test.assertNotEqual(value, posts.NO_RESPONSE)
+            if field["type"] == "input":
+                test.assertNotIn("\n", value)
+            elif field["type"] == "dropdown" and value != posts.NO_RESPONSE:
+                test.assertIn(value, attributes["options"])
+            elif field["type"] == "checkboxes":
+                lines = value.split("\n")
+                options = attributes["options"]
+                test.assertEqual([line[6:] for line in lines], [o["label"] for o in options])
+                for line, option in zip(lines, options, strict=True):
+                    test.assertIn(line[:6], ("- [X] ", "- [ ] "))
+                    if option.get("required"):
+                        test.assertEqual(line[:6], "- [X] ")
+            elif attributes.get("render") and value != posts.NO_RESPONSE:
+                test.assertRegex(value, r"\A```\S*\n[\s\S]*\n```\Z")
+
+
+@needs_yq
+class FollowsTheForms(unittest.TestCase):
+    """Every post, plain and with every detail, is laid out 1:1 as its form is."""
+
+    def made(self):
+        bodies = []
+        # Release: the release's own discussion is filled in.
+        fake = ReleasePost("run").fake()
+        run(fake, "release", ReleasePost("run").event())
+        bodies.append(("announcements", fake.made("updateDiscussion")[0]["body"]))
+        # Monthly summary.
+        fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")], opened=2, closed=1)
+        run(fake, "schedule", {}, POSTS="summary")
+        bodies.append(("general", fake.made("createDiscussion")[0]["body"]))
+        return bodies
+
+    # The fields each post leaves out: the summary fills only the General form's fields that fit
+    # a report, so not an event's date and place, and not the promises asked of a person.
+    LEFT_OUT = {"release": (), "summary": ("when", "checklist")}
+
+    def test_every_post_has_every_field_of_its_form_in_order_and_nothing_else(self):
+        bodies = self.made()
+        kinds = [posts.MARKER_RE.search(body).group("kind") for _, body in bodies]
+        self.assertEqual(kinds, ["release", "summary"])
+        for kind, (slug, body) in zip(kinds, bodies, strict=True):
+            follows(self, body, slug, self.LEFT_OUT[kind])
+
+    def test_a_form_s_prefilled_text_default_option_and_one_line_input_are_kept(self):
+        data = {
+            "body": [
+                {"type": "textarea", "id": "a", "attributes": {"label": "A", "value": "Hi"}},
+                {
+                    "type": "dropdown",
+                    "id": "b",
+                    "attributes": {"label": "B", "options": ["One", "Two"], "default": 1},
+                },
+                {"type": "input", "id": "c", "attributes": {"label": "C"}},
+            ]
+        }
+        _, body = posts.Form("x", data).render("T", {"c": "two\nlines"})
+        self.assertEqual(body, "### A\n\nHi\n\n### B\n\nTwo\n\n### C\n\ntwo lines")
+
+
+@needs_yq
+class PostDetails(unittest.TestCase):
+    """Each post carries the facts a reader would otherwise go and look up."""
+
+    def test_a_release_gives_its_numbers_changes_people_and_downloads(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        fake.routes[f"repos/{REPO}/releases/9"]["assets"] = [
+            {"name": "x.zip", "browser_download_url": f"{SERVER}/x.zip", "size": 2516582}
+        ]
+        fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"].update(
+            total_commits=14,
+            files=[{"additions": 100, "deletions": 20}, {"additions": 5, "deletions": 0}],
+        )
+        security = pull(13, "fix(api): 🔒 check the token's scope", ["type: security"])
+        security["author_association"] = "FIRST_TIME_CONTRIBUTOR"
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [security]
+        run(fake, "release", release.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        announcement = section(body, "📢 Announcement")
+        self.assertIn(
+            "#### 📊 At a glance\n\n"
+            "- Published December 1, 2026, 30 days after v1.4.0 (November 1, 2026)\n"
+            "- 2 pull requests from 2 people\n"
+            "- 14 commits, 2 files changed: 105 lines added and 20 removed\n"
+            "- 1 file to download, listed under Links",
+            announcement,
+        )
+        self.assertIn(
+            "#### 💥 Breaking changes\n\n**Rename the token input** "
+            f"([#12]({SERVER}/{REPO}/pull/12)) by [person12](https://github.com/person12)\n\n"
+            "Renames the `token` input to `app-token`",
+            announcement,
+        )
+        self.assertIn("#### 🔒 Security fixes\n\n**Check the token's scope**", announcement)
+        self.assertIn(
+            "#### 🙌 Contributors\n\nThanks to [person12](https://github.com/person12) and "
+            "[person13](https://github.com/person13) for the changes in it. "
+            "[person13](https://github.com/person13) made their first contribution in #13.",
+            announcement,
+        )
+        self.assertIn(
+            "From #12:\n\n- Every caller that passes `token`", section(body, "👥 Who It Affects")
+        )
+        self.assertIn(
+            f"- Downloads:\n  - [x.zip]({SERVER}/x.zip) (2.4 MB)", section(body, "🔗 Links")
+        )
+
+    def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
+        summary = MonthlySummary("run")
+        newcomer = pull(13, "fix(api): 🐛 fix it", ["type: bug"])
+        newcomer["author_association"] = "FIRST_TIME_CONTRIBUTOR"
+        fake = rich(summary.fake([pull(12, "feat: ✨ add a flag"), newcomer], opened=1))
+        q = f"search/issues?q=repo:{REPO}"
+        october = "2026-10-01..2026-10-31"
+        no_release = "-label%3A%22type%3A%20release%22"
+        fake.routes.update(
+            {
+                f"{q}+is:pr+is:merged+base:Development+merged:{october}+{no_release}&per_page=1": {
+                    "total_count": 5
+                },
+                f"{q}+is:issue+created:{october}&per_page=1": {"total_count": 3},
+                f"{q}+is:issue+closed:{october}&per_page=1": {"total_count": 0},
+                f"repos/{REPO}/commits?sha=Development&since=2026-11-01T00:00:00Z"
+                "&until=2026-12-01T00:00:00Z&per_page=100": [{}] * 9,
+                f"repos/{REPO}/commits?sha=Development&since=2026-10-01T00:00:00Z"
+                "&until=2026-11-01T00:00:00Z&per_page=100": [{}] * 4,
+                f"{q}+updated:{summary.SPAN}&sort=comments&order=desc&per_page=3": {
+                    "items": [issue(30, "Busy", comments=8), issue(31, "Quiet", comments=0)]
+                },
+                f"repos/{REPO}/pulls": [
+                    dict(pull(50, "feat: ✨ next thing"), created_at="2026-11-28T10:00:00Z")
+                ],
+                f"repos/{REPO}/milestones": [
+                    {
+                        "title": "v2",
+                        "html_url": f"{SERVER}/{REPO}/milestone/1",
+                        "open_issues": 3,
+                        "closed_issues": 1,
+                        "due_on": "2026-12-20T08:00:00Z",
+                    }
+                ],
+            }
+        )
+        fake.search[f"repo:{REPO} created:{summary.SPAN}"] = 2
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "#### 📊 In numbers\n\n| | November | October |\n| --- | ---: | ---: |\n"
+            "| Releases | 1 | 0 |\n| Changes merged | 2 | 5 |\n| Issues opened | 1 | 3 |\n"
+            "| Issues closed | 0 | 0 |\n| Commits to `Development` | 9 | 4 |\n"
+            "| Discussions started | 2 | 0 |",
+            message,
+        )
+        self.assertIn(
+            "- Add a flag (#12) by [person12](https://github.com/person12), November 20", message
+        )
+        self.assertIn(
+            "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
+            f"have the most comments in all:\n\n- [#30: Busy]({SERVER}/{REPO}/issues/30): 8 "
+            "comments",
+            message,
+        )
+        self.assertNotIn("Quiet", message)
+        self.assertIn(
+            "#### 🙌 People\n\nThanks to [asker](https://github.com/asker) (1 issue), "
+            "[person12](https://github.com/person12) (1 change) and "
+            "[person13](https://github.com/person13) (1 change) for taking part. A warm welcome "
+            "to [person13](https://github.com/person13), whose first change here merged this "
+            "month.",
+            message,
+        )
+        self.assertIn(
+            f"**🔃 Pull requests open (1)**\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
+            "[person50](https://github.com/person50), open since November 28, 2026",
+            message,
+        )
+        self.assertIn(
+            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due December 20, 2026",
+            message,
+        )
+        self.assertNotIn("Saves and shares search filters", message)
+        self.assertIn(f"- [#3: Add a dark theme]({SERVER}/{REPO}/issues/3)", message)
+
+    def test_the_summary_says_no_more_than_it_counted(self):
+        # A release holds only what reached the branch it was cut from, GitHub counts an item's
+        # comments over its whole life, and the open pull requests can run past one page.
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag")])
+        busiest = f"search/issues?q=repo:{REPO}+updated:{summary.SPAN}&sort=comments&order=desc"
+        fake.routes[f"{busiest}&per_page=3"] = {"items": [issue(30, "Busy", comments=8)]}
+        fake.routes[f"repos/{REPO}/pulls"] = [
+            dict(pull(n, f"feat: ✨ thing {n}"), created_at="2026-11-28T10:00:00Z")
+            for n in range(200, 50, -1)
+        ]
+        whole = fake.get
+
+        def first(path):
+            # One page, as gh gives one without --paginate.
+            found = whole(path)
+            return found[:100] if isinstance(found, list) else found
+
+        fake.first = first
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn("Some may be in v1.4.0; the rest ship in a later release.", message)
+        self.assertNotIn("shipped in a release", message)
+        self.assertIn(
+            "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
+            "have the most comments in all:\n\n- [#30: Busy]",
+            message,
+        )
+        self.assertIn("**🔃 Pull requests open (150)**", message)
+        self.assertIn("And 145 more pull requests.", message)
+
+    def test_a_month_without_a_release_says_its_changes_ship_in_a_later_one(self):
+        # The next release may be a hotfix that holds none of them.
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag")])
+        fake.routes[f"repos/{REPO}/releases"][0]["published_at"] = "2026-10-03T09:00:00Z"
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These reached `Development`, all by [person12](https://github.com/person12). They "
+            "ship in a later release.",
+            message,
+        )
+        self.assertNotIn("next release", message)
+
+
+class AddsValue(unittest.TestCase):
+    """A post links to what is already written elsewhere, and adds what readers can't get there:
+    who is affected, what to do, what happens next, and what a month or release came to."""
+
+    PROCESS_SUMMARY = (
+        "A repository with no file of its own takes the default, so the files here reach anyone "
+        "who opens a pull request. This pull request adds those defaults, one commit per file. "
+        "Claude (Opus 5.5) wrote the commit messages and ran the checks under Validation. "
+        "Eight commits:\n\n"
+        "- `CODE_OF_CONDUCT.md`: start here.\n  - It covers each commit you sign.\n\n"
+        "Left out: the forms, which come in the next pull request."
+    )
+
+    def test_a_summary_drops_what_it_says_about_the_pull_request_itself(self):
+        self.assertEqual(
+            posts.for_readers_summary(self.PROCESS_SUMMARY),
+            "A repository with no file of its own takes the default, so the files here reach "
+            "anyone who opens a pull request.\n\n"
+            "- `CODE_OF_CONDUCT.md`: start here.\n  - It covers each commit you sign.",
+        )
+
+    def test_this_pull_request_becomes_this_change_when_the_rest_says_what_it_does(self):
+        text = "Tags can't be taken back. This pull request adds the script that checks them."
+        self.assertEqual(
+            posts.for_readers_summary(text),
+            "Tags can't be taken back. This change adds the script that checks them.",
+        )
+
+    def test_a_lead_is_the_first_paragraph_a_reader_needs(self):
+        pull_ = pull(1, "feat: ✨ x", body="## Summary\n\n" + self.PROCESS_SUMMARY)
+        self.assertEqual(
+            posts.lead_of(pull_),
+            "A repository with no file of its own takes the default, so the files here reach "
+            "anyone who opens a pull request.",
+        )
+        listed_only = pull(2, "feat: ✨ y", body="## Summary\n\n- One.\n- Two.")
+        self.assertEqual(posts.lead_of(listed_only), "")
+
+    def test_who_it_affects_leaves_out_where_it_reaches_on_merge_and_the_steps_after(self):
+        risk = (
+            "- Reaches nothing on merge: no workflow calls it yet.\n"
+            "- What could break: a caller that passes `token`.\n"
+            "- No step after it merges.\n"
+            "- Undo: a revert removes it."
+        )
+        self.assertEqual(
+            posts.for_readers(risk), "- What could break: a caller that passes `token`."
+        )
+
+    def test_the_first_release_holds_every_change_up_to_its_tag(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        fake.routes[f"repos/{REPO}/releases"] = [
+            {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+        ]
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = ""
+        fake.routes[f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1"] = [
+            {"sha": "sha20", "commit": {"message": "chore(promotion): 🚀 promote"}},
+            {"sha": "sha13", "commit": {"message": "fix(api): 🐛 x\n\nWhy."}},
+        ]
+        run(fake, "release", release.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        announcement = section(body, "📢 Announcement")
+        self.assertIn(
+            "It is the first release. It holds 2 changes: 1 feature and 1 security fix.",
+            announcement,
+        )
+        self.assertIn(
+            "#### 📊 At a glance\n\n- 2 pull requests from 2 people\n- 2 commits", announcement
+        )
+        self.assertIn(f"- Check the token's scope ([#13]({SERVER}/{REPO}/pull/13))", announcement)
+        links = section(body, "🔗 Links")
+        self.assertIn(f"- Every commit in it: {SERVER}/{REPO}/commits/v2.0.0", links)
+        self.assertNotIn("compare", links)
+        follows(self, body, "announcements")
+
+    def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
+        # The first release's history is read up to five pages of 100 commits. When it goes on
+        # past them, or a page fails to read, the counts are of the commits read, not the total.
+        history = f"repos/{REPO}/commits?sha=v2.0.0&per_page=100"
+        for failed, read in ((None, 500), (2, 100)):
+            with self.subTest(failed_page=failed):
+                release = ReleasePost("run")
+                fake = release.fake()
+                fake.routes[f"repos/{REPO}/releases"] = [
+                    {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+                ]
+                for page in range(1, 7):
+                    shas = [f"c{page}-{n}" for n in range(100)]
+                    if page == 1:
+                        shas[0] = "sha13"
+                    if page != failed:
+                        fake.routes[f"{history}&page={page}"] = [
+                            {"sha": sha, "commit": {"message": "fix: 🐛 x"}} for sha in shas
+                        ]
+                    for sha in shas[1:] if page == 1 else shas:
+                        fake.routes[f"repos/{REPO}/commits/{sha}/pulls"] = []
+                run(fake, "release", release.event())
+                announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+                self.assertIn(
+                    "It is the first release. It holds at least 1 change: 1 security fix.",
+                    announcement,
+                )
+                self.assertIn(
+                    f"- At least {read} commits; this post counts the changes in the newest "
+                    f"{read}\n",
+                    announcement,
+                )
+                self.assertNotIn(f"{history}&page=6", fake.reads)
+
+    def test_the_summary_names_the_author_once_when_one_person_wrote_every_change(self):
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag"), pull(14, "fix: 🐛 fix it")])
+        for p in fake.routes[
+            f"search/issues?q=repo:{REPO}+is:pr+is:merged+base:Development+merged:{summary.SPAN}"
+            "&per_page=100"
+        ]["items"]:
+            p["user"] = {"login": "solo", "type": "User", "html_url": "https://github.com/solo"}
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These reached `Development`, all by [solo](https://github.com/solo). Some may be in "
+            "v1.4.0; the rest ship in a later release.",
+            message,
+        )
+        self.assertIn("- Add a flag (#12), November 20", message)
+        self.assertNotIn(") by [solo]", message)
+        links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
+        self.assertIn("is%3Amerged+base%3ADevelopment+merged%3A", links)
+
+    def test_a_month_without_a_release_says_which_is_the_latest(self):
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag")])
+        fake.routes[f"repos/{REPO}/releases"][0]["published_at"] = "2026-10-03T09:00:00Z"
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            f"No release this month: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
+            "published October 3, 2026.",
+            message,
+        )
+
+
+class Wording(unittest.TestCase):
+    def test_a_cut_list_says_how_many_more_there_are(self):
+        self.assertEqual(posts.more(10, 13, "issue"), "\n\nAnd 3 more issues.")
+        self.assertEqual(posts.more(5, 6, "file"), "\n\nAnd 1 more file.")
+        self.assertEqual(posts.more(5, 5, "file"), "")
+
+
+@needs_yq
+class StepRuns(unittest.TestCase):
+    """The workflow's step, run as the runner runs it, with a fake gh answering its calls."""
+
+    def ago(self, days):
+        moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        return moment.isoformat().replace("+00:00", "Z")
+
+    def post(self, number, comments, author=BOT):
+        """An open release post AUTHOR made 90 days ago, with COMMENTS."""
+        return {
+            "id": f"D_{number}",
+            "number": number,
+            "url": f"{SERVER}/{REPO}/discussions/{number}",
+            "body": f"x\n\n<!-- discussion-posts: release v1.{number}.0 -->",
+            "createdAt": self.ago(90),
+            "isAnswered": False,
+            "answerChosenAt": None,
+            "author": author,
+            "comments": {"nodes": comments},
+        }
+
+    def sweep(self, *nodes):
+        """Run the daily sweep on the open posts NODES."""
+        found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
+        answer = {"data": {"viewer": {"login": VIEWER}, "repository": {"discussions": found}}}
+        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)], POSTS="close")
+
+    def test_the_sweep_counts_a_reply_as_activity(self):
+        # A reply two days old, under a comment from 60 days ago, keeps its post open.
+        replied = [{"createdAt": self.ago(60), "replies": {"nodes": [{"createdAt": self.ago(2)}]}}]
+        quiet = [{"createdAt": self.ago(60), "replies": {"nodes": []}}]
+        done = self.sweep(self.post(1, replied), self.post(2, quiet))
+        self.assertEqual(done.code, 0, done.log)
+        self.assertIn(f"Closed {SERVER}/{REPO}/discussions/2 as outdated", done.log)
+        self.assertNotIn("discussions/1 as", done.log)
+
+    def test_the_sweep_closes_only_posts_the_workflow_wrote(self):
+        quiet = [{"createdAt": self.ago(60), "replies": {"nodes": []}}]
+        done = self.sweep(
+            self.post(1, quiet, author={"login": "someone"}),
+            self.post(2, quiet, author=None),
+            self.post(3, quiet),
+        )
+        self.assertEqual(done.code, 0, done.log)
+        self.assertIn(f"Closed {SERVER}/{REPO}/discussions/3 as outdated", done.log)
+        self.assertNotIn("discussions/1 as", done.log)
+        self.assertNotIn("discussions/2 as", done.log)
+
+    def question(self, now, comments):
+        """Run the step on the question label added to issue 5, which reads as NOW when the run
+        reads it again, with COMMENTS."""
+        asked = issue(5, "Why?", ["question"], "x")
+        categories = {"nodes": [{"id": "C_qa", "slug": "q-a", "name": "Q&A"}]}
+        answer = {
+            "data": {
+                "viewer": {"login": VIEWER},
+                "repository": {"id": "R_1", "discussionCategories": categories},
+            }
+        }
+        routes = [
+            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5$", [now]),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5/comments\?", [list(comments)]),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5/comments$", {}, method="POST"),
+            fake_gh.route(r"^repos/tannergolden/x/issues/5$", {}, method="PATCH"),
+        ]
+        event = {"action": "labeled", "issue": asked, "label": {"name": "question"}}
+        return run_step("issues", event, routes, POSTS="question")
+
+    def test_a_question_is_read_again_and_pointed_to_q_a_once(self):
+        asked = issue(5, "Why?", ["question"], "x")
+        ours = {
+            "body": "Ask in Q&A.\n\n<!-- discussion-posts: question 5 -->",
+            "user": {"login": VIEWER, "type": "Bot"},
+        }
+        for case, now, comments, commented, closed in (
+            ("still open and labeled", asked, [], True, True),
+            ("closed since", dict(asked, state="closed"), [], False, False),
+            ("label taken off", issue(5, "Why?", [], "x"), [], False, False),
+            ("pointed there already", asked, [ours], False, True),
+        ):
+            with self.subTest(case):
+                done = self.question(now, comments)
+                self.assertEqual(done.code, 0, done.log)
+                self.assertEqual(done.called("POST", "issues/5/comments"), commented)
+                self.assertEqual(done.called("PATCH", "issues/5"), closed)
+
+    def test_the_step_tells_the_script_which_commit_it_came_from(self):
+        _, env = fake_gh.step(
+            "discussion-posts.yml", "discussion-posts", "Post and close discussions"
+        )
+        self.assertEqual(env["SCRIPT_REPOSITORY"], "${{ steps.source.outputs.repository }}")
+        self.assertEqual(env["SCRIPT_SHA"], "${{ steps.source.outputs.sha }}")
+
+    def test_a_form_from_the_script_s_repository_is_read_at_the_script_s_commit(self):
+        # The owner's .github repository holds the script and the default forms. Called at a tag,
+        # the script reads the forms there at its own commit: on the default branch, a form has
+        # since gained a required field the script at that tag knows nothing of.
+        sha = "5cea41f5" * 8
+        at_tag = (FORMS / "announcements.yml").read_text("utf-8")
+        newer = at_tag.rstrip("\n") + (
+            "\n  - type: input\n    id: codename\n    attributes:\n      label: 🏷️ Codename\n"
+            "    validations:\n      required: true\n"
+        )
+        release = {
+            "id": 9,
+            "tag_name": "v2.0.0",
+            "name": "v2.0.0",
+            "body": "",
+            "html_url": f"{SERVER}/{REPO}/releases/tag/v2.0.0",
+            "published_at": "2026-12-01T09:00:00Z",
+            "draft": False,
+            "prerelease": False,
+        }
+        made = {"id": "D_101", "number": 101, "url": f"{SERVER}/{REPO}/discussions/101"}
+        answer = {
+            "data": {
+                "viewer": {"login": VIEWER},
+                "repository": {
+                    "id": "R_1",
+                    "discussionCategories": {"nodes": CATEGORIES},
+                    "discussions": {"nodes": []},
+                },
+                "createDiscussion": {"discussion": made},
+            }
+        }
+        x = r"^repos/tannergolden/x"
+        forms = r"^repos/tannergolden/\.github/contents/\.github/DISCUSSION_TEMPLATE/"
+        commit = {"sha": "s1", "commit": {"message": "fix: 🐛 x"}}
+        routes = [
+            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(rf"{x}/releases/tags/v2\.0\.0$", release),
+            fake_gh.route(rf"{x}/releases/9$", [release]),
+            fake_gh.route(rf"{x}/releases$", [[release]]),
+            fake_gh.route(rf"{x}/commits\?sha=v2\.0\.0&per_page=100&page=1$", [commit]),
+            fake_gh.route(rf"{x}/commits/s1/pulls$", [[]]),
+            fake_gh.route(rf"{x}$", [{"default_branch": "Development", "full_name": REPO}]),
+            fake_gh.route(rf"{forms}announcements\.yml\?ref={sha}$", at_tag),
+            fake_gh.route(rf"{forms}announcements\.yml$", newer),
+        ]
+        done = run_step(
+            "push",
+            {"ref": "refs/tags/v2.0.0"},
+            routes,
+            POSTS="release",
+            SCRIPT_REPOSITORY="tannergolden/.github",
+            SCRIPT_SHA=sha,
+        )
+        self.assertEqual(done.code, 0, done.log)
+        self.assertTrue(done.called("GET", f"announcements.yml?ref={sha}"))
+        self.assertIn(f"Posted release v2.0.0: {SERVER}/{REPO}/discussions/101", done.log)
+
+
+@needs_yq
+class ScriptSource(unittest.TestCase):
+    """The job runs discussion-posts.py from the commit the run resolved this workflow to, as the
+    run's referenced workflows list it."""
+
+    OWN = "someone/app " + "a" * 64
+    SHARED = "tannergolden/.github " + "b" * 64
+    REFUSED = (
+        "::error title=Discussion posts::The run does not name one discussion posts workflow to "
+        "run the script of"
+    )
+
+    def setUp(self):
+        self.script, _ = fake_gh.step(
+            "discussion-posts.yml", "discussion-posts", "Find the commit this workflow runs from"
+        )
+
+    def source(self, *entries):
+        """The step, for a run whose referenced workflows of this name give these entries."""
+        routes = [fake_gh.route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        return fake_gh.run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
+
+    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
+        result = self.source(self.OWN, self.SHARED)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
+
+    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
+        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
+        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
+        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
+            with self.subTest(entries=entries):
+                result = self.source(*entries)
+                self.assertEqual(result.code, 1)
+                # Every entry, on the one line an annotation shows.
+                listed = ", ".join(entries) or "none"
+                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
+
+
+if __name__ == "__main__":
+    unittest.main()
