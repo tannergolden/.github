@@ -534,5 +534,407 @@ class Gitleaks(unittest.TestCase):
                 self.assertEqual(result.summary, "")
 
 
+# actionlint 1.7.12 prints its version on the first of three lines, and with -format
+# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors.
+FAKE_ACTIONLINT = """
+    import os, sys
+
+    if sys.argv[1:] == ["-version"]:
+        print("1.7.12\\ninstalled by downloading from release page\\nbuilt with go1.26.1 compiler")
+        sys.exit(0)
+    sys.stdout.write(open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read())
+    sys.stderr.write(os.environ.get("FAKE_ACTIONLINT_LOG", ""))
+    sys.exit(int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0")))
+"""
+
+# zizmor 1.33.1 prints "zizmor 1.33.1" for --version, its findings as a JSON array with --format
+# json, logs each input it audits as "completed ./path", and exits 11 to 14 by the highest
+# severity it found.
+FAKE_ZIZMOR = """
+    import os, sys
+
+    if sys.argv[1:] == ["--version"]:
+        print("zizmor 1.33.1")
+        sys.exit(0)
+    with open(os.environ["FAKE_CALLS"], "a", encoding="utf-8") as calls:
+        calls.write(" ".join(sys.argv[1:]) + "\\n")
+    sys.stdout.write(open(os.environ["FAKE_ZIZMOR_OUT"], encoding="utf-8").read())
+    sys.stderr.write(" INFO zizmor: \\U0001f308 zizmor v1.33.1\\n")
+    for path in filter(None, os.environ.get("FAKE_AUDITED", "").split("\\n")):
+        sys.stderr.write(f" INFO audit: zizmor: \\U0001f308 completed ./{path}\\n")
+    sys.stderr.write(os.environ.get("FAKE_ZIZMOR_LOG", ""))
+    sys.exit(int(os.environ.get("FAKE_ZIZMOR_STATUS", "0")))
+"""
+
+
+def lint_error(path, line, kind, message):
+    """An error as actionlint 1.7.12 prints it with -format '{{json .}}'."""
+    return {
+        "message": message,
+        "filepath": path,
+        "line": line,
+        "column": 5,
+        "kind": kind,
+        "snippet": "on: pushh\n    ^~~~~",
+        "end_column": 9,
+    }
+
+
+def location(path, row, annotation, kind="Primary"):
+    return {
+        "symbolic": {
+            "key": {"Local": {"verbatim_path": f"./{path}"}},
+            "annotation": annotation,
+            "route": {"route": [{"Key": "jobs"}]},
+            "feature_kind": "Normal",
+            "kind": kind,
+        },
+        "concrete": {
+            "location": {
+                "start_point": {"row": row, "column": 8},
+                "end_point": {"row": row, "column": 40},
+                "offset_span": {"start": 100, "end": 132},
+            },
+            "feature": "run: echo hi",
+            "comments": [],
+        },
+    }
+
+
+def finding(ident, path, row, annotation, severity="High", desc="a flaw", ignored=False):
+    """A finding as zizmor 1.33.1 prints it with --format json; row counts from 0."""
+    return {
+        "ident": ident,
+        "desc": desc,
+        "url": f"https://docs.zizmor.sh/audits/#{ident}",
+        "determinations": {"confidence": "High", "severity": severity, "persona": "Regular"},
+        "locations": [location(path, row, annotation)],
+        "ignored": ignored,
+        "fixes": [],
+    }
+
+
+WORKFLOWS = [".github/workflows/.github-push.yml", ".github/workflows/ci.yml"]
+
+
+@needs_yq
+class WorkflowLint(unittest.TestCase):
+    """The two tool steps, which keep their annotations and exit codes, and the summary step,
+    which writes the job's one heading from what they saved."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = self.folder / "repo"
+        for name in WORKFLOWS:
+            Path(self.repo, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.repo, name).write_text("on: push\n", encoding="utf-8")
+        self.path = tools(self.folder, actionlint=FAKE_ACTIONLINT, zizmor=FAKE_ZIZMOR)
+        self.calls = self.folder / "calls"
+        self.steps = {
+            name: step("baseline-checks.yml", "workflow-lint", name)[0]
+            for name in ("Run actionlint", "Run zizmor", "Summarize the lint")
+        }
+
+    def lint(
+        self,
+        errors=(),
+        lint_status=0,
+        findings=(),
+        audited=WORKFLOWS,
+        zizmor_status=0,
+        install="success",
+        **env,
+    ):
+        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: a
+        step after a failed one is skipped, and the summary step runs after either."""
+        Path(self.folder, "actionlint.out").write_text(json.dumps(list(errors)), encoding="utf-8")
+        Path(self.folder, "zizmor.out").write_text(json.dumps(list(findings)), encoding="utf-8")
+        temp = tempfile.mkdtemp(dir=self.folder)
+        values = {
+            "PATH": self.path,
+            "RUNNER_TEMP": temp,
+            "GH_TOKEN": "",
+            "ONLINE": "false",
+            "PERSONA": "regular",
+            "MIN_SEVERITY": "low",
+            "FAKE_CALLS": str(self.calls),
+            "FAKE_ACTIONLINT_OUT": str(self.folder / "actionlint.out"),
+            "FAKE_ACTIONLINT_STATUS": str(lint_status),
+            "FAKE_ZIZMOR_OUT": str(self.folder / "zizmor.out"),
+            "FAKE_ZIZMOR_STATUS": str(zizmor_status),
+            "FAKE_AUDITED": "\n".join(audited),
+            **env,
+        }
+        runs, outcomes, failed = {}, {"INSTALL": install}, install != "success"
+        for key, name in (("ACTIONLINT", "Run actionlint"), ("ZIZMOR", "Run zizmor")):
+            if failed:
+                outcomes[key] = "skipped"
+                continue
+            runs[key] = run(self.steps[name], values, cwd=self.repo)
+            failed = runs[key].code != 0
+            outcomes[key] = "failure" if failed else "success"
+        summary = run(self.steps["Summarize the lint"], {**values, **outcomes}, cwd=self.repo)
+        self.assertEqual(summary.code, 0, summary.log)
+        return runs, summary.summary, summary.log
+
+    def test_clean_files_pass_with_the_files_tools_and_settings_named(self):
+        runs, summary, _ = self.lint(audited=[*WORKFLOWS, "action.yml"])
+        self.assertEqual((runs["ACTIONLINT"].code, runs["ZIZMOR"].code), (0, 0))
+        self.assertEqual(
+            summary,
+            "### ✅ Workflow lint: no problems in 3 files\n\n"
+            "Checked the GitHub Actions files with actionlint, for syntax and expression errors, "
+            "and with zizmor, for security flaws.\n\n"
+            "- **Files checked:** 3\n"
+            "- **actionlint:** 1.7.12\n"
+            "- **zizmor:** 1.33.1, persona `regular`, minimum severity `low`, offline\n\n"
+            "<details><summary>3 files</summary>\n\n"
+            "- `.github/workflows/.github-push.yml`\n"
+            "- `.github/workflows/ci.yml`\n"
+            "- `action.yml`\n\n"
+            "</details>\n\n"
+            "#### ✅ actionlint: no problems in 2 workflows\n\n"
+            "#### ✅ zizmor: no findings in 3 files\n",
+        )
+
+    def test_online_audits_show_as_online(self):
+        _, summary, _ = self.lint(ONLINE="true", PERSONA="pedantic", MIN_SEVERITY="medium")
+        self.assertIn(
+            "- **zizmor:** 1.33.1, persona `pedantic`, minimum severity `medium`, online", summary
+        )
+        self.assertNotIn("--offline", self.calls.read_text(encoding="utf-8"))
+
+    def test_actionlint_errors_fail_its_step_with_their_annotations_and_fill_a_table(self):
+        errors = [
+            lint_error(WORKFLOWS[1], 1, "events", 'unknown Webhook event "pushh"'),
+            lint_error(WORKFLOWS[1], 6, "expression", '"github.event.issue.title" is untrusted'),
+        ]
+        runs, summary, _ = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertIn(
+            "::error file=.github/workflows/ci.yml,line=1,col=5,title=actionlint (events)::"
+            'unknown Webhook event "pushh"\n',
+            runs["ACTIONLINT"].log,
+        )
+        self.assertIn("actionlint found errors; see the annotations.", runs["ACTIONLINT"].log)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 1 file\n"))
+        self.assertIn(
+            "actionlint found problems, so zizmor, which runs after it, did not run.", summary
+        )
+        self.assertIn(
+            "#### ❌ actionlint: 2 problems in 1 file\n\n"
+            "| File | Line | Rule | Message |\n| --- | ---: | --- | --- |\n"
+            '| `.github/workflows/ci.yml` | 1 | `events` | unknown Webhook event "pushh" |\n'
+            '| `.github/workflows/ci.yml` | 6 | `expression` | "github\\.event\\.issue\\.title" '
+            "is untrusted |\n",
+            summary,
+        )
+        self.assertIn("- **zizmor:** persona `regular`", summary)
+        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+
+    def test_zizmor_findings_keep_its_exit_code_and_annotations_and_fill_a_table(self):
+        injection = finding(
+            "template-injection",
+            WORKFLOWS[1],
+            9,
+            "may expand into attacker-controllable code",
+            desc="code injection via template expansion",
+        )
+        # The primary location gives the line, wherever it sits in the list.
+        injection["locations"].insert(0, location(WORKFLOWS[1], 2, "this trigger", "Related"))
+        findings = [
+            injection,
+            finding("artipacked", "action.yml", 4, "no persist-credentials", severity="Medium"),
+            finding("obfuscation", "action.yml", 7, "obfuscated", severity="Informational"),
+            finding("unpinned-uses", "action.yml", 5, "not pinned", ignored=True),
+        ]
+        runs, summary, _ = self.lint(findings=findings, zizmor_status=14)
+        self.assertEqual(runs["ZIZMOR"].code, 14)
+        self.assertIn(
+            "::error file=.github/workflows/ci.yml,line=10,title=template-injection::ci.yml:10: "
+            "code injection via template expansion: may expand into attacker-controllable code\n"
+            "::warning file=action.yml,line=5,title=artipacked::action.yml:5: a flaw: "
+            "no persist-credentials\n"
+            "::notice file=action.yml,line=8,title=obfuscation::action.yml:8: a flaw: obfuscated\n",
+            runs["ZIZMOR"].log,
+        )
+        self.assertNotIn("unpinned-uses", runs["ZIZMOR"].log + summary)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: 3 problems in 2 files\n"))
+        self.assertIn(
+            "#### ❌ zizmor: 3 findings in 2 files\n\n"
+            "| File | Line | Rule | Message |\n| --- | ---: | --- | --- |\n"
+            "| `.github/workflows/ci.yml` | 10 | `template-injection` (high) | code injection via "
+            "template expansion: may expand into attacker\\-controllable code |\n"
+            "| `action.yml` | 5 | `artipacked` (medium) | a flaw: no persist\\-credentials |\n"
+            "| `action.yml` | 8 | `obfuscation` (informational) | a flaw: obfuscated |\n",
+            summary,
+        )
+        self.assertIn("#### ✅ actionlint: no problems in 2 workflows", summary)
+
+    def test_findings_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
+        findings = [finding("excessive-permissions", f"a{n}/action.yml", 0, "x") for n in range(55)]
+        _, summary, log = self.lint(findings=findings, zizmor_status=14)
+        self.assertEqual(summary.count("| `excessive-permissions` (high) |"), 50)
+        self.assertIn("\n…and 5 more, listed in the log.\n", summary)
+        self.assertIn("zizmor found:\n", log)
+        self.assertIn("- a54/action.yml:1: excessive-permissions: a flaw: x\n", log)
+
+    def test_the_lists_in_the_log_cannot_run_a_workflow_command(self):
+        # A name can hold a line break, which the lists escape, and the runner also reads ##[
+        # anywhere in a line as a command, so commands stay stopped while each list prints.
+        names = [f".github/workflows/w{n}.yml" for n in range(49)]
+        names += [f".github/workflows/{INJECTED}.yml", f".github/workflows/{FORGED}.yml"]
+        for name in names:
+            Path(self.repo, name).write_text("on: push\n", encoding="utf-8")
+        errors = [lint_error(name, 1, "syntax-check", f"{INJECTED} {FORGED}") for name in names]
+        runs, _, log = self.lint(errors=errors, lint_status=1)
+        message = f"y\\x0a::warning title=Injected::x {FORGED}"
+        for shown in ("y\\x0a::warning title=Injected::x", FORGED):
+            self.assertIn(f"\n- .github/workflows/{shown}.yml\n", log)
+            self.assertIn(f"\n- .github/workflows/{shown}.yml:1: syntax-check: {message}\n", log)
+        # Each list runs only stop-commands, then the token that resumes them, a new one each time.
+        ran = commands(log)
+        self.assertEqual(len(ran), 4, ran)
+        self.assertEqual(ran[0::2], ["stop-commands", "stop-commands"], ran)
+        for token in ran[1::2]:
+            self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(ran[1], ran[3])
+        # actionlint runs with commands stopped, and its annotations run after them.
+        ran = commands(runs["ACTIONLINT"].log)
+        self.assertEqual([ran[0], *ran[2:]], ["stop-commands", *["error"] * 51], ran)
+
+    def test_the_tools_logs_cannot_run_a_workflow_command(self):
+        # zizmor logs each file it audits by name, and a name can hold a line break or ##[.
+        completed = "".join(
+            f" INFO audit: zizmor: \U0001f308 completed ./.github/workflows/{name}.yml\n"
+            for name in (INJECTED, FORGED)
+        )
+        runs, _, _ = self.lint(
+            FAKE_ACTIONLINT_LOG=f"{INJECTED}\n{FORGED}\n", FAKE_ZIZMOR_LOG=completed
+        )
+        tokens = []
+        for key, said in (("ACTIONLINT", f"{INJECTED}\n{FORGED}\n"), ("ZIZMOR", completed)):
+            with self.subTest(key):
+                self.assertEqual(runs[key].code, 0, runs[key].log)
+                self.assertIn(said, runs[key].log)
+                # Only stop-commands and the token that resumes them run.
+                ran = commands(runs[key].log)
+                self.assertEqual(len(ran), 2, ran)
+                self.assertEqual(ran[0], "stop-commands", ran)
+                self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+                tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_more_than_fifty_files_are_cut_in_the_list_and_listed_in_the_log(self):
+        audited = [f"a{n:02}/action.yml" for n in range(53)]
+        _, summary, log = self.lint(audited=audited)
+        self.assertIn("<details><summary>55 files</summary>", summary)
+        self.assertEqual(summary.count("\n- `"), 50)
+        self.assertIn("\n…and 5 more, listed in the log.\n\n</details>", summary)
+        self.assertIn("Files checked:\n", log)
+        self.assertIn("- a52/action.yml\n", log)
+
+    def test_a_workflow_zizmor_could_not_read_is_a_warning(self):
+        _, summary, _ = self.lint(audited=WORKFLOWS[:1])
+        self.assertTrue(
+            summary.startswith("### ⚠️ Workflow lint: no problems, 1 workflow not audited\n")
+        )
+        self.assertIn(
+            "#### ⚠️ zizmor: no findings, 1 workflow not audited\n\n"
+            "zizmor could not read `.github/workflows/ci.yml`, so it did not audit that workflow; "
+            "its log says why.\n",
+            summary,
+        )
+
+    def test_a_bad_setting_stops_zizmor_and_the_summary_names_it(self):
+        runs, summary, _ = self.lint(PERSONA="everyone")
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertIn(
+            "::error title=Workflow lint::zizmor-persona must be regular, pedantic or auditor.",
+            runs["ZIZMOR"].log,
+        )
+        self.assertFalse(self.calls.exists())
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn("zizmor could not finish, so the check is not complete.", summary)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "zizmor stopped: `zizmor-persona must be regular, pedantic or auditor.`\n",
+            summary,
+        )
+
+    def test_a_tool_that_fails_to_run_says_why(self):
+        runs, summary, _ = self.lint(
+            lint_status=3,
+            FAKE_ACTIONLINT_LOG="could not read config file .github/actionlint.yaml\n",
+        )
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertIn("actionlint failed with exit code 3.", runs["ACTIONLINT"].log)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ actionlint: could not finish\n\n"
+            "actionlint stopped: `could not read config file .github/actionlint.yaml`\n",
+            summary,
+        )
+        runs, summary, _ = self.lint(
+            audited=[],
+            zizmor_status=3,
+            FAKE_ZIZMOR_LOG="fatal: no audit was performed\nerror: no inputs collected\n",
+        )
+        self.assertEqual(runs["ZIZMOR"].code, 3)
+        self.assertIn("zizmor stopped: `error: no inputs collected`", summary)
+
+    def test_a_step_that_stops_before_it_saves_its_results_could_not_finish(self):
+        temp = Path(tempfile.mkdtemp(dir=self.folder))
+        # A file where the steps keep their results stops the first one before it saves any.
+        Path(temp, "workflow-lint").write_text("", encoding="utf-8")
+        runs, summary, _ = self.lint(RUNNER_TEMP=str(temp))
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ actionlint: could not finish\n\n"
+            "Its step stopped before it saved what actionlint found; the step's log says why.\n",
+            summary,
+        )
+        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+
+    def test_a_failed_install_says_neither_tool_ran(self):
+        _, summary, _ = self.lint(install="failure")
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "Installing them failed, so neither ran; the log of that step says why.", summary
+        )
+        self.assertIn("- **Files checked:** 0\n- **actionlint:** not run\n", summary)
+        self.assertIn("#### ➖ actionlint: not run\n\n#### ➖ zizmor: not run\n", summary)
+
+    def test_without_workflow_files_actionlint_has_nothing_to_lint(self):
+        for name in WORKFLOWS:
+            Path(self.repo, name).unlink()
+        runs, summary, _ = self.lint(audited=["action.yml"])
+        self.assertEqual(runs["ACTIONLINT"].code, 0)
+        self.assertTrue(summary.startswith("### ✅ Workflow lint: no problems in 1 file\n"))
+        self.assertIn(
+            "#### ➖ actionlint: no workflow files\n\n"
+            "There are no workflow files, so there was nothing to lint.\n",
+            summary,
+        )
+
+    def test_hostile_names_come_out_escaped_in_the_summary_and_the_annotations(self):
+        findings = [finding("template-injection", HOSTILE, 0, HOSTILE)]
+        runs, summary, _ = self.lint(findings=findings, zizmor_status=14)
+        self.assertIn(
+            "::error file=x](https%3A//evil.example)|<img src=x>@someone`,line=1,"
+            "title=template-injection::",
+            runs["ZIZMOR"].log,
+        )
+        self.assertIn(
+            f"| {SHOWN_CELL} | 1 | `template-injection` (high) | a flaw: x\\]\\(https://evil\\.example"
+            "\\)\\|\\<img src=x\\>\\@someone\\` |",
+            summary,
+        )
+        self.assertTrue(only_as_code(summary), summary)
+
+
 if __name__ == "__main__":
     unittest.main()
