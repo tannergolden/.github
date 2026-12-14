@@ -311,12 +311,45 @@ class Security(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["automated-security-fixes"] = (200, {"enabled": False})
-        routes["immutable-releases"] = (404, {"message": "Not Found"})
+        routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
         run = area(m, Fake(routes), repo(m), "security")
         self.assertEqual(
             run.changes,
-            ["Would turn on Dependabot security updates", "Would turn on release immutability"],
+            [
+                "Would turn on Dependabot alerts and the dependency graph",
+                "Would turn on Dependabot security updates",
+            ],
         )
+
+    def test_release_immutability_that_is_on_is_turned_off(self):
+        m = load()
+        routes = base_routes()
+        routes["immutable-releases"] = (200, {"enabled": True, "enforced_by_owner": False})
+        run = area(m, Fake(routes), repo(m), "security")
+        self.assertEqual(run.changes, ["Would turn off release immutability"])
+
+    def test_applying_turns_release_immutability_off_with_a_delete(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["immutable-releases"] = (200, {"enabled": True, "enforced_by_owner": False})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "security")
+        self.assertEqual(run.changes, ["Did turn off release immutability"])
+        self.assertEqual(
+            [call for call in fake.writes() if call[1].endswith("/immutable-releases")],
+            [("DELETE", f"repos/{OWNER}/x/immutable-releases")],
+        )
+
+    def test_release_immutability_that_is_off_stays_off(self):
+        for answer in [(200, {"enabled": False}), (404, {"message": "Not Found"})]:
+            with self.subTest(answer=answer):
+                m = load(apply=True)
+                routes = base_routes()
+                routes["immutable-releases"] = answer
+                fake = Fake(routes)
+                run = area(m, fake, repo(m), "security")
+                self.assertEqual(run.changes, [])
+                self.assertEqual(fake.writes(), [])
 
     def test_an_unreadable_toggle_is_a_note(self):
         m = load()

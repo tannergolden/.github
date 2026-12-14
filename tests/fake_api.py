@@ -78,7 +78,8 @@ def base_routes():
         "code-scanning/default-setup": (200, {"state": "configured", "languages": ["python"]}),
         "vulnerability-alerts": (204, None),
         "automated-security-fixes": (200, {"enabled": True}),
-        "immutable-releases": (200, {"enabled": True}),
+        # Off. GitHub's docs give 404 for that, but it answers 200 with enabled false.
+        "immutable-releases": (200, {"enabled": False}),
         "private-vulnerability-reporting": (200, {"enabled": True}),
         "rulesets": (200, []),
         "branches": (200, []),

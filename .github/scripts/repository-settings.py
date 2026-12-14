@@ -688,7 +688,6 @@ class Repository:
         toggles = [
             ("Dependabot alerts and the dependency graph", "vulnerability-alerts"),
             ("Dependabot security updates", "automated-security-fixes"),
-            ("release immutability", "immutable-releases"),
         ]
         if self.public:
             toggles.append(("private vulnerability reporting", "private-vulnerability-reporting"))
@@ -698,6 +697,15 @@ class Repository:
                 self.note(f"could not read {what}")
             elif not on:
                 self.change(f"turn on {what}", "PUT", f"{self.path}/{path}")
+        # Release immutability stays off: GitHub never lets a deleted immutable release's tag be
+        # used again, so a release published by mistake would keep its number for good.
+        immutable = self.enabled("immutable-releases")
+        if immutable is None:
+            self.note("could not read release immutability")
+        elif immutable:
+            self.change(
+                "turn off release immutability", "DELETE", f"{self.path}/immutable-releases"
+            )
         if self.public:
             self.code_scanning()
 
@@ -1257,8 +1265,9 @@ def desired_rulesets(checks, maintainers, codeql):
             "name": "Release tags",
             "target": "tag",
             "enforcement": "active",
-            # A tag the release workflow refused, and so never published, can be deleted and its
-            # number used again. Release immutability locks every published release's tag anyway.
+            # Only an admin can move or delete a version tag. With release immutability off, that
+            # includes a published release's tag, so deleting a release and its tag frees the
+            # number to be used again.
             "bypass_actors": [admin],
             "conditions": {"ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}},
             "rules": [
