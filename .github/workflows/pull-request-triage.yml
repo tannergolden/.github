@@ -421,6 +421,10 @@ jobs:
                   semver = "semver: patch"
               wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set()) | extra
               unwanted = {l for l in semver_labels if l != semver}
+              # Any type label another title sets goes, so a title changed in a run that could not
+              # write, as on a fork's pull request, is still swapped. One an issue, an alert or the
+              # author can add too, such as 'type: security', goes only with the title that set it.
+              unwanted |= {l for l in type_labels.values() if l != security_label and not takes(l)}
               old = header.match(old_title or "")
               if old and old.group("type") != kind and old.group("type") in type_labels:
                   unwanted.add(type_labels[old.group("type")])

@@ -8,10 +8,11 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import step
+from fake_gh import route, run, step
 from test_workflows import Context, runs
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pull-request-triage.yml"
@@ -338,6 +339,116 @@ class ReadOnlyRuns(unittest.TestCase):
                 self.assertFalse(self.read_only(env, "owner/repo", "dependabot[bot]"))
                 self.assertFalse(self.read_only(env, "owner/repo", "someone"))
                 self.assertTrue(self.read_only(env, "someone/repo", "someone"))
+
+
+TYPE_LABELS = "feat=type: feature\nfix=type: bug\nperf=type: performance\nsecurity=type: security"
+LABEL_ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "NUMBER": "7",
+    "HEAD_REF": "fix/x",
+    "READ_ONLY": "false",
+    "TITLE": "fix(x): 🐛 a",
+    "OLD_TITLE": "",
+    "AUTHOR": "someone",
+    "BODY": "",
+    "TYPE_LABELS": TYPE_LABELS,
+    "NO_RELEASE": "docs, test, ci",
+    "LONG_LIVED": "Experimental, Development, Preview, Release",
+    "PROMOTION_LABEL": "type: release",
+    "INHERITED": "type: accessibility, type: security, type: deprecation, area:",
+    "SHIPPED": "",
+}
+
+
+def open_pull(number, title, labels, head="fix/x", repo="owner/repo"):
+    return {
+        "number": number,
+        "title": title,
+        "body": "",
+        "labels": [{"name": name} for name in labels],
+        "user": {"login": "someone"},
+        "head": {"ref": head, "repo": {"full_name": repo}},
+    }
+
+
+def closing(*labels):
+    """The answer to the query for the issues a pull request closes: one issue with these labels,
+    or none without any."""
+    nodes = [{"name": name} for name in labels]
+    issue = {"repository": {"nameWithOwner": "owner/repo"}, "labels": {"nodes": nodes}}
+    issues = [issue] if labels else []
+    return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": issues}}}}}
+
+
+def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
+    """The fake gh's answers for the labels step: pull request 7's labels on an event, the open
+    pull requests on a schedule, the issues each closes, and every label existing. remove answers
+    a label's removal, which succeeds by default."""
+    return [
+        route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+        route(r"/issues/7/labels$", json.dumps(list(current))),
+        route(r"/pulls\?state=open", [list(pulls)]),
+        route(r"/pulls\?state=closed", []),
+        route(r"^repos/owner/repo/labels/", {}),
+        route(r"^graphql$", closing(*issue_labels)),
+        remove or route(r"/issues/\d+/labels/", method="DELETE"),
+        route(r"/issues/\d+/labels$", method="POST"),
+    ]
+
+
+def changed(result):
+    """The labels the step added and removed, by pull request number."""
+    added, removed = {}, {}
+    for args in result.calls:
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        path = next((a for a in args if a.startswith("repos/")), "")
+        if method == "POST":
+            number = path.split("/")[4]
+            names = (a.split("=", 1)[1] for a in args if a.startswith("labels[]="))
+            added.setdefault(number, set()).update(names)
+        elif method == "DELETE":
+            number, label = path.split("/")[4], path.split("/")[6]
+            removed.setdefault(number, set()).add(urllib.parse.unquote(label))
+    return added, removed
+
+
+@needs_yq
+class TitleSwaps(unittest.TestCase):
+    """A title's type label goes once the title names another type, whichever run sees it."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def test_a_scheduled_run_swaps_the_type_label_of_a_retitled_pull_request(self):
+        # A fork's pull request retitled from feat to fix: its own run could not write.
+        pull = open_pull(7, "fix(x): 🐛 a", ["type: feature", "semver: minor"], repo="someone/repo")
+        routes = label_routes(pulls=[pull])
+        result = run(self.script, {**LABEL_ENV, "EVENT": "schedule"}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        added, removed = changed(result)
+        self.assertEqual(added["7"], {"type: bug", "semver: patch"})
+        self.assertEqual(removed["7"], {"type: feature", "semver: minor"})
+
+    def test_an_event_without_the_old_title_still_swaps_the_type_label(self):
+        # The edited run was cancelled by the push after it, which carries no old title.
+        current = ["type: feature", "semver: minor"]
+        result = run(self.script, LABEL_ENV, label_routes(current=current))
+        self.assertEqual(result.code, 0, result.log)
+        added, removed = changed(result)
+        self.assertEqual(added["7"], {"type: bug", "semver: patch"})
+        self.assertEqual(removed["7"], {"type: feature", "semver: minor"})
+
+    def test_a_type_label_an_issue_or_the_author_adds_stays(self):
+        # 'type: security' by hand, though this caller takes it from no issue, and
+        # 'type: performance' from the issue it closes, which this run cannot read.
+        current = ["type: bug", "semver: patch", "type: security", "type: performance"]
+        env = {**LABEL_ENV, "INHERITED": "type: performance"}
+        unreadable = route(r"^graphql$", status=1, stderr="gh: Server Error (HTTP 502)")
+        routes = [unreadable, *label_routes(current=current)]
+        result = run(self.script, env, routes)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result), ({}, {}))
 
 
 @needs_yq
