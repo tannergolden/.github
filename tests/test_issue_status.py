@@ -6,6 +6,7 @@ import urllib.parse
 
 from fake_api import needs_yq
 from fake_gh import route, run, step
+from test_workflows import Context, runs
 
 REVIEW = "status: needs review"
 PROGRESS = "status: in progress"
@@ -176,6 +177,21 @@ class IssueStatus(unittest.TestCase):
             with self.subTest(number):
                 self.assertFalse(removed(result, number, REVIEW))
                 self.assertFalse(added(result, number, PROGRESS))
+
+    def test_a_dependabot_pull_request_s_run_sets_the_status_and_a_fork_s_does_not(self):
+        _, env = step("issue-status.yml", "status", "Set the status labels")
+        authors = {"dependabot[bot]": ("owner/repo", False), "someone": ("someone/repo", True)}
+        for actor, (head, read_only) in authors.items():
+            with self.subTest(actor):
+                pull_request = Context(head=Context(repo=Context(full_name=head)))
+                github = Context(
+                    repository="owner/repo", actor=actor, event=Context(pull_request=pull_request)
+                )
+                self.assertEqual(runs(env["READ_ONLY"], github), read_only)
+                answer = graphql(closes=[issue(7)])
+                result = self.status([answer], READ_ONLY=str(read_only).lower())
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(added(result, 7, REVIEW), not read_only)
 
     def test_an_empty_prefix_stops_the_run_before_any_change(self):
         result = self.status([graphql(closes=[issue(7, "type: bug")])], PREFIX="")

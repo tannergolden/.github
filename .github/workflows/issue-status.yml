@@ -6,7 +6,7 @@ name: Issue Status
 # release' once a merged change closes it, and no status label once a published release holds that
 # change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
 # issue and release events, and on a schedule catches up every open pull request's
-# issues, since a pull request from a fork or Dependabot runs with a read-only token.
+# issues, since a pull request from a fork runs with a read-only token.
 # The catch-up also moves an issue in review that no open pull request closes any more to
 # 'status: in progress', as after its pull request closes unmerged.
 # An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
@@ -75,7 +75,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
-          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           STATE_REASON: ${{ github.event.issue.state_reason }}
           PRERELEASE: ${{ github.event.release.prerelease }}
@@ -203,7 +203,7 @@ jobs:
 
           if event == "pull_request":
               if os.environ["READ_ONLY"] == "true":
-                  print("::notice title=Issue status::This run's token is read-only, as for a fork or Dependabot, so the issues' labels stay.")
+                  print("::notice title=Issue status::This run's token is read-only, as for a fork, so the issues' labels stay.")
                   sys.exit(0)
               if action == "closed" and os.environ["PR_MERGED"] == "true":
                   sys.exit(0)  # the merge closes the issues, and their own event labels them
