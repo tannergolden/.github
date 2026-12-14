@@ -252,6 +252,18 @@ class RenderForms(unittest.TestCase):
         # GitHub submits the form only once its required boxes are ticked: here the first two.
         self.assertEqual([line[:6] for line in checklist], ["- [X] ", "- [X] ", "- [ ] "])
 
+    def test_a_fitted_post_leaves_out_empty_optional_fields_and_the_checkboxes(self):
+        values = {"kind": "A general discussion", "message": "Hello", "links": "- a link"}
+        _, body = form("general").render("T", values, promises=False, fitted=True)
+        self.assertEqual(
+            body,
+            "### 🏷️ What Kind Of Post Is It?\n\nA general discussion\n\n"
+            "### 💬 Message\n\nHello\n\n### 🔗 Links\n\n- a link",
+        )
+        # A required field is still required.
+        with self.assertRaises(posts.Missing):
+            form("general").render("T", {"kind": "A general discussion"}, fitted=True)
+
     def test_a_field_that_renders_as_code_is_fenced_and_a_fence_inside_is_outrun(self):
         values = {
             "topic": "Configuring it",
@@ -633,7 +645,11 @@ class MonthlySummary(unittest.TestCase):
         message = section(made["body"], "💬 Message")
         self.assertIn("#### 🔀 Changes merged (2)", message)
         self.assertIn("- Add a flag (#12)", message)
-        self.assertIn("1 release and 2 changes merged, with 4 issues opened and 2 closed", message)
+        self.assertIn(
+            "in November 2026 (November 1 to 30): 1 release and 2 changes merged, with 4 issues "
+            "opened and 2 closed",
+            message,
+        )
         self.assertNotIn("#20", message)
         self.assertIn("[v1.4.0]", message)
         # What the month's issues came to, not a copy of the list the links lead to.
@@ -644,10 +660,12 @@ class MonthlySummary(unittest.TestCase):
         self.assertNotIn("#30", message)
         self.assertNotIn("#40", message)
         self.assertIn("[person12](https://github.com/person12)", message)
-        self.assertEqual(
-            section(made["body"], "📍 When & Where"),
-            "All of November 2026: November 1 to 30, 2026.",
-        )
+        # Only the General form's fields that fit a report: not an event's date and place, and
+        # not the promises the form asks of a person posting.
+        self.assertIn("### 🔗 Links\n\n- Changes merged: ", made["body"])
+        self.assertNotIn("📍 When & Where", made["body"])
+        self.assertNotIn("☑️ Before You Post", made["body"])
+        self.assertNotIn("_No response_", made["body"])
         self.assertIn("discussion-posts: summary 2026-11", made["body"])
 
     def test_a_quiet_month_gets_no_summary(self):
@@ -999,10 +1017,11 @@ def rich(fake):
     return fake
 
 
-def follows(test, body, slug):
+def follows(test, body, slug, left_out=()):
     """Check BODY is exactly what GitHub makes of the SLUG form, submitted: every field and only
-    those, in order, under their labels, each value the kind its field takes."""
-    fields = form(slug).fields
+    those, in order, under their labels, each value the kind its field takes. LEFT_OUT names the
+    fields, by id, a post that fills only the fields that fit it leaves out."""
+    fields = [f for f in form(slug).fields if f.get("id") not in left_out]
     labels = [f["attributes"]["label"] for f in fields]
     outside, in_code = [], False
     for line in body.split("\n"):
@@ -1052,12 +1071,16 @@ class FollowsTheForms(unittest.TestCase):
         bodies.append(("general", fake.made("createDiscussion")[0]["body"]))
         return bodies
 
+    # The fields each post leaves out: the summary fills only the General form's fields that fit
+    # a report, so not an event's date and place, and not the promises asked of a person.
+    LEFT_OUT = {"release": (), "summary": ("when", "checklist")}
+
     def test_every_post_has_every_field_of_its_form_in_order_and_nothing_else(self):
         bodies = self.made()
         kinds = [posts.MARKER_RE.search(body).group("kind") for _, body in bodies]
         self.assertEqual(kinds, ["release", "summary"])
-        for slug, body in bodies:
-            follows(self, body, slug)
+        for kind, (slug, body) in zip(kinds, bodies, strict=True):
+            follows(self, body, slug, self.LEFT_OUT[kind])
 
     def test_a_form_s_prefilled_text_default_option_and_one_line_input_are_kept(self):
         data = {
