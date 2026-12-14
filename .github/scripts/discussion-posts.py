@@ -10,9 +10,10 @@ the work from the event:
   hand, gets the post as a reply instead, without the form's checkboxes.
 - An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
   closes. The asker starts the discussion, so they can mark its answer.
-- The daily schedule: on the first of the month, a summary of the month before goes to General,
-  and the summary before it closes. A month with no news for readers gets none: news is a release,
-  a change readers would notice, or someone other than the owner or a bot taking part.
+- The daily schedule: on the first run of a month that finds none yet, up to the 7th, a summary
+  of the month before goes to General, and the summary before it closes. A month with no news for
+  readers gets none: news is a release, a change readers would notice, or someone other than the
+  owner or a bot taking part.
   Every day, each automated post that has served its purpose closes: a release post or summary
   once nobody has commented for the set number of days.
 
@@ -93,6 +94,10 @@ GROUPS = (
     ("Chores", {"chore"}, {"chore"}),
 )
 OTHER = "Other changes"
+# The days at the start of a month on which a scheduled run posts the month before's summary if
+# no run has yet: GitHub can drop a scheduled run when it is busy, and a run can fail.
+CATCH_UP_DAYS = 7
+
 # The groups of change a month's summary is worth posting for. Docs, refactors, tests, build and
 # CI, style and chores alone are upkeep readers don't need a post about. A change in no group
 # counts, so a missing label never hides news.
@@ -1137,7 +1142,9 @@ class Run:
     # Schedule.
 
     def schedule(self):
-        if "summary" in self.posts and self.now.day == 1:
+        # The summary posts on the first run of a month that finds it missing, up to the
+        # CATCH_UP_DAYS-th, so a run GitHub drops or that fails on the 1st is made up for.
+        if "summary" in self.posts and self.now.day <= CATCH_UP_DAYS:
             self.summary()
         if "close" in self.posts:
             self.sweep()
@@ -1187,6 +1194,13 @@ class Run:
         last = end - datetime.timedelta(days=1)
         month = f"{calendar.month_name[start.month]} {start.year}"
         span = f"{start.isoformat()}..{last.isoformat()}"
+        key = start.strftime("%Y-%m")
+        category = self.category(self.slug_for("summary"))
+        posted = category and self.find(category, "summary", key)
+        if posted:
+            # A later run in the catch-up days: the month is summed up already.
+            print(f"The {month} summary is posted already: {posted['url']}")
+            return
         q = f"search/issues?q=repo:{self.repo}"
         merged = self.api.get(
             f"{q}+is:pr+is:merged+base:{self.default_branch}+merged:{span}&per_page=100"
@@ -1432,7 +1446,6 @@ class Run:
             "message": "\n\n".join(message),
             "links": "\n".join(links),
         }
-        key = start.strftime("%Y-%m")
         # The summary fills only the General form's fields that fit a report: not the event's
         # date and place, and not the promises the form asks of a person posting.
         made, new = self.create(

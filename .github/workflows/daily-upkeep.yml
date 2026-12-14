@@ -14,7 +14,8 @@ name: Daily Upkeep
 # Stale: Warns about, then closes, issues and pull requests that wait on their author and see no
 # activity, as Repository Hygiene and Repository Labels set: stale after 30 quiet days, closed 14
 # days after the warning, and only items labeled as waiting on their author. Items the owner means
-# to work on are exempt. Touches only issues and pull requests. Call it from a schedule.
+# to work on are exempt. Touches only issues and pull requests. Call it from a schedule, or a
+# manual run of one.
 #
 # Bot Pull Requests: Lays out the description of each open pull request any bot opened in the pull
 # request template's sections, as Pull Requests & Code Reviews asks of every pull request: a bot has
@@ -88,7 +89,7 @@ permissions: {}
 jobs:
   needs-info:
     name: Author answered
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -191,7 +192,7 @@ jobs:
 
   bot-pull-requests:
     name: Bot pull requests
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
