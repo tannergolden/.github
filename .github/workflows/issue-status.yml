@@ -15,6 +15,9 @@ name: Issue Status
 # An issue closed as not planned or as a duplicate loses 'status: needs review' and 'status: in
 # progress', since no pull request will finish it. One closed by a change from another repository
 # takes no 'status: awaiting release', since no release here ships that change.
+# A version tag pushed does what a published release does once the release workflow has published
+# its release at once, since that publishing starts no run. Call it on both events from the caller
+# of that workflow, after it, and on neither from any other caller, so each release runs it once.
 
 on:
   workflow_call:
@@ -50,17 +53,18 @@ jobs:
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
       || (github.event_name == 'issues' && github.event.action == 'closed')
       || (github.event_name == 'release' && github.event.action == 'published')
+      || (github.event_name == 'push' && github.ref_type == 'tag')
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # read the history a release holds
+      contents: read # read the commit that closed an issue, and the history a release holds
       issues: write # set each issue's status label
       pull-requests: read # read the issues a pull request closes
     steps:
       - name: Check out the history
-        if: github.event_name == 'release' && !github.event.release.prerelease
+        if: (github.event_name == 'release' && !github.event.release.prerelease) || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -79,7 +83,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           STATE_REASON: ${{ github.event.issue.state_reason }}
           PRERELEASE: ${{ github.event.release.prerelease }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
           REVIEW: ${{ inputs.review-label }}
           PROGRESS: ${{ inputs.progress-label }}
           RELEASE: ${{ inputs.release-label }}
@@ -243,8 +247,22 @@ jobs:
               else:
                   print(f"#{number} was not closed by a change merged here, so its labels stay.")
 
-          elif event == "release":
+          elif event in ("release", "push"):
               tag, label = os.environ["TAG"], os.environ["RELEASE"]
+              if event == "push":
+                  # A version tag pushed: the release workflow may have published its release at once, which
+                  # starts no release run, so this run does what one would.
+                  path = f"repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+                  found = gh(path, check=False)
+                  if found.returncode and "(HTTP 404)" not in found.stderr:
+                      sys.exit(f"gh api {path} failed: {found.stderr.strip()}")
+                  release = json.loads(found.stdout) if found.returncode == 0 else {}
+                  if not release or release.get("draft"):
+                      print(f"{tag} has no published release yet, so no status label changes until it is published.")
+                      sys.exit(0)
+                  if release.get("prerelease"):
+                      print("A prerelease ships nothing, so no status label changes.")
+                      sys.exit(0)
               pages = json.loads(gh("--paginate", "--slurp",
                                     f"repos/{repo}/issues?state=closed&labels={urllib.parse.quote(label, safe='')}&per_page=100").stdout)
               for issue in (i for page in pages for i in page if "pull_request" not in i):
