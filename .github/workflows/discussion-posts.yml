@@ -2,10 +2,12 @@ name: Discussion Posts
 
 # Posts to the repository's discussions what its own activity calls for, and closes each automated
 # post once it has served its purpose, so the forum keeps up without anyone copying news into it.
-# Each post fills in its category's discussion form, read from the default branch at run time: the
-# repository's own form, or else its owner's default. Fields are matched by id, so a form can change
-# its wording, order and options and the posts follow; a post skips with a warning when the form
-# requires a field the workflow has nothing for. What each event posts:
+# Each post fills in its category's discussion form, read at run time: the repository's own form
+# from its default branch, or else its owner's default. A form in the repository this workflow comes
+# from is read at this workflow's commit, so a caller pinned to a tag gets the forms that match the
+# script. Fields are matched by id, so a form can change its wording, order and options and the
+# posts follow; a post skips with a warning when the form requires a field the workflow has nothing
+# for. What each event posts:
 #
 # A published release (not a pre-release): a post in Announcements, as its form's "A release",
 # from the pull requests the release holds: what breaks, what it deprecates or fixes for security,
@@ -142,6 +144,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
+          SCRIPT_REPOSITORY: ${{ steps.source.outputs.repository }}
+          SCRIPT_SHA: ${{ steps.source.outputs.sha }}
           POSTS: ${{ inputs.posts }}
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
           GENERAL_CATEGORY: ${{ inputs.general-category }}

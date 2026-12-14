@@ -18,9 +18,11 @@ the work from the event:
   Every day, each automated post that has served its purpose closes: a release post or summary
   once nobody has commented or replied for the set number of days.
 
-Each post follows the category's form as it stands on the default branch when the post is made:
-the repository's own form, or else its owner's default from the owner's .github repository. Each
-field is matched by its id, so a form can reword, reorder or add fields freely; the body lists
+Each post follows the category's form: the repository's own, as it stands on its default branch
+when the post is made, or else its owner's default from the owner's .github repository. A form in
+the repository this script comes from is read at the script's own commit instead, so a caller
+pinned to a tag gets the forms that match the script. Each field is matched by its id, so a form
+can reword, reorder or add fields freely; the body lists
 every field the form has, in its order, under its current label, as GitHub lays out a form someone
 submits: "_No response_" for an empty field, a fenced block for a field that renders as code, the
 exact option for a dropdown, and every option for a checkbox list. A post is skipped with a warning
@@ -608,16 +610,29 @@ class Run:
         return found
 
     def form(self, slug):
-        """The category's form: the repository's own, or else its owner's default."""
+        """The category's form: the repository's own, or else its owner's default. One in the
+        repository this script came from is read at the script's commit, not where that
+        repository's default branch has moved on to, so its fields are the ones the script knows."""
         if slug not in self._forms:
             path = f".github/DISCUSSION_TEMPLATE/{slug}.yml"
-            text = self.api.raw(f"repos/{self.repo}/contents/{path}?ref={self.default_branch}")
+            ref = self.script_commit(self.repo) or self.default_branch
+            text = self.api.raw(f"repos/{self.repo}/contents/{path}?ref={ref}")
             if text is None and self.repo.split("/")[1] != ".github":
-                text = self.api.raw(f"repos/{self.owner}/.github/contents/{path}")
+                ref = self.script_commit(f"{self.owner}/.github")
+                text = self.api.raw(
+                    f"repos/{self.owner}/.github/contents/{path}" + (f"?ref={ref}" if ref else "")
+                )
             self._forms[slug] = Form(slug, parse_yaml(text)) if text else None
             if text is None:
                 warn(f"No form for the {slug!r} category, so nothing is posted to it.")
         return self._forms[slug]
+
+    def script_commit(self, repository):
+        """The commit this script came from, if it came from REPOSITORY, which the workflow finds
+        from the run."""
+        source = self.env.get("SCRIPT_REPOSITORY") or ""
+        sha = self.env.get("SCRIPT_SHA") or ""
+        return sha if sha and source.lower() == repository.lower() else None
 
     def slug_for(self, post):
         names = {

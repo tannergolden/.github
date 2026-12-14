@@ -1858,6 +1858,71 @@ class StepRuns(unittest.TestCase):
                 self.assertEqual(done.called("POST", "issues/5/comments"), commented)
                 self.assertEqual(done.called("PATCH", "issues/5"), closed)
 
+    def test_the_step_tells_the_script_which_commit_it_came_from(self):
+        _, env = fake_gh.step(
+            "discussion-posts.yml", "discussion-posts", "Post and close discussions"
+        )
+        self.assertEqual(env["SCRIPT_REPOSITORY"], "${{ steps.source.outputs.repository }}")
+        self.assertEqual(env["SCRIPT_SHA"], "${{ steps.source.outputs.sha }}")
+
+    def test_a_form_from_the_script_s_repository_is_read_at_the_script_s_commit(self):
+        # The owner's .github repository holds the script and the default forms. Called at a tag,
+        # the script reads the forms there at its own commit: on the default branch, a form has
+        # since gained a required field the script at that tag knows nothing of.
+        sha = "5cea41f5" * 8
+        at_tag = (FORMS / "announcements.yml").read_text("utf-8")
+        newer = at_tag.rstrip("\n") + (
+            "\n  - type: input\n    id: codename\n    attributes:\n      label: 🏷️ Codename\n"
+            "    validations:\n      required: true\n"
+        )
+        release = {
+            "id": 9,
+            "tag_name": "v2.0.0",
+            "name": "v2.0.0",
+            "body": "",
+            "html_url": f"{SERVER}/{REPO}/releases/tag/v2.0.0",
+            "published_at": "2026-12-01T09:00:00Z",
+            "draft": False,
+            "prerelease": False,
+        }
+        made = {"id": "D_101", "number": 101, "url": f"{SERVER}/{REPO}/discussions/101"}
+        answer = {
+            "data": {
+                "viewer": {"login": VIEWER},
+                "repository": {
+                    "id": "R_1",
+                    "discussionCategories": {"nodes": CATEGORIES},
+                    "discussions": {"nodes": []},
+                },
+                "createDiscussion": {"discussion": made},
+            }
+        }
+        x = r"^repos/tannergolden/x"
+        forms = r"^repos/tannergolden/\.github/contents/\.github/DISCUSSION_TEMPLATE/"
+        commit = {"sha": "s1", "commit": {"message": "fix: 🐛 x"}}
+        routes = [
+            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(rf"{x}/releases/tags/v2\.0\.0$", release),
+            fake_gh.route(rf"{x}/releases/9$", [release]),
+            fake_gh.route(rf"{x}/releases$", [[release]]),
+            fake_gh.route(rf"{x}/commits\?sha=v2\.0\.0&per_page=100&page=1$", [commit]),
+            fake_gh.route(rf"{x}/commits/s1/pulls$", [[]]),
+            fake_gh.route(rf"{x}$", [{"default_branch": "Development", "full_name": REPO}]),
+            fake_gh.route(rf"{forms}announcements\.yml\?ref={sha}$", at_tag),
+            fake_gh.route(rf"{forms}announcements\.yml$", newer),
+        ]
+        done = run_step(
+            "push",
+            {"ref": "refs/tags/v2.0.0"},
+            routes,
+            POSTS="release",
+            SCRIPT_REPOSITORY="tannergolden/.github",
+            SCRIPT_SHA=sha,
+        )
+        self.assertEqual(done.code, 0, done.log)
+        self.assertTrue(done.called("GET", f"announcements.yml?ref={sha}"))
+        self.assertIn(f"Posted release v2.0.0: {SERVER}/{REPO}/discussions/101", done.log)
+
 
 if __name__ == "__main__":
     unittest.main()
