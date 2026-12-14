@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
+from fake_gh import route, run, step
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "daily-upkeep.yml"
@@ -286,6 +287,85 @@ class RiskAndRollback(BotRun):
         message = "feat(deps)!: drop the old client\n\nBREAKING CHANGE: the old client is gone"
         text = self.risk("feat(deps)!: drop the old client", commits=[commit(message)])
         self.assertIn("It is marked as a breaking change, and Footers says what breaks.", text)
+
+
+ABOVE = "A note from a person, above the layout."
+BELOW = "A note from a person, below the layout."
+START = "<!-- Laid out by the Bot Pull Requests workflow at "
+END = "<!-- End of the Bot Pull Requests layout."
+
+
+def dependabot_pull(number, body, sha):
+    return {
+        "number": number,
+        "title": "build(deps): 📦 bump actions/checkout from 4.1.0 to 4.2.0",
+        "body": body,
+        "user": {"login": "dependabot[bot]", "type": "Bot"},
+        "head": {"sha": sha},
+        "base": {"ref": "Development"},
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def written(result, number):
+    """The description the step sent for this pull request, or None."""
+    for args in result.calls:
+        if "PATCH" in args and f"repos/owner/repo/pulls/{number}" in args:
+            return next(a for a in args if a.startswith("body="))[len("body=") :]
+    return None
+
+
+@needs_yq
+class LaidOutAgain(unittest.TestCase):
+    """The whole step, run through the fake gh with each open pull request it is given."""
+
+    def setUp(self):
+        self.script, _ = step("daily-upkeep.yml", "bot-pull-requests", "Lay out bot pull requests")
+
+    def lay_out(self, *pulls):
+        """Runs the step over these open pull requests, each a bump of actions/checkout."""
+        return run(
+            self.script,
+            {"REPOSITORY": "owner/repo", "OWNER": "owner", "BOTS": ""},
+            [
+                route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+                route(r"/contents/\.github/pull_request_template\.md$", TEMPLATE.read_text()),
+                route(r"/pulls\?state=open", [list(pulls)]),
+                route(r"/check-runs", {"check_runs": [{"name": "lint", "app": {}}]}),
+                route(r"/pulls/\d+/commits", [[bump("actions/checkout", "4.1.0", "4.2.0")]]),
+                route(r"/pulls/\d+/files", [[{"filename": ".github/workflows/ci.yml"}]]),
+                route(r"/pulls/\d+$", method="PATCH"),
+            ],
+        )
+
+    def test_new_commits_keep_what_a_person_wrote_above_and_below_the_layout(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        edited = f"{ABOVE}\n\n{first}\n\n{BELOW}"
+        result = self.lay_out(dependabot_pull(5, edited, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{ABOVE}\n\n{START}{'b' * 64}. -->"), again[:200])
+        self.assertTrue(again.endswith(f"\n\n{BELOW}"), again[-200:])
+        self.assertEqual(again.count(START), 1)
+        self.assertEqual(again.count(END), 1)
+        # The bot's own notes are laid out again once, from the folded block that held them.
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+
+    def test_a_layout_from_before_the_end_marker_keeps_what_is_above_it(self):
+        # Before the end marker, the layout ran to the end of the description, so all of it
+        # below the first marker is laid out again.
+        old = (
+            f"{ABOVE}\n\n{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nThe old summary.\n\n"
+            f"<details>\n<summary>Dependabot's notes</summary>\n\n{DEPENDABOT_BODY}\n\n"
+            "</details>\n"
+        )
+        result = self.lay_out(dependabot_pull(5, old, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{ABOVE}\n\n{START}{'b' * 64}. -->"), again[:200])
+        self.assertNotIn("The old summary.", again)
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+        self.assertTrue(again.endswith("stays. -->"), again[-200:])
 
 
 if __name__ == "__main__":

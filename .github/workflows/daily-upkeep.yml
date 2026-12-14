@@ -34,7 +34,8 @@ name: Daily Upkeep
 # arrive, and left alone when the bot filled in the template itself or no check has started in its
 # first hour. The template is the repository's own, or else its owner's default from the owner's
 # .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs hold a
-# read-only token. Reads only pull requests, their checks and the template.
+# read-only token. Reads only pull requests, their checks and the template. Two comments mark what
+# it writes, so text a person adds above or below them stays when it is laid out again.
 
 on:
   workflow_call:
@@ -215,6 +216,10 @@ jobs:
           repo, owner = os.environ["REPOSITORY"], os.environ["OWNER"]
           bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
           marker = "<!-- Laid out by the Bot Pull Requests workflow at "
+          # Ends what the workflow writes, so a person's text above the first marker or below this
+          # one stays when new commits lay the description out again.
+          end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
+                        "again from its first comment to this one, and what you write above or below stays. -->")
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
@@ -494,10 +499,17 @@ jobs:
                   continue
               body = (pr.get("body") or "").replace("\r\n", "\n")
               bot = names.get(login.removesuffix("[bot]"), login.removesuffix("[bot]"))
+              above = below = ""  # what a person wrote outside the layout, kept as it is
               if marker in body:
                   if f"{marker}{sha}. -->" in body:
                       continue  # laid out, and nothing has been pushed since
-                  body = bot_notes(body, bot)  # new commits: lay it out again from the bot's own notes
+                  # New commits: lay it out again from the bot's own notes, between the markers. A
+                  # layout from before the end marker runs to the end of the description.
+                  start = body.find(marker)
+                  end = body.find(end_marker, start)
+                  end = len(body) if end < 0 else end
+                  above, below = body[:start], body[end + len(end_marker):]
+                  body = bot_notes(body[start:end], bot)
               elif all(h in body for h in headings):
                   continue  # the bot filled in the template itself
               ran = checks(sha)
@@ -537,7 +549,8 @@ jobs:
               if body.strip():
                   out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n{body.strip()}\n\n</details>\n"]
               out += (["\n"] if body.strip() else []) + last
-              gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "-f", "body=" + "".join(out))
+              description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
+              gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "-f", "body=" + description)
               done.append(pr["number"])
               print(f"#{pr['number']}: laid out in the template.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
