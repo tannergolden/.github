@@ -121,6 +121,7 @@ jobs:
       leaks-found: ${{ steps.scan.outputs.leaks-found }}
     steps:
       - name: Check out the full history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -152,20 +153,185 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
         run: |
           set -euo pipefail
           report="${RUNNER_TEMP}/gitleaks.json"
+          log="${RUNNER_TEMP}/gitleaks.log"
           rules="${RUNNER_TEMP}/rules"
           clean="${RUNNER_TEMP}/clean"
           mkdir -p "$rules" "$clean"
+
+          # Each planned exit goes through finish with its outcome and exit code, and any other exit
+          # is a crash, so every exit writes the summary from what the step got to. Writing it never
+          # changes how the step ends.
+          config="" source_ref="" config_from="" ignore_from="" range="" scope="" count="" version="" status=""
+          finish() {
+            trap - EXIT
+            set +e
+            OUTCOME="$1" CODE="$2" CONFIG="$config" SOURCE_REF="$source_ref" \
+              CONFIG_FROM="$config_from" IGNORE_FROM="$ignore_from" RANGE="$range" SCOPE="$scope" \
+              COUNT="$count" VERSION="$version" STATUS="$status" \
+              python3 -I - "$report" "$log" <<'PY'
+          import json, os, re, secrets, sys
+
+          report, log = sys.argv[1:3]
+          env = os.environ.get
+          repo, server, ref, outcome = env("REPOSITORY", ""), env("SERVER", ""), env("REF_NAME", ""), env("OUTCOME")
+          count = int(env("COUNT")) if env("COUNT", "").isdigit() else None
+          sha = r"[0-9a-f]{40}|[0-9a-f]{64}"
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
+
+          def commit(value):
+              """A commit the event or the report names, linked when it is a full SHA."""
+              return f"[`{value[:12]}`]({server}/{repo}/commit/{value})" if re.fullmatch(sha, value) else code(value)
+
+          def compare(base, head):
+              if re.fullmatch(sha, base) and re.fullmatch(sha, head):
+                  return f"[`{base[:12]}...{head[:12]}`]({server}/{repo}/compare/{base}...{head})"
+              return code(f"{base}..{head}")
+
+          def read(path):
+              """A log's lines without the colors Gitleaks writes even into a file."""
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      return [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in f]
+              except OSError:
+                  return []
+
+          def stopped():
+              """What Gitleaks' log says stopped it: its fatal line, else its first error, else its last line."""
+              lines = read(log)
+              fatal = [m[1] for line in lines if (m := re.match(r"\S+ FTL (.+)", line))]
+              errors = [m[1] for line in lines if (m := re.match(r"\S+ ERR (.+)", line))]
+              return (fatal[-1:] + errors[:1] + [line for line in lines if line][-1:] + ["its log is empty"])[0][:300]
+
+          def scanned():
+              """The number of commits Gitleaks' log says it scanned, if it says."""
+              said = [m[1] for line in read(log) if (m := re.match(r"\S+ INF (\d+) commits? scanned\.", line))]
+              return said[-1] if said else None
+
+          # The scope, in a sentence and as the range it reads.
+          before, after, kind = env("BEFORE", ""), env("AFTER", ""), env("RANGE", "")
+          if kind == "pull":
+              number = env("NUMBER", "")
+              lead = f"Scanned the commits pull request [#{number}]({server}/{repo}/pull/{number}) adds, for credentials."
+              where = compare(env("BASE_SHA", ""), env("HEAD_SHA", ""))
+          elif kind == "push":
+              lead = f"Scanned the commits this push added to {code(ref)}, for credentials."
+              where = compare(before, after)
+          elif kind == "new":
+              start = (f"This push created the {env('REF_TYPE', 'ref')} {code(ref)}" if re.fullmatch(r"0+", before)
+                       else f"This push moved {code(ref)} from {code(before[:12])}, a commit the clone does not hold")
+              held = "on it that no other branch holds" if env("REF_TYPE") == "branch" else "in its history that no branch holds"
+              lead = f"{start}, so no earlier commit marks where its new commits start. Scanned the commits {held}, for credentials."
+              where = code(env("SCOPE", ""))
+          else:
+              why = ("as scan-full-history asks" if env("FULL_HISTORY") == "true"
+                     else "as every scheduled run does" if env("EVENT") == "schedule"
+                     else f"since a {code(env('EVENT', ''))} event names no range of new commits")
+              lead = f"Scanned every commit on every branch and tag for credentials, {why}."
+              where = "the full history, `--all`"
+
+          # The configuration and ignore file came from the base commit, or else the checked-out tree.
+          promotion = env("EVENT") == "pull_request" and not env("SOURCE_REF")
+          place = ("the base commit" if env("SOURCE_REF")
+                   else "the checked-out merge, which this promotion carries" if promotion else "the checked-out commit")
+          config = (f"{code(env('CONFIG'))} from {place}" if env("CONFIG_FROM")
+                    else f"Gitleaks' default rules, as {place} holds no {code(env('CONFIG'))}")
+          ignore = f"`.gitleaksignore` from {place}" if env("IGNORE_FROM") else "none"
+
+          rows = []
+          if outcome == "sha1":
+              icon, words, lead = "❌", "not a SHA-256 repository", "This workflow scans SHA-256 repositories only, so it scanned nothing here."
+          elif outcome == "no-config":
+              missing = f"the base commit {commit(env('SOURCE_REF'))}" if env("SOURCE_REF") else "the checked-out commit"
+              icon, words = "❌", "configuration not found"
+              lead = f"{code(env('CONFIG_PATH', ''))}, which config-path names, is not in {missing}, so nothing was scanned."
+          elif outcome == "deleted":
+              icon, words, lead = "➖", "nothing to scan", f"This push deleted {code(ref)}, so it added no commits to scan."
+          elif outcome == "unlisted":
+              icon, words = "❌", "could not list the commits"
+              lead = "Git cannot list the commits in the range below, so none were scanned. The log of this step says why."
+          elif outcome == "clean" and count == 0:
+              icon, words = "➖", "nothing to scan"
+              lead += " The range below holds no commits, so there was nothing to scan."
+          elif outcome == "clean":
+              icon, words = "✅", f"no leaks in {plural(count, 'commit')}"
+          elif outcome == "leaks":
+              with open(report, encoding="utf-8") as f:
+                  findings = json.load(f)
+              icon = "❌"
+              words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
+              lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
+                       " add the fingerprint its annotation gives to `.gitleaksignore`.")
+              rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
+              # Each finding's email, author and secret stay out: the summary is as public as the repository.
+              rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
+                       for f in findings[:50]]
+              if len(findings) > 50:
+                  rows += ["", f"…and {len(findings) - 50} more, listed in the log."]
+                  logged("Findings:", (f"{f['RuleID']} in {f['File']}, line {f['StartLine']}, commit {f['Commit'][:12]}" for f in findings))
+          elif outcome == "failed":
+              icon, words = "❌", "could not finish"
+              lead = f"Gitleaks stopped with exit code {env('STATUS')}, so the scan did not finish: {code(stopped())}"
+          else:
+              icon, words = "❌", "could not finish"
+              lead = f"The step stopped with exit code {env('CODE')} before the scan finished; its log says why."
+
+          facts = []
+          if kind and outcome not in ("sha1", "no-config", "deleted"):
+              facts.append(f"- **Range:** {where}")
+              if count is not None:
+                  facts.append(f"- **Commits in range:** {count}")
+              if scanned() is not None:
+                  facts.append(f"- **Commits scanned:** {scanned()} by Gitleaks' count, which leaves out commits that add no lines,"
+                               " such as a merge that makes no change of its own")
+              facts += [f"- **Configuration:** {config}", f"- **Ignore file:** {ignore}"]
+          version = env("VERSION", "").strip()
+          if version:
+              facts.append(f"- **Gitleaks:** {version if re.fullmatch(r'[0-9.]+', version) else code(version)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join([f"### {icon} Gitleaks: {words}", "", lead, *([""] + facts if facts else []), *rows]) + "\n")
+          PY
+            exit "$2"
+          }
+          trap 'finish crashed "$?"' EXIT
+
           # SHA-256 only: Git names the format, and the null ID of a created or deleted ref is all zeros.
           if [ "$(git rev-parse --show-object-format)" != sha256 ]; then
             echo "::error title=Secret scan::This repository is not SHA-256, which this workflow requires."
-            exit 1
+            finish sha1 1
           fi
 
           # Gitleaks reads a .gitleaks.toml and a .gitleaksignore it finds in the directory it scans
@@ -188,22 +354,26 @@ jobs:
           if [ -n "$source_ref" ]; then
             if git cat-file -e "${source_ref}:${config}" 2>/dev/null; then
               git show "${source_ref}:${config}" > "${rules}/config.toml"
+              config_from=base
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} is not in the base commit."
-              exit 1
+              finish no-config 1
             fi
             if git cat-file -e "${source_ref}:.gitleaksignore" 2>/dev/null; then
               git show "${source_ref}:.gitleaksignore" > "${rules}/.gitleaksignore"
+              ignore_from=base
             fi
           else
             if [ -f "$config" ]; then
               cp -- "$config" "${rules}/config.toml"
+              config_from=tree
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} does not exist."
-              exit 1
+              finish no-config 1
             fi
             if [ -f .gitleaksignore ]; then
               cp .gitleaksignore "${rules}/.gitleaksignore"
+              ignore_from=tree
             fi
           fi
           if [ ! -f "${rules}/config.toml" ]; then
@@ -217,24 +387,29 @@ jobs:
           # merge with no changes, so --remerge-diff shows Gitleaks each merge's own changes, such
           # as a conflict resolution.
           scope="--full-history --all"
+          range=full
           if [ "$FULL_HISTORY" != true ]; then
             case "$EVENT" in
               pull_request)
                 scope="${BASE_SHA}..${HEAD_SHA}"
+                range=pull
                 ;;
               push)
                 if [[ "$AFTER" =~ ^0+$ ]]; then
                   echo "This push deleted a ref, so there is nothing to scan."
                   echo "leaks-found=0" >> "$GITHUB_OUTPUT"
-                  exit 0
+                  finish deleted 0
                 fi
                 if [[ ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
                   scope="${BEFORE}..${AFTER}"
+                  range=push
                 elif [ "$REF_TYPE" = branch ]; then
                   # An --exclude pattern for --remotes leaves out refs/remotes/, or Git ignores it.
                   scope="${AFTER} --not --exclude=origin/${REF_NAME} --remotes=origin"
+                  range=new
                 else
                   scope="${AFTER} --not --remotes=origin"
+                  range=new
                 fi
                 ;;
               schedule) ;;
@@ -249,19 +424,27 @@ jobs:
           read -r -a revisions <<< "$scope"
           if ! count="$(git rev-list --count "${revisions[@]}")"; then
             echo "::error title=Secret scan::Git cannot list the commits to scan (${revisions[*]//%/%25}), so none were scanned."
-            exit 1
+            finish unlisted 1
           fi
 
+          # The log is kept as well as shown, so the summary can quote why Gitleaks stopped. Once
+          # Gitleaks has run, it is asked its version for the summary too. The runner reads a line
+          # that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
+          # stay stopped while Gitleaks runs, under a token its log cannot hold: SRANDOM draws from
+          # the kernel's random source. Each command starts its own line, whatever came before it.
           status=0
-          (cd "$clean" && gitleaks "${args[@]}" "${GITHUB_WORKSPACE}/.git") || status=$?
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          (cd "$clean" && gitleaks "${args[@]}" "${GITHUB_WORKSPACE}/.git") 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          version=$(gitleaks version 2> /dev/null) || version=""
           if [ "$status" -eq 0 ]; then
             echo "leaks-found=0" >> "$GITHUB_OUTPUT"
-            echo "### Secret scan: no leaks found in ${count} commits" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            finish clean 0
           fi
           if [ "$status" -ne 2 ] || [ ! -s "$report" ]; then
             echo "::error title=Secret scan::Gitleaks failed with exit code ${status}."
-            exit "$status"
+            finish failed "$status"
           fi
 
           python3 - "$report" <<'PY'
@@ -277,17 +460,37 @@ jobs:
           for f in findings:
               if f["File"].startswith("b/") and not exists(f["Commit"], f["File"]) and exists(f["Commit"], f["File"][2:]):
                   f["File"] = f["File"][2:]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("### Secret scan: leaks found\n\n| Rule | File | Line | Commit |\n| :--- | :--- | ---: | :--- |\n")
-              for f in findings:
-                  summary.write(f"| `{f['RuleID']}` | `{f['File']}` | {f['StartLine']} | `{f['Commit'][:12]}` |\n")
-                  # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
-                  fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-                  print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
+          # The summary reads the report after this, so it names the same files.
+          with open(sys.argv[1], "w", encoding="utf-8") as report:
+              json.dump(findings, report)
+          for f in findings:
+              # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
+              fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
-          exit 1
+          finish leaks 1
+
+      # The scan step writes the summary. When a step before it fails, the scan does not run, so
+      # this one says which step stopped it.
+      - name: Summarize a scan that did not run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SCAN: ${{ steps.scan.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$SCAN" = skipped ]; then
+            if [ "$CHECKOUT" != success ]; then
+              failed="Check out the full history"
+            else
+              failed="Install Gitleaks"
+            fi
+            printf '### ❌ Gitleaks: could not finish\n\n%s failed, so no commit was scanned; its log says why.\n' \
+              "$failed" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   workflow-lint:
     name: Workflow lint
