@@ -565,6 +565,51 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("v2.0.0 has no published release yet", out)
 
+    def test_a_tag_push_fails_when_github_will_not_say_whether_its_release_is_out(self):
+        # Only a 404 means the tag has no release yet. A refused or failed read fails the run,
+        # rather than passing for a release still to come and leaving a published one
+        # unannounced.
+        path = r"^repos/tannergolden/x/releases/tags/v2\.0\.0$"
+        for code, message in (
+            (404, None),
+            (403, "Resource not accessible by integration"),
+            (502, "Server Error"),
+        ):
+            with self.subTest(code=code):
+                routes = (
+                    []
+                    if message is None
+                    else [fake_gh.route(path, status=1, stderr=f"gh: {message} (HTTP {code})\n")]
+                )
+                done = run_step("push", {"ref": "refs/tags/v2.0.0"}, routes, POSTS="release")
+                self.assertTrue(done.called("GET", "releases/tags/v2.0.0"))
+                if message is None:
+                    self.assertEqual(done.code, 0, done.log)
+                    self.assertIn("v2.0.0 has no published release yet", done.log)
+                else:
+                    self.assertEqual(done.code, 1, done.log)
+                    self.assertIn("::error title=Discussion posts::", done.log)
+                    self.assertIn(f"(HTTP {code})", done.log)
+                    self.assertNotIn("has no published release yet", done.log)
+
+    def test_a_failed_call_s_error_reaches_the_run_whole(self):
+        # GitHub reads %, CR and LF in a workflow command's message as escapes: a raw line break
+        # would cut the error short, and a raw % could turn into another character. gh's error
+        # reaches the script with each line break as LF, so CR is checked on its own.
+        self.assertEqual(posts.escaped("50%\r\nx"), "50%25%0D%0Ax")
+        path = r"^repos/tannergolden/x/releases/tags/v2\.0\.0$"
+        stderr = "gh: 50% of requests failed (HTTP 502)\nretry later\n"
+        routes = [fake_gh.route(path, status=1, stderr=stderr)]
+        done = run_step("push", {"ref": "refs/tags/v2.0.0"}, routes, POSTS="release")
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            [line for line in done.log.split("\n") if line.startswith("::error")],
+            [
+                "::error title=Discussion posts::gh api repos/tannergolden/x/releases/tags/v2.0.0 "
+                "failed: gh: 50%25 of requests failed (HTTP 502)%0Aretry later"
+            ],
+        )
+
     def test_a_tag_push_and_its_published_release_post_once(self):
         fake, _ = self.tag_push(draft=False)
         run(fake, "release", self.event())
@@ -1022,6 +1067,24 @@ class MonthlySummary(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             job.main("schedule", {})
         return out.getvalue()
+
+    def test_a_summary_with_nowhere_to_go_stops_before_it_reads_the_month(self):
+        # With no category or no form to post it with, the run says why at once rather than
+        # after reading the whole month.
+        for gone, why in (
+            ("category", f"{REPO} has no discussion category 'general'"),
+            ("form", "No form for the 'general' category"),
+        ):
+            with self.subTest(missing=gone):
+                fake = self.fake([pull(12, "feat: ✨ x")])
+                if gone == "category":
+                    fake.categories = [c for c in CATEGORIES if c["slug"] != "general"]
+                else:
+                    fake.files = {}
+                _, out = run(fake, "schedule", {}, POSTS="summary")
+                self.assertEqual(fake.mutations, [])
+                self.assertEqual([p for p in fake.reads if p != f"repos/{REPO}"], [])
+                self.assertIn(f"{why}, so nothing is posted to it.", out)
 
     def test_a_missed_first_is_made_up_for_in_the_first_week(self):
         # GitHub can drop a busy day's scheduled run, and a run can fail: a later run that

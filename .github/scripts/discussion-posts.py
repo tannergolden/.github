@@ -156,6 +156,11 @@ def warn(message):
     print(f"::warning title=Discussion posts::{message}")
 
 
+def escaped(message):
+    """MESSAGE as a workflow command takes it: GitHub reads %, CR and LF in one as escapes."""
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 class GitHub:
     """The REST and GraphQL APIs, through the gh CLI the runner carries."""
 
@@ -888,8 +893,15 @@ class Run:
 
     def release_for_tag(self, tag):
         """Announce the release of a pushed TAG if the release workflow published it at once. A
-        published release starts no run of its own when this run's token published it."""
-        release = self.maybe(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
+        published release starts no run of its own when this run's token published it. Only a 404
+        means the tag has no release yet: any other error fails the run, rather than passing for
+        a release still to come and leaving a published one unannounced."""
+        try:
+            release = self.api.first(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
+        except subprocess.CalledProcessError as error:
+            if "HTTP 404" not in (error.stderr or ""):
+                raise
+            release = None
         if not release or release.get("draft"):
             print(f"{tag} has no published release yet; its post waits for it to be published.")
             return
@@ -1249,10 +1261,16 @@ class Run:
         span = f"{start.isoformat()}..{last.isoformat()}"
         key = start.strftime("%Y-%m")
         category = self.category(self.slug_for("summary"))
-        posted = category and self.find(category, "summary", key)
+        if not category:
+            # Nowhere to post it, as the warning says, so the month is not read for nothing.
+            return
+        posted = self.find(category, "summary", key)
         if posted:
             # A later run in the catch-up days: the month is summed up already.
             print(f"The {month} summary is posted already: {posted['url']}")
+            return
+        if not self.form(self.slug_for("summary")):
+            # Nor without a form to post it with, as that warning says.
             return
         q = f"search/issues?q=repo:{self.repo}"
         merged = self.api.get(
@@ -1621,7 +1639,8 @@ def main():
     try:
         Run(GitHub(), os.environ).main(os.environ["GITHUB_EVENT_NAME"], event)
     except subprocess.CalledProcessError as error:
-        print(f"::error title=Discussion posts::{' '.join(error.cmd[:3])} failed: {error.stderr}")
+        message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
+        print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
 
 
