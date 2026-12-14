@@ -1,12 +1,15 @@
 """Pull Request Labels: the semver label a pull request event sets, run as the workflow runs it,
 with a fake gh that serves the pull request's files and records the labels it adds."""
 
+import base64
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -498,10 +501,13 @@ class SizeStep(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        self.origin = self.folder / "origin"
+        self.origin.mkdir()
+        git(self.origin, "init", "-q", "--object-format=sha256", "-b", "main")
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "start")
+        # As a run checks it out: the default branch alone, one commit deep.
+        git(self.folder, "clone", "-q", "--depth=1", f"file://{self.origin}", "checkout")
         self.checkout = self.folder / "checkout"
-        self.checkout.mkdir()
-        git(self.checkout, "init", "-q", "--object-format=sha256", "-b", "main")
-        git(self.checkout, "commit", "-q", "--allow-empty", "-m", "start")
 
     def size(self, files, current=(), routes=(), **env):
         routes = [
@@ -540,6 +546,147 @@ class ForkPromotions(SizeStep):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("Wants ['semver: minor', 'type: feature']", result.log)
         self.assertNotIn("type: release", result.log)
+
+
+class PrivateGit(http.server.BaseHTTPRequestHandler):
+    """Serves the repositories in server.root over git's smart HTTP as GitHub serves a private
+    one: only to x-access-token with server.token."""
+
+    def do_GET(self):
+        token = base64.b64encode(f"x-access-token:{self.server.token}".encode()).decode()
+        if self.headers.get("Authorization") != f"Basic {token}":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
+            self.end_headers()
+            return
+        path, _, query = self.path.partition("?")
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        cgi = {
+            "PATH": os.environ["PATH"],
+            "GIT_PROJECT_ROOT": str(self.server.root),
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "REQUEST_METHOD": self.command,
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "CONTENT_LENGTH": str(len(body)),
+            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+            "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+        }
+        out = subprocess.run(
+            ["git", "http-backend"], input=body, env=cgi, capture_output=True, check=True
+        ).stdout
+        head, _, content = out.partition(b"\r\n\r\n")
+        headers = [line.split(": ", 1) for line in head.decode().split("\r\n") if line]
+        self.send_response(next((int(v[:3]) for k, v in headers if k == "Status"), 200))
+        for name, value in headers:
+            if name != "Status":
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+@needs_yq
+class ScheduledAttributes(SizeStep):
+    """On a schedule, the checkout is the default branch, but a pull request's own .gitattributes
+    says which of its files are generated."""
+
+    def marks_its_own_files(self):
+        """A branch on origin that marks gen/ generated and adds 500 lines there. Returns its
+        head commit."""
+        git(self.origin, "switch", "-q", "-c", "feat/gen")
+        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        Path(self.origin, "gen").mkdir()
+        Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "feat: generated data")
+        return git(self.origin, "rev-parse", "HEAD").strip()
+
+    def sweep(self, head, *routes, files=None, **env):
+        head = {"ref": "feat/gen", "sha": head, "repo": {"full_name": "owner/repo"}}
+        pull = {"number": 7, "labels": [], "head": head}
+        routes = [
+            *routes,
+            route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+            route(r"/pulls\?state=open", [[pull]]),
+        ]
+        files = files or [changed_file(".gitattributes", 1), changed_file("gen/data.txt", 500)]
+        return self.size(files, routes=routes, EVENT="schedule", **env)
+
+    def test_a_pull_request_s_own_attributes_leave_its_generated_files_out(self):
+        result = self.sweep(self.marks_its_own_files())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_the_schedule_reads_the_merge_the_pull_request_s_own_run_checks_out(self):
+        # The pull request adds 500 lines in gen/ and 500 in vendor/, which it marks generated.
+        # The base marks gen/ generated after it branched. Only the merge, which the pull
+        # request's own run checks out, holds both marks: not its head, nor the default branch.
+        git(self.origin, "switch", "-q", "-c", "feat/gen")
+        Path(self.origin, "gen").mkdir()
+        Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
+        Path(self.origin, "vendor").mkdir()
+        Path(self.origin, "vendor", ".gitattributes").write_text("* linguist-generated\n")
+        Path(self.origin, "vendor", "lib.js").write_text("x\n" * 500)
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "feat: generated data")
+        head = git(self.origin, "rev-parse", "HEAD").strip()
+        git(self.origin, "switch", "-q", "main")
+        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "ci: mark gen generated")
+        # GitHub keeps the merge of the head into the base at refs/pull/7/merge.
+        git(self.origin, "switch", "-q", "--detach")
+        git(self.origin, "merge", "-q", "--no-edit", head)
+        git(self.origin, "update-ref", "refs/pull/7/merge", "HEAD")
+        git(self.origin, "switch", "-q", "main")
+        files = [
+            changed_file("gen/data.txt", 500),
+            changed_file("vendor/.gitattributes", 1),
+            changed_file("vendor/lib.js", 500),
+        ]
+        # The pull request's own run checks out the merge, a scheduled one the default branch.
+        git(self.checkout, "fetch", "-q", "--depth=1", "origin", "refs/pull/7/merge")
+        git(self.checkout, "checkout", "-q", "FETCH_HEAD")
+        own = self.size(files)
+        git(self.checkout, "fetch", "-q", "--depth=1", "origin", "main")
+        git(self.checkout, "checkout", "-q", "FETCH_HEAD")
+        scheduled = self.sweep(head, files=files)
+        self.assertEqual((own.code, scheduled.code), (0, 0), own.log + scheduled.log)
+        self.assertEqual(changed(own)[0], {"7": {"size: extra small"}})
+        self.assertEqual(changed(scheduled)[0], changed(own)[0])
+
+    def test_a_private_repository_s_head_is_fetched_with_the_job_s_token(self):
+        head = self.marks_its_own_files()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PrivateGit)
+        server.root, server.token = self.folder, "x"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/origin"
+        git(self.checkout, "remote", "set-url", "origin", url)
+        # gh answers git's call for a password with the job's token, and no one is there to type
+        # one, as on a runner.
+        credential = route(r"^$", "username=x-access-token\npassword=x\n")
+        result = self.sweep(head, credential, GH_TOKEN="x", GIT_TERMINAL_PROMPT="0")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(["auth", "git-credential", "get"], result.calls)
+        self.assertNotIn("could not be fetched", result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_a_head_that_cannot_be_fetched_is_counted_by_the_checkout_s_attributes(self):
+        self.marks_its_own_files()
+        result = self.sweep("f" * 64)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::notice title=Pull request size::The head of #7 could not be fetched", result.log
+        )
+        self.assertEqual(changed(result)[0], {"7": {"size: large"}})
 
 
 @needs_yq
