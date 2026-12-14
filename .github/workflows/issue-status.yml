@@ -110,7 +110,8 @@ jobs:
           def graphql(query, **variables):
               args = ["graphql", "-f", f"query={query}"]
               for key, value in variables.items():
-                  args += ["-F", f"{key}={value}"]
+                  # -F types a value such as 2048, true or null, so only numbers take it and names go as strings.
+                  args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
               return json.loads(gh(*args).stdout)["data"]
 
           existing = {}
@@ -143,7 +144,7 @@ jobs:
                 repository(owner: $owner, name: $name) { issue(number: $number) {
                   timelineItems(last: 20, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent {
                     closer { __typename ... on PullRequest { merged mergeCommit { oid } } ... on Commit { oid } }
-                  } } } } } }""", owner=owner, name=name, number=number)
+                  } } } } } }""", owner=owner, name=name, number=int(number))
               events = data["repository"]["issue"]["timelineItems"]["nodes"]
               closer = events[-1].get("closer") if events else None
               if not closer:
@@ -162,7 +163,7 @@ jobs:
                 repository(owner: $owner, name: $name) { pullRequest(number: $number) {
                   closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner }
                     labels(first: 100) { nodes { name } } } } } } }""",
-                             owner=owner, name=name, number=os.environ["PR_NUMBER"])
+                             owner=owner, name=name, number=int(os.environ["PR_NUMBER"]))
               issues = data["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
               if action == "closed" or os.environ["PR_DRAFT"] == "true":
                   wanted = os.environ["PROGRESS"]

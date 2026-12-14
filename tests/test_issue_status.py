@@ -52,16 +52,17 @@ def pull(number, *issues, draft=False):
     return {"number": number, "isDraft": draft, "closingIssuesReferences": {"nodes": list(issues)}}
 
 
-def graphql(closes=(), open_pulls=()):
+def graphql(closes=(), open_pulls=(), closer=None):
     """The answer to every GraphQL query, since the fake gh tells them apart only by path: each
-    query reads its own part, the issues the event's pull request closes or the open pull
-    requests."""
+    query reads its own part, the issues the event's pull request closes, the open pull requests
+    or what closed an issue."""
     repository = {
         "pullRequest": {"closingIssuesReferences": {"nodes": list(closes)}},
         "pullRequests": {
             "pageInfo": {"hasNextPage": False, "endCursor": None},
             "nodes": list(open_pulls),
         },
+        "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
     return route(r"^graphql$", {"data": {"repository": repository}})
 
@@ -133,6 +134,23 @@ class IssueStatus(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn("::error title=Issue status::status-prefix must not be empty", result.log)
         self.assertEqual(result.calls, [])
+
+    def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
+        events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
+        for repository in ("2048/game", "owner/2048", "owner/true", "null/repo"):
+            for event, env in events.items():
+                with self.subTest(repository=repository, event=event):
+                    answer = graphql(closes=[issue(7, repo=repository)])
+                    result = self.status([answer], REPOSITORY=repository, **env)
+                    self.assertEqual(result.code, 0, result.log)
+                    flags = {}
+                    for args in (a for a in result.calls if "graphql" in a):
+                        for flag, field in zip(args[:-1], args[1:], strict=True):
+                            if flag in ("-f", "-F"):
+                                flags.setdefault(field.split("=", 1)[0], set()).add(flag)
+                    self.assertEqual(flags.get("owner"), {"-f"})
+                    self.assertEqual(flags.get("name"), {"-f"})
+                    self.assertEqual(flags.get("number"), {"-F"})
 
 
 if __name__ == "__main__":
