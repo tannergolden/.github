@@ -10,8 +10,8 @@ name: Release
 # patch, a candidate holds every hotfix on the release branch, and a release holds its last
 # candidate's code. The checks are in release-version.py beside this workflow, which the job checks
 # out at this workflow's commit. A draft the caller's build already made gets its notes filled in.
-# Builds nothing and uploads no assets. When a full release is published, it links a discussion to
-# it, which a draft cannot hold; a pre-release starts none.
+# Builds nothing and uploads no assets, and posts nothing to Discussions: the discussion posts
+# workflow announces a release once it is published.
 
 on:
   workflow_call:
@@ -47,14 +47,6 @@ on:
         type: boolean
         required: false
         default: true
-      release-discussion-category:
-        description: >-
-          The Discussions category each published release starts a discussion in, which must
-          already exist; a pre-release starts none. Empty starts none. The caller runs this
-          workflow on 'release: published' too, since a draft cannot hold a discussion.
-        type: string
-        required: false
-        default: Announcements
     outputs:
       version:
         description: The version the tag names, without its leading v.
@@ -74,14 +66,14 @@ permissions: {}
 jobs:
   release:
     name: Release
-    # A published release starts its discussion: the run is not a tag push, so only that step runs.
+    # A published release needs nothing here, but its caller's later jobs need this one to run: on
+    # that event every step skips.
     if: github.ref_type == 'tag' || github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the draft release
-      discussions: write # start the release's discussion
       pull-requests: read # read the semver label of each pull request the release holds
     outputs:
       version: ${{ steps.verify.outputs.version }}
@@ -191,52 +183,4 @@ jobs:
           fi
           url="$(gh "${args[@]}")"
           echo "release-url=${url}" >> "$GITHUB_OUTPUT"
-          echo "created=true" >> "$GITHUB_OUTPUT"
           echo "### Release: ${url}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Start the release's discussion
-        # A release published with this run's token starts no new run, so one published at once
-        # starts its discussion here.
-        if: >-
-          inputs.release-discussion-category != '' && (github.event_name == 'release' ||
-          (!inputs.draft && steps.publish.outputs.created == 'true'))
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RELEASE_ID: ${{ github.event.release.id }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
-          TAG: ${{ github.event.release.tag_name || github.ref_name }}
-          CATEGORY: ${{ inputs.release-discussion-category }}
-        run: |
-          set -uo pipefail
-          # A pre-release is a candidate to validate, not news, so it starts no discussion. The
-          # release's own flag decides; a tag push has none, so the version decides, as above.
-          prerelease="${PRERELEASE:-}"
-          if [ -z "$prerelease" ]; then
-            prerelease=false
-            if [[ "${TAG%%+*}" == *-* ]]; then
-              prerelease=true
-            fi
-          fi
-          if [ "$prerelease" = true ]; then
-            echo "::notice title=Release discussion::${TAG} is a pre-release," \
-              "so it starts no discussion."
-            exit 0
-          fi
-          # A missing discussion should not fail a release that is already out, so this warns.
-          warn() {
-            local why="${1//$'\n'/ }"
-            echo "::warning title=Release discussion::No discussion started for ${TAG} in" \
-              "'${CATEGORY}': ${why}. Check that Discussions is on, the category exists and the" \
-              "calling job grants discussions: write, then link one from the release's edit page."
-            exit 0
-          }
-          id="${RELEASE_ID}"
-          if [ -z "$id" ]; then
-            id="$(gh api "repos/${REPOSITORY}/releases/tags/${TAG}" --jq .id 2>&1)" || warn "$id"
-          fi
-          # GitHub links a discussion once: asking again for a release that has one changes nothing.
-          url="$(gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" \
-            -f "discussion_category_name=${CATEGORY}" --jq '.discussion_url // ""' 2>&1)" || warn "$url"
-          [ -n "$url" ] || warn "GitHub linked none"
-          echo "### Release discussion: ${url}" >> "$GITHUB_STEP_SUMMARY"

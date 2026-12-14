@@ -1,9 +1,9 @@
 name: 🏷️ Release Tag
 
-# Checks each version tag against Semantic Versioning and drafts its release, and starts a
-# discussion for each full release once it is published, but not for a pre-release, then fills
-# that discussion in from the Announcements form. Callers pin a
-# release, so each one is checked before anyone can use it.
+# Checks each version tag against Semantic Versioning and drafts its release with its notes. Once
+# a full release is published, but not a pre-release, the discussion posts workflow announces it
+# in Announcements from that category's form. Callers pin a release, so each one is checked before
+# anyone can use it.
 
 on:
   push:
@@ -22,8 +22,7 @@ jobs:
     name: release
     permissions:
       actions: read # find the commit of the release workflow, to run its script
-      contents: write # draft the release, fill in its notes, or link its discussion
-      discussions: write # start the release's discussion
+      contents: write # draft the release, or fill in its notes
       pull-requests: read # read the semver label of each pull request the release holds
     uses: ./.github/workflows/release.yml
     with:
@@ -32,12 +31,12 @@ jobs:
 
   discussion-posts:
     name: discussion-posts
-    # After the release job, which links the published release's discussion this fills in.
+    # After the release job, so a release it publishes at once is announced from the tag push.
     needs: release
     permissions:
       actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms, the releases and the commits they hold
-      discussions: write # fill in the release's discussion
+      discussions: write # start the release's post in Announcements
       issues: write # unused on a release; the workflow's job asks for it
       pull-requests: read # read the labels and description of each pull request released
     uses: ./.github/workflows/discussion-posts.yml
