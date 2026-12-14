@@ -130,6 +130,29 @@ class IssueStatus(unittest.TestCase):
                     self.assertFalse(added(result, 7, REVIEW))
                     self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
 
+    def test_another_pull_request_open_for_review_keeps_the_issue_in_review(self):
+        events = {
+            "converted_to_draft": {"ACTION": "converted_to_draft", "PR_DRAFT": "true"},
+            "closed": {"ACTION": "closed"},
+        }
+        for action, env in events.items():
+            with self.subTest(action):
+                answer = graphql(closes=[issue(7, REVIEW)], open_pulls=[pull(13, issue(7, REVIEW))])
+                result = self.status([answer], **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(removed(result, 7, REVIEW))
+                self.assertFalse(added(result, 7, PROGRESS))
+
+    def test_an_issue_with_only_drafts_left_goes_in_progress(self):
+        # The event's own pull request counts as the event says, even where the list of open pull
+        # requests still shows it as it was.
+        open_pulls = [pull(12, issue(7, REVIEW)), pull(13, issue(7, REVIEW), draft=True)]
+        answer = graphql(closes=[issue(7, REVIEW)], open_pulls=open_pulls)
+        result = self.status([answer], ACTION="converted_to_draft", PR_DRAFT="true")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(removed(result, 7, REVIEW))
+        self.assertTrue(added(result, 7, PROGRESS))
+
     def test_an_empty_prefix_stops_the_run_before_any_change(self):
         result = self.status([graphql(closes=[issue(7, "type: bug")])], PREFIX="")
         self.assertEqual(result.code, 1)

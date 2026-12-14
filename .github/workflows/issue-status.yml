@@ -2,7 +2,7 @@ name: Issue Status
 
 # Keeps each issue's status label true as its pull request moves, as Repository Labels sets:
 # 'status: needs review' while a pull request that closes it is open for review, 'status: in
-# progress' while that pull request is a draft or after it closes unmerged, 'status: awaiting
+# progress' while those pull requests are drafts or after they close unmerged, 'status: awaiting
 # release' once a merged change closes it, and no status label once a published release holds that
 # change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
 # issue and release events, and on a schedule catches up every open pull request's
@@ -169,6 +169,36 @@ jobs:
                   return closer["mergeCommit"]["oid"] if closer.get("merged") and closer.get("mergeCommit") else None
               return closer.get("oid")
 
+          def open_closers(skip=None):
+              """The status each open issue here takes from the open pull requests that close it, all but the
+              one numbered skip, with the issue's labels."""
+              wanted_for, labels_of, cursor = {}, {}, None
+              while True:
+                  data = graphql("""query($owner: String!, $name: String!, $cursor: String) {
+                    repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 50, after: $cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { number isDraft closingIssuesReferences(first: 50) { nodes { number state
+                        repository { nameWithOwner } labels(first: 100) { nodes { name } } } } } } } }""",
+                                 owner=owner, name=name, **({"cursor": cursor} if cursor else {}))
+                  pulls = data["repository"]["pullRequests"]
+                  for pull in pulls["nodes"]:
+                      if pull["number"] == skip:
+                          continue
+                      for issue in pull["closingIssuesReferences"]["nodes"]:
+                          if issue["state"] != "OPEN" or issue["repository"]["nameWithOwner"] != repo:
+                              continue
+                          number = issue["number"]
+                          labels_of[number] = [l["name"] for l in issue["labels"]["nodes"]]
+                          # One pull request open for review is enough to put its issue in review.
+                          if not pull["isDraft"] or wanted_for.get(number) == os.environ["REVIEW"]:
+                              wanted_for[number] = os.environ["REVIEW"]
+                          else:
+                              wanted_for[number] = os.environ["PROGRESS"]
+                  if not pulls["pageInfo"]["hasNextPage"]:
+                      break
+                  cursor = pulls["pageInfo"]["endCursor"]
+              return wanted_for, labels_of
+
           if event == "pull_request":
               if os.environ["READ_ONLY"] == "true":
                   print("::notice title=Issue status::This run's token is read-only, as for a fork or Dependabot, so the issues' labels stay.")
@@ -181,13 +211,17 @@ jobs:
                     labels(first: 100) { nodes { name } } } } } } }""",
                              owner=owner, name=name, number=int(os.environ["PR_NUMBER"]))
               issues = data["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+              issues = [i for i in issues if i["state"] == "OPEN" and i["repository"]["nameWithOwner"] == repo]
               if action == "closed" or os.environ["PR_DRAFT"] == "true":
                   wanted = os.environ["PROGRESS"]
               else:
                   wanted = os.environ["REVIEW"]
+              # Every other open pull request that closes the issue counts too, as in the catch-up, so one open
+              # for review keeps the issue in review while this one turns draft or closes.
+              others, _ = open_closers(skip=int(os.environ["PR_NUMBER"])) if issues else ({}, {})
               for issue in issues:
-                  if issue["state"] == "OPEN" and issue["repository"]["nameWithOwner"] == repo:
-                      set_status(issue["number"], [l["name"] for l in issue["labels"]["nodes"]], wanted)
+                  status = os.environ["REVIEW"] if others.get(issue["number"]) == os.environ["REVIEW"] else wanted
+                  set_status(issue["number"], [l["name"] for l in issue["labels"]["nodes"]], status)
 
           elif event == "issues":
               number = os.environ["ISSUE_NUMBER"]
@@ -223,29 +257,7 @@ jobs:
               if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
                   print("This repository has pull requests turned off, so no issue waits on one.")
                   sys.exit(0)
-              wanted_for, labels_of, cursor = {}, {}, None
-              while True:
-                  data = graphql("""query($owner: String!, $name: String!, $cursor: String) {
-                    repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 50, after: $cursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { isDraft closingIssuesReferences(first: 50) { nodes { number state
-                        repository { nameWithOwner } labels(first: 100) { nodes { name } } } } } } } }""",
-                                 owner=owner, name=name, **({"cursor": cursor} if cursor else {}))
-                  pulls = data["repository"]["pullRequests"]
-                  for pull in pulls["nodes"]:
-                      for issue in pull["closingIssuesReferences"]["nodes"]:
-                          if issue["state"] != "OPEN" or issue["repository"]["nameWithOwner"] != repo:
-                              continue
-                          number = issue["number"]
-                          labels_of[number] = [l["name"] for l in issue["labels"]["nodes"]]
-                          # One pull request open for review is enough to put its issue in review.
-                          if not pull["isDraft"] or wanted_for.get(number) == os.environ["REVIEW"]:
-                              wanted_for[number] = os.environ["REVIEW"]
-                          else:
-                              wanted_for[number] = os.environ["PROGRESS"]
-                  if not pulls["pageInfo"]["hasNextPage"]:
-                      break
-                  cursor = pulls["pageInfo"]["endCursor"]
+              wanted_for, labels_of = open_closers()
               for number, wanted in sorted(wanted_for.items()):
                   labels = labels_of[number]
                   if wanted not in labels or any(l.startswith(prefix) and l != wanted for l in labels):
