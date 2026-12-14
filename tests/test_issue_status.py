@@ -35,6 +35,7 @@ BASE = [
     route(r"^repos/[^/]+/[^/]+/labels/", {"name": "label"}),
     route(r"/issues/\d+/labels/", method="DELETE"),
     route(r"/issues/\d+/labels$", [], method="POST"),
+    route(r"/issues\?state=open", [[]]),
 ]
 
 
@@ -66,6 +67,11 @@ def graphql(closes=(), open_pulls=(), closer=None):
         "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
     return route(r"^graphql$", {"data": {"repository": repository}})
+
+
+def listed(number, *labels):
+    """An issue as the REST API lists it."""
+    return {"number": number, "labels": [{"name": label} for label in labels]}
 
 
 def added(result, number, label):
@@ -152,6 +158,24 @@ class IssueStatus(unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(removed(result, 7, REVIEW))
         self.assertTrue(added(result, 7, PROGRESS))
+
+    def test_the_catch_up_puts_an_issue_no_open_pull_request_closes_in_progress(self):
+        in_review = [
+            listed(7, REVIEW),  # its pull request closed, or dropped its closing keyword
+            listed(8, REVIEW),  # a pull request open for review still closes it
+            listed(9, REVIEW, "status: blocked"),  # marked by hand
+            {**listed(10, REVIEW), "pull_request": {}},  # a pull request, not an issue
+        ]
+        answer = graphql(open_pulls=[pull(13, issue(8, REVIEW))])
+        result = self.status([route(r"/issues\?state=open", [in_review]), answer], **SWEEP)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("GET", "issues?state=open&labels=status%3A%20needs%20review"))
+        self.assertTrue(removed(result, 7, REVIEW))
+        self.assertTrue(added(result, 7, PROGRESS))
+        for number in (8, 9, 10):
+            with self.subTest(number):
+                self.assertFalse(removed(result, number, REVIEW))
+                self.assertFalse(added(result, number, PROGRESS))
 
     def test_an_empty_prefix_stops_the_run_before_any_change(self):
         result = self.status([graphql(closes=[issue(7, "type: bug")])], PREFIX="")

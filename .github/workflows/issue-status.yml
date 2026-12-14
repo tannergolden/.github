@@ -7,6 +7,8 @@ name: Issue Status
 # change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
 # issue and release events, and on a schedule catches up every open pull request's
 # issues, since a pull request from a fork or Dependabot runs with a read-only token.
+# The catch-up also moves an issue in review that no open pull request closes any more to
+# 'status: in progress', as after its pull request closes unmerged.
 # An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
 # are while either is on. When a merged change closes it, the work is done, so it takes 'status:
 # awaiting release' in place of every other status label, those two included.
@@ -262,6 +264,13 @@ jobs:
                   labels = labels_of[number]
                   if wanted not in labels or any(l.startswith(prefix) and l != wanted for l in labels):
                       set_status(number, labels, wanted)
+              # An issue in review that no open pull request closes any more, as when its pull request closed in a
+              # run that could not write or dropped its closing keyword, goes back in progress.
+              review = urllib.parse.quote(os.environ["REVIEW"], safe='')
+              pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&labels={review}&per_page=100").stdout)
+              for issue in (i for page in pages for i in page if "pull_request" not in i):
+                  if issue["number"] not in wanted_for:
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]], os.environ["PROGRESS"])
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Issue status: {len(summary)} issues updated\n\n")
