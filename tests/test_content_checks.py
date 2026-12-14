@@ -335,6 +335,15 @@ class MergeConflict(unittest.TestCase):
         # The three calls before the asking, five minutes of it, and the call under way at the end.
         self.assertLessEqual(seconds, 3 * 10 + 300 + 10)
 
+    def test_a_pull_request_github_cannot_merge_conflicts_whatever_its_merge_state(self):
+        drafts = [pull(1, False, "draft"), pull(2, False, "draft", ["status: conflict"])]
+        result, _ = self.label([{**p, "draft": True} for p in drafts])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: conflicts with main; labeled.", result.log)
+        self.assertTrue(result.called("POST", "repos/acme/demo/issues/1/labels"))
+        self.assertFalse(result.called("DELETE", "repos/acme/demo/issues/2/labels/"))
+        self.assertEqual(result.summary, "### Merge conflict: 2 of 2 pull requests conflict\n")
+
 
 if __name__ == "__main__":
     unittest.main()

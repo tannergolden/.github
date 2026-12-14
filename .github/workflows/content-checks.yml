@@ -677,7 +677,8 @@ jobs:
                   print(f"#{number}: closed, so its label is left as it is.")
                   continue
               has = label in {l["name"] for l in pr["labels"]}
-              conflicting = pr["mergeable"] is False and pr.get("mergeable_state") == "dirty"
+              # mergeable is false when GitHub's test merge cannot merge the branch into its base.
+              conflicting = pr["mergeable"] is False
               if conflicting:
                   conflicts += 1
               if conflicting and not has:
