@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,6 +137,83 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 "d/package.yaml": backslash,
                 "j/package.yaml": backslash,
             },
+        )
+
+
+# What typos 1.52.2 printed, run as the step runs it, over a repository holding a misspelled file
+# name and a misspelled word, and over one whose typos configuration sets a correction to
+# "the\n::warning::forged 100%". Each misspelling is written with an escape, so typos passes this
+# file.
+TYPOS_FILE_NAME = (
+    '{"type":"typo","path":"docs/rec\u0069eve, notes.md","byte_offset":0,"typo":"rec\u0069eve",'
+    '"corrections":["receive"]}\n'
+    '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
+    '"corrections":["The"]}\n'
+)
+TYPOS_CONFIGURED = (
+    '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
+    '"corrections":["The\\n::warning::forged 100%"]}\n'
+)
+
+
+@needs_yq
+class CheckSpelling(unittest.TestCase):
+    def setUp(self):
+        self.script, self.env = step("content-checks.yml", "prose-lint", "Check spelling")
+
+    def check(self, output):
+        """Runs the step with a python3 whose venv module does nothing and a venv whose typos prints
+        this output and exits as typos does when it finds a misspelling; returns the run and the
+        workflow commands it printed."""
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder, "runner-temp")
+            tools = {
+                Path(folder, "bin", "python3"): (
+                    f'[ "$1 $2" = "-m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
+                ),
+                temp / "typos" / "bin" / "pip": "exit 0\n",
+                temp / "typos" / "bin" / "typos": f'cat "{folder}/typos.jsonl"\nexit 2\n',
+            }
+            for path, body in tools.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+                path.chmod(0o755)
+            Path(folder, "typos.jsonl").write_text(output, encoding="utf-8")
+            (temp / "files.bin").write_bytes(b"docs/rec\x69eve, notes.md\0guide.md\0")
+            env = {
+                **self.env,
+                "PATH": f"{folder}/bin{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(temp),
+            }
+            result = run(self.script, env)
+        return result, [line for line in result.log.splitlines() if line.startswith("::")]
+
+    def test_a_misspelled_file_name_is_annotated_without_a_line(self):
+        result, commands = self.check(TYPOS_FILE_NAME)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            commands,
+            [
+                (
+                    "::error file=docs/rec\u0069eve%2C notes.md,title=Spelling::'rec\u0069eve'"
+                    " in the file name should be receive."
+                ),
+                "::error file=guide.md,line=3,title=Spelling::'T\u0065h' should be The.",
+            ],
+        )
+        self.assertEqual(result.summary, "### Spelling: 2 misspellings\n")
+
+    def test_a_configured_correction_cannot_start_a_workflow_command(self):
+        result, commands = self.check(TYPOS_CONFIGURED)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            commands,
+            [
+                (
+                    "::error file=guide.md,line=3,title=Spelling::'T\u0065h' should be"
+                    " The%0A::warning::forged 100%25."
+                ),
+            ],
         )
 
 

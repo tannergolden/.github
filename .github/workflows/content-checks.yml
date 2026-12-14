@@ -439,7 +439,13 @@ jobs:
                   continue
               found += 1
               fixes = ", ".join(item.get("corrections") or []) or "no suggestion"
-              print(f"::error file={esc(item['path'])},line={item['line_num']},title=Spelling::'{item['typo']}' should be {fixes}.")
+              # A misspelling in a file's name comes with no line. The repository's typos
+              # configuration can set any correction, so the message is escaped too.
+              line_num = item.get("line_num")
+              where = f"file={esc(item['path'])}" + (f",line={line_num}" if line_num else "")
+              typo = f"'{item['typo']}'" + ("" if line_num else " in the file name")
+              message = f"{typo} should be {fixes}.".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error {where},title=Spelling::{message}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Spelling: {found} misspellings\n")
           sys.exit(1 if found else 0)
