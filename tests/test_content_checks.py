@@ -245,6 +245,12 @@ if sys.argv == ["-"]:
 """
 
 
+# What gh prints when GitHub answers a label's removal with an error: the label is not on the pull
+# request any more, or GitHub failed.
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
+
+
 def pull(number, mergeable, state, labels=()):
     """A pull request into main as GitHub reports it: mergeable is None until GitHub knows."""
     return {
@@ -264,12 +270,14 @@ class MergeConflict(unittest.TestCase):
             "content-checks.yml", "merge-conflict", "Label conflicting pull requests"
         )
 
-    def label(self, pulls, cost=1, **env):
+    def label(self, pulls, cost=1, first=(), **env):
         """Runs the step for a push to main, or for the event env gives, over these pull requests
-        with each gh call taking `cost` seconds; returns the run and the seconds the step took."""
+        with each gh call taking `cost` seconds and the routes in `first` answering before the
+        rest; returns the run and the seconds the step took."""
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "sitecustomize.py").write_text(FAKE_CLOCK, encoding="utf-8")
             routes = [
+                *first,
                 route(r"^repos/acme/demo$", {"has_pull_requests": True}),
                 route(r"/pulls\?state=open&base=main&", [[{"number": p["number"]} for p in pulls]]),
                 route(r"/labels/status%3A%20conflict$", {"name": "status: conflict"}),
@@ -355,6 +363,19 @@ class MergeConflict(unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("A pull request from a fork is labeled on the next push", result.log)
         self.assertEqual(result.calls, [])
+
+    def test_a_label_already_gone_is_left_gone_and_other_failures_still_fail(self):
+        pulls = [pull(2, True, "clean", ["status: conflict"])]
+        gone = route("/issues/2/labels/", method="DELETE", status=1, stderr=GONE)
+        result, _ = self.label(pulls, first=[gone])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#2: no longer conflicts; label already gone.", result.log)
+        self.assertEqual(result.summary, "### Merge conflict: 0 of 1 pull requests conflict\n")
+
+        failed = route("/issues/2/labels/", method="DELETE", status=1, stderr=FAILED)
+        result, _ = self.label(pulls, first=[failed])
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(f"/issues/2/labels/status%3A%20conflict failed: {FAILED}", result.log)
 
 
 if __name__ == "__main__":

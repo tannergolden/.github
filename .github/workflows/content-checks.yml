@@ -681,8 +681,12 @@ jobs:
                   gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
                   print(f"#{number}: conflicts with {pr['base']['ref']}; labeled.")
               elif has and not conflicting:
-                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
-                  print(f"#{number}: no longer conflicts; label removed.")
+                  # A 404 means the label is gone already, taken off since GitHub reported it.
+                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
+                  r = gh("-X", "DELETE", path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      sys.exit(f"gh api -X DELETE {path} failed: {r.stderr.strip()}")
+                  print(f"#{number}: no longer conflicts; label {'already gone' if r.returncode else 'removed'}.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Merge conflict: {conflicts} of {len(numbers)} pull requests conflict\n")
           PY
