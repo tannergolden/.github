@@ -20,6 +20,8 @@ ENV = {
     "LONG_LIVED": "Experimental, Development, Preview, Release",
 }
 TITLE = "Push is failing on Development"
+RUN = "https://github.com/owner/repo/actions/runs/100"
+NEWER = "https://github.com/owner/repo/actions/runs/101"
 
 
 def job(check_run, name, conclusion, status="completed"):
@@ -48,7 +50,8 @@ class CIFailure(unittest.TestCase):
         self.script, _ = step("ci-failure.yml", "track", "Open, update or close the tracking issue")
 
     def track(self, jobs, issues=(), routes=(), **env):
-        """Runs the step after a run with these other jobs, with these issues open."""
+        """Runs the step after a run with these other jobs, with these issues open. The run is the
+        newest of its workflow on the branch, and no issue has comments, unless routes say not."""
         return run(
             self.script,
             {**ENV, **env},
@@ -56,7 +59,13 @@ class CIFailure(unittest.TestCase):
                 *routes,
                 route(r"/attempts/1/jobs", [{"jobs": [ITSELF, *jobs]}]),
                 route(r"^repos/owner/repo$", {"has_issues": True}),
+                route(r"/actions/runs/100$", {"id": 100, "workflow_id": 5}),
+                route(
+                    r"/actions/workflows/5/runs\?",
+                    {"workflow_runs": [{"id": 100, "html_url": RUN}]},
+                ),
                 route(r"/issues\?state=open", [list(issues)]),
+                route(r"/issues/\d+/comments\?", [[]]),
                 route(r"/labels/", {"name": "ci: failure"}),
                 route(r"/issues$", {"number": 9}, method="POST"),
                 route(r"/issues/\d+/comments", {}, method="POST"),
@@ -127,6 +136,52 @@ class CIFailure(unittest.TestCase):
                 self.assertIsNone(re.search(r"^::error::", result.log, re.M), result.log)
                 self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
                 self.assertFalse(result.called("PATCH", "repos/owner/repo/issues"))
+
+    def test_a_run_a_newer_run_follows_leaves_the_issue_to_it(self):
+        newer = route(
+            r"/actions/workflows/5/runs\?", {"workflow_runs": [{"id": 101, "html_url": NEWER}]}
+        )
+        cases = {
+            # Overlapping failed runs would each open an issue.
+            "failed": ([job(8, "push-baseline-checks / Gitleaks", "failure")], []),
+            # An older run that passes and finishes late would close it while the tip fails.
+            "passed": ([PASSED], [issue(3)]),
+        }
+        for case, (jobs, issues) in cases.items():
+            with self.subTest(case):
+                result = self.track(jobs, issues=issues, routes=[newer])
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
+                self.assertFalse(result.called("PATCH", "repos/owner/repo/issues"))
+                self.assertTrue(
+                    result.called("GET", "actions/workflows/5/runs?branch=Development&event=push")
+                )
+                note = (
+                    f"Left the tracking issue as it is: {NEWER} is a newer run on Development, "
+                    "so it decides whether the branch passes."
+                )
+                self.assertIn(note, result.log)
+                self.assertIn(note, result.summary)
+
+    def test_a_rerun_adds_no_second_comment_for_its_run(self):
+        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        cases = {
+            "a comment links it": (issue(3), [{"body": f"It failed again, in [this run]({RUN})."}]),
+            "the issue links it": (issue(3, body=f"Push failed, in [this run]({RUN})."), []),
+        }
+        for case, (tracked, comments) in cases.items():
+            with self.subTest(case):
+                listed = route(r"/issues/3/comments\?", [comments])
+                result = self.track([failed], issues=[tracked], routes=[listed])
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
+                note = "#3: already names this run, so it gets no second comment."
+                self.assertIn(note, result.log)
+                self.assertIn(note, result.summary)
+        with self.subTest("another run's link only starts with this one's"):
+            listed = route(r"/issues/3/comments\?", [[{"body": f"In [this run]({RUN}0)."}]])
+            result = self.track([failed], issues=[issue(3)], routes=[listed])
+            self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
 
 
 if __name__ == "__main__":
