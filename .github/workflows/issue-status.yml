@@ -11,7 +11,8 @@ name: Issue Status
 # are while either is on. When a merged change closes it, the work is done, so it takes 'status:
 # awaiting release' in place of every other status label, those two included.
 # An issue closed as not planned or as a duplicate loses 'status: needs review' and 'status: in
-# progress', since no pull request will finish it.
+# progress', since no pull request will finish it. One closed by a change from another repository
+# takes no 'status: awaiting release', since no release here ships that change.
 
 on:
   workflow_call:
@@ -152,15 +153,17 @@ jobs:
               summary.append(f"#{number}: {wanted or 'no status label'}")
 
           def closer_commit(number):
-              """The commit that closed an issue: a merged pull request's merge commit, or a commit."""
+              """The commit that closed an issue: a merged pull request's merge commit, or a commit. Only one made
+              in this repository counts, since no release here ships another repository's change."""
               data = graphql("""query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) { issue(number: $number) {
                   timelineItems(last: 20, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent {
-                    closer { __typename ... on PullRequest { merged mergeCommit { oid } } ... on Commit { oid } }
+                    closer { __typename ... on PullRequest { merged mergeCommit { oid } repository { nameWithOwner } }
+                      ... on Commit { oid repository { nameWithOwner } } }
                   } } } } } }""", owner=owner, name=name, number=int(number))
               events = data["repository"]["issue"]["timelineItems"]["nodes"]
               closer = events[-1].get("closer") if events else None
-              if not closer:
+              if not closer or (closer.get("repository") or {}).get("nameWithOwner") != repo:
                   return None
               if closer["__typename"] == "PullRequest":
                   return closer["mergeCommit"]["oid"] if closer.get("merged") and closer.get("mergeCommit") else None
@@ -202,7 +205,7 @@ jobs:
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
                   set_status(number, labels, os.environ["RELEASE"], done=True)
               else:
-                  print(f"#{number} was closed by hand, not by a merged change, so its labels stay.")
+                  print(f"#{number} was not closed by a change merged here, so its labels stay.")
 
           elif event == "release":
               tag, label = os.environ["TAG"], os.environ["RELEASE"]

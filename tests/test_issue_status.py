@@ -10,6 +10,7 @@ from fake_gh import route, run, step
 REVIEW = "status: needs review"
 PROGRESS = "status: in progress"
 RELEASE = "status: awaiting release"
+SHA = "a" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
     "EVENT": "pull_request",
@@ -184,6 +185,26 @@ class IssueStatus(unittest.TestCase):
                     self.assertEqual(result.code, 0, result.log)
                     self.assertFalse(any("DELETE" in args for args in result.calls))
                     self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
+
+    def test_only_a_change_merged_here_awaits_a_release_here(self):
+        closers = {
+            "pull request": {
+                "__typename": "PullRequest",
+                "merged": True,
+                "mergeCommit": {"oid": SHA},
+            },
+            "commit": {"__typename": "Commit", "oid": SHA},
+        }
+        for kind, closer in closers.items():
+            for repository, awaits in (("owner/repo", True), ("other/repo", False)):
+                with self.subTest(kind=kind, repository=repository):
+                    from_repository = {**closer, "repository": {"nameWithOwner": repository}}
+                    labels = route(r"/issues/7/labels$", [REVIEW])
+                    result = self.status(
+                        [graphql(closer=from_repository), labels], EVENT="issues", ACTION="closed"
+                    )
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertEqual(added(result, 7, RELEASE), awaits)
 
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
