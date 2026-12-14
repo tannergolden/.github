@@ -4,10 +4,11 @@ by its category's discussion form.
 The discussion posts workflow runs this on each event its callers start on, and the script picks
 the work from the event:
 
-- A published release (not a pre-release): its discussion, linked when the release was published,
-  is filled in from the Announcements form as "A release", from the pull requests the release holds.
-  A discussion the workflow can't edit, such as one a person started by publishing the release by
-  hand, gets the post as a reply instead, without the form's checkboxes.
+- A published release (not a pre-release), or a version tag pushed when its release is published
+  at once: a post in Announcements from that category's form as "A release", from the pull requests
+  the release holds. A discussion a person linked to the release when publishing it is filled in
+  instead, or gets the post as a reply where the workflow can't edit it, without the form's
+  checkboxes, so the release never has two.
 - An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
   closes. The asker starts the discussion, so they can mark its answer.
 - The daily schedule: on the first run of a month that finds none yet, up to the 7th, a summary
@@ -816,7 +817,7 @@ class Run:
                 number=int(url.rstrip("/").rsplit("/", 1)[1]),
             )["repository"]["discussion"]
         if discussion and discussion.get("viewerCanUpdate") is False:
-            # Someone published the release by hand, so the discussion is theirs, and the
+            # Someone linked a discussion when publishing the release, so it is theirs, and the
             # workflow's token can't edit it: the post goes under it as a reply instead.
             self.reply_to_release(discussion, form, title, values, key)
             return
@@ -854,6 +855,15 @@ class Run:
             return f"{emoji} {name} released: {listed(parts[:2])}"
         # Changes no reader would notice, or none at all on a first release of old commits.
         return f"{emoji} {name} released" + (": upkeep only" if pulls else "")
+
+    def release_for_tag(self, tag):
+        """Announce the release of a pushed TAG if the release workflow published it at once. A
+        published release starts no run of its own when this run's token published it."""
+        release = self.maybe(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
+        if not release or release.get("draft"):
+            print(f"{tag} has no published release yet; its post waits for it to be published.")
+            return
+        self.release({"release": release})
 
     def reply_to_release(self, discussion, form, title, values, key):
         """Post the release post as a reply on a discussion the workflow can't edit, once."""
@@ -1522,6 +1532,9 @@ class Run:
     def main(self, event_name, event):
         if event_name == "release" and "release" in self.posts:
             self.release(event)
+        elif event_name == "push" and event.get("ref", "").startswith("refs/tags/"):
+            if "release" in self.posts:
+                self.release_for_tag(event["ref"].removeprefix("refs/tags/"))
         elif event_name == "issues" and event.get("action") == "labeled":
             self.issue(event)
         elif event_name in ("schedule", "workflow_dispatch"):

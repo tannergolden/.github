@@ -487,6 +487,36 @@ class ReleasePost(unittest.TestCase):
             ("C_ann", "💥 v2.0.0 released: 1 breaking change and 1 security fix"),
         )
 
+    def tag_push(self, draft):
+        fake = self.fake(discussion_url=None)
+        release = dict(fake.routes[f"repos/{REPO}/releases/9"], draft=draft)
+        fake.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = release
+        _, out = run(fake, "push", {"ref": "refs/tags/v2.0.0"})
+        return fake, out
+
+    def test_a_tag_push_announces_a_release_published_at_once(self):
+        # A release this run's token published starts no run of its own, so the tag push's run
+        # announces it.
+        fake, _ = self.tag_push(draft=False)
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["category"], "C_ann")
+        self.assertIn("<!-- discussion-posts: release v2.0.0 -->", made["body"])
+
+    def test_a_tag_push_leaves_a_draft_for_its_publishing(self):
+        fake, out = self.tag_push(draft=True)
+        self.assertEqual(fake.mutations, [])
+        self.assertIn("v2.0.0 has no published release yet", out)
+
+    def test_a_tag_push_and_its_published_release_post_once(self):
+        fake, _ = self.tag_push(draft=False)
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_a_branch_push_posts_nothing(self):
+        fake = self.fake(discussion_url=None)
+        run(fake, "push", {"ref": "refs/heads/Development"})
+        self.assertEqual(fake.mutations, [])
+
     def test_the_title_names_the_two_kinds_of_change_that_matter_most(self):
         feature = pull(12, "feat(api): ✨ add a flag")
         other_feature = pull(14, "feat(api): ✨ add a second flag", sha="sha12")
