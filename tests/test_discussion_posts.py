@@ -1649,6 +1649,40 @@ class AddsValue(unittest.TestCase):
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
 
+    def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
+        # The first release's history is read up to five pages of 100 commits. When it goes on
+        # past them, or a page fails to read, the counts are of the commits read, not the total.
+        history = f"repos/{REPO}/commits?sha=v2.0.0&per_page=100"
+        for failed, read in ((None, 500), (2, 100)):
+            with self.subTest(failed_page=failed):
+                release = ReleasePost("run")
+                fake = release.fake()
+                fake.routes[f"repos/{REPO}/releases"] = [
+                    {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+                ]
+                for page in range(1, 7):
+                    shas = [f"c{page}-{n}" for n in range(100)]
+                    if page == 1:
+                        shas[0] = "sha13"
+                    if page != failed:
+                        fake.routes[f"{history}&page={page}"] = [
+                            {"sha": sha, "commit": {"message": "fix: 🐛 x"}} for sha in shas
+                        ]
+                    for sha in shas[1:] if page == 1 else shas:
+                        fake.routes[f"repos/{REPO}/commits/{sha}/pulls"] = []
+                run(fake, "release", release.event())
+                announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+                self.assertIn(
+                    "It is the first release. It holds at least 1 change: 1 security fix.",
+                    announcement,
+                )
+                self.assertIn(
+                    f"- At least {read} commits; this post counts the changes in the newest "
+                    f"{read}\n",
+                    announcement,
+                )
+                self.assertNotIn(f"{history}&page=6", fake.reads)
+
     def test_the_summary_names_the_author_once_when_one_person_wrote_every_change(self):
         summary = MonthlySummary("run")
         fake = summary.fake([pull(12, "feat: ✨ add a flag"), pull(14, "fix: 🐛 fix it")])

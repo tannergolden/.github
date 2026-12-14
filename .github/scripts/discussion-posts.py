@@ -816,8 +816,8 @@ class Run:
             compare = self.api.get(f"repos/{self.repo}/compare/{previous['tag_name']}...{tag}")
             commits = compare.get("commits") or []
         else:
-            commits = self.history(tag)
-            compare = {"total_commits": len(commits)}
+            commits, more = self.history(tag)
+            compare = {"total_commits": len(commits), "more": more}
         pulls, seen = [], set()
         for commit in commits:
             for pull in self.pulls_of(commit["sha"]):
@@ -922,14 +922,20 @@ class Run:
 
     def history(self, ref, pages=5):
         """The commits up to REF, newest first, a page of 100 at a time up to PAGES pages: the
-        first release holds them all, and has no earlier release to compare with."""
+        first release holds them all, and has no earlier release to compare with. Also whether
+        there may be more: when the pages run out, or one fails to read. Reading on would cost a
+        pull request lookup per commit, more than a long history can have within the token's
+        1,000 requests an hour and the job's ten minutes, so the post says it holds at least
+        these instead."""
         commits = []
         for page in range(1, pages + 1):
             batch = self.maybe(f"repos/{self.repo}/commits?sha={ref}&per_page=100&page={page}")
             commits += batch or []
-            if not batch or len(batch) < 100:
-                break
-        return commits
+            if batch is None:
+                return commits, True
+            if len(batch) < 100:
+                return commits, False
+        return commits, True
 
     def release_values(self, release, previous_release, pulls, messages, compare=None):
         compare = compare or {}
@@ -958,8 +964,9 @@ class Run:
             opening += " It is the first release."
         if pulls:
             since = f" since {previous}" if previous else ""
+            floor = "at least " if compare.get("more") else ""
             opening += (
-                f" It holds {plural(len(pulls), 'change')}{since}: "
+                f" It holds {floor}{plural(len(pulls), 'change')}{since}: "
                 + listed(plural(len(g), *COUNTED[n]) for n, g in groups)
                 + "."
             )
@@ -1011,6 +1018,12 @@ class Run:
                 glance.append(
                     f"{plural(compare['total_commits'], 'commit')}, {plural(len(files), 'file')} "
                     f"changed: {added} lines added and {removed} removed"
+                )
+            elif compare.get("more"):
+                read = compare["total_commits"]
+                glance.append(
+                    f"At least {plural(read, 'commit')}; this post counts the changes in the "
+                    f"newest {read}"
                 )
             else:
                 glance.append(plural(compare["total_commits"], "commit"))
