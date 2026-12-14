@@ -22,7 +22,6 @@ from fake_api import needs_yq
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "discussion-posts.py"
 FORMS = ROOT / ".github" / "DISCUSSION_TEMPLATE"
-ISSUE_FORMS = ROOT / ".github" / "ISSUE_TEMPLATE"
 REPO = "tannergolden/x"
 SERVER = "https://github.com"
 NOW = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
@@ -48,18 +47,6 @@ def form_files(repo=REPO):
         f"repos/{repo}/contents/.github/DISCUSSION_TEMPLATE/{path.name}": path.read_text("utf-8")
         for path in FORMS.glob("*.yml")
     }
-
-
-def issue_form_files(repo=REPO):
-    files = {
-        f"repos/{repo}/contents/.github/ISSUE_TEMPLATE/{path.name}": path.read_text("utf-8")
-        for path in ISSUE_FORMS.glob("*.yml")
-    }
-    listing = [
-        {"name": path.name, "path": f".github/ISSUE_TEMPLATE/{path.name}"}
-        for path in sorted(ISSUE_FORMS.glob("*.yml"))
-    ]
-    return files, listing
 
 
 CATEGORIES = [
@@ -345,17 +332,6 @@ class FormContract(unittest.TestCase):
             "checklist",
         },
         "general": {"kind", "message", "when", "links"},
-        "q-a": {
-            "topic",
-            "question",
-            "goal",
-            "tried",
-            "happened",
-            "example",
-            "output",
-            "version",
-            "links",
-        },
     }
     OPTIONS = {
         ("announcements", "kind"): ["A release"],
@@ -365,7 +341,6 @@ class FormContract(unittest.TestCase):
             "Action is required",
         ],
         ("general", "kind"): ["A general discussion"],
-        ("q-a", "topic"): [option for _, option in posts.QUESTION_TOPICS] + [posts.FALLBACK],
     }
 
     def test_every_field_s_label_leads_with_an_emoji(self):
@@ -391,16 +366,6 @@ class FormContract(unittest.TestCase):
             for word in words:
                 with self.subTest(word=word):
                     self.assertEqual(sum(word in label for label in labels), 1)
-
-    def test_the_issue_fields_moved_across_exist_in_the_issue_forms(self):
-        ids = set()
-        for path in ISSUE_FORMS.glob("*.yml"):
-            if path.name != "config.yml":
-                data = posts.parse_yaml(path.read_text("utf-8"))
-                ids |= {f.get("id") for f in data["body"]}
-        for target, sources in posts.QUESTION_FIELDS.items():
-            with self.subTest(target=target):
-                self.assertTrue(set(sources) & ids, sources)
 
 
 @needs_yq
@@ -542,6 +507,12 @@ class ReleasePost(unittest.TestCase):
             "None. Update to v2.0.0 when it suits you to get the changes above.",
         )
 
+    def test_the_owner_s_form_serves_a_repository_without_its_own(self):
+        fake = self.fake()
+        fake.files = {k.replace(REPO, "tannergolden/.github"): v for k, v in fake.files.items()}
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("updateDiscussion")), 1)
+
     def test_the_release_post_is_skipped_when_announcements_is_missing(self):
         fake = self.fake()
         fake.categories = [c for c in CATEGORIES if c["slug"] != "announcements"]
@@ -566,49 +537,37 @@ class PostsInput(unittest.TestCase):
 @needs_yq
 class IssuePosts(unittest.TestCase):
     def fake(self):
-        files, listing = issue_form_files()
-        fake = FakeGitHub(files={**form_files(), **files})
-        fake.routes[f"repos/{REPO}/contents/.github/ISSUE_TEMPLATE"] = listing
-        return fake
+        return FakeGitHub(files={})
 
     def labeled(self, item, label):
         return {"action": "labeled", "issue": item, "label": {"name": label}}
 
-    def test_the_question_label_moves_a_bug_report_to_q_a_and_closes_the_issue(self):
+    def test_the_question_label_points_the_asker_to_q_a_and_closes_the_issue(self):
         fake = self.fake()
-        # The headings are the bug report form's own labels.
-        data = posts.parse_yaml((ISSUE_FORMS / "Bug-Report.yml").read_text("utf-8"))
-        labels = {f["id"]: f["attributes"]["label"] for f in data["body"] if f.get("id")}
-        body = (
-            f"### {labels['actual']}\n\nIt crashed.\n\n### {labels['steps']}\n\n1. Run it\n\n"
-            f"### {labels['logs']}\n\nTraceback\n\n### {labels['version']}\n\nv1.2.0"
-        )
-        item = issue(5, "Why does it crash?", ["type: bug", "question"], body)
-        run(fake, "issues", self.labeled(item, "question"))
-        (made,) = fake.made("createDiscussion")
-        post = made["body"]
-        self.assertEqual(made["category"], "C_qa")
-        self.assertEqual(section(post, "🏷️ What Is It About?"), "An error or an unexpected result")
-        self.assertEqual(section(post, "❓ Question"), "Why does it crash?")
-        self.assertEqual(section(post, "⚠️ What Happened Instead?"), "It crashed.")
-        self.assertEqual(section(post, "🪜 Steps Or A Small Example"), "1. Run it")
-        self.assertEqual(section(post, "🧾 Error Output"), "```text\nTraceback\n```")
-        self.assertEqual(section(post, "🖥️ Version And Setup"), "v1.2.0")
-        self.assertIn("@asker opened #5 on", section(post, "🔗 Related Links"))
+        item = issue(5, "Why does it crash?", ["type: bug", "question"], "It crashed.")
+        _, out = run(fake, "issues", self.labeled(item, "question"))
+        self.assertEqual(fake.mutations, [])
         comment, close = fake.writes
         self.assertEqual(comment[1], f"repos/{REPO}/issues/5/comments")
+        where = f"{SERVER}/{REPO}/discussions/categories/q-a"
+        self.assertIn(f"Please ask it in Q&A: {where}", comment[2]["body"])
+        self.assertIn("you can mark the reply that answers you", comment[2]["body"])
+        self.assertNotIn("It crashed.", comment[2]["body"])
         self.assertEqual(
             close,
             ("PATCH", f"repos/{REPO}/issues/5", {"state": "closed", "state_reason": "not_planned"}),
         )
+        self.assertIn(f"Pointed #5 to Q&A and closed it: {where}", out)
 
-    def test_a_question_with_no_form_answers_keeps_its_whole_body_as_the_goal(self):
+    def test_the_questions_category_input_picks_the_category(self):
         fake = self.fake()
-        item = issue(6, "How do I pin it?", ["question"], "I want to pin a version.")
-        run(fake, "issues", self.labeled(item, "question"))
-        post = fake.made("createDiscussion")[0]["body"]
-        self.assertEqual(section(post, "🏷️ What Is It About?"), "Something else")
-        self.assertEqual(section(post, "🧭 What Are You Trying To Do?"), "I want to pin a version.")
+        fake.categories = CATEGORIES + [{"id": "C_h", "slug": "help", "name": "Help"}]
+        item = issue(5, "Why?", ["question"], "x")
+        run(fake, "issues", self.labeled(item, "question"), QUESTIONS_CATEGORY="help")
+        self.assertIn(
+            f"Please ask it in Help: {SERVER}/{REPO}/discussions/categories/help",
+            fake.writes[0][2]["body"],
+        )
 
     def test_a_question_left_unposted_keeps_its_issue_open(self):
         fake = self.fake()
@@ -622,12 +581,6 @@ class IssuePosts(unittest.TestCase):
         run(fake, "issues", self.labeled(issue(8, "x", state="closed"), "question"))
         run(fake, "issues", self.labeled(issue(9, "x", pull_request={}), "question"))
         self.assertEqual((fake.mutations, fake.writes), ([], []))
-
-    def test_the_owner_s_forms_serve_a_repository_without_its_own(self):
-        fake = self.fake()
-        fake.files = {k.replace(REPO, "tannergolden/.github"): v for k, v in fake.files.items()}
-        run(fake, "issues", self.labeled(issue(3, "Why?", ["question"], "x"), "question"))
-        self.assertEqual(len(fake.made("createDiscussion")), 1)
 
 
 @needs_yq
@@ -744,23 +697,6 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="close", CLOSE_AFTER_DAYS="7")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
 
-    def test_an_answered_question_closes_once_quiet_and_an_open_one_stays(self):
-        fake = FakeGitHub(
-            discussions=[
-                self.node(
-                    1,
-                    "question",
-                    "issue-2",
-                    "2026-09-01T00:00:00Z",
-                    isAnswered=True,
-                    answerChosenAt="2026-10-01T00:00:00Z",
-                ),
-                self.node(3, "question", "issue-4", "2026-09-01T00:00:00Z"),
-            ]
-        )
-        run(fake, "schedule", {}, POSTS="close")
-        self.assertEqual(self.closed(fake), [("D_1", "RESOLVED")])
-
     def test_a_note_says_why_before_each_close(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
         run(fake, "schedule", {}, POSTS="close")
@@ -773,11 +709,6 @@ class Helpers(unittest.TestCase):
     def test_subject_drops_the_type_scope_emoji_and_number(self):
         self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
         self.assertEqual(posts.subject("fix: `x` breaks"), "`x` breaks")
-
-    def test_demote_moves_headings_under_the_form_s_and_leaves_code_alone(self):
-        text = "## A\n\n### B\n\n```\n# not a heading\n```"
-        self.assertEqual(posts.demote(text), "#### A\n\n##### B\n\n```\n# not a heading\n```")
-        self.assertEqual(posts.demote("##### Deep"), "##### Deep")
 
     def test_footers_keep_their_continuation_lines_and_stop_at_the_next_trailer(self):
         text = (
@@ -830,20 +761,6 @@ class TrialFindings(unittest.TestCase):
 
 @needs_yq
 class TrialPosts(unittest.TestCase):
-    def test_a_moved_bug_report_s_goal_is_what_it_expected_and_its_log_is_fenced_once(self):
-        files, listing = issue_form_files()
-        fake = FakeGitHub(files={**form_files(), **files})
-        fake.routes[f"repos/{REPO}/contents/.github/ISSUE_TEMPLATE"] = listing
-        body = (
-            "### What Happened?\n\nIt stops.\n\n### What Did You Expect?\n\nA full file.\n\n"
-            "### Any Error Or Log Output?\n\n```text\nError: EPIPE\n```"
-        )
-        item = issue(3, "Why?", ["type: bug"], body)
-        run(fake, "issues", {"action": "labeled", "issue": item, "label": {"name": "question"}})
-        post = fake.made("createDiscussion")[0]["body"]
-        self.assertEqual(section(post, "🧭 What Are You Trying To Do?"), "A full file.")
-        self.assertEqual(section(post, "🧾 Error Output"), "```text\nError: EPIPE\n```")
-
     def test_the_summary_thanks_others_but_not_the_owner(self):
         q = f"search/issues?q=repo:{REPO}"
         span = "2026-11-01..2026-11-30"
@@ -1001,13 +918,6 @@ def follows(test, body, slug):
                 test.assertRegex(value, r"\A```\S*\n[\s\S]*\n```\Z")
 
 
-BUG = (
-    "### What Happened?\n\nThe export stops.\n\n### What Did You Expect?\n\nA full file.\n\n"
-    "### Which Version?\n\nv0.1.0\non Linux\n\n### Any Error Or Log Output?\n\n"
-    "```text\nError: EPIPE\n```"
-)
-
-
 @needs_yq
 class FollowsTheForms(unittest.TestCase):
     """Every post, plain and with every detail, is laid out 1:1 as its form is."""
@@ -1018,11 +928,6 @@ class FollowsTheForms(unittest.TestCase):
         fake = ReleasePost("run").fake()
         run(fake, "release", ReleasePost("run").event())
         bodies.append(("announcements", fake.made("updateDiscussion")[0]["body"]))
-        # Question, with every detail.
-        issues = IssuePosts("run")
-        fake = rich(issues.fake())
-        run(fake, "issues", issues.labeled(issue(5, "Why?", ["type: bug"], BUG), "question"))
-        bodies += [("q-a", d["body"]) for d in fake.discussions]
         # Monthly summary.
         fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")], opened=2, closed=1)
         run(fake, "schedule", {}, POSTS="summary")
@@ -1032,7 +937,7 @@ class FollowsTheForms(unittest.TestCase):
     def test_every_post_has_every_field_of_its_form_in_order_and_nothing_else(self):
         bodies = self.made()
         kinds = [posts.MARKER_RE.search(body).group("kind") for _, body in bodies]
-        self.assertEqual(kinds, ["release", "question", "summary"])
+        self.assertEqual(kinds, ["release", "summary"])
         for slug, body in bodies:
             follows(self, body, slug)
 
@@ -1055,29 +960,6 @@ class FollowsTheForms(unittest.TestCase):
 @needs_yq
 class PostDetails(unittest.TestCase):
     """Each post carries the facts a reader would otherwise go and look up."""
-
-    def test_a_question_says_which_release_is_latest(self):
-        issues = IssuePosts("run")
-        fake = issues.fake()
-        fake.routes[f"repos/{REPO}/releases"] = [
-            {
-                "tag_name": "v1.0.0",
-                "published_at": "2026-11-30T09:00:00Z",
-                "html_url": f"{SERVER}/{REPO}/releases/tag/v1.0.0",
-            }
-        ]
-        run(fake, "issues", issues.labeled(issue(5, "Why?", ["type: bug"], BUG), "question"))
-        run(fake, "issues", issues.labeled(issue(6, "How?", ["type: bug"], "x"), "question"))
-        given, missing = (d["body"] for d in fake.made("createDiscussion"))
-        self.assertEqual(
-            section(given, "🖥️ Version And Setup"),
-            "v0.1.0 on Linux (the latest release is v1.0.0, published November 30, 2026)",
-        )
-        self.assertEqual(
-            section(missing, "🖥️ Version And Setup"),
-            "Not given; the latest release is v1.0.0, published November 30, 2026.",
-        )
-        self.assertIn("**🔍 Where else to look**", section(given, "🔗 Related Links"))
 
     def test_a_release_gives_its_numbers_changes_people_and_downloads(self):
         release = ReleasePost("run")

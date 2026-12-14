@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
-          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/(DISCUSSION|ISSUE)_TEMPLATE/|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/DISCUSSION_TEMPLATE/|tests/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -102,7 +102,6 @@ jobs:
             .github/scripts
             .github/workflows
             .github/DISCUSSION_TEMPLATE
-            .github/ISSUE_TEMPLATE
             tests
 
       - name: Run the tests
