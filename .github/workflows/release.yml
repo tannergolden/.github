@@ -109,9 +109,19 @@ jobs:
               | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/release\\.yml@"))
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
             | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
+            # A caller that also calls a file of its own by this name lists that one too: take the
+            # one from the other repository.
+            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
+            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              sources="$others"
+            fi
+          fi
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
             message="The run does not name one release workflow to run the script of"
-            echo "::error title=Release::${message}: ${sources:-none}."
+            # Every entry, on the one line a workflow command takes.
+            listed="${sources//$'\n'/, }"
+            echo "::error title=Release::${message}: ${listed:-none}."
             exit 1
           fi
           read -r repository sha <<< "$sources"
