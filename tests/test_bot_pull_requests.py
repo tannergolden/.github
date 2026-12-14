@@ -130,6 +130,7 @@ class BotRun(unittest.TestCase):
             "FAKE_CHECKS": json.dumps(list(checks)),
             "GITHUB_STEP_SUMMARY": str(Path(self.dir.name, "summary.md")),
             "REPOSITORY": "owner/repo",
+            "SERVER": "https://github.com",
             "OWNER": "owner",
             "BOTS": "",
         }
@@ -338,7 +339,12 @@ class LaidOutAgain(unittest.TestCase):
         given here answer before the usual ones."""
         return run(
             self.script,
-            {"REPOSITORY": "owner/repo", "OWNER": "owner", "BOTS": ""},
+            {
+                "REPOSITORY": "owner/repo",
+                "SERVER": "https://github.com",
+                "OWNER": "owner",
+                "BOTS": "",
+            },
             [
                 *routes,
                 route(r"^repos/owner/repo$", {"has_pull_requests": True}),
