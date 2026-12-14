@@ -196,6 +196,10 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          # setup-node caches npm by itself when the caller's package.json names npm as its package
+          # manager, and then fails without a lock file at the root. This job installs nothing with
+          # npm, so it caches nothing.
+          package-manager-cache: false
 
       - name: List the files
         id: files
