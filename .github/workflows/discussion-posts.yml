@@ -7,12 +7,13 @@ name: Discussion Posts
 # its wording, order and options and the posts follow; a post skips with a warning when the form
 # requires a field the workflow has nothing for. What each event posts:
 #
-# A published release (not a pre-release): fills in the discussion the release workflow linked to
-# it, as Announcements' "A release", from the pull requests the release holds: what breaks, what it
-# deprecates or fixes for security, who it affects, how urgent it is, what to do before updating,
-# and links. It lists the changes only when the release has no notes. A discussion it can't edit,
-# such as one a person started by publishing the release by hand, gets the post as a reply. Call it
-# after that workflow.
+# A published release (not a pre-release): a post in Announcements, as its form's "A release",
+# from the pull requests the release holds: what breaks, what it deprecates or fixes for security,
+# who it affects, how urgent it is, what to do before updating, and links. It lists the changes only
+# when the release has no notes. A version tag pushed does the same once the release workflow has
+# published its release at once, since that publishing starts no run; call it after that workflow.
+# A discussion a person linked to the release when publishing it is filled in instead, or gets the
+# post as a reply where the workflow can't edit it, so a release never has two.
 #
 # An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
 # closes as not planned. The workflow starts no discussion for it: the asker does, so they can mark
