@@ -183,6 +183,23 @@ class CIFailure(unittest.TestCase):
             result = self.track([failed], issues=[issue(3)], routes=[listed])
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
 
+    def test_a_failed_call_fails_the_job_and_names_its_method_and_path(self):
+        error = "gh: Server Error (HTTP 502)"
+        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        cases = {
+            "GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100": (
+                route(r"/attempts/1/jobs", status=1, stderr=error)
+            ),
+            "POST repos/owner/repo/issues/3/comments": (
+                route(r"/issues/3/comments$", method="POST", status=1, stderr=error)
+            ),
+        }
+        for call, broken in cases.items():
+            with self.subTest(call):
+                result = self.track([failed], issues=[issue(3)], routes=[broken])
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(f"gh api {call} failed: {error}", result.log)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,7 +67,9 @@ jobs:
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
-                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+                  method = args[args.index("-X") + 1] if "-X" in args else "GET"
+                  path = next((a for a in args if a.startswith("repos/")), "")
+                  sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
               return r
 
           notes = []
