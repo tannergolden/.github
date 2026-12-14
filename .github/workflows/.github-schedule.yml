@@ -2,8 +2,8 @@ name: ⏰ Schedule
 
 # The daily sweeps: scans the whole history for secrets and the workflows and root files for
 # drift, hands an item back to triage once its author answers, then closes what is left waiting,
-# and catches up the labels and issue statuses that runs with a read-only token, as Dependabot's
-# and a fork's are, left alone. It also posts last month's summary to Discussions in the first
+# and catches up the labels and issue statuses that runs with a read-only token, such as a fork's,
+# left alone. It also posts last month's summary to Discussions in the first
 # week of the month, and closes the automated discussion posts that are done. The sweeps run on a
 # schedule, since a comment trigger would run with the commenter's input.
 # It runs at 12:41 UTC, the first time each day when midnight has passed in every time zone, so a

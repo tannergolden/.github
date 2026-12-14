@@ -8,8 +8,8 @@ name: Pull Request Triage
 # Requests & Code Reviews and Repository Labels set: lines added plus lines removed, leaving out
 # lockfiles, files .gitattributes marks linguist-generated, and files deleted whole. It replaces any
 # other size label the pull request carries. A promotion carries changes already reviewed, so it is
-# not sized. A run for a fork's or Dependabot's pull request holds a read-only token, so it reports
-# the size, and a scheduled run labels every open pull request, theirs included.
+# not sized. A run for a fork's pull request holds a read-only token, so it reports the size, and a
+# scheduled run labels every open pull request, a fork's included.
 #
 # Pull Request Labels: Labels a topic branch's pull request with the 'type:' its title names and the
 # one 'semver:' label it calls for, as Repository Labels sets: 'semver: major' for a '!' or a
@@ -24,9 +24,9 @@ name: Pull Request Triage
 # while open, when it moves a package to the first version an open alert names as fixed; once
 # merged, when an alert for a package it moves was fixed within a day of the merge. It reads the
 # packages and versions from the metadata Dependabot writes in each commit message. With alerts off
-# or unreadable it warns and labels by the title alone. A run for a fork's or Dependabot's pull
-# request holds a read-only token, so it reports the labels. A scheduled run
-# labels every open pull request, theirs included, and every one merged since the latest release, so
+# or unreadable it warns and labels by the title alone. A run for a fork's pull request holds a
+# read-only token, so it reports the labels. A scheduled run labels every open pull request, a
+# fork's included, and every one merged since the latest release, so
 # the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
 # issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, the
 # latest release's date, and for Dependabot's pull requests their commit messages and the
@@ -212,7 +212,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           LOCKFILES: ${{ inputs.lockfiles }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           SMALL_AT: ${{ inputs.small-at }}
@@ -343,7 +343,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
           AUTHOR: ${{ github.event.pull_request.user.login }}

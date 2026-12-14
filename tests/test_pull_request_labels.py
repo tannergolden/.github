@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
+from fake_gh import step
+from test_workflows import Context, runs
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pull-request-triage.yml"
 
@@ -314,6 +316,28 @@ class SecurityUpdates(unittest.TestCase):
         self.assertNotIn("type: security", added["9"])
         # One run reads the alerts once, however many pull requests it labels.
         self.assertEqual(self.log.read_text().count("dependabot/alerts"), 1)
+
+
+@needs_yq
+class ReadOnlyRuns(unittest.TestCase):
+    """Only a fork's run holds a read-only token: GitHub gives a run Dependabot starts what the
+    caller's permissions ask for, so it labels its own pull request at once."""
+
+    def read_only(self, env, head, actor):
+        """Whether the step counts its token as read-only, as GitHub evaluates READ_ONLY."""
+        pull_request = Context(head=Context(repo=Context(full_name=head)))
+        github = Context(
+            repository="owner/repo", actor=actor, event=Context(pull_request=pull_request)
+        )
+        return runs(env["READ_ONLY"], github)
+
+    def test_only_a_fork_s_run_is_read_only(self):
+        for job, name in (("pr-size", "Count and label"), ("pr-labels", "Label by the title")):
+            _, env = step("pull-request-triage.yml", job, name)
+            with self.subTest(job=job):
+                self.assertFalse(self.read_only(env, "owner/repo", "dependabot[bot]"))
+                self.assertFalse(self.read_only(env, "owner/repo", "someone"))
+                self.assertTrue(self.read_only(env, "someone/repo", "someone"))
 
 
 @needs_yq
