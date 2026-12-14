@@ -128,6 +128,12 @@ class IssueStatus(unittest.TestCase):
                     self.assertFalse(added(result, 7, REVIEW))
                     self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
 
+    def test_an_empty_prefix_stops_the_run_before_any_change(self):
+        result = self.status([graphql(closes=[issue(7, "type: bug")])], PREFIX="")
+        self.assertEqual(result.code, 1)
+        self.assertIn("::error title=Issue status::status-prefix must not be empty", result.log)
+        self.assertEqual(result.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

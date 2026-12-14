@@ -87,6 +87,9 @@ jobs:
           repo = os.environ["REPOSITORY"]
           owner, name = repo.split("/", 1)
           prefix = os.environ["PREFIX"]
+          if not prefix:
+              print("::error title=Issue status::status-prefix must not be empty: every label starts with it, so each would count as a status label.")
+              sys.exit(1)
           event, action = os.environ["EVENT"], os.environ["ACTION"]
           summary = []
 
