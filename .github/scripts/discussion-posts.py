@@ -666,8 +666,8 @@ class Run:
         return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
 
     def find(self, category, kind, key):
-        """The open or closed discussion in CATEGORY that the workflow's own account wrote and
-        that carries the marker, if any."""
+        """Of the 100 newest discussions in CATEGORY, open or closed, the one the workflow's own
+        account wrote that carries the marker, if any."""
         owner, name = self.repo.split("/")
         data = self.api.graphql(
             """query($owner: String!, $name: String!, $category: ID!) {
