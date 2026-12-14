@@ -18,9 +18,12 @@ name: Discussion Posts
 # closes as not planned. The workflow starts no discussion for it: the asker does, so they can mark
 # the reply that answers them, which only a discussion's author or a maintainer can.
 #
-# The daily schedule: on the first of the month, a summary of the month before in General. Every
-# day, closes each automated post that is done: a release post or summary after the set number of
-# days with no new comments. A note says why before each one closes.
+# The daily schedule: on the first of the month, a summary of the month before in General, which
+# closes the summary before it. A month with no news for readers gets none: no release, no change
+# in a group readers notice (features, fixes, security and the like) and nobody but the owner and
+# bots taking part.
+# Every day, closes each automated post that is done: a release post or summary after the set
+# number of days with no new comments. A note says why before each one closes.
 #
 # Each post adds what readers can't get where the facts already live, and links the rest: it gives
 # the gist of a pull request, never a copy of its description, diff or notes.
