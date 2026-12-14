@@ -11,6 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from fake_api import needs_yq
+from fake_gh import route, run, step
+
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
 rv = importlib.util.module_from_spec(spec)
@@ -56,6 +59,28 @@ class FirstRelease(unittest.TestCase):
         for tag in ("v0.0.1", "v0.2.0", "v2.0.0", "v0.0.1-rc.1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "first release"):
                 check(tag)
+
+    def test_a_first_release_rises_above_a_released_candidate(self):
+        with self.assertRaisesRegex(rv.Refused, "v0.1.0 is not above v1.0.0-rc.1"):
+            check("v0.1.0", ["v1.0.0-rc.1"])
+        self.assertEqual(check("v1.0.0", ["v1.0.0-rc.1"])["bump"], "first")
+        # A refused stable tag left in place is no release, so there is still none to patch.
+        with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v1.0.0-rc.1"):
+            check("v0.1.1", ["v0.1.0", "v1.0.0-rc.1"], released=["v1.0.0-rc.1"])
+
+    def test_after_a_released_1_0_0_candidate_the_refusal_offers_v1_0_0_alone(self):
+        for tag in ("v1.1.0", "v2.0.0-rc.1"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.0.0-rc.1"])
+                self.assertEqual(
+                    str(refused.exception),
+                    f"{tag} would be the first release, which is v1.0.0, since a candidate of it "
+                    "is released already.",
+                )
+        # A 0.1.0 candidate leaves both open.
+        with self.assertRaisesRegex(rv.Refused, "which is v0.1.0, or v1.0.0 when"):
+            check("v0.2.0", ["v0.1.0-rc.1"])
 
     def test_a_refused_first_tag_that_stays_is_followed_by_the_next_version(self):
         outputs = check("v0.1.1", ["v0.1.0"], released=[])
@@ -246,6 +271,10 @@ class Propose(unittest.TestCase):
         self.assertEqual(propose("release")["tag"], "v0.1.0")
         self.assertEqual(propose("candidate", ["v0.1.0-rc.1"])["tag"], "v0.1.0-rc.2")
 
+    def test_a_released_1_0_0_candidate_makes_the_first_release_1_0_0(self):
+        self.assertEqual(propose("release", ["v1.0.0-rc.1"])["tag"], "v1.0.0")
+        self.assertEqual(propose("candidate", ["v1.0.0-rc.1"])["tag"], "v1.0.0-rc.2")
+
     def test_the_next_version_is_the_smallest_step_its_changes_allow(self):
         feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
         breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
@@ -361,6 +390,17 @@ class Note(unittest.TestCase):
         self.assertIn("### 🏷️ Nothing to release", nothing)
         first = rv.note(propose("candidate"), BRANCHES)
         self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+
+    def test_after_a_released_1_0_0_candidate_the_note_offers_v1_0_0_alone(self):
+        for kind in ("candidate", "release"):
+            with self.subTest(kind=kind):
+                text = rv.note(propose(kind, ["v1.0.0-rc.1"]), BRANCHES)
+                self.assertIn(
+                    "This is the first release: `v1.0.0`, since a candidate of it is released "
+                    "already.",
+                    text,
+                )
+                self.assertNotIn("v0.1.0", text)
 
 
 class Repository(unittest.TestCase):
@@ -680,6 +720,22 @@ class Repository(unittest.TestCase):
         self.pull(5, "Development", "Preview")
         self.assertEqual(self.proposed(5), "v0.2.0-rc.2")
 
+    def test_a_released_1_0_0_candidate_is_released_as_1_0_0(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.promote("Preview", "Release")
+        self.pull(2, "Preview", "Release")
+        self.assertEqual(self.proposed(2), "v1.0.0")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.1.0 is not above v1.0.0-rc.1, which is released already", log)
+        self.tag("v1.0.0", "Release")
+        code, log, outputs = self.run_main("v1.0.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs, {"version": "1.0.0", "previous-tag": "", "bump": "first"})
+
     def test_a_release_whose_branch_moved_on_needs_another_candidate_first(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -771,6 +827,142 @@ class KindOf(unittest.TestCase):
                 self.assertIsNone(rv.kind_of(pull, "owner/repo", BRANCHES))
 
 
+def fixture_git(path, *args):
+    """git in a fixture repository, with an identity and no global settings."""
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": os.environ["PATH"],
+        "HOME": str(path),
+    }
+    return subprocess.run(
+        ["git", *args], cwd=path, env=env, check=True, capture_output=True, text=True
+    ).stdout
+
+
+@needs_yq
+class DraftNotes(unittest.TestCase):
+    """GitHub sorts the draft's notes by the repository's own .github/release.yml, which no
+    repository takes from the account's .github repository: the step says so where there is
+    none."""
+
+    URL = "https://github.com/owner/repo/releases/tag/v1.0.0"
+    UNGROUPED = (
+        "The notes are not sorted into groups and list the promotions too, since this repository "
+        "has no .github/release.yml."
+    )
+
+    def setUp(self):
+        self.script, _ = step("release.yml", "release", "Draft the release")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = folder.name
+        self.git("init", "-q", "--object-format=sha256", "-b", "Release")
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: 🎉 start")
+        self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
+
+    def git(self, *args):
+        return fixture_git(self.path, *args)
+
+    def add(self, name):
+        Path(self.path, ".github").mkdir(exist_ok=True)
+        Path(self.path, ".github", name).write_text("changelog: {}\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", f"ci: 👷 add {name}")
+
+    def draft(self, existing=""):
+        """The step for tag v1.0.0, with the release list giving existing for it."""
+        routes = [
+            route(r"/releases\?per_page=100", existing),
+            route(r"/releases/generate-notes$", "notes", method="POST"),
+            route(r"/releases/\d+$", method="PATCH"),
+            route(r"^$", self.URL + "\n"),  # gh release create names no API path
+        ]
+        env = {
+            "GH_TOKEN": "x",
+            "REPOSITORY": "owner/repo",
+            "TAG": "v1.0.0",
+            "PREVIOUS": "",
+            "DRAFT": "true",
+            "DEFAULT_BRANCH": "Development",
+        }
+        return run(self.script, env, routes, cwd=self.path)
+
+    def test_a_repository_without_a_release_config_is_told_its_notes_are_not_grouped(self):
+        self.git("tag", "v1.0.0")
+        result = self.draft()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertTrue(result.summary.startswith(f"### Release: {self.URL}\n\n{self.UNGROUPED}"))
+
+    def test_filling_in_a_draft_s_notes_warns_too(self):
+        self.git("tag", "v1.0.0")
+        draft = "https://github.com/owner/repo/releases/tag/untagged-1"
+        result = self.draft(existing=f"7\ttrue\t0\t{draft}\n")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                f"### Release: notes filled in on the draft {draft}\n\n{self.UNGROUPED}"
+            )
+        )
+
+    def test_a_release_config_on_the_tag_or_the_default_branch_is_enough(self):
+        self.add("release.yml")
+        self.git("tag", "v1.0.0")
+        result = self.draft()
+        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertNotIn("::warning", result.log)
+        # Only the default branch holds one, and as release.yaml.
+        self.git("tag", "-d", "v1.0.0")
+        self.git("rm", "-q", ".github/release.yml")
+        self.git("commit", "-q", "-m", "ci: 👷 drop it")
+        self.git("tag", "v1.0.0")
+        self.add("release.yaml")
+        self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
+        result = self.draft()
+        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertNotIn("::warning", result.log)
+
+
+@needs_yq
+class ScriptSource(unittest.TestCase):
+    """The job runs release-version.py from the commit the run resolved this workflow to, as the
+    run's referenced workflows list it."""
+
+    OWN = "someone/app " + "a" * 64
+    SHARED = "tannergolden/.github " + "b" * 64
+    REFUSED = (
+        "::error title=Release::The run does not name one release workflow to run the script of"
+    )
+
+    def setUp(self):
+        self.script, _ = step("release.yml", "release", "Find the commit this workflow runs from")
+
+    def source(self, *entries):
+        """The step, for a run whose referenced workflows of this name give these entries."""
+        routes = [route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
+
+    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
+        result = self.source(self.OWN, self.SHARED)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
+
+    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
+        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
+        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
+        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
+            with self.subTest(entries=entries):
+                result = self.source(*entries)
+                self.assertEqual(result.code, 1)
+                # Every entry, on the one line an annotation shows.
+                listed = ", ".join(entries) or "none"
+                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
+
+
 class PostNote(unittest.TestCase):
     def post(self, comments, body="new", fail=False):
         calls = []
@@ -816,6 +1008,93 @@ class PostNote(unittest.TestCase):
         outcome, calls, log = self.post([], fail=True)
         self.assertEqual(outcome, "not written, since the token cannot comment")
         self.assertIn("::notice title=Release preview::#3: HTTP 403: Resource not accessible", log)
+
+
+@needs_yq
+class NoteWriteFailure(unittest.TestCase):
+    """The preview step when gh cannot write the note: only a 403 says the token cannot comment,
+    and any other failure is shown as it is."""
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-triage.yml", "release-preview", "Write the version note"
+        )
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = folder.name
+        self.git("init", "-q", "--object-format=sha256", "-b", "Development")
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: 🎉 start")
+        self.git("branch", "Preview")
+        self.git("branch", "Release")
+        self.git("commit", "-q", "--allow-empty", "-m", "feat(a): ✨ one")
+        for branch in ("Development", "Preview", "Release"):
+            self.git("update-ref", f"refs/remotes/origin/{branch}", branch)
+        # Where the job checks out the script beside the workflow.
+        scripts = Path(self.path, ".release-workflow", ".github", "scripts")
+        scripts.mkdir(parents=True)
+        (scripts / "release-version.py").symlink_to(SCRIPT)
+
+    def git(self, *args):
+        return fixture_git(self.path, *args)
+
+    def write_note(self, stderr):
+        """The step for promotion #3, with gh failing to add its note with this error."""
+        sha = self.git("rev-parse", "HEAD").strip()
+        pull = {
+            "number": 3,
+            "state": "open",
+            "title": "chore(release): 🔖 promote",
+            "head": {"ref": "Development", "sha": sha, "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "Preview"},
+        }
+        routes = [
+            route(r"/pulls/3$", [pull]),
+            route(r"/releases\?", [[]]),
+            route(r"/issues/3/comments\?", [[]]),
+            route(r"/issues/3/comments$", method="POST", status=1, stderr=stderr),
+        ]
+        env = {
+            "MODE": "preview",
+            "GH_TOKEN": "x",
+            "REPOSITORY": "owner/repo",
+            "NUMBER": "3",
+            "DEVELOPMENT_BRANCH": "Development",
+            "PRERELEASE_BRANCH": "Preview",
+            "RELEASE_BRANCH": "Release",
+        }
+        result = run(self.script, env, routes, cwd=self.path)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"), result.log)
+        return result.log
+
+    def test_a_403_says_the_token_cannot_comment(self):
+        log = self.write_note("gh: Resource not accessible by integration (HTTP 403)\n")
+        self.assertIn(
+            "::notice title=Release preview::#3: gh: Resource not accessible by integration "
+            "(HTTP 403)\n",
+            log,
+        )
+        self.assertIn(
+            "#3: v0.1.0-rc.1; the note is not written, since the token cannot comment.", log
+        )
+
+    def test_any_other_failure_is_shown_as_it_is(self):
+        cases = {
+            "a server error": "gh: Server Error (HTTP 502)\n",
+            "a rate limit": "gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n",
+            "an error of two lines": "gh: Validation Failed (HTTP 422)\nbody is too long\n",
+        }
+        for case, stderr in cases.items():
+            with self.subTest(case):
+                log = self.write_note(stderr)
+                # On one line, as a workflow command needs.
+                shown = stderr.strip().replace("\n", "%0A")
+                warning = "::warning title=Release preview::#3: the note could not be written: "
+                self.assertIn(f"{warning}{shown}\n", log)
+                self.assertIn(
+                    "#3: v0.1.0-rc.1; the note is not written, since the write failed.", log
+                )
+                self.assertNotIn("cannot comment", log)
 
 
 if __name__ == "__main__":
