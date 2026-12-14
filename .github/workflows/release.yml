@@ -10,6 +10,9 @@ name: Release
 # patch, a candidate holds every hotfix on the release branch, and a release holds its last
 # candidate's code. The checks are in release-version.py beside this workflow, which the job checks
 # out at this workflow's commit. A draft the caller's build already made gets its notes filled in.
+# GitHub sorts the notes into groups by the calling repository's own .github/release.yml, which,
+# unlike a community health file, it never takes from the account's .github repository. Without
+# one, the notes have no groups and list the promotions too, and the job warns.
 # Builds nothing and uploads no assets, and posts nothing to Discussions: the discussion posts
 # workflow announces a release once it is published.
 
@@ -147,8 +150,24 @@ jobs:
           TAG: ${{ github.ref_name }}
           PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
           DRAFT: ${{ inputs.draft }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          # GitHub sorts the generated notes by the repository's own .github/release.yml. Warn when
+          # neither the tag nor the default branch holds one, whichever of them GitHub reads.
+          warn_if_ungrouped() {
+            local rev name message
+            for rev in "refs/tags/${TAG}" "refs/remotes/origin/${DEFAULT_BRANCH}"; do
+              for name in release.yml release.yaml; do
+                if git cat-file -e "${rev}:.github/${name}" 2> /dev/null; then
+                  return 0
+                fi
+              done
+            done
+            message="The notes are not sorted into groups and list the promotions too, since this repository has no .github/release.yml. Copy the one beside this workflow to sort them by label."
+            echo "::warning title=Release::${message}"
+            printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          }
           existing="$(gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.TAG) | [.id, .draft, (.body // "" | length), .html_url] | @tsv' \
             | head -n 1)"
@@ -165,6 +184,7 @@ jobs:
                 > "${RUNNER_TEMP}/notes.md"
               gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" -F "body=@${RUNNER_TEMP}/notes.md" > /dev/null
               echo "### Release: notes filled in on the draft ${url}" >> "$GITHUB_STEP_SUMMARY"
+              warn_if_ungrouped
             else
               echo "The release for ${TAG} already has notes or is published, so it is left as it is: ${url}"
             fi
@@ -184,3 +204,4 @@ jobs:
           url="$(gh "${args[@]}")"
           echo "release-url=${url}" >> "$GITHUB_OUTPUT"
           echo "### Release: ${url}" >> "$GITHUB_STEP_SUMMARY"
+          warn_if_ungrouped

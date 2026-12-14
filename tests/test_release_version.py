@@ -11,6 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from fake_api import needs_yq
+from fake_gh import route, run, step
+
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
 rv = importlib.util.module_from_spec(spec)
@@ -822,6 +825,106 @@ class KindOf(unittest.TestCase):
             with self.subTest(repo=repo):
                 pull = self.pull("Preview", "Release", repo=repo)
                 self.assertIsNone(rv.kind_of(pull, "owner/repo", BRANCHES))
+
+
+def fixture_git(path, *args):
+    """git in a fixture repository, with an identity and no global settings."""
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": os.environ["PATH"],
+        "HOME": str(path),
+    }
+    return subprocess.run(
+        ["git", *args], cwd=path, env=env, check=True, capture_output=True, text=True
+    ).stdout
+
+
+@needs_yq
+class DraftNotes(unittest.TestCase):
+    """GitHub sorts the draft's notes by the repository's own .github/release.yml, which no
+    repository takes from the account's .github repository: the step says so where there is
+    none."""
+
+    URL = "https://github.com/owner/repo/releases/tag/v1.0.0"
+    UNGROUPED = (
+        "The notes are not sorted into groups and list the promotions too, since this repository "
+        "has no .github/release.yml."
+    )
+
+    def setUp(self):
+        self.script, _ = step("release.yml", "release", "Draft the release")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = folder.name
+        self.git("init", "-q", "--object-format=sha256", "-b", "Release")
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: 🎉 start")
+        self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
+
+    def git(self, *args):
+        return fixture_git(self.path, *args)
+
+    def add(self, name):
+        Path(self.path, ".github").mkdir(exist_ok=True)
+        Path(self.path, ".github", name).write_text("changelog: {}\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", f"ci: 👷 add {name}")
+
+    def draft(self, existing=""):
+        """The step for tag v1.0.0, with the release list giving existing for it."""
+        routes = [
+            route(r"/releases\?per_page=100", existing),
+            route(r"/releases/generate-notes$", "notes", method="POST"),
+            route(r"/releases/\d+$", method="PATCH"),
+            route(r"^$", self.URL + "\n"),  # gh release create names no API path
+        ]
+        env = {
+            "GH_TOKEN": "x",
+            "REPOSITORY": "owner/repo",
+            "TAG": "v1.0.0",
+            "PREVIOUS": "",
+            "DRAFT": "true",
+            "DEFAULT_BRANCH": "Development",
+        }
+        return run(self.script, env, routes, cwd=self.path)
+
+    def test_a_repository_without_a_release_config_is_told_its_notes_are_not_grouped(self):
+        self.git("tag", "v1.0.0")
+        result = self.draft()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertTrue(result.summary.startswith(f"### Release: {self.URL}\n\n{self.UNGROUPED}"))
+
+    def test_filling_in_a_draft_s_notes_warns_too(self):
+        self.git("tag", "v1.0.0")
+        draft = "https://github.com/owner/repo/releases/tag/untagged-1"
+        result = self.draft(existing=f"7\ttrue\t0\t{draft}\n")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                f"### Release: notes filled in on the draft {draft}\n\n{self.UNGROUPED}"
+            )
+        )
+
+    def test_a_release_config_on_the_tag_or_the_default_branch_is_enough(self):
+        self.add("release.yml")
+        self.git("tag", "v1.0.0")
+        result = self.draft()
+        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertNotIn("::warning", result.log)
+        # Only the default branch holds one, and as release.yaml.
+        self.git("tag", "-d", "v1.0.0")
+        self.git("rm", "-q", ".github/release.yml")
+        self.git("commit", "-q", "-m", "ci: 👷 drop it")
+        self.git("tag", "v1.0.0")
+        self.add("release.yaml")
+        self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
+        result = self.draft()
+        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertNotIn("::warning", result.log)
 
 
 class PostNote(unittest.TestCase):
