@@ -788,10 +788,11 @@ class Run:
         messages = [c["commit"]["message"] for c in commits]
         values = self.release_values(release, previous, pulls, messages, compare)
         key = tag
-        composed = self.compose("release", key, release.get("name") or tag, values)
+        title = self.release_title(release, pulls)
+        composed = self.compose("release", key, title, values)
         if not composed:
             return
-        category, form, _, body = composed
+        category, form, title, body = composed
         discussion = None
         url = release.get("discussion_url")
         if url:
@@ -812,24 +813,42 @@ class Run:
         if discussion and discussion.get("viewerCanUpdate") is False:
             # Someone published the release by hand, so the discussion is theirs, and the
             # workflow's token can't edit it: the post goes under it as a reply instead.
-            self.reply_to_release(discussion, form, release.get("name") or tag, values, key)
+            self.reply_to_release(discussion, form, title, values, key)
             return
         if not discussion:
             discussion = self.find(category, "release", key)
         if discussion:
             self.api.graphql(
-                """mutation($id: ID!, $body: String!) {
-                  updateDiscussion(input: {discussionId: $id, body: $body}) {
+                """mutation($id: ID!, $title: String!, $body: String!) {
+                  updateDiscussion(input: {discussionId: $id, title: $title, body: $body}) {
                     discussion { id }
                   }
                 }""",
                 id=discussion["id"],
+                title=title,
                 body=body,
             )
             self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
             print(self.made[-1])
         else:
-            self.create("release", key, release.get("name") or tag, values)
+            self.create("release", key, title, values)
+
+    def release_title(self, release, pulls):
+        """The release post's title: the release's name, then up to two of the kinds of change
+        that matter most, breaking first, then security fixes, features and fixes, led by an
+        emoji for the first of them."""
+        name = release.get("name") or release["tag_name"]
+        breaking = [p for p in pulls if self.is_breaking(p)]
+        rest = {n: [p for p in g if p not in breaking] for n, g in grouped(pulls)}
+        parts = [plural(len(breaking), "breaking change")] if breaking else []
+        for group in ("Security", "Features", "Fixes"):
+            if rest.get(group):
+                parts.append(plural(len(rest[group]), *COUNTED[group]))
+        emoji = "💥" if breaking else "🔒" if rest.get("Security") else "🚀"
+        if parts:
+            return f"{emoji} {name} released: {listed(parts[:2])}"
+        # Changes no reader would notice, or none at all on a first release of old commits.
+        return f"{emoji} {name} released" + (": upkeep only" if pulls else "")
 
     def reply_to_release(self, discussion, form, title, values, key):
         """Post the release post as a reply on a discussion the workflow can't edit, once."""
@@ -1416,7 +1435,9 @@ class Run:
         key = start.strftime("%Y-%m")
         # The summary fills only the General form's fields that fit a report: not the event's
         # date and place, and not the promises the form asks of a person posting.
-        made, new = self.create("summary", key, f"{month} in {self.name}", values, fitted=True)
+        made, new = self.create(
+            "summary", key, f"📅 {month}: {listed(counts)}", values, fitted=True
+        )
         if new:
             # One summary stays open at a time: the new one takes over from any before it.
             for node, kind, earlier in self.automated():
