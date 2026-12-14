@@ -1,7 +1,8 @@
 """Sign-off: the step that checks every commit a pull request adds, run as the workflow runs it,
 against commits whose sign-off sits in each place Conventional Commits allows or forbids. The
 sign-off and the co-author lines may come in either order, since GitHub's squash merge writes its
-sign-off above the co-authors it gathers; every other trailer goes above them."""
+sign-off above the co-authors it gathers; every other trailer goes above them. Commit text reaches
+the error lines escaped, so it cannot start a workflow command of its own."""
 
 import json
 import os
@@ -109,6 +110,22 @@ class SignOffPlace(unittest.TestCase):
         done = self.check(message(SIGN_OFF, CO_AUTHOR), email="someone@example.com")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("not the author's email someone@example.com", done.stdout)
+
+    def test_commit_text_cannot_start_a_workflow_command(self):
+        # The runner ends a command at a carriage return as at a line feed, and its message
+        # turns %0A back into a line feed.
+        sign_off = "Signed-off-by: Ada <x\r::warning title=Forged::cr%0A>"
+        done = self.check(message(sign_off), email="ada@example.com\n::notice::lf")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        commands = [line for line in done.stdout.splitlines() if line.startswith("::")]
+        self.assertEqual(
+            commands,
+            [
+                "::error title=Sign-off::Commit aaaaaaaaaaaa: the sign-off names "
+                "x%0D::warning title=Forged::cr%250A, not the author's email "
+                "ada@example.com%0A::notice::lf"
+            ],
+        )
 
 
 if __name__ == "__main__":

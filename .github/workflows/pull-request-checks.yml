@@ -188,12 +188,17 @@ jobs:
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
                   problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
 
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Sign-off: {len(problems)} problems in {checked} commits\n\n")
               for p in problems:
                   out.write(f"- {p}\n")
           for p in problems:
-              print(f"::error title=Sign-off::{p}")
+              print(f"::error title=Sign-off::{escaped(p)}")
           sys.exit(1 if problems else 0)
           PY
 
@@ -338,6 +343,11 @@ jobs:
               if re.search(r"^BREAKING-CHANGE: ", body, re.M):
                   problems.append(f"{where}: writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
 
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
           title = os.environ["TITLE"]
           body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
           pr_exempt = os.environ["PR_AUTHOR"] in exempt
@@ -375,7 +385,7 @@ jobs:
               for p in problems:
                   out.write(f"- {p}\n")
           for p in problems:
-              print(f"::error title=Commit lint::{p}")
+              print(f"::error title=Commit lint::{escaped(p)}")
           sys.exit(1 if problems else 0)
           PY
 

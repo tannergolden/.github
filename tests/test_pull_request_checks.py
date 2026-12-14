@@ -1,6 +1,7 @@
 """Pull Request Checks: the Commit Lint step, run as the workflow runs it with a fake gh, on a
 topic branch that carries commits already on another long-lived branch, such as one cut from
-Development into Experimental, whose squash commits hold only a title and trailers."""
+Development into Experimental, whose squash commits hold only a title and trailers, and on text
+that tries to start a workflow command of its own."""
 
 import json
 import unittest
@@ -84,6 +85,28 @@ class CarriedCommits(unittest.TestCase):
             "::warning title=Commit lint::Could not compare the base with Development, so the "
             "commits this pull request carries from it are checked too.",
             result.log,
+        )
+
+
+@needs_yq
+class ErrorLines(unittest.TestCase):
+    def test_commit_text_cannot_start_a_workflow_command(self):
+        script, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        # The runner ends a command at a carriage return as at a line feed, and its message
+        # turns %0A back into a line feed.
+        title = "fix(a\r::warning::cr%0A\n::notice::lf): 🐛 fix it"
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, WITH_BODY)))]
+        result = run(script, {**LINT, "TITLE": title}, routes)
+        self.assertEqual(result.code, 1, result.log)
+        commands = [line for line in result.log.splitlines() if line.startswith("::")]
+        self.assertEqual(
+            commands,
+            [
+                "::error title=Commit lint::Pull request: title scope "
+                "'a%0D::warning::cr%250A%0A::notice::lf' is not a kebab-case noun"
+            ],
         )
 
 
