@@ -154,6 +154,37 @@ class IssueStatus(unittest.TestCase):
         self.assertIn(f"gh api DELETE {path} failed: gh: Server Error (HTTP 502)", result.log)
         self.assertFalse(added(result, 7, REVIEW))
 
+    def test_an_issue_closed_as_not_planned_or_a_duplicate_loses_its_pull_request_status(self):
+        for reason in ("not_planned", "duplicate"):
+            for status in (REVIEW, PROGRESS):
+                with self.subTest(reason=reason, status=status):
+                    labels = route(r"/issues/7/labels$", [status, "type: bug"])
+                    result = self.status(
+                        [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                    )
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(removed(result, 7, status))
+                    self.assertFalse(removed(result, 7, "type: bug"))
+                    self.assertIn("- #7: no status label", result.summary)
+
+    def test_an_issue_closed_as_a_duplicate_keeps_any_other_status(self):
+        labels = route(r"/issues/7/labels$", ["status: needs triage", "type: bug"])
+        result = self.status([labels], EVENT="issues", ACTION="closed", STATE_REASON="duplicate")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(any("DELETE" in args for args in result.calls))
+
+    def test_a_blocked_or_on_hold_issue_closed_as_not_planned_keeps_its_labels(self):
+        for reason in ("not_planned", "duplicate"):
+            for marked in ("status: blocked", "status: on hold"):
+                with self.subTest(reason=reason, marked=marked):
+                    labels = route(r"/issues/7/labels$", [marked, PROGRESS])
+                    result = self.status(
+                        [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                    )
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertFalse(any("DELETE" in args for args in result.calls))
+                    self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
+
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
         for repository in ("2048/game", "owner/2048", "owner/true", "null/repo"):

@@ -10,6 +10,8 @@ name: Issue Status
 # An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
 # are while either is on. When a merged change closes it, the work is done, so it takes 'status:
 # awaiting release' in place of every other status label, those two included.
+# An issue closed as not planned or as a duplicate loses 'status: needs review' and 'status: in
+# progress', since no pull request will finish it.
 
 on:
   workflow_call:
@@ -94,9 +96,6 @@ jobs:
           summary = []
 
           # The job ends here, passing, rather than being skipped, which would list as a skipped check.
-          if event == "issues" and os.environ["STATE_REASON"] != "completed":
-              print("The issue closed as not completed, so no status label changes.")
-              sys.exit(0)
           if event == "release" and os.environ["PRERELEASE"] == "true":
               print("A prerelease ships nothing, so no status label changes.")
               sys.exit(0)
@@ -128,13 +127,19 @@ jobs:
               if r.returncode and "(HTTP 404)" not in r.stderr:
                   sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
 
+          def held(number, labels):
+              """Whether a person marked the issue blocked or on hold, which keeps its status labels as they are,
+              so its status stays theirs. Says so in the log."""
+              marked = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
+              if marked:
+                  print(f"#{number} is marked '{marked[0]}' by hand, so its status labels stay.")
+              return bool(marked)
+
           def set_status(number, labels, wanted, done=False):
               """Give one issue the status label wanted, or none, removing every other status label.
               An issue a person marked blocked or on hold keeps its labels, so its status stays theirs,
               unless it is done: a merged change closed it, so neither mark holds it back any more."""
-              marked = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
-              if marked and not done:
-                  print(f"#{number} is marked '{marked[0]}' by hand, so its status labels stay.")
+              if not done and held(number, labels):
                   return
               for label in labels:
                   if label.startswith(prefix) and label != wanted:
@@ -183,7 +188,17 @@ jobs:
 
           elif event == "issues":
               number = os.environ["ISSUE_NUMBER"]
-              if closer_commit(number):
+              if os.environ["STATE_REASON"] != "completed":
+                  # Closed as not planned or as a duplicate: no pull request will finish it, so the status
+                  # its pull requests gave it no longer holds. Any other status label stays, and an issue
+                  # a person marked blocked or on hold keeps them all.
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  gone = [l for l in (os.environ["REVIEW"], os.environ["PROGRESS"]) if l in labels]
+                  if gone and not held(number, labels):
+                      for label in gone:
+                          remove(number, label)
+                      summary.append(f"#{number}: no status label")
+              elif closer_commit(number):
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
                   set_status(number, labels, os.environ["RELEASE"], done=True)
               else:
