@@ -344,6 +344,18 @@ class MergeConflict(unittest.TestCase):
         self.assertFalse(result.called("DELETE", "repos/acme/demo/issues/2/labels/"))
         self.assertEqual(result.summary, "### Merge conflict: 2 of 2 pull requests conflict\n")
 
+    def test_a_run_dependabot_starts_labels_its_pull_request_and_a_fork_s_run_does_not(self):
+        event = {"EVENT": "pull_request", "NUMBER": 5}
+        result, _ = self.label([pull(5, False, "dirty")], ACTOR="dependabot[bot]", **event)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#5: conflicts with main; labeled.", result.log)
+        self.assertTrue(result.called("POST", "repos/acme/demo/issues/5/labels"))
+
+        result, _ = self.label([pull(5, False, "dirty")], FROM_FORK="true", **event)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("A pull request from a fork is labeled on the next push", result.log)
+        self.assertEqual(result.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

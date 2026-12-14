@@ -21,8 +21,8 @@ name: Content Checks
 # branch conflicts with its base carries it, and loses it once the author resolves the conflict. A
 # push to a branch rechecks every open pull request into that branch, since moving the base is what
 # makes most conflicts; a pull request event rechecks that pull request. A pull request from a fork
-# or Dependabot is labeled on the next push to its base, since runs Dependabot or a fork starts
-# carry a read-only token. Reads only what GitHub reports about each pull request.
+# is labeled on the next push to its base, since a run a fork starts carries a read-only token.
+# Reads only what GitHub reports about each pull request.
 
 on:
   workflow_call:
@@ -603,7 +603,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          ACTOR: ${{ github.actor }}
           DELETED: ${{ github.event.deleted }}
           BRANCH: ${{ github.ref_name }}
           NUMBER: ${{ github.event.pull_request.number }}
@@ -617,9 +616,6 @@ jobs:
           repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
 
           # The job ends here, passing, rather than being skipped, which would list as a skipped check.
-          if os.environ["ACTOR"] == "dependabot[bot]":
-              print("A run Dependabot starts carries a read-only token, so the next push to the base labels its pull requests.")
-              sys.exit(0)
           if os.environ["EVENT"] == "push" and os.environ["DELETED"] == "true":
               print("The push deleted the branch, so no pull request is left to check.")
               sys.exit(0)
