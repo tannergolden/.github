@@ -649,16 +649,19 @@ class Run:
                 return node
         return None
 
-    def compose(self, post, key, title, values, fitted=False):
+    def compose(self, post, key, title, values, fitted=False, promises=True):
         """The category, title and body of a post, or None when the form cannot take it. A FITTED
-        post fills only the fields that fit it: no checkbox lists, and no empty optional field."""
+        post fills only the fields that fit it: no checkbox lists, and no empty optional field.
+        Without PROMISES, as for a reply, the checkbox lists are left out too."""
         slug = self.slug_for(post)
         category = self.category(slug)
         form = self.form(slug) if category else None
         if not form:
             return None
         try:
-            title, body = form.render(title, values, promises=not fitted, fitted=fitted)
+            title, body = form.render(
+                title, values, promises=promises and not fitted, fitted=fitted
+            )
         except Missing as error:
             warn(f"Skipped the {post} post {key}: the {slug!r} form requires {error}.")
             return None
@@ -670,7 +673,11 @@ class Run:
         composed = self.compose(post, key, title, values, fitted)
         if not composed:
             return None, False
-        category, form, title, body = composed
+        return self.start(post, key, *composed)
+
+    def start(self, post, key, category, form, title, body):
+        """Start a post compose() made, unless it exists. Returns its discussion and whether this
+        run made it."""
         existing = self.find(category, post, key)
         if existing:
             print(f"The {post} post {key} exists: {existing['url']}")
@@ -795,10 +802,6 @@ class Run:
         values = self.release_values(release, previous, pulls, messages, compare)
         key = tag
         title = self.release_title(release, pulls)
-        composed = self.compose("release", key, title, values)
-        if not composed:
-            return
-        category, form, title, body = composed
         discussion = None
         url = release.get("discussion_url")
         if url:
@@ -816,10 +819,16 @@ class Run:
                 name=name,
                 number=int(url.rstrip("/").rsplit("/", 1)[1]),
             )["repository"]["discussion"]
-        if discussion and discussion.get("viewerCanUpdate") is False:
-            # Someone linked a discussion when publishing the release, so it is theirs, and the
-            # workflow's token can't edit it: the post goes under it as a reply instead.
-            self.reply_to_release(discussion, form, title, values, key)
+        # Someone linked a discussion when publishing the release, so it is theirs, and the
+        # workflow's token can't edit it: the post goes under it as a reply instead. The post is
+        # composed once, as what it will be, so the form's warnings come once.
+        reply = bool(discussion) and discussion.get("viewerCanUpdate") is False
+        composed = self.compose("release", key, title, values, promises=not reply)
+        if not composed:
+            return
+        category, form, title, body = composed
+        if reply:
+            self.reply_to_release(discussion, body, key)
             return
         if not discussion:
             discussion = self.find(category, "release", key)
@@ -837,7 +846,9 @@ class Run:
             self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
             print(self.made[-1])
         else:
-            self.create("release", key, title, values)
+            # The post as composed above, which the form's title prefix and warnings went into
+            # once already.
+            self.start("release", key, category, form, title, body)
 
     def release_title(self, release, pulls):
         """The release post's title: the release's name, then up to two of the kinds of change
@@ -865,15 +876,15 @@ class Run:
             return
         self.release({"release": release})
 
-    def reply_to_release(self, discussion, form, title, values, key):
-        """Post the release post as a reply on a discussion the workflow can't edit, once."""
+    def reply_to_release(self, discussion, body, key):
+        """Post the release post, composed as a reply, on a discussion the workflow can't edit,
+        once."""
         marker = MARKER.format(kind="release", key=key)
         replies = ((discussion.get("comments") or {}).get("nodes")) or []
         if any(marker in (reply.get("body") or "") for reply in replies):
             print(f"The release post {key} is a reply on {discussion['url']} already.")
             return
-        _, text = form.render(title, values, promises=False)
-        self.comment(discussion["id"], text + "\n\n" + marker)
+        self.comment(discussion["id"], body)
         self.made.append(f"Replied with the release post {key}: {discussion['url']}")
         print(self.made[-1])
 

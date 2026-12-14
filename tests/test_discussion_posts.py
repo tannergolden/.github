@@ -507,6 +507,36 @@ class ReleasePost(unittest.TestCase):
             ("C_ann", "💥 v2.0.0 released: 1 breaking change and 1 security fix"),
         )
 
+    def test_the_post_is_filled_in_from_the_form_once(self):
+        # A form's title prefix, and a warning about an option it lacks, each come once, whether
+        # the post starts a discussion or fills in the release's own.
+        path = f"repos/{REPO}/contents/.github/DISCUSSION_TEMPLATE/announcements.yml"
+        for url in (None, f"{SERVER}/{REPO}/discussions/5"):
+            with self.subTest(linked=bool(url)):
+                fake = self.fake(discussion_url=url)
+                form_text = fake.files[path].replace("- A release\n", "- A new version\n")
+                fake.files[path] = 'title: "[Release] "\n' + form_text
+                _, out = run(fake, "release", self.event())
+                (posted,) = fake.made("createDiscussion") + fake.made("updateDiscussion")
+                self.assertEqual(
+                    posted["title"],
+                    "[Release] 💥 v2.0.0 released: 1 breaking change and 1 security fix",
+                )
+                self.assertEqual(out.count("option matches 'A release'"), 1, out)
+
+    def test_a_reply_is_filled_in_from_the_form_once(self):
+        # A reply under a discussion someone else linked is composed once, without the checkboxes,
+        # so a warning about an option the form lacks comes once.
+        path = f"repos/{REPO}/contents/.github/DISCUSSION_TEMPLATE/announcements.yml"
+        fake = self.fake()
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+        fake.files[path] = fake.files[path].replace("- A release\n", "- A new version\n")
+        _, out = run(fake, "release", self.event())
+        (reply,) = fake.made("addDiscussionComment")
+        self.assertNotIn("- [X]", reply["body"])
+        self.assertTrue(reply["body"].endswith("\n\n<!-- discussion-posts: release v2.0.0 -->"))
+        self.assertEqual(out.count("option matches 'A release'"), 1, out)
+
     def tag_push(self, draft):
         fake = self.fake(discussion_url=None)
         release = dict(fake.routes[f"repos/{REPO}/releases/9"], draft=draft)
