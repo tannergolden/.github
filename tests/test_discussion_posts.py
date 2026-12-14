@@ -1548,7 +1548,9 @@ class PostDetails(unittest.TestCase):
             "- Add a flag (#12) by [person12](https://github.com/person12), November 20", message
         )
         self.assertIn(
-            f"#### 💬 Most discussed\n\n- [#30: Busy]({SERVER}/{REPO}/issues/30): 8 comments",
+            "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
+            f"have the most comments in all:\n\n- [#30: Busy]({SERVER}/{REPO}/issues/30): 8 "
+            "comments",
             message,
         )
         self.assertNotIn("Quiet", message)
@@ -1571,6 +1573,51 @@ class PostDetails(unittest.TestCase):
         )
         self.assertNotIn("Saves and shares search filters", message)
         self.assertIn(f"- [#3: Add a dark theme]({SERVER}/{REPO}/issues/3)", message)
+
+    def test_the_summary_says_no_more_than_it_counted(self):
+        # A release holds only what reached the branch it was cut from, GitHub counts an item's
+        # comments over its whole life, and the open pull requests can run past one page.
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag")])
+        busiest = f"search/issues?q=repo:{REPO}+updated:{summary.SPAN}&sort=comments&order=desc"
+        fake.routes[f"{busiest}&per_page=3"] = {"items": [issue(30, "Busy", comments=8)]}
+        fake.routes[f"repos/{REPO}/pulls"] = [
+            dict(pull(n, f"feat: ✨ thing {n}"), created_at="2026-11-28T10:00:00Z")
+            for n in range(200, 50, -1)
+        ]
+        whole = fake.get
+
+        def first(path):
+            # One page, as gh gives one without --paginate.
+            found = whole(path)
+            return found[:100] if isinstance(found, list) else found
+
+        fake.first = first
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn("Some may be in v1.4.0; the rest ship in a later release.", message)
+        self.assertNotIn("shipped in a release", message)
+        self.assertIn(
+            "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
+            "have the most comments in all:\n\n- [#30: Busy]",
+            message,
+        )
+        self.assertIn("**🔃 Pull requests open (150)**", message)
+        self.assertIn("And 145 more pull requests.", message)
+
+    def test_a_month_without_a_release_says_its_changes_ship_in_a_later_one(self):
+        # The next release may be a hotfix that holds none of them.
+        summary = MonthlySummary("run")
+        fake = summary.fake([pull(12, "feat: ✨ add a flag")])
+        fake.routes[f"repos/{REPO}/releases"][0]["published_at"] = "2026-10-03T09:00:00Z"
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These reached `Development`, all by [person12](https://github.com/person12). They "
+            "ship in a later release.",
+            message,
+        )
+        self.assertNotIn("next release", message)
 
 
 class AddsValue(unittest.TestCase):
@@ -1694,8 +1741,8 @@ class AddsValue(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            "These reached `Development`, all by [solo](https://github.com/solo). Those merged "
-            "before v1.4.0 shipped in a release; the rest ship with the next one.",
+            "These reached `Development`, all by [solo](https://github.com/solo). Some may be in "
+            "v1.4.0; the rest ship in a later release.",
             message,
         )
         self.assertIn("- Add a flag (#12), November 20", message)

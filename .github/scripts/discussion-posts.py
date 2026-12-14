@@ -1363,11 +1363,13 @@ class Run:
         if merged:
             writers = {(p.get("user") or {}).get("login") for p in merged}
             one = merged[0]["user"] if len(writers) == 1 and merged[0].get("user") else None
+            # Merged is not released: a release holds only what reached the branch it was cut
+            # from, which with promotions is not the default branch.
             shipped = (
-                f" Those merged before {releases[0]['tag_name']} shipped in a release; the rest "
-                "ship with the next one."
+                f" Some may be in {listed(r['tag_name'] for r in reversed(releases))}; the rest "
+                "ship in a later release."
                 if releases
-                else " They ship with the next release."
+                else " They ship in a later release."
             )
             lines = [
                 f"#### 🔀 Changes merged ({len(merged)})\n\n"
@@ -1419,8 +1421,11 @@ class Run:
         busiest = self.maybe(f"{q}+updated:{span}&sort=comments&order=desc&per_page=3") or {}
         talked = [i for i in busiest.get("items") or [] if i.get("comments")]
         if talked:
+            # GitHub counts an item's comments over its whole life, not the month's alone.
             message.append(
                 "#### 💬 Most discussed\n\n"
+                f"Of the issues and pull requests updated in {start:%B}, these have the most "
+                "comments in all:\n\n"
                 + "\n".join(
                     f"- [#{i['number']}: {i['title']}]({i['html_url']}): "
                     f"{plural(i['comments'], 'comment')}"
@@ -1459,7 +1464,7 @@ class Run:
             message.append("#### 🙌 People\n\n" + line)
 
         coming = []
-        pulls = self.maybe(f"repos/{self.repo}/pulls?state=open&per_page=100") or []
+        pulls = self.maybe(f"repos/{self.repo}/pulls?state=open&per_page=100", True) or []
         if pulls:
             shown = pulls[:5]
             coming.append(
