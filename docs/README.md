@@ -35,6 +35,7 @@ carry out, and each page links to the standard behind it rather than repeating i
 | :--------------------------------------------------- | :------------------------------------------------------------------------- |
 | Bring every repository's settings in line            | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) |
 | Release this repository, or move a repository to one | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)               |
+| See what runs on an event, and what it is granted    | [Callers](references/Callers.md)                                           |
 
 ---
 
@@ -55,6 +56,16 @@ How every repository on the account is kept in line.
 | Document                                                                   | Covers                                                                                     |
 | :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
 | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures |
+
+---
+
+## 📖 References
+
+What to look up: tables written from the files they describe, and kept in step by a test.
+
+| Document                         | Covers                                                                                    |
+| :------------------------------- | :---------------------------------------------------------------------------------------- |
+| [Callers](references/Callers.md) | Each caller's events, the workflows it calls, and what each calling job grants and passes |
 
 ---
 

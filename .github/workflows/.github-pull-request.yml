@@ -6,8 +6,8 @@ name: 🔀 Pull Request
 # without saying so, and whether the Python passes ruff. It runs on 'edited' too, so a title or base
 # changed after the last push is checked again before the squash merge, and on label changes, since
 # 'type: deprecation' moves the semver label. Every job runs on every event here, so no check shows
-# as skipped: the tests job passes without running them when neither the scripts, their tests nor
-# the workflows they read changed.
+# as skipped: the tests job passes without running them when no script, test, workflow, form or
+# page in docs/ changed.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -77,7 +77,7 @@ jobs:
       contents: read # check out the scripts and their tests
       pull-requests: read # list the files the pull request changes
     steps:
-      - name: Look for a change to the scripts, their tests, the workflows or the forms
+      - name: Look for a change to the scripts, their tests, the workflows, the forms or the docs
         id: changed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,15 +86,16 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
-          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/DISCUSSION_TEMPLATE/|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/DISCUSSION_TEMPLATE/|tests/|docs/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No script, test, workflow or form changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "No script, test, workflow, form or doc changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # The discussion posts tests read the real forms, so a form change is checked against them.
-      - name: Check out the scripts, their tests, the workflows and the forms
+      # The discussion posts tests read the real forms, so a form change is checked against them,
+      # and the docs tests read the pages, so a page is checked against the workflows it shows.
+      - name: Check out the scripts, their tests, the workflows, the forms and the docs
         if: steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +105,7 @@ jobs:
             .github/workflows
             .github/DISCUSSION_TEMPLATE
             tests
+            docs
 
       - name: Run the tests
         if: steps.changed.outputs.run == 'true'
