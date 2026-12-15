@@ -5,6 +5,7 @@ name: Dependency Review
 # manifests and lockfiles itself, so nothing here knows the caller's language. Runs only on
 # pull requests. On a promotion it reports without failing: each dependency it carries passed review
 # on its own pull request, and an advisory published since is fixed there, not on the promotion.
+# A review that could not finish still fails, since it reviewed nothing.
 
 on:
   workflow_call:
@@ -84,7 +85,12 @@ jobs:
           fi
 
       - name: Review the dependency changes
+        id: review
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        # warn-only still fails the step on a license the action cannot resolve, so a promotion
+        # also continues on error, and reports without failing. A review that could not finish,
+        # as on an API error, fails in the next step.
+        continue-on-error: ${{ steps.promotion.outputs.warn-only == 'true' }}
         with:
           fail-on-severity: ${{ inputs.fail-on-severity }}
           fail-on-scopes: ${{ inputs.fail-on-scopes }}
@@ -95,3 +101,12 @@ jobs:
           show-openssf-scorecard: true
           comment-summary-in-pr: never
           warn-only: ${{ steps.promotion.outputs.warn-only }}
+
+      # The action sets dependency-changes only once its API calls have answered, and a problem it
+      # finds does not stop it before then, so a failed review without it reviewed nothing. Only a
+      # promotion's review gets here after failing, since any other fails the job itself.
+      - name: Fail when the review could not finish
+        if: steps.review.outcome == 'failure' && steps.review.outputs.dependency-changes == ''
+        run: |
+          echo "::error title=Dependency review::The dependency review could not finish, so nothing was reviewed. The review step's log says why."
+          exit 1
