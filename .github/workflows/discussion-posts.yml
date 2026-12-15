@@ -34,7 +34,8 @@ name: Discussion Posts
 #
 # The logic is in discussion-posts.py beside this workflow, which the job checks out at this
 # workflow's commit. Posting needs Discussions on and the categories in place; a category the
-# repository lacks is skipped with a warning.
+# repository lacks is skipped with a warning. The run's summary links what it posted, filled in,
+# replied to and closed, and says what it skipped and why, or why there was nothing to do.
 
 on:
   workflow_call:
@@ -141,6 +142,7 @@ jobs:
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.source.outputs.repository }}
@@ -166,3 +168,23 @@ jobs:
           QUESTION_LABEL: ${{ inputs.question-label }}
           CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
         run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py
+
+      - name: Say why the script did not run
+        if: ${{ !cancelled() && (steps.source.outcome == 'failure' || steps.checkout.outcome == 'failure') }}
+        env:
+          FOUND: ${{ steps.source.outcome }}
+          SOURCE: ${{ steps.source.outputs.repository }}
+          SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The script writes the job's summary, and it never ran, so this is the job's one heading.
+          # The repository and commit came from the API: names and hex, nothing to escape.
+          {
+            echo "### ❌ Discussion posts: could not finish"
+            echo
+            if [ "$FOUND" = "failure" ]; then
+              echo "Finding the commit this workflow runs from failed, so the script did not run, and nothing was posted or closed. That step's log says why."
+            else
+              echo "Checking out the script from \`${SOURCE}\` at \`${SHA:0:12}\` failed, so nothing was posted or closed. The checkout step's log says why."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

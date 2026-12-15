@@ -19,6 +19,7 @@ from unittest import mock
 
 import fake_gh
 from fake_api import needs_yq
+from fake_gh import HOSTILE
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "discussion-posts.py"
@@ -1327,7 +1328,7 @@ class Entry(unittest.TestCase):
             args, data = calls[0]
             self.assertEqual(args[:3], ["api", "graphql", "--input"])
             self.assertIn("states: [OPEN]", json.loads(data)["query"])
-            self.assertIn("Nothing to post or close.", summary.read_text())
+            self.assertIn("### ➖ Discussion posts: nothing to post or close", summary.read_text())
 
     def test_a_failed_gh_call_fails_the_run_with_its_error(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1776,6 +1777,919 @@ class Wording(unittest.TestCase):
         self.assertEqual(posts.more(10, 13, "issue"), "\n\nAnd 3 more issues.")
         self.assertEqual(posts.more(5, 6, "file"), "\n\nAnd 1 more file.")
         self.assertEqual(posts.more(5, 5, "file"), "")
+
+
+# An issue or a post's discussion, linked as the run's summary links it.
+def linked(number, kind="discussions"):
+    return f"[#{number}]({SERVER}/{REPO}/{kind}/{number})"
+
+
+# HOSTILE as the summary shows it: inside a code span, or with every mark escaped.
+AS_CODE = "`` x](https://evil.example)|<img src=x>@someone` ``"
+AS_TEXT = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+OLD = "2026-10-01T00:00:00Z"
+Q_A = f"[Q\\&A]({SERVER}/{REPO}/discussions/categories/q-a)"
+
+
+@needs_yq
+class RunSummary(unittest.TestCase):
+    """The summary each run writes: what ran it, what it posted, filled in, replied to and closed,
+    each linked, what it skipped and why, and why there was nothing to do."""
+
+    def summary(self, fake, event_name, event, raises=None, now=NOW, **env):
+        """The summary the run writes for EVENT, and what it printed. RAISES is the error the run
+        is to stop on, if any."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "summary.md")
+            job = posts.Run(fake, {"REPOSITORY": REPO, "SERVER_URL": SERVER, **env})
+            job.now = now
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    if raises:
+                        with self.assertRaises(raises):
+                            job.main(event_name, event)
+                    else:
+                        job.main(event_name, event)
+            return path.read_text("utf-8"), out.getvalue()
+
+    def release(self, discussion_url=None, **extra):
+        """A fake GitHub with a release, and the event of its publishing."""
+        fake = ReleasePost("run").fake(discussion_url=discussion_url)
+        event = {"action": "published", **ReleasePost("run").event(tag_name="v2.0.0", **extra)}
+        return fake, "release", event
+
+    def form(self, fake, fields, labels=()):
+        """FAKE, serving a release form with these FIELDS and LABELS: JSON, which is YAML too."""
+        data = {"labels": list(labels), "body": list(fields)}
+        path = f"repos/{REPO}/contents/.github/DISCUSSION_TEMPLATE/announcements.yml"
+        fake.files[path] = json.dumps(data)
+        return fake
+
+    def question(self, now, comments=()):
+        """The fake and summary of a run on the question label added to issue 5, which reads as
+        NOW when the run reads it again, with COMMENTS."""
+        asked = issue(5, "Why?", ["question"], "x")
+        fake = IssuePosts("run").fake(now, comments=comments)
+        summary, _ = self.summary(fake, "issues", IssuePosts("run").labeled(asked, "question"))
+        return fake, summary
+
+    def test_a_post_started_is_linked_beside_the_event_that_ran_it(self):
+        summary, _ = self.summary(*self.release())
+        self.assertEqual(
+            summary,
+            "### ✅ Discussion posts: posted 1 post\n\n"
+            "Ran for the release `v2.0.0`.\n\n"
+            "- **Event:** `release`, action `published`\n"
+            "- **Posts:** release, question, summary and close\n"
+            f"- **Forms:** `announcements` from `{REPO}` on `Development`\n\n"
+            "#### Changes (1)\n\n"
+            f"- Posted the release post `v2.0.0`: {linked(101)}.\n",
+        )
+
+    def test_a_discussion_filled_in_or_replied_on_is_linked(self):
+        summary, _ = self.summary(*self.release(f"{SERVER}/{REPO}/discussions/5"))
+        self.assertTrue(summary.startswith("### ✅ Discussion posts: filled in 1 post\n"))
+        self.assertIn(f"- Filled in the release post `v2.0.0`: {linked(5)}.", summary)
+        fake, _, event = self.release(f"{SERVER}/{REPO}/discussions/5")
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+        summary, _ = self.summary(fake, "release", event)
+        self.assertTrue(summary.startswith("### ✅ Discussion posts: replied on 1 discussion\n"))
+        self.assertIn(
+            f"- Replied with the release post `v2.0.0` on {linked(5)}, which the workflow can't "
+            "edit.",
+            summary,
+        )
+
+    def test_the_forms_fact_says_where_each_form_was_read(self):
+        # A form in the repository the script came from is read at the script's commit.
+        sha = "5cea41f5" * 8
+        owner = "tannergolden/.github"
+        cases = [
+            (REPO, {}, f"`announcements` from `{REPO}` on `Development`"),
+            (
+                REPO,
+                {"SCRIPT_REPOSITORY": REPO, "SCRIPT_SHA": sha},
+                f"`announcements` from `{REPO}` at the workflow's commit `5cea41f55cea`",
+            ),
+            (owner, {}, f"`announcements` from `{owner}` on its default branch"),
+            (
+                owner,
+                {"SCRIPT_REPOSITORY": owner, "SCRIPT_SHA": sha},
+                f"`announcements` from `{owner}` at the workflow's commit `5cea41f55cea`",
+            ),
+        ]
+        for repository, env, fact in cases:
+            with self.subTest(fact=fact):
+                fake, _, event = self.release()
+                fake.files = form_files(repository)
+                summary, _ = self.summary(fake, "release", event, **env)
+                self.assertTrue(summary.startswith("### ✅ Discussion posts: posted 1 post\n"))
+                self.assertIn(f"- **Forms:** {fact}\n", summary)
+
+    def test_a_run_with_nothing_to_do_says_why(self):
+        replied = ReleasePost("run").fake()
+        ours = {"body": "<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        replied.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [ours]})
+        unpublished = ReleasePost("run").fake(discussion_url=None)
+        draft = dict(unpublished.routes[f"repos/{REPO}/releases/9"], draft=True)
+        unpublished.routes[f"repos/{REPO}/releases/tags/v2.0.0"] = draft
+        labeled = IssuePosts("run").labeled
+        cases = [
+            (
+                *self.release(prerelease=True),
+                {},
+                "Ran for the release `v2.0.0`. It is a pre-release, which gets no announcement.",
+            ),
+            (
+                replied,
+                "release",
+                ReleasePost("run").event(tag_name="v2.0.0"),
+                {},
+                f"The release post `v2.0.0` is a reply on {linked(5)} already.",
+            ),
+            (
+                unpublished,
+                "push",
+                {"ref": "refs/tags/v2.0.0"},
+                {},
+                "Ran for the push of the tag `v2.0.0`. No published release was found for it, so "
+                "its post waits for one.",
+            ),
+            (
+                FakeGitHub(),
+                "push",
+                {"ref": "refs/tags/v2.0.0"},
+                {"POSTS": "question"},
+                "The posts input leaves out release posts.",
+            ),
+            (
+                FakeGitHub(),
+                "issues",
+                labeled(issue(7, "x", ["type: bug"]), "type: bug"),
+                {},
+                f"Ran for {linked(7, 'issues')}, labeled `type: bug`. Only the question label, "
+                "`question`, calls for a post, so there is nothing to post.",
+            ),
+            (
+                FakeGitHub(),
+                "issues",
+                labeled(issue(8, "x", state="closed"), "question"),
+                {},
+                "The issue is closed, so the label calls for nothing.",
+            ),
+            (
+                FakeGitHub(),
+                "push",
+                {"ref": "refs/heads/Development"},
+                {},
+                "This event calls for no post.\n\n"
+                "- **Event:** `push`, ref `refs/heads/Development`",
+            ),
+        ]
+        for fake, event_name, event, env, why in cases:
+            with self.subTest(why=why):
+                summary, _ = self.summary(fake, event_name, event, **env)
+                self.assertTrue(
+                    summary.startswith("### ➖ Discussion posts: nothing to post or close\n\n"),
+                    summary,
+                )
+                self.assertIn(why, summary)
+                self.assertNotIn("####", summary)
+
+    def test_a_skipped_post_warns_rather_than_saying_there_was_nothing_to_do(self):
+        no_category, _, event = self.release()
+        no_category.categories = [c for c in CATEGORIES if c["slug"] != "announcements"]
+        no_form, _, _ = self.release()
+        no_form.files = {}
+        cases = [
+            (no_category, "the repository has no discussion category `announcements`."),
+            (no_form, "there is no form for the `announcements` category."),
+        ]
+        for fake, why in cases:
+            with self.subTest(why=why):
+                summary, _ = self.summary(fake, "release", event)
+                self.assertTrue(summary.startswith("### ⚠️ Discussion posts: skipped 1 post\n"))
+                self.assertIn(f"#### Skipped (1)\n\n- The release post `v2.0.0`: {why}\n", summary)
+                self.assertNotIn("nothing to post", summary.lower())
+
+    def test_a_form_the_workflow_cannot_fill_skips_the_post_and_names_the_fields(self):
+        fake, _, event = self.release()
+        field = {"type": "input", "id": "x", "attributes": {"label": HOSTILE}}
+        self.form(fake, [{**field, "validations": {"required": True}}])
+        summary, out = self.summary(fake, "release", event)
+        self.assertEqual(fake.mutations, [])
+        self.assertTrue(summary.startswith("### ⚠️ Discussion posts: skipped 1 post\n"))
+        self.assertIn(
+            "- The release post `v2.0.0`: the `announcements` form requires fields the workflow "
+            f"has nothing for: {AS_TEXT}.",
+            summary,
+        )
+        self.assertIn("::warning title=Discussion posts::Skipped the release post v2.0.0", out)
+
+    def test_a_label_the_post_went_without_and_an_option_it_fell_back_on_are_warnings(self):
+        fake, _, event = self.release()
+        dropdown = {"label": "Kind", "options": ["Something else"]}
+        self.form(fake, [{"type": "dropdown", "id": "kind", "attributes": dropdown}], ["news"])
+        summary, out = self.summary(fake, "release", event)
+        self.assertTrue(
+            summary.startswith("### ⚠️ Discussion posts: posted 1 post and 2 warnings\n"), summary
+        )
+        self.assertIn(f"- Posted the release post `v2.0.0`: {linked(101)}.", summary)
+        self.assertIn(
+            "#### Warnings (2)\n\n"
+            "- The form's label `news` does not exist here, so the post went without it.\n"
+            '- The field "Kind" of the `announcements` form has no option "A release", so the '
+            'post chose "Something else".\n',
+            summary,
+        )
+        # The log warns as each happens; the summary says each once.
+        self.assertIn("::warning title=Discussion posts::No 'Kind' option matches", out)
+        self.assertIn("::warning title=Discussion posts::The form's label 'news' does not", out)
+
+    def test_a_post_or_a_reply_lists_each_of_the_form_s_warnings_once(self):
+        # The post is composed once, as what it will be, so a warning about its form comes once.
+        dropdown = {"label": "Kind", "options": ["Something else"]}
+        fields = [{"type": "dropdown", "id": "kind", "attributes": dropdown}]
+        for url, done in (
+            (None, "posted 1 post"),
+            (f"{SERVER}/{REPO}/discussions/5", "replied on 1 discussion"),
+        ):
+            with self.subTest(done=done):
+                fake, _, event = self.release(url)
+                fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": []})
+                summary, _ = self.summary(self.form(fake, fields), "release", event)
+                self.assertTrue(
+                    summary.startswith(f"### ⚠️ Discussion posts: {done} and 1 warning\n"), summary
+                )
+                self.assertIn(
+                    "#### Warnings (1)\n\n"
+                    '- The field "Kind" of the `announcements` form has no option "A release", so '
+                    'the post chose "Something else".\n',
+                    summary,
+                )
+
+    def test_a_question_pointed_to_discussions_links_the_issue_and_the_category(self):
+        _, summary = self.question(issue(5, "Why?", ["question"], "x"))
+        self.assertTrue(
+            summary.startswith(
+                "### ✅ Discussion posts: pointed 1 question to discussions\n\n"
+                f"Ran for {linked(5, 'issues')}, labeled `question`.\n\n"
+                "- **Event:** `issues`, action `labeled`\n"
+            )
+        )
+        self.assertIn(
+            f"- Pointed {linked(5, 'issues')} to {Q_A} in a comment, and closed it as not planned.",
+            summary,
+        )
+
+    def test_a_question_with_no_category_to_point_to_is_skipped_and_stays_open(self):
+        fake = FakeGitHub(files={})
+        fake.categories = [c for c in CATEGORIES if c["slug"] != "q-a"]
+        item = issue(6, "Q", ["question"], "Body")
+        summary, _ = self.summary(fake, "issues", IssuePosts("run").labeled(item, "question"))
+        self.assertEqual(fake.writes, [])
+        self.assertTrue(summary.startswith("### ⚠️ Discussion posts: skipped 1 post\n"))
+        self.assertIn(
+            f"- Pointing {linked(6, 'issues')} to discussions: the repository has no discussion "
+            "category `q-a`, so the issue stays open.",
+            summary,
+        )
+
+    def test_a_question_closed_or_relabeled_since_the_event_is_left_alone_and_says_so(self):
+        asked = issue(5, "Why?", ["question"], "x")
+        for now in (dict(asked, state="closed"), issue(5, "Why?", ["type: bug"], "x")):
+            with self.subTest(state=now["state"], labels=sorted(posts.labels_of(now))):
+                fake, summary = self.question(now)
+                self.assertEqual(fake.writes, [])
+                self.assertEqual(
+                    summary,
+                    "### ➖ Discussion posts: nothing to post or close\n\n"
+                    f"Ran for {linked(5, 'issues')}, labeled `question`. {linked(5, 'issues')} is "
+                    "no longer an open issue labeled `question`, so it is left alone.\n\n"
+                    "- **Event:** `issues`, action `labeled`\n"
+                    "- **Posts:** release, question, summary and close\n",
+                )
+
+    def test_a_question_an_earlier_run_pointed_there_closes_without_a_second_comment(self):
+        ours = {
+            "body": "Ask in Q&A.\n\n<!-- discussion-posts: question 5 -->",
+            "user": {"login": VIEWER, "type": "Bot"},
+        }
+        fake, summary = self.question(issue(5, "Why?", ["question"], "x"), [ours])
+        self.assertEqual([method for method, _, _ in fake.writes], ["PATCH"])
+        self.assertTrue(
+            summary.startswith("### ✅ Discussion posts: pointed 1 question to discussions\n")
+        )
+        self.assertIn(
+            f"#### Changes (1)\n\n- Closed {linked(5, 'issues')} as not planned: a comment from "
+            f"an earlier run points it to {Q_A} already.\n",
+            summary,
+        )
+
+    def test_a_marker_someone_else_copied_stands_in_for_nothing(self):
+        # Anyone can copy a marker into what they write: the run posts, replies, comments and
+        # sweeps as if it were not there, and its summary says what it did.
+        someone = {"login": "someone"}
+        marker = "<!-- discussion-posts: {} -->"
+        release, _, event = self.release()
+        release.discussions.append(
+            {
+                "id": "D_7",
+                "number": 7,
+                "url": "u7",
+                "body": marker.format("release v2.0.0"),
+                "category": "C_ann",
+                "author": someone,
+            }
+        )
+        reply, _, _ = self.release(f"{SERVER}/{REPO}/discussions/5")
+        copied = {"body": marker.format("release v2.0.0"), "author": someone}
+        reply.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [copied]})
+        asked = issue(5, "Why?", ["question"], "x")
+        question = IssuePosts("run").fake(
+            asked, comments=[{"body": marker.format("question 5"), "user": {"login": "asker"}}]
+        )
+        month = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+        month.discussions = [
+            {
+                "id": "D_1",
+                "number": 1,
+                "url": "u1",
+                "body": marker.format("summary 2026-11"),
+                "category": "C_gen",
+                "author": someone,
+            },
+            {
+                "id": "D_2",
+                "number": 2,
+                "url": "u2",
+                "body": marker.format("summary 2026-10"),
+                "author": someone,
+            },
+        ]
+        sweep = FakeGitHub(
+            discussions=[Sweep("run").node(3, "release", "v1.0.0", OLD, author=someone)]
+        )
+        cases = [
+            (release, "release", event, {}, f"Posted the release post `v2.0.0`: {linked(101)}."),
+            (
+                reply,
+                "release",
+                event,
+                {},
+                f"Replied with the release post `v2.0.0` on {linked(5)}, which the workflow "
+                "can't edit.",
+            ),
+            (
+                question,
+                "issues",
+                IssuePosts("run").labeled(asked, "question"),
+                {},
+                f"Pointed {linked(5, 'issues')} to {Q_A} in a comment, and closed it as not "
+                "planned.",
+            ),
+            (
+                month,
+                "schedule",
+                {},
+                {"POSTS": "summary"},
+                f"Posted the summary post `2026-11`: {linked(101)}.",
+            ),
+        ]
+        for fake, event_name, event_of, env, change in cases:
+            with self.subTest(change=change):
+                summary, _ = self.summary(fake, event_name, event_of, **env)
+                self.assertIn(f"#### Changes (1)\n\n- {change}\n", summary)
+                self.assertNotIn("already", summary)
+        summary, _ = self.summary(sweep, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+        self.assertEqual(sweep.mutations, [])
+        self.assertIn("No release post or summary is open, so there is nothing to close.", summary)
+
+    def test_a_new_summary_and_the_one_it_takes_over_from_are_linked(self):
+        fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+        fake.discussions = [
+            {
+                "id": "D_1",
+                "number": 1,
+                "url": "u1",
+                "body": "<!-- discussion-posts: summary 2026-10 -->",
+                "author": BOT,
+            }
+        ]
+        summary, _ = self.summary(fake, "schedule", {}, POSTS="summary")
+        self.assertTrue(
+            summary.startswith(
+                "### ✅ Discussion posts: posted 1 post and closed 1 post\n\n"
+                "Ran on the daily schedule. The posts input leaves out closing the posts that "
+                "are done.\n\n"
+                "- **Event:** `schedule`\n"
+                "- **Posts:** summary\n"
+                f"- **Forms:** `general` from `{REPO}` on `Development`\n\n"
+            ),
+            summary,
+        )
+        self.assertIn(
+            "#### Changes (2)\n\n"
+            f"- Posted the summary post `2026-11`: {linked(101)}.\n"
+            f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
+            f"2026 summary, {linked(101)}, takes over from.\n",
+            summary,
+        )
+
+    def test_a_month_with_no_summary_says_why(self):
+        month = MonthlySummary("run")
+        empty = month.fake()
+        empty.routes[f"repos/{REPO}/releases"] = []
+        quiet = month.quiet([month.owned(12, "docs: 📚 reword", ["type: documentation"])])
+        posted = month.fake([pull(12, "feat: ✨ x")])
+        posted.discussions = [
+            {
+                "id": "D_2",
+                "number": 2,
+                "url": "u2",
+                "body": "<!-- discussion-posts: summary 2026-11 -->",
+                "category": "C_gen",
+                "author": BOT,
+            }
+        ]
+        # The form is read before the month is, so a run that reads the month says where the
+        # form came from too.
+        forms = f"- **Forms:** `general` from `{REPO}` on `Development`\n"
+        cases = [
+            (empty, NOW, "Nothing happened in November 2026, so there is no summary.", forms),
+            (
+                quiet,
+                NOW,
+                "November 2026 had 1 change merged (Docs 1), 0 issues opened and 0 closed, with "
+                "no release, no change readers would notice and nobody else taking part, so "
+                "there is no summary.",
+                forms,
+            ),
+            (posted, NOW, f"The November 2026 summary is posted already: {linked(2)}.", ""),
+            (
+                month.fake([pull(12, "feat: ✨ x")]),
+                NOW.replace(day=8),
+                "No monthly summary is due: one posts only in the first 7 days of a month.",
+                "",
+            ),
+        ]
+        for fake, now, why, read in cases:
+            with self.subTest(why=why):
+                summary, _ = self.summary(fake, "workflow_dispatch", {}, now=now, POSTS="summary")
+                self.assertEqual(
+                    summary,
+                    "### ➖ Discussion posts: nothing to post or close\n\n"
+                    f"Ran by hand, to do what the daily schedule does. {why} The posts input "
+                    "leaves out closing the posts that are done.\n\n"
+                    "- **Event:** `workflow_dispatch`\n"
+                    f"- **Posts:** summary\n{read}",
+                )
+
+    def test_a_summary_with_nowhere_to_go_is_skipped_before_the_month_is_read(self):
+        for gone, why in (
+            ("category", "the repository has no discussion category `general`"),
+            ("form", "there is no form for the `general` category"),
+        ):
+            with self.subTest(missing=gone):
+                fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+                if gone == "category":
+                    fake.categories = [c for c in CATEGORIES if c["slug"] != "general"]
+                else:
+                    fake.files = {}
+                summary, _ = self.summary(fake, "schedule", {}, POSTS="summary")
+                self.assertEqual(
+                    summary,
+                    "### ⚠️ Discussion posts: skipped 1 post\n\n"
+                    "Ran on the daily schedule. The posts input leaves out closing the posts that "
+                    "are done.\n\n"
+                    "- **Event:** `schedule`\n"
+                    "- **Posts:** summary\n\n"
+                    "#### Skipped (1)\n\n"
+                    f"- The summary post `2026-11`: {why}.\n",
+                )
+
+    def test_the_sweep_says_what_it_closed_and_after_how_long(self):
+        node = Sweep("run").node
+        fake = FakeGitHub(
+            discussions=[
+                node(1, "release", "v1.0.0", OLD),
+                node(3, "summary", "2026-10", "2026-11-08T12:00:00Z"),
+            ]
+        )
+        summary, _ = self.summary(
+            fake, "schedule", {}, now=SWEEP_DAY, POSTS="close", CLOSE_AFTER_DAYS="30"
+        )
+        self.assertTrue(summary.startswith("### ✅ Discussion posts: closed 2 posts\n"))
+        self.assertIn("- **Close after:** 30 days with no new comment or reply\n", summary)
+        self.assertIn(
+            f"- Closed {linked(1)} as outdated: the release post `v1.0.0`, with no new comment "
+            "or reply for 68 days.\n"
+            f"- Closed {linked(3)} as outdated: the summary post `2026-10`, with no new comment "
+            "or reply for 30 days.\n",
+            summary,
+        )
+
+    def test_a_reply_keeps_a_post_open_and_the_summary_counts_from_it(self):
+        # GitHub lists a reply under the comment it answers: the sweep counts it as activity, so
+        # the summary counts a post's quiet days from its newest comment or reply.
+        node = Sweep("run").node
+        fake = FakeGitHub(
+            discussions=[
+                node(1, "release", "v1.0.0", OLD, [(OLD, ["2026-11-25T12:00:00Z"])]),
+                node(2, "release", "v1.1.0", OLD, [(OLD, ["2026-10-20T00:00:00Z"])]),
+            ]
+        )
+        summary, _ = self.summary(fake, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+        self.assertTrue(summary.startswith("### ✅ Discussion posts: closed 1 post\n"))
+        self.assertIn(
+            "#### Changes (1)\n\n"
+            f"- Closed {linked(2)} as outdated: the release post `v1.1.0`, with no new comment "
+            "or reply for 49 days.\n",
+            summary,
+        )
+        fake = FakeGitHub(
+            discussions=[node(1, "release", "v1.0.0", OLD, [(OLD, ["2026-11-25T12:00:00Z"])])]
+        )
+        summary, _ = self.summary(fake, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+        self.assertIn(
+            "The one open release post or summary has not gone 30 days without a new comment or "
+            "reply, so it stays open.",
+            summary,
+        )
+
+    def test_a_sweep_that_closes_nothing_says_why(self):
+        node = Sweep("run").node
+        recent = "2026-11-25T12:00:00Z"
+        cases = [
+            ([], "No release post or summary is open, so there is nothing to close."),
+            (
+                [node(3, "summary", "2026-10", recent)],
+                "The one open release post or summary has not gone 30 days without a new comment "
+                "or reply, so it stays open.",
+            ),
+            (
+                [node(3, "summary", "2026-10", recent), node(4, "release", "v1", recent)],
+                "None of the 2 open release posts and summaries has gone 30 days without a new "
+                "comment or reply, so none closed.",
+            ),
+        ]
+        for found, why in cases:
+            with self.subTest(why=why):
+                fake = FakeGitHub(discussions=found)
+                summary, _ = self.summary(fake, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+                self.assertTrue(
+                    summary.startswith("### ➖ Discussion posts: nothing to post or close\n")
+                )
+                self.assertIn(
+                    "No monthly summary is due: one posts only in the first 7 days of a month. "
+                    f"{why}",
+                    summary,
+                )
+
+    def test_a_long_list_stops_at_50_and_the_log_has_every_one(self):
+        node = Sweep("run").node
+        fake = FakeGitHub(discussions=[node(n, "release", f"v1.{n}", OLD) for n in range(1, 56)])
+        summary, out = self.summary(fake, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+        self.assertTrue(summary.startswith("### ✅ Discussion posts: closed 55 posts\n"))
+        self.assertIn("#### Changes (55)\n", summary)
+        self.assertEqual(summary.count("\n- Closed "), 50)
+        self.assertIn("as outdated: the release post `v1.50`", summary)
+        self.assertNotIn("`v1.51`", summary)
+        self.assertTrue(summary.endswith("\n\n…and 5 more, listed in the log.\n"))
+        for number in (1, 51, 55):
+            self.assertIn(f"Closed {SERVER}/{REPO}/discussions/{number} as outdated", out)
+
+    def test_a_failed_call_says_which_and_what_the_run_finished_first(self):
+        node = Sweep("run").node
+        fake = FakeGitHub(
+            discussions=[node(1, "release", "v1", OLD), node(2, "release", "v2", OLD)]
+        )
+        answer = fake.graphql
+
+        def graphql(query, **variables):
+            # The second close fails, after its note.
+            if "closeDiscussion" in query and fake.made("closeDiscussion"):
+                cmd = ["gh", "api", "graphql", "--input", "-"]
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: Bad Gateway (HTTP 502)")
+            return answer(query, **variables)
+
+        fake.graphql = graphql
+        summary, _ = self.summary(
+            fake, "schedule", {}, raises=subprocess.CalledProcessError, now=SWEEP_DAY, POSTS="close"
+        )
+        self.assertEqual(
+            summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "Ran on the daily schedule. No monthly summary is due: one posts only in the first 7 "
+            "days of a month. The call `gh api POST graphql` failed: `gh: Bad Gateway (HTTP "
+            "502)`. It finished the changes below before it stopped.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary and close\n"
+            "- **Close after:** 30 days with no new comment or reply\n\n"
+            "#### Changes (2)\n\n"
+            f"- Closed {linked(1)} as outdated: the release post `v1`, with no new comment or "
+            "reply for 68 days.\n"
+            f"- Commented on {linked(2)} that it closes as outdated, but it is still open: the "
+            "release post `v2`, with no new comment or reply for 68 days.\n",
+        )
+
+    def test_a_close_that_fails_after_its_note_says_the_post_is_still_open(self):
+        # The note is up, and counts as activity, so the sweep leaves the post open for another
+        # wait: the summary says the note is up and the post still open.
+        fake = FakeGitHub(discussions=[Sweep("run").node(1, "release", "v1", OLD)])
+        answer = fake.graphql
+
+        def graphql(query, **variables):
+            if "closeDiscussion" in query:
+                cmd = ["gh", "api", "graphql", "--input", "-"]
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: Bad Gateway (HTTP 502)")
+            return answer(query, **variables)
+
+        fake.graphql = graphql
+        summary, _ = self.summary(
+            fake, "schedule", {}, raises=subprocess.CalledProcessError, now=SWEEP_DAY, POSTS="close"
+        )
+        self.assertEqual(fake.made("addDiscussionComment")[0]["id"], "D_1")
+        self.assertEqual(
+            summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "Ran on the daily schedule. No monthly summary is due: one posts only in the first 7 "
+            "days of a month. The call `gh api POST graphql` failed: `gh: Bad Gateway (HTTP "
+            "502)`. It finished the changes below before it stopped.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary and close\n"
+            "- **Close after:** 30 days with no new comment or reply\n\n"
+            "#### Changes (1)\n\n"
+            f"- Commented on {linked(1)} that it closes as outdated, but it is still open: the "
+            "release post `v1`, with no new comment or reply for 68 days.\n",
+        )
+
+    def test_a_question_whose_close_fails_says_the_comment_is_up_and_the_issue_open(self):
+        asked = issue(5, "Why?", ["question"], "x")
+        fake = IssuePosts("run").fake(asked)
+        write = fake.write
+
+        def failing(method, path, fields):
+            if method == "PATCH":
+                cmd = ["gh", "api", "-X", "PATCH", path, "--input", "-"]
+                raise subprocess.CalledProcessError(1, cmd, stderr="gh: Bad Gateway (HTTP 502)")
+            return write(method, path, fields)
+
+        fake.write = failing
+        event = IssuePosts("run").labeled(asked, "question")
+        summary, _ = self.summary(fake, "issues", event, raises=subprocess.CalledProcessError)
+        self.assertEqual([method for method, _, _ in fake.writes], ["POST"])
+        self.assertEqual(
+            summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            f"Ran for {linked(5, 'issues')}, labeled `question`. The call "
+            f"`gh api PATCH repos/{REPO}/issues/5` failed: `gh: Bad Gateway (HTTP 502)`. It "
+            "finished the changes below before it stopped.\n\n"
+            "- **Event:** `issues`, action `labeled`\n"
+            "- **Posts:** release, question, summary and close\n\n"
+            "#### Changes (1)\n\n"
+            f"- Commented on {linked(5, 'issues')} to point it to {Q_A}, but it is still open.\n",
+        )
+
+    def test_a_release_s_own_discussion_someone_else_wrote_closes_as_its_post(self):
+        # The release links the discussion its publisher wrote, which the release post fills in,
+        # so the sweep closes it as the release post. Another with the same marker stays open.
+        node = Sweep("run").node
+        url = f"{SERVER}/{REPO}/discussions/5"
+        fake = FakeGitHub(
+            routes={
+                f"repos/{REPO}/releases/tags/v1.0.0": {"tag_name": "v1.0.0", "discussion_url": url}
+            },
+            discussions=[
+                node(5, "release", "v1.0.0", OLD, author={"login": "publisher"}),
+                node(7, "release", "v1.0.0", OLD, author={"login": "someone"}),
+            ],
+        )
+        summary, _ = self.summary(fake, "schedule", {}, now=SWEEP_DAY, POSTS="close")
+        self.assertEqual(
+            summary,
+            "### ✅ Discussion posts: closed 1 post\n\n"
+            "Ran on the daily schedule. No monthly summary is due: one posts only in the first 7 "
+            "days of a month.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary and close\n"
+            "- **Close after:** 30 days with no new comment or reply\n\n"
+            "#### Changes (1)\n\n"
+            f"- Closed {linked(5)} as outdated: the release post `v1.0.0`, with no new comment or "
+            "reply for 68 days.\n",
+        )
+
+    def test_a_release_read_error_fails_the_run_and_says_which_read(self):
+        # Only a 404 means the tag has no release yet: any other error stops the run.
+        path = r"^repos/tannergolden/x/releases/tags/v2\.0\.0$"
+        error = f"gh: Server Error (HTTP 502) {HOSTILE}\n"
+        done = run_step(
+            "push",
+            {"ref": "refs/tags/v2.0.0"},
+            [fake_gh.route(path, status=1, stderr=error)],
+            POSTS="release",
+        )
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            done.summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "Ran for the push of the tag `v2.0.0`. The call "
+            "`gh api GET repos/tannergolden/x/releases/tags/v2.0.0` failed: "
+            "`` gh: Server Error (HTTP 502) x](https://evil.example)|<img src=x>@someone` ``. "
+            "It stopped before it finished any change.\n\n"
+            "- **Event:** `push`, ref `refs/tags/v2.0.0`\n"
+            "- **Posts:** release and summary\n",
+        )
+        done = run_step("push", {"ref": "refs/tags/v2.0.0"}, [], POSTS="release")
+        self.assertEqual(done.code, 0, done.log)
+        self.assertEqual(
+            done.summary,
+            "### ➖ Discussion posts: nothing to post or close\n\n"
+            "Ran for the push of the tag `v2.0.0`. No published release was found for it, so its "
+            "post waits for one.\n\n"
+            "- **Event:** `push`, ref `refs/tags/v2.0.0`\n"
+            "- **Posts:** release and summary\n",
+        )
+
+    def test_a_graphql_error_or_a_bug_says_what_stopped_the_run(self):
+        fake, _, event = self.release()
+
+        def graphql(query, **variables):
+            raise RuntimeError(f"Could not resolve to a Repository {HOSTILE}")
+
+        fake.graphql = graphql
+        summary, _ = self.summary(fake, "release", event, raises=RuntimeError)
+        self.assertTrue(summary.startswith("### ❌ Discussion posts: could not finish\n\n"))
+        self.assertIn(
+            "A GraphQL call failed: `` Could not resolve to a Repository x](https://evil.example)|"
+            "<img src=x>@someone` ``. It stopped before it finished any change.",
+            summary,
+        )
+        fake, _, event = self.release()
+        del fake.routes[f"repos/{REPO}/releases/9"]["tag_name"]
+        summary, _ = self.summary(fake, "release", event, raises=KeyError)
+        self.assertIn(
+            "It stopped on `KeyError`: `'tag_name'`. The log has the traceback. It stopped before "
+            "it finished any change.",
+            summary,
+        )
+
+    def test_a_failed_command_is_named_by_its_method_and_path(self):
+        cases = {
+            (
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                "repos/o/r/releases",
+            ): "gh api GET repos/o/r/releases",
+            (
+                "gh",
+                "api",
+                "-H",
+                "Accept: x",
+                "repos/o/r/contents/f",
+            ): "gh api GET repos/o/r/contents/f",
+            (
+                "gh",
+                "api",
+                "-X",
+                "PATCH",
+                "repos/o/r/issues/5",
+                "--input",
+                "-",
+            ): "gh api PATCH repos/o/r/issues/5",
+            ("gh", "api", "graphql", "--input", "-"): "gh api POST graphql",
+            ("yq", "--output-format=json", ".", "/tmp/form.yml"): "yq --output-format=json .",
+        }
+        for cmd, shown in cases.items():
+            with self.subTest(shown=shown):
+                error = subprocess.CalledProcessError(1, list(cmd), stderr="x")
+                self.assertEqual(posts.call_of(error), shown)
+
+    def test_outside_text_comes_out_as_code_or_escaped(self):
+        asked = IssuePosts("run").fake(issue(5, "Why?", ["question"]))
+        asked.categories = [{**c, "name": HOSTILE} if c["slug"] == "q-a" else c for c in CATEGORIES]
+        labeled = IssuePosts("run").labeled
+        cases = [
+            (
+                ReleasePost("run").fake(),
+                "release",
+                {"release": {"tag_name": HOSTILE, "prerelease": True}},
+                {},
+            ),
+            (
+                IssuePosts("run").fake(issue(7, "x", [HOSTILE])),
+                "issues",
+                labeled(issue(7, "x", [HOSTILE]), HOSTILE),
+                {"QUESTION_LABEL": HOSTILE},
+            ),
+            (
+                IssuePosts("run").fake(issue(7, "x")),
+                "issues",
+                labeled(issue(7, "x", [HOSTILE]), HOSTILE),
+                {"QUESTION_LABEL": HOSTILE},
+            ),
+            (FakeGitHub(), "push", {"ref": f"refs/tags/{HOSTILE}"}, {"POSTS": "close"}),
+            (FakeGitHub(), HOSTILE, {"action": HOSTILE}, {}),
+            (asked, "issues", labeled(issue(5, "Why?", ["question"]), "question"), {}),
+        ]
+        for fake, event_name, event, env in cases:
+            with self.subTest(event=event_name, env=env):
+                summary, _ = self.summary(fake, event_name, event, **env)
+                self.assertTrue(AS_CODE in summary or AS_TEXT in summary, summary)
+                # Outside a code span it is only ever escaped, so it renders no link, tag or
+                # mention.
+                rest = re.sub(r"(?<![`\\])(`+)(?!`).+?(?<!`)\1(?!`)", "", summary)
+                self.assertNotIn("evil.example", rest)
+                self.assertIsNone(re.search(r"(?<!\\)(<img|@someone)", rest), rest)
+
+
+@needs_yq
+class RunStart(unittest.TestCase):
+    """The steps before the script, and the script's own start, as the runner runs them: when one
+    stops the run, it writes the job's one summary heading."""
+
+    JOB = ("discussion-posts.yml", "discussion-posts")
+    SAY_WHY = "Say why the script did not run"
+
+    def test_the_script_s_summary_stands_in_when_a_step_before_it_fails(self):
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(fake_gh.WORKFLOWS / self.JOB[0])],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        steps = json.loads(out)["jobs"][self.JOB[1]]["steps"]
+        self.assertEqual([s.get("id") for s in steps[:2]], ["source", "checkout"])
+        self.assertEqual(steps[-1]["name"], self.SAY_WHY)
+        self.assertEqual(
+            steps[-1]["if"],
+            "${{ !cancelled() && (steps.source.outcome == 'failure' || "
+            "steps.checkout.outcome == 'failure') }}",
+        )
+
+    def say_why(self, **env):
+        script, _ = fake_gh.step(*self.JOB, self.SAY_WHY)
+        return fake_gh.run(script, env)
+
+    def test_a_failed_search_for_the_script_s_commit_says_the_script_did_not_run(self):
+        result = self.say_why(FOUND="failure", SOURCE="", SHA="")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "Finding the commit this workflow runs from failed, so the script did not run, and "
+            "nothing was posted or closed. That step's log says why.\n",
+        )
+
+    def test_a_failed_checkout_says_the_script_did_not_run(self):
+        result = self.say_why(FOUND="success", SOURCE="tannergolden/standards", SHA="0abc" * 10)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "Checking out the script from `tannergolden/standards` at `0abc0abc0abc` failed, so "
+            "nothing was posted or closed. The checkout step's log says why.\n",
+        )
+
+    def script(self, routes=(), **env):
+        """The script run as the workflow runs it, on a scheduled run's event."""
+        with tempfile.TemporaryDirectory() as folder:
+            event = Path(folder, "event.json")
+            event.write_text("{}", encoding="utf-8")
+            values = {
+                "GITHUB_EVENT_PATH": event,
+                "GITHUB_EVENT_NAME": "schedule",
+                "REPOSITORY": REPO,
+                **env,
+            }
+            return fake_gh.run(f'"{sys.executable}" -I "{SCRIPT}"', values, routes)
+
+    def test_unknown_posts_stop_the_run_before_it_starts_and_say_why(self):
+        result = self.script(POSTS=f"close,{HOSTILE}")
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.calls, [])
+        self.assertEqual(
+            result.summary,
+            "### ❌ Discussion posts: could not finish\n\n"
+            "It could not start: ``Unknown posts: x](https://evil.example)|<img src=x>@someone`. "
+            "Known: release, question, summary, close.``. Nothing was posted or closed.\n",
+        )
+
+    def test_a_failed_call_is_named_in_the_log_and_the_summary(self):
+        found = fake_gh.route(r"^graphql$", status=1, stderr="gh: Bad credentials (HTTP 401)")
+        result = self.script([found], POSTS="close")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Discussion posts::gh api graphql failed: gh: Bad credentials (HTTP 401)",
+            result.log,
+        )
+        self.assertIn(
+            "The call `gh api POST graphql` failed: `gh: Bad credentials (HTTP 401)`. It stopped "
+            "before it finished any change.",
+            result.summary,
+        )
 
 
 @needs_yq
