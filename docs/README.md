@@ -31,10 +31,12 @@ carry out, and each page links to the standard behind it rather than repeating i
 
 ## 🧭 Where To Start
 
-| To                                                   | Read                                                                       |
-| :--------------------------------------------------- | :------------------------------------------------------------------------- |
-| Bring every repository's settings in line            | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) |
-| Release this repository, or move a repository to one | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)               |
+| To                                                            | Read                                                                                    |
+| :------------------------------------------------------------ | :-------------------------------------------------------------------------------------- |
+| Bring every repository's settings in line                     | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md)              |
+| Release this repository, or move a repository to one          | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                            |
+| See what runs on an event, and what it is granted             | [Callers](references/Callers.md)                                                        |
+| Fix a check that failed, such as `baseline-checks / Gitleaks` | The page for its first half, such as [Baseline Checks](distribution/Baseline-Checks.md) |
 
 ---
 
@@ -45,6 +47,8 @@ How a change to this repository is checked, released and taken up.
 | Document                                                     | Covers                                                                                                    |
 | :----------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
 | [Versioning & Rollout](distribution/Versioning-&-Rollout.md) | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back |
+| [Baseline Checks](distribution/Baseline-Checks.md)           | Gitleaks, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure    |
+| [Content Checks](distribution/Content-Checks.md)             | Prose lint, License check and Merge conflict: what each reads and fails on, and how to fix a failure      |
 
 ---
 
@@ -55,6 +59,16 @@ How every repository on the account is kept in line.
 | Document                                                                   | Covers                                                                                     |
 | :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
 | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures |
+
+---
+
+## 📖 References
+
+What to look up: tables written from the files they describe, and kept in step by a test.
+
+| Document                         | Covers                                                                                    |
+| :------------------------------- | :---------------------------------------------------------------------------------------- |
+| [Callers](references/Callers.md) | Each caller's events, the workflows it calls, and what each calling job grants and passes |
 
 ---
 
