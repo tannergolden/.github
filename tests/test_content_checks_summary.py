@@ -307,8 +307,8 @@ class ProseLint(unittest.TestCase):
             "#### ✅ Configuration: no problems\n\n"
             "- **Read:** no markdownlint or Prettier configuration",
             "#### ✅ markdownlint: no problems\n\n- **Version:** markdownlint-cli2 v0.24.2\n"
-            "- **Configuration:** Document Styling's: markdownlint's rules, with MD013, MD033 and "
-            "MD041 off",
+            "- **Configuration:** markdownlint's rules, with MD013 and MD033 off, as Document "
+            "Styling sets, and MD041 off for every file",
             "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
             "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
             "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",

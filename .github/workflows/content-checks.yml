@@ -42,8 +42,9 @@ on:
       markdownlint-config:
         description: >-
           Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
-          when it has one at its root, and otherwise Document Styling's: markdownlint's rules with
-          line length (MD013), inline HTML (MD033) and first-line heading (MD041) off.
+          when it has one at its root, and otherwise markdownlint's rules with line length (MD013)
+          and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off
+          for every file, which Document Styling allows in place of each page's suppression.
         type: string
         required: false
         default: ''
@@ -67,7 +68,9 @@ on:
         required: false
         default: true
       prettier-single-quote:
-        description: Check with Prettier's --single-quote, as Document Styling sets.
+        description: >-
+          Check with Prettier's --single-quote, which wants single quotes in front matter, link
+          titles and the code blocks Prettier formats.
         type: boolean
         required: false
         default: true
@@ -730,7 +733,7 @@ jobs:
           source = (read("markdownlint.config") or "").splitlines() or [""]
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
-                  "default": "Document Styling's: markdownlint's rules, with MD013, MD033 and MD041 off"}.get(source[0])
+                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Rule", "code"), ("Message", "text")),
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
