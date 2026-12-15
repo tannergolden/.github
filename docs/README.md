@@ -49,6 +49,7 @@ How a change to this repository is checked, released and taken up.
 | [Versioning & Rollout](distribution/Versioning-&-Rollout.md) | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back |
 | [Baseline Checks](distribution/Baseline-Checks.md)           | Gitleaks, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure    |
 | [Content Checks](distribution/Content-Checks.md)             | Prose lint, License check and Merge conflict: what each reads and fails on, and how to fix a failure      |
+| [Pull Request Checks](distribution/Pull-Request-Checks.md)   | Sign-off, Conventional commits and Branch flow: the rules each applies, and how to fix a failure          |
 
 ---
 

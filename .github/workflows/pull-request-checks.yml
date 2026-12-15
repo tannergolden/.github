@@ -1,35 +1,9 @@
 name: Pull Request Checks
 
-# The shared jobs a caller runs on every pull request, held in one file so the Actions list stays
-# short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
-# own permissions and inputs. What each one does:
-#
-# Sign-off: Checks that every commit a pull request adds, a merge included, ends with its author's
-# 'Signed-off-by:', which certifies the Developer Certificate of Origin, as Conventional Commits and
-# Continuous Integration & Delivery set: the sign-off ends the message, beside any 'Co-Authored-By:'
-# lines, and it names the commit's author email, or for a bot the address it signs off with. Bots
-# are held to it like people. Reads only commit messages, through the API. Runs only on pull
-# requests.
-#
-# Commit Lint: Checks a pull request's title and description, and every commit it adds, against
-# Conventional Commits as the account's standard narrows the specification: a known type, a
-# kebab-case scope, one emoji before a lowercase subject with no full stop, a body, and a breaking
-# change marked by both a '!' and a 'BREAKING CHANGE:' first footer. A commit title is at most 72
-# characters; a pull request title at most 65, so the squash merge's '(#123)' still fits. The squash
-# merge makes the title the whole commit on the base branch, linked to the description, so both are
-# held to the same rules. A merge commit is held to the same rules, so a branch is brought up to
-# date by a rebase or by a merge whose message follows them, never by the Update branch button's
-# 'Merge branch ...' message. A commit already on another long-lived branch, such as one of
-# Development's squash commits on a branch cut from it into Experimental, was checked when it
-# merged there, so it is left out. Sign-off is Sign-off's job. Reads only commit messages, through
-# the API. Runs only on pull requests.
-#
-# Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
-# allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
-# Experimental or the branch it stacks on, never Preview or Release; a hotfix into Release, the one
-# exception; and each promotion one tier up. It follows the long-lived branches that standard
-# names, whatever the long-lived-branches input lists, since a list gives neither their order nor
-# their roles. Reads only the pull request's head and base branch names. Runs only on pull requests.
+# The shared jobs a caller runs on every pull request: Sign-off checks each commit's sign-off,
+# Conventional commits checks the title, description and commits, and Branch flow checks the path
+# the branch takes. They share one file so the Actions list stays short, and each asks for its own
+# permissions. docs/distribution/Pull-Request-Checks.md sets out how each one works.
 
 on:
   workflow_call:

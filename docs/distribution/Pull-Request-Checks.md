@@ -1,0 +1,357 @@
+<!--
+title: '🚦 PULL REQUEST CHECKS'
+description: 'How the Pull Request Checks workflow judges each pull request: the sign-off on every commit, the title, description and commits against Conventional Commits, and the path its branch takes, with what each check reads, leaves out and reports. Read it when one of its checks fails, or before you call the workflow or change it.'
+type: reference
+keywords: [signed-off-by, dco, commit lint, conventional commits, commit title, branch naming, branch flow, required checks]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🚦 PULL REQUEST CHECKS
+
+<a name="top"></a>
+
+**Holds each pull request's commits, title and branch to the standards before it merges.**
+
+_A finding is fixed on its branch, before the merge makes it final._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+Pull Request Checks, [`pull-request-checks.yml`](../../.github/workflows/pull-request-checks.yml),
+holds the jobs that judge a pull request's commits, title, description and branches. They run on
+the same events, so they share one file and the Actions list stays short, as
+[Grouping Shared Jobs By Event][grouping] sets out. Each job asks for its own permissions, and runs
+only on a `pull_request` event.
+
+This repository's 🔀 Pull Request caller, `.github-pull-request.yml`, calls it on each
+`pull_request` event it takes: `opened`, `reopened`, `synchronize`, `edited`, `labeled` and
+`unlabeled`. It passes no input, so every default holds, as [Callers](../references/Callers.md)
+shows.
+
+Each job reports a check that [Required Checks][required-checks] lists among those a merge needs:
+
+- **Sign-off** checks that each commit the pull request adds ends with its author's
+  `Signed-off-by:`, as [Sign-Off][sign-off] sets.
+- **Conventional commits** checks the title, the description and each commit against
+  [Conventional Commits][conventional].
+- **Branch flow** checks the head branch's name, and that the pull request moves work along a path
+  [Branching Strategy & Workflow][branching] allows.
+
+---
+
+## ✅ The Checks
+
+Each job fails on any problem it finds, and prints each one as an `::error` line titled
+`Sign-off`, `Commit lint` or `Branch flow`. It also writes its own section of the run's summary,
+and writes nothing else. Text from a commit, a title or a branch name cannot add a link, a tag or a
+mention to the summary. It shows as code, or with its Markdown escaped. A list longer than 50 stops
+there, and the log holds every entry.
+
+Sign-off and Conventional commits list the pull request's commits through the API. A listing that
+fails is tried again after 10 seconds, then after 30, to ride out a brief outage. A `4xx` answer is
+not tried again, since it would come back the same.
+
+### Sign-Off
+
+Sign-off lists the commits the pull request adds through the API, and reads each one's message,
+author email, author login and parents. It applies [Sign-Off][sign-off] this way:
+
+- **The sign-off is the last line.** The job sets aside any `Co-authored-by:` lines at the end of
+  the message, in any letter case, and reads the line above them. A sign-off anywhere else fails,
+  and so does any other trailer below it.
+- **It takes the form `Signed-off-by: Name <email>`.** A last line that starts `Signed-off-by:` in
+  another form, such as one without its address, fails.
+- **It names the author.** The address in its angle brackets must be the commit's author email, in
+  any letter case. For a login in `bot-sign-offs`, the address set there passes too.
+
+It checks every commit the pull request adds, merge commits included, except these:
+
+- **Commits by an exempt login.** Each login in `sign-off-exempt-authors` is left out. The list is
+  empty by default, so bots sign off like people.
+- **A promotion's commits.** When the head branch is one of `long-lived-branches`, in the same
+  repository as the base, the job passes without reading a commit. Its commits were checked when
+  they merged. The default list takes in `Release`, so the back-merge counts as one. A fork's
+  branch of the same name is no promotion, and its commits are checked.
+
+A merge commit needs its sign-off too: add it with `git merge --signoff`, since `-s` there picks a
+merge strategy.
+
+Dependabot signs off with an address other than its commit email. By default, `bot-sign-offs` names
+that address for it, so its commits pass as they come. When a pull request holds more than 250
+commits, the most the API lists, or listing them fails, the job checks nothing and fails.
+
+Its summary's heading starts with the outcome. ✅ means every commit checked is signed off, and ❌
+counts the problems. ➖ marks a promotion, or a pull request whose every commit is exempt. ⚠️ means
+the API listed no commits, so none was checked. Only ❌ fails.
+Below it, the summary names the pull request and its branch. It counts the commits checked out of
+those listed, and says why any were left out. It lists the addresses a sign-off may name, and the
+exempt accounts. A Problems table links each problem to its commit.
+
+### Conventional Commits
+
+Conventional commits holds the pull request's title and description, and each commit it adds, to
+[Conventional Commits][conventional], as the account's standard narrows the specification. It reads
+the title, description, author and branches from the event, and each commit's message and author
+login through the API. The inputs set the types, the rules and the longest titles, and the
+summary's **Rules** line shows what held on the run. It applies the standard this way:
+
+- **A title** must take the form `<type>(<scope>): <emoji> <subject>`, with any `!` right before
+  the colon. A title in another form is reported as such, and nothing else in it but its length is
+  checked. Otherwise the job checks the type against `types` and the scope's kebab-case form. It
+  fails a subject that starts with a capital or ends with a full stop.
+- **The emoji** is the subject's first word, and must be one emoji: a keycap, a flag, a skin tone or
+  a joined sequence counts as one. Two or more there fail.
+- **The length** counts every character of the title, its type, scope and emoji included, and an
+  emoji can count as more than one. A commit title is held to `max-title-length`, and the pull
+  request's to `max-pull-request-title-length`, which leaves room for the `(#123)` the squash merge
+  adds.
+- **A breaking change** needs both a `!` and a `BREAKING CHANGE:` footer. In a commit, the footer
+  must sit in the last paragraph, where every line reads `Key: value`, as the first of those lines.
+  In the description, which is free-form until the squash merge, a line anywhere that starts
+  `BREAKING CHANGE:` counts. A key written `BREAKING-CHANGE:` fails.
+- **A body** is what a commit holds between its title and its trailers, so a commit with only those
+  has none. The description must not be empty.
+
+It checks every commit the pull request adds, merge commits included, except these:
+
+- **A promotion's commits.** When the head branch is one of `long-lived-branches`, in the same
+  repository, the job checks only the title and description. The default list takes in `Release`,
+  so the back-merge counts as one.
+- **Commits already on another long-lived branch.** The job compares the base with each other
+  branch in `long-lived-branches`. It leaves out each commit one of them holds, which was checked
+  when it merged there. A branch the repository lacks holds none. A branch it cannot compare leaves
+  its commits to be checked, and the job warns.
+- **Commits by an exempt login.** Each login in `commit-lint-exempt-authors` is left out, and its
+  pull request title has no length limit, though its form is still checked. The list is empty by
+  default.
+
+A merge commit is held to the standard like any other. So bring a branch up to date by a rebase,
+or by a merge whose message follows it. The message the **Update branch** button writes,
+`Merge branch …`, fails. Bots follow the rules people do. Dependabot's settings give it
+Conventional Commits titles, but it has no setting for the emoji, so `emoji-exempt-authors` lets
+its commits leave the emoji out. Its pull request's title still needs one, since the squash merge
+makes that title the commit.
+
+When a pull request holds more than 250 commits, or listing them fails, the job checks nothing,
+its title and description included, and fails.
+
+Its summary's heading gives the outcome. ✅ means everything checked passes, ❌ counts the
+problems, and ⚠️ means a branch could not be compared but nothing failed, which passes. Below it,
+the summary names the pull request with its head and base, and says whether the title and the
+description pass. It counts the commits checked out of those listed, and says why any were left
+out. It lists the rules in force and the exempt accounts. A Problems table says where each problem
+is, `Title`, `Description` or a linked commit. Any warnings follow, then a collapsed list of the
+commits checked, by title.
+
+### Branch Flow
+
+Branch flow checks that the pull request takes a path [How Work Moves][how-work-moves] allows, and
+that its head branch is named as [Naming][naming] sets. It reads only the event: the head and base
+branches, whether the head is in a fork, the default branch and the pull request's author. It calls
+no API.
+
+It follows the long-lived branches Branching Strategy & Workflow names: `Experimental`,
+`Development`, `Preview`, `Release` and `Archived`. It does not read `long-lived-branches`, since a
+list gives neither their order nor their roles. The first rule that applies, in this order, judges
+the pull request, and the summary names it:
+
+| Rule           | Applies when                                                                | Passes when                                                                                                                                                                              |
+| :------------- | :-------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Archived`     | The base is `Archived`                                                      | Never: `Archived` takes no pull requests                                                                                                                                                 |
+| `back-merge`   | The head is `Release` in the same repository, and the base is `Development` | Always                                                                                                                                                                                   |
+| `promotion`    | The head is any other long-lived branch in the same repository              | It goes one tier up: `Experimental` into `Development`, `Development` into `Preview`, or `Preview` into `Release`                                                                        |
+| `hotfix`       | The head starts with `hotfix/`                                              | The base is `Release`                                                                                                                                                                    |
+| `topic branch` | Any other head, a fork's included                                           | The base is the default branch, `Experimental`, or a branch that is not long-lived, such as the topic branch it stacks on. Never `Preview` or `Release`, whichever branch is the default |
+
+It checks the names too:
+
+- **A topic or hotfix branch** is named `<type>/<topic>`: a type from `types`, or `hotfix`, then
+  lowercase words or digits joined by hyphens.
+- **A tool's branch** needs only to start with a type from `types` and a `/`, in lowercase. The rest
+  holds the dependency's name and version. The tools are the logins in `tool-branch-authors`, which
+  holds `dependabot[bot]` by default.
+- **No branch**, head or base, takes a long-lived branch's name in other letter case.
+
+Its summary's heading gives ✅ with the head, the base and the rule, or ❌ with the head, the base
+and the count of problems. Below it, the summary states the rule in a sentence. It names the head,
+marked when it comes from a fork, and the base, marked when it is the default branch. Then come the
+rule's name, the tool that named the branch where one did, and each problem.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+Every input is optional, and a caller passes one under `with:`, as the table below shows. No job
+reads a file from the repository, so no configuration file changes a check.
+
+<!-- generated by tests/doc_blocks.py from pull-request-checks.yml: inputs -->
+
+| Input                           | Type    | Default                                                                            | Description                                                                                                                                                                                                                                                                                                                                                        |
+| :------------------------------ | :------ | :--------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sign-off-exempt-authors`       | string  | Empty                                                                              | Comma-separated logins whose commits are left out. Empty by default: bots sign off like people.                                                                                                                                                                                                                                                                    |
+| `bot-sign-offs`                 | string  | `dependabot[bot]=support@github.com`                                               | Newline-separated 'login=email' pairs: the address a bot's sign-off names where it differs from the bot's commit email. Dependabot signs off as <support@github.com>.                                                                                                                                                                                              |
+| `long-lived-branches`           | string  | `Experimental, Development, Preview, Release`                                      | Comma-separated branches whose pull requests are promotions. A promotion's commits were checked when they merged, so Sign-off passes it and Commit Lint checks only its title and description. Commit Lint also leaves out any commit already on one of these branches. Branch Flow follows the branches Branching Strategy & Workflow names, whatever this lists. |
+| `types`                         | string  | `feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security` | Comma-separated commit types a title may use, and a topic branch's name may start with.                                                                                                                                                                                                                                                                            |
+| `require-scope`                 | boolean | `true`                                                                             | Every title names a scope.                                                                                                                                                                                                                                                                                                                                         |
+| `require-emoji`                 | boolean | `true`                                                                             | Every title puts one emoji between the colon and the subject.                                                                                                                                                                                                                                                                                                      |
+| `emoji-exempt-authors`          | string  | `dependabot[bot]`                                                                  | Comma-separated logins whose commits may leave out the emoji, because their tool has no setting for it. Their pull request titles still need one, since the squash merge makes that title the commit.                                                                                                                                                              |
+| `max-title-length`              | number  | `72`                                                                               | The longest a commit title may be, in characters, type, scope and emoji included.                                                                                                                                                                                                                                                                                  |
+| `max-pull-request-title-length` | number  | `65`                                                                               | The longest a pull request title may be. The squash merge adds ' (#123)', and the result must fit in max-title-length.                                                                                                                                                                                                                                             |
+| `require-body`                  | boolean | `true`                                                                             | Every commit, and the pull request's description, has a body.                                                                                                                                                                                                                                                                                                      |
+| `commit-lint-exempt-authors`    | string  | Empty                                                                              | Comma-separated logins whose commits are left out, and whose pull request titles may be longer. Empty by default: bots follow the same rules as people, and Dependabot's settings give it Conventional Commits titles. Their titles' form is still checked.                                                                                                        |
+| `tool-branch-authors`           | string  | `dependabot[bot]`                                                                  | Comma-separated logins of tools that name their own branches from a setting, such as Dependabot's pull-request-branch-name. Their branch names must start with '\<type>/' and be in lowercase, as Dependency Management sets, since the rest holds the dependency's name and version.                                                                              |
+
+<!-- end of generated block -->
+
+<!-- generated by tests/doc_blocks.py from pull-request-checks.yml: outputs -->
+
+It sets no outputs.
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+Each job asks only for what the table below shows, and the calling job grants what they ask for.
+Sign-off and Conventional commits read the commits through the API, and Branch flow reads only the
+event. A run started by a pull request from a fork holds a read-only token, as
+[Pull Requests From Forks][forks] sets out, and one Dependabot starts holds what the calling job
+grants, as GitHub's [Troubleshooting Dependabot on GitHub Actions][dependabot-actions] explains. No
+job writes or uses a secret, so each checks those pull requests as it checks any other.
+
+<!-- generated by tests/doc_blocks.py from pull-request-checks.yml: jobs -->
+
+| Job                  | ID            | Asks for                                                                                                    |
+| :------------------- | :------------ | :---------------------------------------------------------------------------------------------------------- |
+| Sign-off             | `sign-off`    | `contents: read`: read the repository's commits<br />`pull-requests: read`: list the pull request's commits |
+| Conventional commits | `commit-lint` | `contents: read`: read the repository's commits<br />`pull-requests: read`: list the pull request's commits |
+| Branch flow          | `branch-flow` | Nothing                                                                                                     |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+A repository calls it from its 🔀 Pull Request caller, at a release's commit, as
+[Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its
+name is the first half of each check name, such as `pull-request-checks / Sign-off`. The caller
+runs on an edit too, as [Calling The Universal Workflows][calling] sets, so a corrected title or
+description is checked again.
+
+<!-- generated by tests/doc_blocks.py from pull-request-checks.yml: calling-job -->
+
+```yaml
+jobs:
+  pull-request-checks:
+    name: pull-request-checks
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    uses: tannergolden/.github/.github/workflows/pull-request-checks.yml@<release-commit> # <version>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+Sign-off and Conventional commits start an error about a commit, the title or the description with
+where it is: `Commit …:` or `Pull request:`. The quotes below leave that out. Fix a commit on
+its branch, then push with `--force-with-lease`, as [Fixing A Commit][fixing] sets out. Fix a title
+or description by editing the pull request, and its checks run again.
+
+| The run says                                                                                            | Because                                                                                                                         | Do this                                                                                                                                         |
+| :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `has no 'Signed-off-by:'; commit with -s`                                                               | The commit's message has no sign-off                                                                                            | Add the missing sign-off                                                                                                                        |
+| `has no 'Signed-off-by:'; merge with --signoff`                                                         | A merge commit's message has no sign-off                                                                                        | Add the missing sign-off. To merge again, use `git merge --signoff`                                                                             |
+| `'Signed-off-by:' is not at the end, beside the co-authors`                                             | A line other than `Co-authored-by:` follows the sign-off, or the last sign-off lacks a name or an address in angle brackets     | Move the sign-off to the end, beside any `Co-Authored-By:` lines, with a name and then the address in angle brackets                            |
+| `its sign-off, '…', is not 'Signed-off-by: Name <email>'`                                               | The last line starts `Signed-off-by:` but is in another form, such as one without its address                                   | Write it as `Signed-off-by: Name <email>`, with the author's email                                                                              |
+| `the sign-off names …, not the author's email …`                                                        | The sign-off names an address other than the commit's author email                                                              | Sign off with the address the commit is authored with. For a bot that signs off with another address, pass its `login=email` in `bot-sign-offs` |
+| `This pull request has … commits; at most 250 can be checked. Split it.`                                | It holds more commits than the API lists, so Sign-off and Conventional commits check nothing                                    | Split it into smaller pull requests, as [Sizing A Pull Request][sizing] sets out                                                                |
+| `❌ Sign-off: could not finish` or `❌ Conventional commits: could not finish`                          | Listing the pull request's commits through the API failed on each try, so the job checked nothing                               | Read gh's message, which the summary quotes, then run the job again                                                                             |
+| `title is not '<type>(<scope>): <subject>'`                                                             | The title does not take the form at all, such as `fix!(api): …` or a `Merge branch …` commit                                    | Write the title in the form [The Title][title] sets. Replace a `Merge branch …` commit by rebasing onto the base                                |
+| `title type '…' is not one of: …`                                                                       | The type is not in `types`                                                                                                      | Use a type the list names                                                                                                                       |
+| `title has no scope`                                                                                    | The title names no scope                                                                                                        | Add a kebab-case scope, such as `(auth)`                                                                                                        |
+| `title scope '…' is not a kebab-case noun`                                                              | The scope holds a capital, a space or a mark other than a hyphen                                                                | Write the scope in lowercase words or digits joined by hyphens                                                                                  |
+| `title has no emoji between the colon and the subject`                                                  | The subject's first word is not one emoji                                                                                       | Put one emoji and a space before the subject. On Dependabot's pull request, edit the title: only its commits may leave the emoji out            |
+| `title has … emoji between the colon and the subject, not one`                                          | The subject's first word holds two or more emoji                                                                                | Keep one emoji and drop the rest                                                                                                                |
+| `title has no subject`                                                                                  | Nothing follows the emoji                                                                                                       | Say what the change does after the emoji                                                                                                        |
+| `title subject starts with a capital`                                                                   | The subject's first character is a capital                                                                                      | Start the subject in lowercase                                                                                                                  |
+| `title subject ends with a full stop`                                                                   | The subject ends with `.`                                                                                                       | Drop the full stop                                                                                                                              |
+| `title is … characters; the most is …`                                                                  | The title runs past `max-title-length` for a commit, or `max-pull-request-title-length` for the pull request                    | Shorten it, keeping in mind that an emoji can count as more than one character                                                                  |
+| `marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer`                                 | The title has a `!`, but no footer says what breaks                                                                             | Add the footer, or drop the `!` if nothing breaks                                                                                               |
+| `has a 'BREAKING CHANGE:' footer but no '!' before the colon`                                           | A footer marks a break the title does not                                                                                       | Add the `!` right before the colon, or drop the footer                                                                                          |
+| `the 'BREAKING CHANGE:' footer is not the first footer`                                                 | Another trailer sits above it in the commit's last paragraph                                                                    | Move it to the top of the trailers                                                                                                              |
+| `writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space`                                | The key holds a hyphen                                                                                                          | Write `BREAKING CHANGE:`, with a space                                                                                                          |
+| `has no body saying why`                                                                                | The commit holds only a title, or a title and its trailers                                                                      | Reword it with a body that says why, as [The Body][body] sets out                                                                               |
+| `the description is empty, and it is the record the squash commit links to`                             | The pull request has no description                                                                                             | Write one, as [The Title & Body][title-body] sets out                                                                                           |
+| `Could not compare the base with …, so the commits this pull request carries from it are checked too.`  | Comparing the base with that long-lived branch failed, and not because the branch is missing                                    | Leave it while the check passes. Otherwise run the job again, so the commits that branch holds are left out                                     |
+| `'…' is not '<type>/<topic>' in lowercase words joined by hyphens, such as feat/sign-in-page`           | The head branch's name breaks the form                                                                                          | Push the work to a branch named as [Naming][naming] sets, and open the pull request from it. Renaming a pull request's head branch closes it    |
+| `'…' starts with '…', which is not one of: …`                                                           | The name starts with a type the error does not list                                                                             | Push the work to a branch with a type the list names, and open the pull request from it                                                         |
+| `'…' must start with '<type>/' and be in lowercase; set the tool's branch name prefix`                  | A tool in `tool-branch-authors` named the branch without a type, or with a capital                                              | Set the tool's branch name prefix, as [Dependency Management][dependency-management] sets for Dependabot                                        |
+| `'…' differs from a long-lived branch's name only in letter case`                                       | The head or the base takes a long-lived branch's name in other letter case                                                      | Name a topic branch `<type>/<topic>`, and target a long-lived branch by its exact name                                                          |
+| `a hotfix branch merges into Release, not …`                                                            | A `hotfix/` branch targets a branch other than `Release`                                                                        | Change the base to `Release`, or move work that can wait to a `<type>/<topic>` branch                                                           |
+| `a topic branch merges into …, or stacks on another topic branch, never into …`                         | A topic branch targets `Preview` or `Release`, even as the default branch, or `Development` while another branch is the default | Change the base to a branch the message names. Put a fix for `Release` that cannot wait for the next promotion on a `hotfix/<topic>` branch     |
+| `… does not merge into …: a promotion goes one tier up, and only Release merges back, into Development` | A long-lived branch targets a branch other than the tier above it                                                               | Change the base to the tier above, as [How Work Moves][how-work-moves] sets out                                                                 |
+| `Archived takes no pull requests`                                                                       | The base is `Archived`                                                                                                          | Close the pull request                                                                                                                          |
+
+---
+
+## 🔗 See Also
+
+- [Conventional Commits][conventional]: the form of each title, body and trailer, and the sign-off.
+- [Branching Strategy & Workflow][branching]: the long-lived branches, how topic branches are
+  named, and the paths work takes between them.
+- [Pull Requests & Code Reviews][pull-requests]: the title and description a squash merge makes
+  into a commit.
+- [Continuous Integration & Delivery][ci]: the checks a merge needs, and what a run for a fork
+  holds.
+- [Universal Workflows][universal]: how a repository calls and pins this workflow.
+- [Dependency Management][dependency-management]: the settings that name Dependabot's branches.
+- [Callers](../references/Callers.md): which of this repository's callers run it, and what each
+  grants.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
+[title]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-the-title
+[body]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-the-body
+[sign-off]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-sign-off
+[fixing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-fixing-a-commit
+[branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
+[how-work-moves]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-how-work-moves
+[naming]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#naming
+[pull-requests]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md
+[sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request
+[title-body]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-the-title--body
+[ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
+[required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
+[forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[calling]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-calling-the-universal-workflows
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[dependency-management]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
+[dependabot-actions]: https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions
+
+---
+
+<div align="center">
+
+**Every commit signed off, every title in form, every branch on its path.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
