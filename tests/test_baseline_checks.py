@@ -162,7 +162,7 @@ class SecretScanRange(unittest.TestCase):
                 result, scanned = self.scan(BEFORE=before, AFTER=after)
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual(scanned, 2)
-                self.assertIn("### Secret scan: no leaks found in 2 commits", result.summary)
+                self.assertIn("### ✅ Gitleaks: no leaks in 2 commits", result.summary)
 
     def test_a_range_git_cannot_list_fails_before_gitleaks_runs(self):
         head = self.repo.commit("base", {"base.txt": "base\n"})
@@ -173,7 +173,7 @@ class SecretScanRange(unittest.TestCase):
             "::error title=Secret scan::Git cannot list the commits to scan (", result.log
         )
         self.assertIn(f"{'f' * 64}..{head}), so none were scanned.", result.log)
-        self.assertNotIn("no leaks found", result.summary)
+        self.assertNotIn("no leaks", result.summary)
 
     def test_a_change_made_only_in_a_merge_is_scanned_in_every_scope(self):
         self.repo.commit("base", {"config.txt": "value = a\n"})
