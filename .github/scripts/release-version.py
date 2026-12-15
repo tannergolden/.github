@@ -520,11 +520,15 @@ def git(*args):
 
 
 def api(path):
-    """One GET from the REST API through gh, every page of a list joined into one."""
-    out = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", path], check=True, capture_output=True, text=True
-    ).stdout
-    pages = json.loads(out)
+    """One GET from the REST API through gh, every page of a list joined into one. What gh says
+    about a failure goes to the log."""
+    command = ["gh", "api", "--paginate", "--slurp", path]
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode:
+        said = done.stderr.strip().splitlines() or [f"exit code {done.returncode}"]
+        logged(f"gh api {path} failed: {said[0]}", *said[1:])
+        raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
+    pages = json.loads(done.stdout)
     if all(isinstance(page, list) for page in pages):
         return [item for page in pages for item in page]
     return pages[0]

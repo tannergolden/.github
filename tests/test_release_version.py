@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1737,6 +1738,76 @@ class NoteWriteFailure(unittest.TestCase):
                     "#3: v0.1.0-rc.1; the note is not written, since the write failed.", log
                 )
                 self.assertNotIn("cannot comment", log)
+
+
+# A gh that fails its first FAILS calls with STDERR, then answers each with STDOUT, counting its
+# calls in FAKE_DIR.
+FAILS_THEN_ANSWERS = """
+import os, sys
+
+count = os.path.join(os.environ["FAKE_DIR"], "calls")
+calls = int(open(count).read()) + 1 if os.path.exists(count) else 1
+open(count, "w").write(str(calls))
+if calls <= int(os.environ["FAILS"]):
+    sys.stderr.write(os.environ["STDERR"])
+    sys.exit(1)
+sys.stdout.write(os.environ["STDOUT"])
+"""
+
+
+class Api(unittest.TestCase):
+    """api() through gh: what gh said about a failure goes to the log."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        gh = self.folder / "gh"
+        gh.write_text(f"#!{sys.executable}\n{FAILS_THEN_ANSWERS}", encoding="utf-8")
+        gh.chmod(0o755)
+
+    def call(self, fails, stderr):
+        """api() on a gh that fails FAILS times with STDERR first. Returns its answer or error,
+        how many calls gh took and what went to the log."""
+        env = {
+            "PATH": f"{self.folder}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DIR": str(self.folder),
+            "FAILS": str(fails),
+            "STDERR": stderr,
+            # --slurp gives every page in a list, so one object comes as a list of one.
+            "STDOUT": '[{"default_branch": "Development"}]',
+        }
+        log = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(log):
+            try:
+                found = rv.api("repos/owner/repo")
+            except subprocess.CalledProcessError as error:
+                found = error
+        calls = int((self.folder / "calls").read_text())
+        return found, calls, log.getvalue()
+
+    def test_a_failed_call_ends_with_gh_s_message_in_the_log(self):
+        found, calls, log = self.call(3, "gh: Not Found (HTTP 404)")
+        self.assertIsInstance(found, subprocess.CalledProcessError)
+        self.assertEqual(calls, 1)
+        self.assertIn("gh api repos/owner/repo failed: gh: Not Found (HTTP 404)\n", log)
+
+    def test_gh_s_message_cannot_run_a_workflow_command(self):
+        forged = "gh: x\n::warning title=Forged::Injected\ny ##[warning]Forged (HTTP 404)"
+        found, _, log = self.call(3, forged)
+        self.assertIsInstance(found, subprocess.CalledProcessError)
+        lines = log.splitlines()
+        token = lines[0].removeprefix("::stop-commands::")
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(lines[-1], f"::{token}::")
+        self.assertEqual(
+            lines[1:-1],
+            [
+                "gh api repos/owner/repo failed: gh: x",
+                "::warning title=Forged::Injected",
+                "y ##[warning]Forged (HTTP 404)",
+            ],
+        )
 
 
 if __name__ == "__main__":
