@@ -1,0 +1,189 @@
+<!--
+title: '🚢 VERSIONING & ROLLOUT'
+description: 'What a release of this repository holds and what reaches every repository without one, how the breaking-change check catches a change that could break a caller, how a release is cut, and how each repository moves to it or back. Read it before you change a universal workflow, cut a release or move a pin.'
+type: guide
+keywords: [semantic versioning, breaking changes, workflow interface, release tags, pinning, dependabot, rollback]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🚢 VERSIONING & ROLLOUT
+
+<a name="top"></a>
+
+**What each release of this repository holds, and how every repository moves to it.**
+
+_A repository moves when its pin does, and only then._
+
+</div>
+
+---
+
+## 💡 What A Release Holds
+
+A repository takes in this repository's work in three ways, and only one of them waits for a
+release:
+
+| What                                                                    | Reaches a repository                                                                                |
+| :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------- |
+| The universal workflows, and the scripts in `.github/scripts/` they run | When its callers' pins move to a release that holds the change                                      |
+| The community health files GitHub serves from this repository           | As soon as the change reaches the default branch, in every repository without its own copy          |
+| The shared settings, labels and rulesets                                | The next time the owner runs the [settings workflow](../operations/Repository-Settings-Workflow.md) |
+
+So a release holds the universal workflows, each a file in `.github/workflows/` whose name does not
+start with a dot, and the scripts in `.github/scripts/` that some of them check out at the commit
+they run from. The callers named `.github-*.yml` run only in this repository, and ship nothing.
+
+A version follows [Releases & Versioning][releases], including how a version before `1.0.0` counts a
+change that breaks a caller, and [Changing A Universal Workflow][changing] sets which changes break
+one.
+
+---
+
+## ✅ The Breaking-Change Check
+
+The `lint` job of every pull request into this repository runs
+[`workflow-interface.py`](../../.github/scripts/workflow-interface.py). It compares each universal
+workflow on the pull request's base with the same file on its head, and fails when a change could
+break a caller and the pull request does not say it is breaking. What it compares is what a calling
+job depends on:
+
+| It fails when                                                         | Since                                                                                             |
+| :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| A workflow is removed or renamed, or can no longer be called          | Every call to it fails                                                                            |
+| An input or secret is removed or renamed, or becomes required         | A call that passes it, or leaves it out, fails                                                    |
+| A new input or secret is required                                     | Every call that leaves it out fails                                                               |
+| An input changes type                                                 | A call that passes the old type fails                                                             |
+| An output is removed or renamed                                       | A caller that reads it gets nothing                                                               |
+| The calling job must grant a permission it did not, or a higher level | The call fails until each caller grants it                                                        |
+| A job is removed or renamed, or its matrix changes                    | Its check is renamed, and a ruleset that requires the old name waits for a check that never comes |
+
+A changed default fails nothing. The run warns instead, since the change breaks only a caller that
+relied on the old default.
+
+A pull request the check flags passes in one of three ways, and the run lists each change it passed:
+
+- **It says it is breaking**, with a `!` before the colon of its title or a `BREAKING CHANGE:`
+  footer in its description, as [Conventional Commits][conventional] marks one. Pull Request Triage
+  then labels it `semver: major`.
+- **It says why no caller breaks**, with a line in its description that starts `Not breaking:` and
+  gives the reason, such as a renamed job that no ruleset requires. [Validation][pr-validation] asks
+  for that line.
+- **It is a promotion**, or the back-merge, from one long-lived branch of this repository to
+  another. Each change in it was judged on the topic pull request that brought it.
+
+A topic pull request runs the base's copy of the script, so a pull request that edits the script
+cannot loosen the check on itself. A promotion runs the copy it carries.
+
+---
+
+## 🔢 Choosing The Version
+
+Each pull request's `semver:` label says how far it moves the version:
+
+- **Pull Request Triage sets the label** from the pull request's title, by the
+  [bump table][version-numbers], or `semver: major` when the pull request says it is breaking.
+- **A change to a shipped file takes at least `semver: patch`**, whatever its title, so a `docs`,
+  `test` or `ci` title cannot hold back a release. Here the shipped files are
+  `.github/workflows/[!.]*.yml` and `.github/scripts/*`, which
+  [`.github-pull-request.yml`](../../.github/workflows/.github-pull-request.yml) passes to Pull
+  Request Triage. A script that only this repository's callers run errs toward a release.
+- **A promotion or hotfix pull request gets a version note.** Pull Request Triage's Release preview
+  job works out the version the labels of the pull requests it holds lead to, and comments it there.
+
+---
+
+## 🚀 Cutting A Release
+
+[Cutting A Release][cutting] sets the steps and [Tags][tags] the rules for each tag. In this
+repository, they run as follows:
+
+1. **Promote** `Development` into `Preview` by pull request, with a merge commit. Its version note
+   proposes the candidate, such as `v1.2.0-rc.1`.
+2. **Tag** that merge commit with the version, as a signed, annotated tag, and push it.
+   [🏷️ Release Tag](../../.github/workflows/.github-release-tag.yml) checks the tag and drafts a
+   pre-release with its notes.
+3. **Publish** the draft once its notes read right. A candidate starts no post in Discussions.
+4. **Promote** `Preview` into `Release` by pull request, then tag its merge commit with the release
+   version, such as `v1.2.0`. 🏷️ Release Tag checks it and drafts the release.
+5. **Publish** the release. The discussion posts workflow then announces it in Announcements, and
+   the issue status workflow takes `status: awaiting release` off each issue it ships.
+
+The release notes group each pull request by its labels, as
+[`.github/release.yml`](../../.github/release.yml) sets, and leave out the promotions. A
+[hotfix][hotfixes] merges into `Release` by pull request and is tagged the same way.
+
+---
+
+## 📌 Moving A Repository To A Release
+
+Each repository calls every universal workflow at the commit of a release, with its version in a
+comment, as [Pinning A Release][pinning] sets out:
+
+- **Dependabot moves the pins.** Its version updates open a pull request in each repository that
+  moves every pin, and the version beside it, to the new release, as
+  [Dependency Management][dependabot] sets out.
+- **That pull request runs the new release.** A pull request runs the workflow files on its own
+  branch, so its checks show what the release does to that repository before it merges.
+- **A person merges it**, one repository at a time, after reading the release's notes and the
+  pull request's checks.
+- **A repository that has not moved keeps working.** Each release's commit stays, and its tag never
+  moves, so an older pin runs as it always did.
+
+---
+
+## 🧯 Rolling Back
+
+[Rolling Back][rolling-back] sets the rules. In this repository, they work as follows:
+
+- **A repository goes back on its own.** Revert the pull request that moved its pins, so it runs the
+  previous release again. Until the fix is released, leave unmerged any pull request that moves it
+  back to the broken release.
+- **This repository fixes forward.** Revert the cause on `Development`, or fix it, cut the next
+  version, and mark the broken release as Rolling Back sets out. Each repository then moves to the
+  fix as to any release.
+- **A community health file has no release to go back to.** Revert the pull request that changed
+  it, and every repository without its own copy shows the old version once the revert reaches the
+  default branch.
+
+---
+
+## 🔗 See Also
+
+- [Releases & Versioning][releases]: version numbers, tags, release notes, and rolling back.
+- [Universal Workflows][universal]: how a repository pins this repository, and which changes break
+  a caller.
+- [Conventional Commits][conventional]: how a title or footer marks a breaking change.
+- [Dependency Management][dependabot]: how Dependabot keeps every pin current.
+- [Repository Settings Workflow](../operations/Repository-Settings-Workflow.md): how the shared
+  settings, labels and rulesets reach every repository.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[releases]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md
+[version-numbers]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-version-numbers
+[tags]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-tags
+[cutting]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-cutting-a-release
+[hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#hotfixes
+[rolling-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-rolling-back
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[changing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-changing-a-universal-workflow
+[conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
+[pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
+[dependabot]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
+
+---
+
+<div align="center">
+
+**Released once, and taken up by each repository in its own time.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>

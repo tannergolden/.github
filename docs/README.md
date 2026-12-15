@@ -1,0 +1,79 @@
+<!--
+title: '📚 DOCUMENTATION'
+description: 'Every page about what this repository provides, grouped by the part of the work it covers, with where to start for a task. Read it to find the page you need.'
+type: index
+keywords: [table of contents, documentation map, where to start, universal workflows, repository settings, releases]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 📚 DOCUMENTATION
+
+<a name="top"></a>
+
+**Every page about what this repository provides, and what each one covers.**
+
+_How each part works here, and which standard says why._
+
+</div>
+
+---
+
+## 💡 How To Read These
+
+These pages say how this repository's workflows, scripts and files work. The
+[standards](https://github.com/tannergolden/standards/blob/HEAD/docs/README.md) set the rules they
+carry out, and each page links to the standard behind it rather than repeating it.
+
+---
+
+## 🧭 Where To Start
+
+| To                                                   | Read                                                                       |
+| :--------------------------------------------------- | :------------------------------------------------------------------------- |
+| Bring every repository's settings in line            | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) |
+| Release this repository, or move a repository to one | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)               |
+
+---
+
+## 🌿 Distribution
+
+How a change to this repository is checked, released and taken up.
+
+| Document                                                     | Covers                                                                                                    |
+| :----------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| [Versioning & Rollout](distribution/Versioning-&-Rollout.md) | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back |
+
+---
+
+## 🔧 Operations
+
+How every repository on the account is kept in line.
+
+| Document                                                                   | Covers                                                                                     |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures |
+
+---
+
+## 🔗 See Also
+
+- [Repository Defaults](../README.md): what this repository gives every repository on the account.
+- [Standards](https://github.com/tannergolden/standards/blob/HEAD/docs/README.md): every rule these
+  pages carry out.
+
+---
+
+<div align="center">
+
+**How it works, kept beside the files that do the work.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
