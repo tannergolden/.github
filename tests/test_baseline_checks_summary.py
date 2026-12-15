@@ -106,7 +106,11 @@ class Repo:
 
 
 # Gitleaks 8.30.1 answers "version" with its version, writes its JSON report where --report-path
-# says, logs to stderr and exits 0 when clean, 2 (--exit-code 2) on leaks and 1 on an error.
+# says, logs to stderr and exits 0 when clean, 2 (--exit-code 2) on leaks and 1 on an error. Like
+# Gitleaks, it stops with a fatal line before it scans when its configuration does not load, here
+# one that holds BROKEN, and quotes the configuration, as Gitleaks' panic over a regex does; "dir"
+# scans a directory, which here holds nothing to find. Each scan's configuration goes to
+# FAKE_CONFIGS.
 FAKE_GITLEAKS = """
     import json, os, shutil, sys
 
@@ -114,6 +118,17 @@ FAKE_GITLEAKS = """
     if args == ["version"]:
         print("8.30.1")
         sys.exit(0)
+    config = open(args[args.index("--config") + 1], encoding="utf-8").read()
+    if "BROKEN" in config:
+        sys.stderr.write("\\x1b[90m3:15AM\\x1b[0m \\x1b[31mFTL\\x1b[0m \\x1b[1munable to load"
+                         " gitleaks config, err: While parsing config: toml: expected"
+                         " character ]\\x1b[0m\\n")
+        sys.stderr.write(config)
+        sys.exit(1)
+    if args[0] == "dir":
+        sys.exit(0)
+    with open(os.environ["FAKE_CONFIGS"], "a", encoding="utf-8") as configs:
+        configs.write(config)
     with open(os.environ["FAKE_CALLS"], "a", encoding="utf-8") as calls:
         calls.write(json.dumps(args) + "\\n")
     if os.environ.get("FAKE_REPORT"):
@@ -173,6 +188,7 @@ class Gitleaks(unittest.TestCase):
         self.head = self.repo.commit({"b.txt": "b\n"})
         self.path = tools(self.folder, gitleaks=FAKE_GITLEAKS)
         self.calls = self.folder / "calls"
+        self.configs = self.folder / "configs"
         self.script, _ = step("baseline-checks.yml", "secret-scan", "Scan the commits")
 
     def scan(self, leaks=None, status=0, log="", **env):
@@ -201,6 +217,7 @@ class Gitleaks(unittest.TestCase):
             "BEFORE": "",
             "AFTER": "",
             "FAKE_CALLS": str(self.calls),
+            "FAKE_CONFIGS": str(self.configs),
             "FAKE_REPORT": str(report),
             "FAKE_STATUS": str(status),
             "FAKE_LOG": log,
@@ -460,6 +477,106 @@ class Gitleaks(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Commits in range:** 2", result.summary)
+
+    def test_a_panic_is_quoted_by_the_line_that_says_why(self):
+        # Gitleaks 8.30.1 panics on a rule whose regex does not compile, exiting 2 with no report.
+        panic = (
+            "panic: regexp: Compile(`(`): error parsing regexp: missing closing ): `(`\n\n"
+            "goroutine 1 [running]:\nmain.main()\n\t/gitleaks/main.go:18 +0x9d\n"
+        )
+        result = self.scan(status=2, log=panic)
+        self.assertEqual(result.code, 2, result.log)
+        self.assertIn(
+            "so the scan did not finish: `` panic: regexp: Compile(`(`): error parsing regexp: "
+            "missing closing ): `(` ``",
+            result.summary,
+        )
+
+    def test_a_pull_request_whose_own_configuration_does_not_load_fails_before_it_can_merge(self):
+        # The base's copy would scan it cleanly, and once merged its own copy would stop the scan
+        # of every pull request after it, the one that fixes it included.
+        head = self.repo.commit({".gitleaks.toml": "BROKEN\n"})
+        result = self.scan(HEAD_SHA=head)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error file=.gitleaks.toml,title=Secret scan::This pull request's .gitleaks.toml "
+            "does not load, so once merged it would stop the scan of every pull request after "
+            "it. Gitleaks' log above says why.",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Gitleaks: configuration does not load\n\n"
+            "This pull request's `.gitleaks.toml` does not load, so nothing was scanned: `unable "
+            "to load gitleaks config, err: While parsing config: toml: expected character ]`. "
+            "Once merged, it would stop the scan of every pull request after it.\n",
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_a_configuration_that_does_not_load_cannot_run_a_workflow_command(self):
+        # Gitleaks' error can quote the configuration, which the pull request wrote.
+        head = self.repo.commit({".gitleaks.toml": f"BROKEN\n{INJECTED}\n{FORGED}\n"})
+        result = self.scan(HEAD_SHA=head)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(f"{INJECTED}\n{FORGED}\n", result.log)
+        # Only stop-commands, the token that resumes them, and the step's own error run.
+        ran = commands(result.log)
+        self.assertEqual([ran[0], *ran[2:]], ["stop-commands", "error"], ran)
+        self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+
+    def test_a_pull_request_that_removes_the_named_configuration_fails_before_it_can_merge(self):
+        base = self.repo.commit({"ci/gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        self.repo.git("rm", "-q", "ci/gitleaks.toml")
+        self.repo.git("commit", "-q", "-m", "chore: drop the configuration")
+        result = self.scan(
+            CONFIG_PATH="ci/gitleaks.toml",
+            BASE_SHA=base,
+            HEAD_SHA=self.repo.git("rev-parse", "HEAD"),
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error title=Secret scan::This pull request removes ci/gitleaks.toml, which "
+            "config-path names, so once merged it would stop the scan of every pull request "
+            "after it.",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Gitleaks: configuration removed\n\n"
+            "This pull request removes `ci/gitleaks.toml`, which config-path names, so nothing "
+            "was scanned. Once merged, it would stop the scan of every pull request after it, the "
+            "one that brings it back included.\n",
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_a_base_configuration_that_does_not_load_gives_way_to_the_default_rules(self):
+        # Such as one a newer Gitleaks rejects. The default rules are ones no pull request can
+        # loosen, so the one that fixes the configuration can merge, and so can one that leaves it.
+        base = self.repo.commit({".gitleaks.toml": "BROKEN\n"})
+        fixed = self.repo.commit({".gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        self.repo.git("switch", "-q", "--detach", base)
+        left = self.repo.commit({"c.txt": "c\n"})
+        for case, head in (("fixes it", fixed), ("leaves it", left)):
+            with self.subTest(case):
+                self.repo.git("checkout", "-q", head)
+                self.configs.unlink(missing_ok=True)
+                result = self.scan(BASE_SHA=base, HEAD_SHA=head)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn(
+                    "::warning title=Secret scan::The base commit's .gitleaks.toml does not load, "
+                    "so this pull request is scanned with Gitleaks' default rules. Gitleaks' log "
+                    "above says why.",
+                    result.log,
+                )
+                self.assertEqual(
+                    self.configs.read_text(encoding="utf-8"), "[extend]\nuseDefault = true\n"
+                )
+                self.assertIn(
+                    "- **Configuration:** Gitleaks' default rules, as `.gitleaks.toml` from the "
+                    "base commit does not load: `unable to load gitleaks config, err: While "
+                    "parsing config: toml: expected character ]`",
+                    result.summary,
+                )
 
     def test_a_range_git_cannot_list_fails_with_a_summary(self):
         result = self.scan(HEAD_SHA="d" * 64)
@@ -920,6 +1037,27 @@ class WorkflowLint(unittest.TestCase):
             summary,
         )
 
+    def test_workflow_files_only_in_a_subfolder_are_still_linted(self):
+        # Given no files, actionlint lints every .yml and .yaml under .github/workflows, nested
+        # ones and those in a hidden folder too, so finding only those is not finding none.
+        for name in WORKFLOWS:
+            Path(self.repo, name).unlink()
+        for name in (".github/workflows/release/ci.yml", ".github/workflows/.drafts/ci.yaml"):
+            Path(self.repo, name).parent.mkdir()
+            Path(self.repo, name).write_text("on: pushh\n", encoding="utf-8")
+            with self.subTest(name):
+                errors = [lint_error(name, 1, "events", 'unknown Webhook event "pushh"')]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1, audited=[name])
+                self.assertEqual(runs["ACTIONLINT"].code, 1)
+                self.assertIn(
+                    f"::error file={name},line=1,col=5,title=actionlint (events)::",
+                    runs["ACTIONLINT"].log,
+                )
+                self.assertTrue(summary.startswith("### ❌ Workflow lint: 1 problem in 1 file\n"))
+                self.assertIn(f"- `{name}`\n", summary)
+            Path(self.repo, name).unlink()
+            Path(self.repo, name).parent.rmdir()
+
     def test_hostile_names_come_out_escaped_in_the_summary_and_the_annotations(self):
         findings = [finding("template-injection", HOSTILE, 0, HOSTILE)]
         runs, summary, _ = self.lint(findings=findings, zizmor_status=14)
@@ -1026,6 +1164,49 @@ class RepositoryHygiene(unittest.TestCase):
             "LF |\n",
             result.summary,
         )
+
+    def test_editorconfig_problems_point_at_the_line_to_change(self):
+        # A wrong value is shown at its own line, a missing root at the section it goes before,
+        # and a missing [*] key at that section, or at no line when the file has none.
+        root = "it needs 'root = true' before its first section"
+        star = [
+            f"its [*] section needs '{rule}'"
+            for rule in (
+                "charset = utf-8",
+                "end_of_line = lf",
+                "insert_final_newline = true",
+                "trim_trailing_whitespace = true",
+            )
+        ]
+        cases = {
+            "wrong and missing values": (
+                "# EditorConfig\nroot = false\n\n[*]\ncharset = latin1\nend_of_line = lf\n"
+                "insert_final_newline = true\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(2, root), (5, star[0]), (4, star[3])],
+            ),
+            "no root and no [*] section": (
+                "# EditorConfig\n\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(3, root), *((0, message) for message in star)],
+            ),
+            "no sections at all": (
+                "# EditorConfig\n",
+                [(0, root), *((0, message) for message in star)],
+            ),
+        }
+        for case, (config, expected) in cases.items():
+            with self.subTest(case):
+                self.repo.commit({**GOOD, ".editorconfig": config})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                found = re.findall(
+                    r"^::error file=\.editorconfig(?:,line=(\d+))?,title=Repository hygiene::(.*)$",
+                    result.log,
+                    re.MULTILINE,
+                )
+                self.assertEqual(found, [(str(n or ""), m) for n, m in expected])
+                self.assertIn(
+                    f"| `.editorconfig` | {expected[0][0] or ''} | {root} |\n", result.summary
+                )
 
     def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
         self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
