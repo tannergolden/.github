@@ -21,8 +21,8 @@ name: Content Checks
 # branch conflicts with its base carries it, and loses it once the author resolves the conflict. A
 # push to a branch rechecks every open pull request into that branch, since moving the base is what
 # makes most conflicts; a pull request event rechecks that pull request. A pull request from a fork
-# or Dependabot is labeled on the next push to its base, since runs Dependabot or a fork starts
-# carry a read-only token. Reads only what GitHub reports about each pull request.
+# is labeled on the next push to its base, since a run a fork starts carries a read-only token.
+# Reads only what GitHub reports about each pull request.
 
 on:
   workflow_call:
@@ -196,6 +196,10 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          # setup-node caches npm by itself when the caller's package.json names npm as its package
+          # manager, and then fails without a lock file at the root. This job installs nothing with
+          # npm, so it caches nothing.
+          package-manager-cache: false
 
       - name: List the files
         id: files
@@ -244,6 +248,74 @@ jobs:
                       return f"extends {target}, which is not a JSON or YAML file"
               return None
 
+          # Prettier loads a configuration that holds only a string as a shared package, whatever
+          # its format: JSON, JSON5 or YAML, which a .prettierrc without an extension is read as. A
+          # TOML file always holds a table. It also reads the prettier key of package.json and of
+          # package.yaml. No YAML or JSON5 parser comes with Python, so the start of the value
+          # decides: a string starts with a quote, a block scalar, or a plain word that YAML does
+          # not read as null, a boolean or a number.
+          json5_string = re.compile(r"""(?:\s|//[^\n\r\u2028\u2029]*|/\*.*?\*/)*["']""", re.S)
+          yaml_plain = re.compile(r"~|null|Null|NULL|true|True|TRUE|false|False|FALSE|[-+]?[0-9]+|0o[0-7]+"
+                                  r"|0x[0-9a-fA-F]+|[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?"
+                                  r"|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)")
+
+          def yaml_kind(text):
+              """Whether a YAML document holds a mapping, a string or something else, read from where
+              its value starts, past comments, the document marker, tags and anchors. A value that
+              starts as no mapping does, such as an alias, counts as a string."""
+              lines = text.lstrip("\ufeff").splitlines()
+              for number, line in enumerate(lines):
+                  rest = re.sub(r"^(---(?=\s|$))?\s*([!&]\S*\s*)*", "", line.strip())
+                  if not rest or rest[0] in "#%" or rest == "...":
+                      continue
+                  if rest[0] == "{" or re.match(r"\?(\s|$)", rest):
+                      return "mapping"
+                  if rest[0] == "[" or re.match(r"-(\s|$)", rest):
+                      return "other"
+                  quoted = re.match(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""", rest)
+                  if quoted:
+                      return "mapping" if re.match(r"\s*:(\s|$)", rest[quoted.end():]) else "string"
+                  if rest[0] in "\"'|>*":
+                      return "string"
+                  plain = re.sub(r"\s#.*", "", rest)
+                  if re.search(r":(\s|$)", plain):
+                      return "mapping"
+                  more = [l.strip() for l in lines[number + 1:] if l.strip() and l.strip()[0] != "#"]
+                  return "other" if yaml_plain.fullmatch(" ".join([plain] + more)) else "string"
+              return "other"
+
+          def prettier_string(name, text):
+              """Whether a .prettierrc file holds only a string, read in the format its name gives."""
+              text = text.lstrip("\ufeff")
+              if name.endswith(".json"):
+                  try:
+                      return isinstance(json.loads(text), str)
+                  except ValueError:
+                      return False
+              if name.endswith(".json5"):
+                  return json5_string.match(text) is not None
+              return not name.endswith(".toml") and yaml_kind(text) == "string"
+
+          def package_prettier(name, text):
+              """What a package.json or package.yaml sets under its prettier key: the kind yaml_kind
+              names, or None when the key is not there, and the value's text. A package.yaml is not
+              read, since only a YAML parser finds every way to write the key: in flow style,
+              indented, behind an anchor, as an explicit ? key, or spelled with escapes. So one that
+              mentions prettier in any case, or holds a backslash, counts as unread, with which of
+              the two as its text."""
+              if name == "package.yaml":
+                  if re.search("prettier", text, re.I):
+                      return "unread", "mentions prettier"
+                  if "\\" in text:
+                      return "unread", "holds a backslash, which YAML can use to spell prettier"
+                  return None, ""
+              try:
+                  value = json.loads(text)["prettier"]
+              except (ValueError, KeyError, TypeError):
+                  return None, ""
+              kind = "string" if isinstance(value, str) else "mapping" if isinstance(value, dict) else "other"
+              return kind, json.dumps(value)
+
           files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
           if os.environ["CONFIG"]:
               files.append(os.environ["CONFIG"])
@@ -258,21 +330,24 @@ jobs:
               if data_file.search(path):
                   text = open(path, encoding="utf-8", errors="replace").read()
                   why = loads_code(text)
-                  body = text.strip()
-                  # A .prettierrc holding only a string names a shared configuration package.
-                  if not why and name == ".prettierrc" and body and ":" not in body and not body.startswith("{"):
+                  if not why and name.startswith(".prettierrc") and prettier_string(name, text):
                       why = "names a shared configuration package"
                   if why:
                       problems.append((path, why))
-              elif name == "package.json":
-                  try:
-                      value = json.load(open(path, encoding="utf-8")).get("prettier")
-                  except (ValueError, AttributeError):
-                      continue
-                  if isinstance(value, str):
+              elif name in ("package.json", "package.yaml"):
+                  text = open(path, encoding="utf-8", errors="replace").read().lstrip("\ufeff")
+                  kind, value = package_prettier(name, text)
+                  if kind == "string":
                       problems.append((path, "names a shared Prettier configuration package"))
-                  elif isinstance(value, dict) and loads_code(json.dumps(value)):
+                  elif kind == "mapping" and loads_code(value):
                       problems.append((path, "sets a Prettier configuration that loads plugins"))
+                  elif kind == "unread":
+                      problems.append((path, (
+                          f"{value}. Without a YAML parser this check cannot read a package.yaml as "
+                          "Prettier does, so it refuses any that mentions prettier or holds a "
+                          "backslash, even one that lists prettier only as a dependency. Move "
+                          "Prettier's settings to .prettierrc.json, and a manifest that lists "
+                          "prettier to package.json")))
           for path, why in problems:
               print(f"::error file={path},title=Prose lint::{path} {why}. This check runs none of the "
                     "repository's code, so use a JSON or YAML configuration that sets rules only.")
@@ -335,8 +410,8 @@ jobs:
         if: steps.files.outputs.count != '0' && inputs.check-spelling
         env:
           TYPOS_REQUIREMENT: >-
-            typos==1.52.2
-            --hash=sha256:b49520a7b8daaec6956441c841bbf53bc1b221877db3891a363e32c5d4be48a1
+            typos==1.53.0
+            --hash=sha256:c4bb011a3f73e7dcea6d5a8e753e5922219ac965df8a92973689c7c5644dcd74
         run: |
           set -euo pipefail
           python3 -m venv "${RUNNER_TEMP}/typos"
@@ -364,7 +439,13 @@ jobs:
                   continue
               found += 1
               fixes = ", ".join(item.get("corrections") or []) or "no suggestion"
-              print(f"::error file={esc(item['path'])},line={item['line_num']},title=Spelling::'{item['typo']}' should be {fixes}.")
+              # A misspelling in a file's name comes with no line. The repository's typos
+              # configuration can set any correction, so the message is escaped too.
+              line_num = item.get("line_num")
+              where = f"file={esc(item['path'])}" + (f",line={line_num}" if line_num else "")
+              typo = f"'{item['typo']}'" + ("" if line_num else " in the file name")
+              message = f"{typo} should be {fixes}.".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error {where},title=Spelling::{message}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Spelling: {found} misspellings\n")
           sys.exit(1 if found else 0)
@@ -522,7 +603,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          ACTOR: ${{ github.actor }}
           DELETED: ${{ github.event.deleted }}
           BRANCH: ${{ github.ref_name }}
           NUMBER: ${{ github.event.pull_request.number }}
@@ -536,9 +616,6 @@ jobs:
           repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
 
           # The job ends here, passing, rather than being skipped, which would list as a skipped check.
-          if os.environ["ACTOR"] == "dependabot[bot]":
-              print("A run Dependabot starts carries a read-only token, so the next push to the base labels its pull requests.")
-              sys.exit(0)
           if os.environ["EVENT"] == "push" and os.environ["DELETED"] == "true":
               print("The push deleted the branch, so no pull request is left to check.")
               sys.exit(0)
@@ -566,28 +643,50 @@ jobs:
               print(f"::warning title=Merge conflict::The label '{label}' does not exist here, so none is set.")
               sys.exit(0)
 
-          conflicts = 0
-          for number in numbers:
-              # GitHub works out mergeability in the background: null means not yet known.
-              pr = None
+          def settled():
+              """Yields each pull request's number with what GitHub reports about it once it knows the
+              mergeability, or with None if it does not in time. GitHub works it out in the
+              background: null means not yet known. Each round asks again about every pull request
+              still unknown, so they wait together, and asking stops after five minutes, well inside
+              the job's timeout."""
+              unknown, deadline = list(numbers), time.monotonic() + 300
               for wait in (0, 3, 5, 10, 15, 20):
-                  time.sleep(wait)
-                  pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
-                  if pr["mergeable"] is not None or pr["state"] != "open":
+                  if not unknown or time.monotonic() + wait > deadline:
                       break
-              if pr["state"] != "open" or pr["mergeable"] is None:
+                  time.sleep(wait)
+                  for number in list(unknown):
+                      if time.monotonic() > deadline:
+                          break
+                      pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
+                      if pr["mergeable"] is not None or pr["state"] != "open":
+                          unknown.remove(number)
+                          yield number, pr
+              for number in unknown:
+                  yield number, None
+
+          conflicts = 0
+          for number, pr in settled():
+              if pr is None:
                   print(f"#{number}: mergeability unknown, so its label is left as it is.")
                   continue
+              if pr["state"] != "open":
+                  print(f"#{number}: closed, so its label is left as it is.")
+                  continue
               has = label in {l["name"] for l in pr["labels"]}
-              conflicting = pr["mergeable"] is False and pr.get("mergeable_state") == "dirty"
+              # mergeable is false when GitHub's test merge cannot merge the branch into its base.
+              conflicting = pr["mergeable"] is False
               if conflicting:
                   conflicts += 1
               if conflicting and not has:
                   gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
                   print(f"#{number}: conflicts with {pr['base']['ref']}; labeled.")
               elif has and not conflicting:
-                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}")
-                  print(f"#{number}: no longer conflicts; label removed.")
+                  # A 404 means the label is gone already, taken off since GitHub reported it.
+                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
+                  r = gh("-X", "DELETE", path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      sys.exit(f"gh api -X DELETE {path} failed: {r.stderr.strip()}")
+                  print(f"#{number}: no longer conflicts; label {'already gone' if r.returncode else 'removed'}.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Merge conflict: {conflicts} of {len(numbers)} pull requests conflict\n")
           PY
