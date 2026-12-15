@@ -18,6 +18,7 @@ RELEASE = "status: awaiting release"
 SHA = "a" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
     "EVENT": "pull_request",
     "ACTION": "opened",
     "PR_NUMBER": "12",
@@ -259,7 +260,12 @@ class IssueStatus(unittest.TestCase):
                     self.assertEqual(result.code, 0, result.log)
                     self.assertTrue(removed(result, 7, status))
                     self.assertFalse(removed(result, 7, "type: bug"))
-                    self.assertIn("- #7: no status label", result.summary)
+                    shown = "not planned" if reason == "not_planned" else "a duplicate"
+                    self.assertIn(
+                        f"| [#7](https://github.com/owner/repo/issues/7) | `{status}` | none | "
+                        f"closed as {shown} |",
+                        result.summary,
+                    )
 
     def test_an_issue_closed_as_a_duplicate_keeps_any_other_status(self):
         labels = route(r"/issues/7/labels$", ["status: needs triage", "type: bug"])
