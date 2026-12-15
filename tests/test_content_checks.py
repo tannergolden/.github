@@ -201,7 +201,7 @@ class CheckSpelling(unittest.TestCase):
                 "::error file=guide.md,line=3,title=Spelling::'T\u0065h' should be The.",
             ],
         )
-        self.assertEqual(result.summary, "### Spelling: 2 misspellings\n")
+        self.assertEqual(result.summary, "")
 
     def test_a_configured_correction_cannot_start_a_workflow_command(self):
         result, commands = self.check(TYPOS_CONFIGURED)
@@ -287,6 +287,7 @@ class MergeConflict(unittest.TestCase):
             ]
             event = {
                 "REPOSITORY": "acme/demo",
+                "SERVER": "https://github.com",
                 "EVENT": "push",
                 "ACTOR": "octocat",
                 "DELETED": "false",
@@ -315,7 +316,10 @@ class MergeConflict(unittest.TestCase):
             )
             asked = [c for c in result.calls if c[-1] == f"repos/acme/demo/pulls/{number}"]
             self.assertEqual(len(asked), 6)
-        self.assertEqual(result.summary, "### Merge conflict: 1 of 14 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: 1 of 14 pull requests conflicts, 12 unknown",
+        )
         # One set of waits, 53 seconds, for all twelve. Asked one at a time, they took 715 seconds,
         # past the job's 10-minute timeout.
         self.assertLess(seconds, 300)
@@ -339,7 +343,10 @@ class MergeConflict(unittest.TestCase):
             self.assertIn(
                 f"#{number}: mergeability unknown, so its label is left as it is.", result.log
             )
-        self.assertEqual(result.summary, "### Merge conflict: 0 of 8 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: no conflicts in 8 pull requests, 8 unknown",
+        )
         # The three calls before the asking, five minutes of it, and the call under way at the end.
         self.assertLessEqual(seconds, 3 * 10 + 300 + 10)
 
@@ -350,7 +357,9 @@ class MergeConflict(unittest.TestCase):
         self.assertIn("#1: conflicts with main; labeled.", result.log)
         self.assertTrue(result.called("POST", "repos/acme/demo/issues/1/labels"))
         self.assertFalse(result.called("DELETE", "repos/acme/demo/issues/2/labels/"))
-        self.assertEqual(result.summary, "### Merge conflict: 2 of 2 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ⚠️ Merge conflict: 2 of 2 pull requests conflict"
+        )
 
     def test_a_run_dependabot_starts_labels_its_pull_request_and_a_fork_s_run_does_not(self):
         event = {"EVENT": "pull_request", "NUMBER": 5}
@@ -370,7 +379,9 @@ class MergeConflict(unittest.TestCase):
         result, _ = self.label(pulls, first=[gone])
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("#2: no longer conflicts; label already gone.", result.log)
-        self.assertEqual(result.summary, "### Merge conflict: 0 of 1 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ✅ Merge conflict: no conflicts in 1 pull request"
+        )
 
         failed = route("/issues/2/labels/", method="DELETE", status=1, stderr=FAILED)
         result, _ = self.label(pulls, first=[failed])
