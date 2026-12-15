@@ -112,18 +112,18 @@ class SignOff(unittest.TestCase):
         return run(self.script, {**SIGN_OFF_ENV, **env}, found)
 
     def test_signed_commits_pass_and_say_what_was_checked_and_left_out(self):
-        merge = signed(3, "Merge", parents=2)
+        merge = signed(3, parents=2)
         result = self.check([signed(1), signed(2), merge, signed(4, "", login="ci-bot")])
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(
             result.summary,
-            "### ✅ Sign-off: 2 commits signed off\n\n"
+            "### ✅ Sign-off: 3 commits signed off\n\n"
             f"Checked that each commit {PULL} adds ends with a `Signed-off-by:` naming its "
             "author, beside any `Co-Authored-By:` lines, which certifies the Developer "
-            "Certificate of Origin. Merge commits are left out, and so are commits by exempt "
-            "accounts.\n\n"
+            "Certificate of Origin. A merge commit is held to it too, and commits by exempt "
+            "accounts are left out.\n\n"
             f"- **Pull request:** {PULL}, from `fix/auth`\n"
-            "- **Commits checked:** 2 of 4; left out: 1 merge commit and 1 by exempt accounts\n"
+            "- **Commits checked:** 3 of 4; left out: 1 by exempt accounts\n"
             "- **Sign-off must name:** the commit's author email, or for `dependabot[bot]`, "
             "`support@github.com`\n"
             "- **Exempt accounts:** `ci-bot`\n",
@@ -156,6 +156,24 @@ class SignOff(unittest.TestCase):
         self.assertIn(f"::error title=Sign-off::Commit {sha(1)[:12]}: has no", result.log)
         self.assertEqual(result.log.count("::error title=Sign-off::"), 4)
 
+    def test_a_merge_commit_signs_off_like_any_other(self):
+        # Conventional Commits has every commit sign off, a merge included. git merge's -s picks a
+        # strategy, so a merge is told to use --signoff.
+        result = self.check([signed(1), signed(3, "Merge", parents=2)])
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: 1 problem in 2 commits\n"))
+        self.assertIn(
+            f"| {link(3)} | has no `Signed-off-by:`; merge with `--signoff` |\n", result.summary
+        )
+        self.assertIn(
+            f"::error title=Sign-off::Commit {sha(3)[:12]}: has no 'Signed-off-by:'; merge with "
+            "--signoff\n",
+            result.log,
+        )
+        result = self.check([signed(1), signed(3, parents=2)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("- **Commits checked:** 2 of 2\n", result.summary)
+
     def test_a_long_problem_list_stops_at_50_and_the_log_has_every_one(self):
         result = self.check([signed(n, "") for n in range(1, 56)], COMMITS="55")
         self.assertEqual(result.code, 1)
@@ -177,15 +195,12 @@ class SignOff(unittest.TestCase):
         )
 
     def test_a_run_that_checks_no_commit_says_why(self):
-        merge = signed(3, "Merge", parents=2)
         cases = [
             ([signed(4, "", login="ci-bot")], "### ➖ Sign-off: every commit exempt\n\n"),
-            ([merge], "### ⚠️ Sign-off: no commits checked\n\n"),
             ([], "### ⚠️ Sign-off: no commits checked\n\n"),
         ]
         whys = [
             f"Every commit {PULL} adds is by an exempt account, so none was checked.",
-            f"None of the commits {PULL} adds was checked: merge commits are left out.",
             f"The API listed no commits for {PULL}, so none was checked.",
         ]
         for (commits, heading), why in zip(cases, whys, strict=True):
