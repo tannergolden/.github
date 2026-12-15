@@ -47,8 +47,9 @@ on:
         default: Experimental, Development, Preview, Release
       run-on-private:
         description: >-
-          Run on a private repository. Leave false unless the repository has a GitHub Code Security
-          license, without which dependency review refuses to run.
+          Run on a private repository. Leave false unless the repository has GitHub Code Security or
+          GitHub Advanced Security, without which dependency review refuses to run. Only a GitHub
+          Team or Enterprise plan can buy them, so no private repository of a personal account can.
         type: boolean
         required: false
         default: false
