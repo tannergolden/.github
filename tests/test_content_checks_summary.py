@@ -1043,6 +1043,20 @@ class MergeConflict(unittest.TestCase):
             f"The call `GET repos/owner/repo/pulls/4` failed: `{FAILED}`.", result.summary
         )
 
+    def test_a_failed_label_lookup_fails_the_job_rather_than_calling_the_label_missing(self):
+        # Only a 404 means the label is missing: a brief outage must not pass the check unchecked.
+        found = answers([pull(3, False, "dirty")])
+        found.insert(0, route(r"repos/owner/repo/labels/", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertNotIn("::warning", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            f"The call `GET repos/owner/repo/labels/status%3A%20conflict` failed: `{FAILED}`.\n",
+            result.summary,
+        )
+
     def test_a_label_already_gone_is_reported_as_gone(self):
         found = answers([pull(4, True, "clean", ["status: conflict"])])
         found.insert(0, route(r"/issues/4/labels/", method="DELETE", status=1, stderr=GONE))
