@@ -757,7 +757,8 @@ jobs:
               lines += ["", f"#### Problems ({len(problems)})", ""] + [f"- {text(p[:200])}" for p in problems]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("\n".join(lines) + "\n")
+          # A branch name may hold %, which the runner decodes in a command's message.
           for p in problems:
-              print(f"::error title=Branch flow::{p}")
+              print("::error title=Branch flow::" + p.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           sys.exit(1 if problems else 0)
           PY

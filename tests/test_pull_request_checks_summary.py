@@ -695,6 +695,17 @@ class BranchFlow(unittest.TestCase):
         )
         self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
 
+    def test_a_branch_name_cannot_change_its_annotation(self):
+        # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's
+        # message, so the name is escaped: feat/x%0Ay would otherwise split its annotation.
+        result = self.check(HEAD_REF="feat/x%0Ay")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Branch flow::'feat/x%250Ay' is not '<type>/<topic>' in lowercase words "
+            "joined by hyphens, such as feat/sign-in-page\n",
+            result.log,
+        )
+
     def test_a_hostile_branch_name_shows_as_code_or_escaped(self):
         result = self.check(HEAD_REF=HOSTILE)
         self.assertEqual(result.code, 1)
