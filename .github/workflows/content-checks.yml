@@ -1,28 +1,9 @@
 name: Content Checks
 
-# The shared jobs a caller runs on every pull request and push, held in one file so the Actions list
-# stays short. Each job runs every time a caller calls this, so none lists as skipped, and each
-# keeps its own permissions and inputs. What each one does:
-#
-# Prose Lint: Checks the caller's Markdown against Document Styling & Formatting: structure with
-# markdownlint, layout with Prettier, spelling with typos, links and anchors with lychee, and the
-# writing rules no linter knows: no em dash, and none of the stock, minimizing or non-inclusive
-# phrases the standard bans. Reads text files, and fetches the links they hold. It runs none of the
-# caller's code: a markdownlint or Prettier configuration that would load code fails the check. Each
-# tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos and
-# lychee downloads by SHA-256.
-#
-# License Check: Checks that the repository's own license is the one its owner chose: the SPDX
-# identifier GitHub detects in the license file, or no license file at all for an
-# all-rights-reserved repository, whose README must then say so. Dependency licenses belong to
-# Dependency Review. Reads the license through the API and the README from the checkout.
-#
-# Merge Conflict: Keeps the conflict label true, as Repository Labels sets: a pull request whose
-# branch conflicts with its base carries it, and loses it once the author resolves the conflict. A
-# push to a branch rechecks every open pull request into that branch, since moving the base is what
-# makes most conflicts; a pull request event rechecks that pull request. A pull request from a fork
-# is labeled on the next push to its base, since a run a fork starts carries a read-only token.
-# Reads only what GitHub reports about each pull request.
+# The shared jobs a caller runs on every pull request and push: Prose lint checks the Markdown,
+# License check checks the repository's own license, and Merge conflict keeps the conflict label
+# true. They share one file so the Actions list stays short, and each keeps its own permissions
+# and inputs. docs/distribution/Content-Checks.md sets out how each one works.
 
 on:
   workflow_call:
