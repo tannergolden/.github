@@ -21,13 +21,14 @@ _Usable by everyone, whatever they use to get around._
 
 ---
 
-## 🎯 The Aim
-
 > [!NOTE]
 > This is the **default accessibility page** for repositories owned by
-> [@tannergolden](https://github.com/tannergolden). It applies to any repository that does not
-> publish its own `ACCESSIBILITY.md`. Where a repository ships its own, report a barrier as that one
-> says.
+> [@tannergolden](https://github.com/tannergolden). It applies to any repository without its own
+> `ACCESSIBILITY.md`. Where a repository ships its own, report a barrier as that one says.
+
+---
+
+## 🎯 The Aim
 
 Anyone should be able to use this repository, its code and docs, with a keyboard alone, a screen
 reader, magnification, voice control or anything else. Where it has a user interface, it aims to
