@@ -1165,6 +1165,49 @@ class RepositoryHygiene(unittest.TestCase):
             result.summary,
         )
 
+    def test_editorconfig_problems_point_at_the_line_to_change(self):
+        # A wrong value is shown at its own line, a missing root at the section it goes before,
+        # and a missing [*] key at that section, or at no line when the file has none.
+        root = "it needs 'root = true' before its first section"
+        star = [
+            f"its [*] section needs '{rule}'"
+            for rule in (
+                "charset = utf-8",
+                "end_of_line = lf",
+                "insert_final_newline = true",
+                "trim_trailing_whitespace = true",
+            )
+        ]
+        cases = {
+            "wrong and missing values": (
+                "# EditorConfig\nroot = false\n\n[*]\ncharset = latin1\nend_of_line = lf\n"
+                "insert_final_newline = true\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(2, root), (5, star[0]), (4, star[3])],
+            ),
+            "no root and no [*] section": (
+                "# EditorConfig\n\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(3, root), *((0, message) for message in star)],
+            ),
+            "no sections at all": (
+                "# EditorConfig\n",
+                [(0, root), *((0, message) for message in star)],
+            ),
+        }
+        for case, (config, expected) in cases.items():
+            with self.subTest(case):
+                self.repo.commit({**GOOD, ".editorconfig": config})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                found = re.findall(
+                    r"^::error file=\.editorconfig(?:,line=(\d+))?,title=Repository hygiene::(.*)$",
+                    result.log,
+                    re.MULTILINE,
+                )
+                self.assertEqual(found, [(str(n or ""), m) for n, m in expected])
+                self.assertIn(
+                    f"| `.editorconfig` | {expected[0][0] or ''} | {root} |\n", result.summary
+                )
+
     def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
         self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
         result = self.check()

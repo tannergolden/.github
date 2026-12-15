@@ -1026,25 +1026,32 @@ jobs:
                   problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
 
           if ".editorconfig" in tracked:
-              section, root, star = None, False, {}
-              for raw in open(".editorconfig", encoding="utf-8"):
+              # Each problem points at the line to change: a wrong value's own line, else the first
+              # section, which a missing root goes before, or the first [*] section, which a missing
+              # key goes in. With no such line, the problem is the file's (line 0).
+              section, first, star_at, root, star = None, 0, 0, None, {}
+              for number, raw in enumerate(open(".editorconfig", encoding="utf-8"), 1):
                   line = raw.strip()
                   if not line or line[0] in "#;":
                       continue
                   if line.startswith("[") and line.endswith("]"):
                       section = line[1:-1]
+                      first = first or number
+                      if section == "*":
+                          star_at = star_at or number
                       continue
                   key, _, value = (part.strip().lower() for part in line.partition("="))
                   if section is None and key == "root":
-                      root = value == "true"
+                      root = value, number
                   elif section == "*":
-                      star[key] = value
-              if not root:
-                  problems.append((".editorconfig", 1, "it needs 'root = true' before its first section"))
+                      star[key] = value, number
+              if not root or root[0] != "true":
+                  problems.append((".editorconfig", root[1] if root else first, "it needs 'root = true' before its first section"))
               for key, value in (("charset", "utf-8"), ("end_of_line", "lf"),
                                  ("insert_final_newline", "true"), ("trim_trailing_whitespace", "true")):
-                  if star.get(key) != value:
-                      problems.append((".editorconfig", 1, f"its [*] section needs '{key} = {value}'"))
+                  found, at = star.get(key, (None, star_at))
+                  if found != value:
+                      problems.append((".editorconfig", at, f"its [*] section needs '{key} = {value}'"))
 
           for path in filter(None, git("ls-files", "-z", "--cached", "--ignored", "--exclude-standard").split("\0")):
               problems.append((path, 0, "is tracked although an ignore rule matches it"))
