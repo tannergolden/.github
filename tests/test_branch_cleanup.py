@@ -11,6 +11,7 @@ SHA = "a" * 64
 # The event: pull request 12, from feat/x, closes without merging.
 ENV = {
     "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
     "NUMBER": "12",
     "HEAD_REF": "feat/x",
     "HEAD_SHA": SHA,
@@ -99,7 +100,11 @@ class BranchCleanup(unittest.TestCase):
             result.log,
         )
         self.assertIsNone(re.search(r"^::error::", result.log, re.M), result.log)
-        self.assertIn("### Branch cleanup: feat/x stays: deleting it failed.", result.summary)
+        self.assertIn(
+            "### ⚠️ Branch cleanup: deletion refused, kept\n\n`feat/x` stays: deleting it failed: "
+            "`gh: Validation Failed (HTTP 422) ::error::forged 100%`\n",
+            result.summary,
+        )
 
     def test_a_deletion_that_finds_the_branch_gone_reads_as_gone(self):
         for error in ("gh: Reference does not exist (HTTP 422)", "gh: Not Found (HTTP 404)"):
