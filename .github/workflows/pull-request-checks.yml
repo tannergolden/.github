@@ -463,18 +463,33 @@ jobs:
           KEYCAP_BASES = set("#*0123456789")
           OTHER_BASES = set("‼⁉〽ℹ↔◻◼◽◾⤴⤵〰🏻🏼🏽🏾🏿")
 
-          def is_emoji(word):
-              # Any one emoji, which may be several code points: symbols joined by U+200D, a
-              # U+FE0F variation selector, skin tones, tag characters or a keycap.
-              if not word:
-                  return False
-              first, rest = word[0], word[1:]
-              joined = {unicodedata.category(c) for c in rest if c not in OTHER_BASES}
-              if joined - {"So", "Sk", "Mn", "Me", "Cf"}:
-                  return False
-              if first in KEYCAP_BASES:
-                  return "\u20e3" in rest
-              return unicodedata.category(first) == "So" or first in OTHER_BASES
+          def is_flag_letter(c):
+              return "\U0001f1e6" <= c <= "\U0001f1ff"
+
+          def emoji_count(word):
+              """How many emoji WORD is, or 0 when it holds anything else. One emoji may be several
+              code points: a keycap, a flag's two letters, or symbols joined by U+200D, each with
+              any U+FE0F variation selector, skin tone or tag characters after it."""
+              count, i = 0, 0
+              while i < len(word):
+                  count += 1
+                  while True:
+                      c, start = word[i], i
+                      if c not in KEYCAP_BASES and c not in OTHER_BASES:
+                          if unicodedata.category(c) != "So":
+                              return 0
+                      i += 2 if is_flag_letter(c) and is_flag_letter(word[i + 1 : i + 2]) else 1
+                      while i < len(word) and word[i] != "\u200d":
+                          if unicodedata.category(word[i]) not in ("Sk", "Mn", "Me", "Cf"):
+                              break
+                          i += 1
+                      if c in KEYCAP_BASES and "\u20e3" not in word[start:i]:
+                          return 0
+                      # U+200D joins the next symbol on; any other symbol starts another emoji.
+                      if word[i : i + 1] != "\u200d" or i + 1 == len(word):
+                          break
+                      i += 1
+              return count
 
           def check_title(title, limit, emoji=True):
               found = []
@@ -492,9 +507,12 @@ jobs:
                   found.append(f"scope '{scope}' is not a kebab-case noun")
               subject = m.group("subject")
               words = subject.split(" ", 1)
-              if len(words) == 2 and is_emoji(words[0]):
+              count = emoji_count(words[0]) if len(words) == 2 else 0
+              if count:
                   subject = words[1]
-              elif require_emoji and emoji:
+              if require_emoji and emoji and count > 1:
+                  found.append(f"has {count} emoji between the colon and the subject, not one")
+              elif require_emoji and emoji and not count:
                   found.append("has no emoji between the colon and the subject")
               if not subject.strip():
                   found.append("has no subject")
