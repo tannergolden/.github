@@ -641,6 +641,48 @@ class BranchFlow(unittest.TestCase):
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
 
+    def test_the_topic_rule_names_each_place_once_whatever_the_default(self):
+        # Experimental as the default takes spikes as the default branch, and Preview or Release
+        # as the default still takes no topic branch, so neither is offered.
+        cases = {
+            "Experimental": (
+                "merges into the default branch, `Experimental`, or into the topic branch it "
+                "stacks on; never into Preview or Release.",
+                "Release",
+                "- a topic branch merges into the default branch, Experimental, or stacks on "
+                "another topic branch, never into Release: only a hotfix goes into Release",
+            ),
+            "Release": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Release",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Release, though it is the default branch: only a "
+                "hotfix goes into Release",
+            ),
+            "Preview": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Preview",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Preview, though it is the default branch: only the "
+                "promotion from Development goes into Preview",
+            ),
+        }
+        for default, (lead, base, row) in cases.items():
+            with self.subTest(default=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF=base)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"\n\nA topic branch, named `<type>/<topic>`, {lead}\n\n", result.summary
+                )
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # Experimental takes a spike whichever branch is the default.
+        for default in ("Experimental", "Development", "Preview", "Release"):
+            with self.subTest(spike=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF="Experimental")
+                self.assertEqual(result.code, 0, result.log)
+
     def test_a_tool_s_branch_needs_only_its_type_and_lowercase(self):
         result = self.check(
             HEAD_REF="build/npm_and_yarn/lodash-4.17.21", PR_AUTHOR="dependabot[bot]"

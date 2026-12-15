@@ -678,6 +678,13 @@ jobs:
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
               return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
 
+          def into(name):
+              """Where a topic branch goes, each named once, with the default branch's name shown by
+              name(): the default branch, unless only promotions and hotfixes reach it, and
+              Experimental, for a spike, when it is not the default."""
+              places = [f"the default branch, {name(default)}"] if default not in ("Preview", "Release") else []
+              return ", into ".join(places + (["Experimental for a spike"] if default != "Experimental" else []))
+
           def look_alike(name):
               # No other branch takes a long-lived name in any letter case.
               return any(name.lower() == n.lower() and name != n for n in long_lived)
@@ -716,7 +723,11 @@ jobs:
               elif not is_hotfix and base in long_lived and (
                   base not in (default, "Experimental") or base in ("Preview", "Release")
               ):
-                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, never into {base}: only a hotfix goes into Release")
+                  why = {"Preview": "only the promotion from Development goes into Preview",
+                         "Release": "only a hotfix goes into Release"}.get(base)
+                  problems.append(f"a topic branch merges into {into(str)}, or stacks on another topic branch, "
+                                  f"never into {base}{', though it is the default branch' if base == default else ''}"
+                                  f"{f': {why}' if why else ''}")
 
           rules = {
               "Archived": "Archived takes no pull requests.",
@@ -724,8 +735,9 @@ jobs:
                            "Preview into Release.",
               "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
               "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
-              "topic branch": f"A topic branch, named `<type>/<topic>`, merges into the default branch, {code(default)}, into "
-                              "Experimental for a spike, or into the topic branch it stacks on; never into Preview or Release.",
+              "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
+                              "branch it stacks on; never into Preview or Release"
+                              + (", even as the default branch." if default in ("Preview", "Release") else "."),
           }
           lead = rules[rule]
           facts = [f"- **Head:** {code(head)}" + ("" if same else ", from a fork"),
