@@ -1,16 +1,22 @@
 """Pull Request Labels: the semver label a pull request event sets, run as the workflow runs it,
 with a fake gh that serves the pull request's files and records the labels it adds."""
 
+import base64
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from fake_api import needs_yq
+from fake_gh import route, run, step
+from test_workflows import Context, runs
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pull-request-triage.yml"
 
@@ -314,6 +320,446 @@ class SecurityUpdates(unittest.TestCase):
         self.assertNotIn("type: security", added["9"])
         # One run reads the alerts once, however many pull requests it labels.
         self.assertEqual(self.log.read_text().count("dependabot/alerts"), 1)
+
+
+@needs_yq
+class ReadOnlyRuns(unittest.TestCase):
+    """Only a fork's run holds a read-only token: GitHub gives a run Dependabot starts what the
+    caller's permissions ask for, so it labels its own pull request at once."""
+
+    def read_only(self, env, head, actor):
+        """Whether the step counts its token as read-only, as GitHub evaluates READ_ONLY."""
+        pull_request = Context(head=Context(repo=Context(full_name=head)))
+        github = Context(
+            repository="owner/repo", actor=actor, event=Context(pull_request=pull_request)
+        )
+        return runs(env["READ_ONLY"], github)
+
+    def test_only_a_fork_s_run_is_read_only(self):
+        for job, name in (("pr-size", "Count and label"), ("pr-labels", "Label by the title")):
+            _, env = step("pull-request-triage.yml", job, name)
+            with self.subTest(job=job):
+                self.assertFalse(self.read_only(env, "owner/repo", "dependabot[bot]"))
+                self.assertFalse(self.read_only(env, "owner/repo", "someone"))
+                self.assertTrue(self.read_only(env, "someone/repo", "someone"))
+
+
+TYPE_LABELS = "feat=type: feature\nfix=type: bug\nperf=type: performance\nsecurity=type: security"
+LABEL_ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "NUMBER": "7",
+    "HEAD_REF": "fix/x",
+    "HEAD_REPOSITORY": "owner/repo",
+    "READ_ONLY": "false",
+    "TITLE": "fix(x): 🐛 a",
+    "OLD_TITLE": "",
+    "AUTHOR": "someone",
+    "BODY": "",
+    "TYPE_LABELS": TYPE_LABELS,
+    "NO_RELEASE": "docs, test, ci",
+    "LONG_LIVED": "Experimental, Development, Preview, Release",
+    "PROMOTION_LABEL": "type: release",
+    "INHERITED": "type: accessibility, type: security, type: deprecation, area:",
+    "SHIPPED": "",
+}
+
+
+def open_pull(number, title, labels, head="fix/x", repo="owner/repo"):
+    return {
+        "number": number,
+        "title": title,
+        "body": "",
+        "labels": [{"name": name} for name in labels],
+        "user": {"login": "someone"},
+        "head": {"ref": head, "repo": {"full_name": repo}},
+    }
+
+
+def closing(*labels):
+    """The answer to the query for the issues a pull request closes: one issue with these labels,
+    or none without any."""
+    nodes = [{"name": name} for name in labels]
+    issue = {"repository": {"nameWithOwner": "owner/repo"}, "labels": {"nodes": nodes}}
+    issues = [issue] if labels else []
+    return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": issues}}}}}
+
+
+def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
+    """The fake gh's answers for the labels step: pull request 7's labels on an event, the open
+    pull requests on a schedule, the issues each closes, and every label existing. remove answers
+    a label's removal, which succeeds by default."""
+    return [
+        route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+        route(r"/issues/7/labels$", json.dumps(list(current))),
+        route(r"/pulls\?state=open", [list(pulls)]),
+        route(r"/pulls\?state=closed", []),
+        route(r"^repos/owner/repo/labels/", {}),
+        route(r"^graphql$", closing(*issue_labels)),
+        remove or route(r"/issues/\d+/labels/", method="DELETE"),
+        route(r"/issues/\d+/labels$", method="POST"),
+    ]
+
+
+def changed(result):
+    """The labels the step added and removed, by pull request number."""
+    added, removed = {}, {}
+    for args in result.calls:
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        path = next((a for a in args if a.startswith("repos/")), "")
+        if method == "POST":
+            number = path.split("/")[4]
+            names = (a.split("=", 1)[1] for a in args if a.startswith("labels[]="))
+            added.setdefault(number, set()).update(names)
+        elif method == "DELETE":
+            number, label = path.split("/")[4], path.split("/")[6]
+            removed.setdefault(number, set()).add(urllib.parse.unquote(label))
+    return added, removed
+
+
+@needs_yq
+class TitleSwaps(unittest.TestCase):
+    """A title's type label goes once the title names another type, whichever run sees it."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def test_a_scheduled_run_swaps_the_type_label_of_a_retitled_pull_request(self):
+        # A fork's pull request retitled from feat to fix: its own run could not write.
+        pull = open_pull(7, "fix(x): 🐛 a", ["type: feature", "semver: minor"], repo="someone/repo")
+        routes = label_routes(pulls=[pull])
+        result = run(self.script, {**LABEL_ENV, "EVENT": "schedule"}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        added, removed = changed(result)
+        self.assertEqual(added["7"], {"type: bug", "semver: patch"})
+        self.assertEqual(removed["7"], {"type: feature", "semver: minor"})
+
+    def test_an_event_without_the_old_title_still_swaps_the_type_label(self):
+        # The edited run was cancelled by the push after it, which carries no old title.
+        current = ["type: feature", "semver: minor"]
+        result = run(self.script, LABEL_ENV, label_routes(current=current))
+        self.assertEqual(result.code, 0, result.log)
+        added, removed = changed(result)
+        self.assertEqual(added["7"], {"type: bug", "semver: patch"})
+        self.assertEqual(removed["7"], {"type: feature", "semver: minor"})
+
+    def test_a_type_label_an_issue_or_the_author_adds_stays(self):
+        # 'type: security' by hand, though this caller takes it from no issue, and
+        # 'type: performance' from the issue it closes, which this run cannot read.
+        current = ["type: bug", "semver: patch", "type: security", "type: performance"]
+        env = {**LABEL_ENV, "INHERITED": "type: performance"}
+        unreadable = route(r"^graphql$", status=1, stderr="gh: Server Error (HTTP 502)")
+        routes = [unreadable, *label_routes(current=current)]
+        result = run(self.script, env, routes)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result), ({}, {}))
+
+
+SIZE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "NUMBER": "7",
+    "HEAD_REF": "feat/x",
+    "HEAD_REPOSITORY": "owner/repo",
+    "READ_ONLY": "false",
+    "LOCKFILES": "package-lock.json",
+    "LONG_LIVED": "Experimental, Development, Preview, Release",
+    "SMALL_AT": "10",
+    "MEDIUM_AT": "50",
+    "LARGE_AT": "200",
+    "EXTRA_LARGE_ABOVE": "1000",
+    "FAIL_ON_EXTRA_LARGE": "false",
+    "LABELS": "size: extra small, size: small, size: medium, size: large, size: extra large",
+}
+
+
+def changed_file(name, lines, status="added"):
+    return {"filename": name, "status": status, "additions": lines, "deletions": 0}
+
+
+def git(folder, *args):
+    """git in folder, with an identity and no global settings."""
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "HOME": str(folder),
+        "PATH": os.environ["PATH"],
+    }
+    return subprocess.run(
+        ["git", *args], cwd=folder, env=env, check=True, capture_output=True, text=True
+    ).stdout
+
+
+class SizeStep(unittest.TestCase):
+    """Runs the size step in a checkout of its own, with the fake gh serving pull request 7's
+    files and labels."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-size", "Count and label")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.origin = self.folder / "origin"
+        self.origin.mkdir()
+        git(self.origin, "init", "-q", "--object-format=sha256", "-b", "main")
+        git(self.origin, "commit", "-q", "--allow-empty", "-m", "start")
+        # As a run checks it out: the default branch alone, one commit deep.
+        git(self.folder, "clone", "-q", "--depth=1", f"file://{self.origin}", "checkout")
+        self.checkout = self.folder / "checkout"
+
+    def size(self, files, current=(), routes=(), **env):
+        routes = [
+            *routes,
+            route(r"/pulls/7/files", [list(files)]),
+            route(r"/pulls/7$", {"labels": [{"name": name} for name in current]}),
+            route(r"^repos/owner/repo/labels/", {}),
+            route(r"/issues/\d+/labels/", method="DELETE"),
+            route(r"/issues/\d+/labels$", method="POST"),
+        ]
+        return run(self.script, {**SIZE_ENV, **env}, routes, cwd=self.checkout)
+
+
+@needs_yq
+class ForkPromotions(SizeStep):
+    """A fork's branch named like a long-lived branch is a topic branch, as on the schedule."""
+
+    def test_a_fork_s_development_branch_is_sized(self):
+        fork = dict(HEAD_REF="Development", HEAD_REPOSITORY="someone/repo", READ_ONLY="true")
+        result = self.size([changed_file("a.py", 1500)], FAIL_ON_EXTRA_LARGE="true", **fork)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("::error title=Pull request size::1500 counted lines", result.log)
+        self.assertEqual(result.outputs, "label=size: extra large\n")
+
+    def test_this_repository_s_development_branch_is_a_promotion(self):
+        result = self.size([changed_file("a.py", 1500)], HEAD_REF="Development")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("A promotion from Development carries changes already reviewed", result.log)
+        self.assertEqual(result.outputs, "label=\n")
+
+    def test_a_fork_s_development_branch_is_labeled_by_its_title(self):
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        fork = dict(HEAD_REF="Development", HEAD_REPOSITORY="someone/repo", READ_ONLY="true")
+        env = {**LABEL_ENV, "TITLE": "feat(x): ✨ a", **fork}
+        result = run(script, env, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("Wants ['semver: minor', 'type: feature']", result.log)
+        self.assertNotIn("type: release", result.log)
+
+
+class PrivateGit(http.server.BaseHTTPRequestHandler):
+    """Serves the repositories in server.root over git's smart HTTP as GitHub serves a private
+    one: only to x-access-token with server.token."""
+
+    def do_GET(self):
+        token = base64.b64encode(f"x-access-token:{self.server.token}".encode()).decode()
+        if self.headers.get("Authorization") != f"Basic {token}":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
+            self.end_headers()
+            return
+        path, _, query = self.path.partition("?")
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        cgi = {
+            "PATH": os.environ["PATH"],
+            "GIT_PROJECT_ROOT": str(self.server.root),
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "REQUEST_METHOD": self.command,
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "CONTENT_LENGTH": str(len(body)),
+            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+            "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+        }
+        out = subprocess.run(
+            ["git", "http-backend"], input=body, env=cgi, capture_output=True, check=True
+        ).stdout
+        head, _, content = out.partition(b"\r\n\r\n")
+        headers = [line.split(": ", 1) for line in head.decode().split("\r\n") if line]
+        self.send_response(next((int(v[:3]) for k, v in headers if k == "Status"), 200))
+        for name, value in headers:
+            if name != "Status":
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+@needs_yq
+class ScheduledAttributes(SizeStep):
+    """On a schedule, the checkout is the default branch, but a pull request's own .gitattributes
+    says which of its files are generated."""
+
+    def marks_its_own_files(self):
+        """A branch on origin that marks gen/ generated and adds 500 lines there. Returns its
+        head commit."""
+        git(self.origin, "switch", "-q", "-c", "feat/gen")
+        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        Path(self.origin, "gen").mkdir()
+        Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "feat: generated data")
+        return git(self.origin, "rev-parse", "HEAD").strip()
+
+    def sweep(self, head, *routes, files=None, **env):
+        head = {"ref": "feat/gen", "sha": head, "repo": {"full_name": "owner/repo"}}
+        pull = {"number": 7, "labels": [], "head": head}
+        routes = [
+            *routes,
+            route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+            route(r"/pulls\?state=open", [[pull]]),
+        ]
+        files = files or [changed_file(".gitattributes", 1), changed_file("gen/data.txt", 500)]
+        return self.size(files, routes=routes, EVENT="schedule", **env)
+
+    def test_a_pull_request_s_own_attributes_leave_its_generated_files_out(self):
+        result = self.sweep(self.marks_its_own_files())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_the_schedule_reads_the_merge_the_pull_request_s_own_run_checks_out(self):
+        # The pull request adds 500 lines in gen/ and 500 in vendor/, which it marks generated.
+        # The base marks gen/ generated after it branched. Only the merge, which the pull
+        # request's own run checks out, holds both marks: not its head, nor the default branch.
+        git(self.origin, "switch", "-q", "-c", "feat/gen")
+        Path(self.origin, "gen").mkdir()
+        Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
+        Path(self.origin, "vendor").mkdir()
+        Path(self.origin, "vendor", ".gitattributes").write_text("* linguist-generated\n")
+        Path(self.origin, "vendor", "lib.js").write_text("x\n" * 500)
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "feat: generated data")
+        head = git(self.origin, "rev-parse", "HEAD").strip()
+        git(self.origin, "switch", "-q", "main")
+        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "ci: mark gen generated")
+        # GitHub keeps the merge of the head into the base at refs/pull/7/merge.
+        git(self.origin, "switch", "-q", "--detach")
+        git(self.origin, "merge", "-q", "--no-edit", head)
+        git(self.origin, "update-ref", "refs/pull/7/merge", "HEAD")
+        git(self.origin, "switch", "-q", "main")
+        files = [
+            changed_file("gen/data.txt", 500),
+            changed_file("vendor/.gitattributes", 1),
+            changed_file("vendor/lib.js", 500),
+        ]
+        # The pull request's own run checks out the merge, a scheduled one the default branch.
+        git(self.checkout, "fetch", "-q", "--depth=1", "origin", "refs/pull/7/merge")
+        git(self.checkout, "checkout", "-q", "FETCH_HEAD")
+        own = self.size(files)
+        git(self.checkout, "fetch", "-q", "--depth=1", "origin", "main")
+        git(self.checkout, "checkout", "-q", "FETCH_HEAD")
+        scheduled = self.sweep(head, files=files)
+        self.assertEqual((own.code, scheduled.code), (0, 0), own.log + scheduled.log)
+        self.assertEqual(changed(own)[0], {"7": {"size: extra small"}})
+        self.assertEqual(changed(scheduled)[0], changed(own)[0])
+
+    def test_a_private_repository_s_head_is_fetched_with_the_job_s_token(self):
+        head = self.marks_its_own_files()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PrivateGit)
+        server.root, server.token = self.folder, "x"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/origin"
+        git(self.checkout, "remote", "set-url", "origin", url)
+        # gh answers git's call for a password with the job's token, and no one is there to type
+        # one, as on a runner.
+        credential = route(r"^$", "username=x-access-token\npassword=x\n")
+        result = self.sweep(head, credential, GH_TOKEN="x", GIT_TERMINAL_PROMPT="0")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(["auth", "git-credential", "get"], result.calls)
+        self.assertNotIn("could not be fetched", result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_a_head_that_cannot_be_fetched_is_counted_by_the_checkout_s_attributes(self):
+        self.marks_its_own_files()
+        result = self.sweep("f" * 64)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::notice title=Pull request size::The head of #7 could not be fetched", result.log
+        )
+        self.assertEqual(changed(result)[0], {"7": {"size: large"}})
+
+
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
+
+
+@needs_yq
+class LabelsAlreadyGone(SizeStep):
+    """Two runs on one pull request can race to remove a label: the second finds it gone, which
+    is no failure. Any other failed removal still stops the job."""
+
+    def removal(self, stderr):
+        return route(r"/issues/\d+/labels/", method="DELETE", status=1, stderr=stderr)
+
+    def test_the_size_label_another_run_removed_is_no_failure(self):
+        files = [changed_file("a.py", 3)]
+        result = self.size(files, ["size: small"], routes=[self.removal(GONE)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+        result = self.size(files, ["size: small"], routes=[self.removal(FAILED)])
+        self.assertEqual(result.code, 1)
+        removal = "repos/owner/repo/issues/7/labels/size%3A%20small"
+        self.assertIn(f"gh api DELETE {removal} failed: {FAILED}", result.log)
+
+    def test_a_type_or_semver_label_another_run_removed_is_no_failure(self):
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        current = ["type: feature", "semver: minor"]
+        result = run(script, LABEL_ENV, label_routes(current, remove=self.removal(GONE)))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"type: bug", "semver: patch"}})
+        result = run(script, LABEL_ENV, label_routes(current, remove=self.removal(FAILED)))
+        self.assertEqual(result.code, 1)
+        removal = "repos/owner/repo/issues/7/labels/semver%3A%20minor"
+        self.assertIn(f"gh api DELETE {removal} failed: {FAILED}", result.log)
+
+
+@needs_yq
+class ScriptSource(unittest.TestCase):
+    """Release Preview runs the release script from the commit the run resolved this workflow to,
+    as the run's referenced workflows list it."""
+
+    OWN = "someone/app " + "a" * 64
+    SHARED = "tannergolden/.github " + "b" * 64
+    REFUSED = (
+        "::error title=Release preview::The run does not name one triage workflow to run the "
+        "release script of"
+    )
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-triage.yml", "release-preview", "Find the commit this workflow runs from"
+        )
+
+    def source(self, *entries):
+        """The step, for a run whose referenced workflows of this name give these entries."""
+        routes = [route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
+
+    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
+        result = self.source(self.OWN, self.SHARED)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
+
+    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
+        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
+        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
+        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
+            with self.subTest(entries=entries):
+                result = self.source(*entries)
+                self.assertEqual(result.code, 1)
+                # Every entry, on the one line an annotation shows.
+                listed = ", ".join(entries) or "none"
+                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 
 @needs_yq

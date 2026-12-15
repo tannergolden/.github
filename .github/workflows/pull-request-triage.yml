@@ -8,8 +8,8 @@ name: Pull Request Triage
 # Requests & Code Reviews and Repository Labels set: lines added plus lines removed, leaving out
 # lockfiles, files .gitattributes marks linguist-generated, and files deleted whole. It replaces any
 # other size label the pull request carries. A promotion carries changes already reviewed, so it is
-# not sized. A run for a fork's or Dependabot's pull request holds a read-only token, so it reports
-# the size, and a scheduled run labels every open pull request, theirs included.
+# not sized. A run for a fork's pull request holds a read-only token, so it reports the size, and a
+# scheduled run labels every open pull request, a fork's included.
 #
 # Pull Request Labels: Labels a topic branch's pull request with the 'type:' its title names and the
 # one 'semver:' label it calls for, as Repository Labels sets: 'semver: major' for a '!' or a
@@ -24,9 +24,9 @@ name: Pull Request Triage
 # while open, when it moves a package to the first version an open alert names as fixed; once
 # merged, when an alert for a package it moves was fixed within a day of the merge. It reads the
 # packages and versions from the metadata Dependabot writes in each commit message. With alerts off
-# or unreadable it warns and labels by the title alone. A run for a fork's or Dependabot's pull
-# request holds a read-only token, so it reports the labels. A scheduled run
-# labels every open pull request, theirs included, and every one merged since the latest release, so
+# or unreadable it warns and labels by the title alone. A run for a fork's pull request holds a
+# read-only token, so it reports the labels. A scheduled run labels every open pull request, a
+# fork's included, and every one merged since the latest release, so
 # the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
 # issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, the
 # latest release's date, and for Dependabot's pull requests their commit messages and the
@@ -212,7 +212,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           LOCKFILES: ${{ inputs.lockfiles }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           SMALL_AT: ${{ inputs.small-at }}
@@ -247,13 +248,30 @@ jobs:
           def quote(label):
               return urllib.parse.quote(label, safe="")
 
-          def measure(number):
+          def measure(number, head=None):
               files = pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
               paths = [f["filename"] for f in files]
               generated = set()
               if paths:
+                  source = []
+                  if head:
+                      # On a schedule the checkout is the default branch, so read the attributes
+                      # from the commit the pull request's own run checks out: its merge into the
+                      # base, or its head where GitHub keeps no merge. Either may mark files
+                      # generated that the default branch does not.
+                      # The checkout keeps no credentials, so gh lends these fetches the job's token,
+                      # which a private repository needs.
+                      helper = "credential.helper=!gh auth git-credential"
+                      for ref in (f"refs/pull/{number}/merge", head):
+                          fetch = ["git", "-c", "credential.helper=", "-c", helper,
+                                   "fetch", "--quiet", "--depth=1", "--no-tags", "origin", ref]
+                          if not subprocess.run(fetch, capture_output=True).returncode:
+                              source = ["--source=FETCH_HEAD"]
+                              break
+                      else:
+                          print(f"::notice title=Pull request size::The head of #{number} could not be fetched, so the checkout's .gitattributes says which of its files are generated.")
                   # git check-attr -z prints path, attribute and value, each followed by NUL.
-                  out = subprocess.run(["git", "check-attr", "-z", "--stdin", "linguist-generated"],
+                  out = subprocess.run(["git", "check-attr", "-z", *source, "--stdin", "linguist-generated"],
                                        input="\0".join(paths) + "\0", capture_output=True, text=True,
                                        check=True).stdout
                   fields = out.split("\0")
@@ -281,7 +299,11 @@ jobs:
           def apply(number, current, wanted):
               for label in labels:
                   if label != wanted and label in current:
-                      gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+                      # A label already gone, as when two runs race, needs no removing.
+                      path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
+                      r = gh("-X", "DELETE", path, check=False)
+                      if r.returncode and "HTTP 404" not in r.stderr:
+                          sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
               if wanted not in current:
                   if exists(wanted):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
@@ -290,7 +312,7 @@ jobs:
 
           summary = []
           if os.environ["EVENT"] == "pull_request":
-              if os.environ["HEAD_REF"] in long_lived:
+              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries changes already reviewed, so it is not sized.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                       o.write("label=\n")
@@ -316,7 +338,7 @@ jobs:
               for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
                   if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
                       continue
-                  counted, _, index = measure(pr["number"])
+                  counted, _, index = measure(pr["number"], pr["head"]["sha"])
                   apply(pr["number"], {l["name"] for l in pr["labels"]}, labels[index])
                   summary.append(f"#{pr['number']}: {counted} counted lines, {labels[index]}")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
@@ -343,7 +365,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -421,6 +444,10 @@ jobs:
                   semver = "semver: patch"
               wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set()) | extra
               unwanted = {l for l in semver_labels if l != semver}
+              # Any type label another title sets goes, so a title changed in a run that could not
+              # write, as on a fork's pull request, is still swapped. One an issue, an alert or the
+              # author can add too, such as 'type: security', goes only with the title that set it.
+              unwanted |= {l for l in type_labels.values() if l != security_label and not takes(l)}
               old = header.match(old_title or "")
               if old and old.group("type") != kind and old.group("type") in type_labels:
                   unwanted.add(type_labels[old.group("type")])
@@ -521,7 +548,11 @@ jobs:
 
           def apply(number, add, remove):
               for label in remove:
-                  gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+                  # A label already gone, as when two runs race, needs no removing.
+                  path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
+                  r = gh("-X", "DELETE", path, check=False)
+                  if r.returncode and "HTTP 404" not in r.stderr:
+                      sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
               for label in add:
                   if exists(label):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
@@ -532,7 +563,7 @@ jobs:
           if os.environ["EVENT"] == "pull_request":
               number = os.environ["NUMBER"]
               current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
-              if os.environ["HEAD_REF"] in long_lived:
+              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
                   result = promotion(current)
               else:
@@ -635,9 +666,19 @@ jobs:
               | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/pull-request-triage\\.yml@"))
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
             | unique | .[]')"
+          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
+            # A caller that also calls a file of its own by this name lists that one too: take the
+            # one from the other repository.
+            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
+            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              sources="$others"
+            fi
+          fi
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
             message="The run does not name one triage workflow to run the release script of"
-            echo "::error title=Release preview::${message}: ${sources:-none}."
+            # Every entry, on the one line a workflow command takes.
+            listed="${sources//$'\n'/, }"
+            echo "::error title=Release preview::${message}: ${listed:-none}."
             exit 1
           fi
           read -r repository sha <<< "$sources"
