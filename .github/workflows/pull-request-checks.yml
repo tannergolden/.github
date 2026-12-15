@@ -284,13 +284,23 @@ jobs:
           trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
           problems = []
 
+          # Emoji whose first code point Unicode files as other than a symbol (emoji-data.txt):
+          # a keycap's base needs U+20E3 after it, since alone it is a digit, "#" or "*".
+          KEYCAP_BASES = set("#*0123456789")
+          OTHER_BASES = set("‼⁉〽ℹ↔◻◼◽◾⤴⤵〰🏻🏼🏽🏾🏿")
+
           def is_emoji(word):
-              # One emoji, which may be several code points: symbols joined by U+200D, a U+FE0F
-              # variation selector, skin tones or a keycap. At least one is a symbol.
+              # Any one emoji, which may be several code points: symbols joined by U+200D, a
+              # U+FE0F variation selector, skin tones, tag characters or a keycap.
               if not word:
                   return False
-              kinds = {unicodedata.category(c) for c in word}
-              return "So" in kinds and kinds <= {"So", "Sk", "Mn", "Me", "Cf"}
+              first, rest = word[0], word[1:]
+              joined = {unicodedata.category(c) for c in rest if c not in OTHER_BASES}
+              if joined - {"So", "Sk", "Mn", "Me", "Cf"}:
+                  return False
+              if first in KEYCAP_BASES:
+                  return "\u20e3" in rest
+              return unicodedata.category(first) == "So" or first in OTHER_BASES
 
           def check_title(title, limit, emoji=True):
               found = []

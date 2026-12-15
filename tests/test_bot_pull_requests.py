@@ -180,6 +180,13 @@ class Summary(BotRun):
         without = self.summary([commit("build(deps): bump a from 1 to 2")])
         self.assertIn("- `build(deps)` bump a from 1 to 2.", without)
 
+    def test_any_emoji_the_bot_wrote_leads_its_bullet(self):
+        # Some emoji start with a digit or a letter: a keycap, or the information sign.
+        for emoji in ("1️⃣", "#️⃣", "ℹ️", "‼️"):
+            with self.subTest(emoji=emoji):
+                text = self.summary([commit(f"build(deps): {emoji} bump a from 1 to 2")])
+                self.assertIn(f"- {emoji} `build(deps)` bump a from 1 to 2.", text)
+
     def test_a_title_without_a_type_is_kept_as_written(self):
         text = self.summary(
             [commit("update the generated file\n\nSigned-off-by: bot <bot@example.com>")],
