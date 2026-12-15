@@ -1,24 +1,10 @@
 name: Baseline Checks
 
-# The shared jobs a caller runs on every pull request, push and the daily schedule, held in one file
-# so the Actions list stays short. Each job runs every time a caller calls this, so none lists as
-# skipped, and each keeps its own permissions and inputs. What each one does:
-#
-# Secret Scan: Scans the commits an event adds for credentials with Gitleaks, as Security & Secrets
-# requires of every pull request. Runs on any repository: it reads only Git history, never builds or
-# runs the caller's code. SHA-256 repositories only.
-#
-# Workflow Lint: Checks the caller's GitHub Actions workflows for syntax and expression errors with
-# actionlint, and for security flaws with zizmor: unpinned actions, injectable expressions, excess
-# permissions and leaked credentials. Reads only YAML: the workflows under .github/, every
-# action.yml or action.yaml, and the Dependabot, pre-commit and zizmor configuration files. It
-# asks GitHub nothing unless the caller turns on zizmor's online audits, as the daily schedule does.
-#
-# Repository Hygiene: Checks the commit it checks out against Repository Hygiene: the files every
-# repository holds at its root, the first rule of .gitattributes and the [*] rules of .editorconfig,
-# one CODEOWNERS at the root, no tracked file an ignore rule matches, nothing that is never
-# committed, no file over 1 MB outside Git LFS, and LF line endings. The license is License Check's.
-# Reads only the files Git tracks.
+# The shared jobs a caller runs on every pull request, push and the daily schedule: Gitleaks scans
+# the commits for credentials, Workflow lint checks the workflows, and Repository hygiene checks
+# the files every repository holds. They share one file so the Actions list stays short, and each
+# keeps its own permissions and inputs. docs/distribution/Baseline-Checks.md sets out how each one
+# works.
 
 on:
   workflow_call:
