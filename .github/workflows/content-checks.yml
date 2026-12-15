@@ -42,8 +42,9 @@ on:
       markdownlint-config:
         description: >-
           Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
-          when it has one at its root, and otherwise Document Styling's: markdownlint's rules with
-          line length (MD013), inline HTML (MD033) and first-line heading (MD041) off.
+          when it has one at its root, and otherwise markdownlint's rules with line length (MD013)
+          and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off
+          for every file, which Document Styling allows in place of each page's suppression.
         type: string
         required: false
         default: ''
@@ -67,7 +68,9 @@ on:
         required: false
         default: true
       prettier-single-quote:
-        description: Check with Prettier's --single-quote, as Document Styling sets.
+        description: >-
+          Check with Prettier's --single-quote, which wants single quotes in front matter, link
+          titles and the code blocks Prettier formats.
         type: boolean
         required: false
         default: true
@@ -486,13 +489,15 @@ jobs:
               if item.get("type") != "typo":
                   continue
               found += 1
-              fixes = ", ".join(item.get("corrections") or []) or "no suggestion"
+              # A word the configuration marks as never valid comes with no corrections.
+              fixes = ", ".join(item.get("corrections") or [])
               # A misspelling in a file's name comes with no line. The repository's typos
               # configuration can set any correction, so the message is escaped too.
               line_num = item.get("line_num")
               where = f"file={esc(item['path'])}" + (f",line={line_num}" if line_num else "")
               typo = f"'{item['typo']}'" + ("" if line_num else " in the file name")
-              message = f"{typo} should be {fixes}.".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              message = f"{typo} should be {fixes}." if fixes else f"{typo} is misspelled, and typos has no suggestion."
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::error {where},title=Spelling::{message}")
           sys.exit(1 if found else 0)
           PY
@@ -730,7 +735,7 @@ jobs:
           source = (read("markdownlint.config") or "").splitlines() or [""]
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
-                  "default": "Document Styling's: markdownlint's rules, with MD013, MD033 and MD041 off"}.get(source[0])
+                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Rule", "code"), ("Message", "text")),
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
@@ -764,10 +769,14 @@ jobs:
                   continue
               if isinstance(item, dict) and item.get("type") == "typo":
                   number = item.get("line_num")
-                  fixes = ", ".join(map(str, item.get("corrections") or [])) or "no suggestion"
+                  # A word the configuration marks as never valid comes with no corrections.
+                  fixes = ", ".join(map(str, item.get("corrections") or []))
                   where = str(number) if isinstance(number, int) else ""
-                  rows.append((str(item.get("path", "")), where, str(item.get("typo", "")),
-                               f"Should be {fixes}" + ("" if where else ", in the file name")))
+                  if fixes:
+                      message = f"Should be {fixes}" + ("" if where else ", in the file name")
+                  else:
+                      message = "Misspelled" + ("" if where else " in the file name") + ", and typos has no suggestion"
+                  rows.append((str(item.get("path", "")), where, str(item.get("typo", "")), message))
           add("Spelling", "spelling", {"": None, "0": "pass", "2": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Word", "code"), ("Message", "text")), noun="misspelling",
               facts=version("spelling.version") + [f"- **Configuration:** {at_root('_typos.toml', 'typos.toml', '.typos.toml')}"],
@@ -1140,7 +1149,14 @@ jobs:
               sys.exit(0)
           else:
               numbers = [int(os.environ["NUMBER"])]
-          if gh(f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", check=False).returncode:
+          # Only a 404 means the label is missing. Any other failure, such as a brief GitHub outage,
+          # ends the step, rather than passing it with no pull request checked.
+          path = f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}"
+          r = gh(path, check=False)
+          if r.returncode and "(HTTP 404)" not in r.stderr:
+              failed(f"GET {path}", r)
+              sys.exit(f"gh api {path} failed: {r.stderr.strip()}")
+          if r.returncode:
               print(f"::warning title=Merge conflict::The label '{label}' does not exist here, so none is set.")
               summary("⚠️", "label missing", f"The label {code(label)} does not exist here, so this run checked no pull request and set no label.",
                       [f"- **Not checked:** {links(numbers)}"] if numbers else [])

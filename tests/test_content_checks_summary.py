@@ -51,6 +51,12 @@ TYPOS_FINDINGS = (
     '{"type":"typo","path":"docs/colour-name.md","byte_offset":0,"typo":"colour",'
     '"corrections":["color"]}\n'
 )
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"zorp",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"docs/zorp-name.md","byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
 TYPOS_BROKEN = (
     "TOML parse error at line 1, column 5\n  |\n1 | [bad\n  |     ^\n"
     "unclosed table, expected `]`\n\n"
@@ -307,8 +313,8 @@ class ProseLint(unittest.TestCase):
             "#### ✅ Configuration: no problems\n\n"
             "- **Read:** no markdownlint or Prettier configuration",
             "#### ✅ markdownlint: no problems\n\n- **Version:** markdownlint-cli2 v0.24.2\n"
-            "- **Configuration:** Document Styling's: markdownlint's rules, with MD013, MD033 and "
-            "MD041 off",
+            "- **Configuration:** markdownlint's rules, with MD013 and MD033 off, as Document "
+            "Styling sets, and MD041 off for every file",
             "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
             "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
             "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",
@@ -423,6 +429,18 @@ class ProseLint(unittest.TestCase):
             summary,
         )
         self.assertIn("| `README.md` | Not formatted as Prettier formats it |", summary)
+
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        # A word the typos configuration marks as never valid comes with no corrections.
+        summary = self.job().run(spelling=(2, TYPOS_NO_SUGGESTION, "")).summary
+        self.assertIn(
+            "| `README.md` | 3 | `zorp` | Misspelled, and typos has no suggestion |", summary
+        )
+        self.assertIn(
+            "| `docs/zorp-name.md` |  | `zorp` | Misspelled in the file name, and typos has no "
+            "suggestion |",
+            summary,
+        )
 
     def test_misspellings_list_a_misspelled_file_name_without_a_line(self):
         files = {**FILES, "_typos.toml": '[default]\nlocale = "en-us"\n'}
@@ -929,6 +947,8 @@ class MergeConflict(unittest.TestCase):
             "- **Event:** pull request [#12](https://github.com/owner/repo/pull/12)", result.summary
         )
         result = self.label(answers([pull(12, False, "dirty")]), **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/12/labels"))
         self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"))
         result = self.label(answers([pull(12, open_=False)]), **env)
         self.assertTrue(
@@ -984,16 +1004,6 @@ class MergeConflict(unittest.TestCase):
                     result.summary.startswith(f"### ➖ Merge conflict: {outcome}\n"), result.summary
                 )
 
-    def test_a_run_dependabot_starts_checks_its_pull_request(self):
-        env = {"EVENT": "pull_request", "NUMBER": "12", "ACTOR": "dependabot[bot]"}
-        result = self.label(answers([pull(12, False, "dirty")]), **env)
-        self.assertEqual(result.code, 0, result.log)
-        self.assertTrue(result.called("POST", "issues/12/labels"))
-        self.assertTrue(
-            result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"),
-            result.summary,
-        )
-
     def test_a_fork_and_a_missing_label_say_so(self):
         env = {"EVENT": "pull_request", "NUMBER": "12", "FROM_FORK": "true"}
         result = self.label([], **env)
@@ -1041,6 +1051,20 @@ class MergeConflict(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn(
             f"The call `GET repos/owner/repo/pulls/4` failed: `{FAILED}`.", result.summary
+        )
+
+    def test_a_failed_label_lookup_fails_the_job_rather_than_calling_the_label_missing(self):
+        # Only a 404 means the label is missing: a brief outage must not pass the check unchecked.
+        found = answers([pull(3, False, "dirty")])
+        found.insert(0, route(r"repos/owner/repo/labels/", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertNotIn("::warning", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            f"The call `GET repos/owner/repo/labels/status%3A%20conflict` failed: `{FAILED}`.\n",
+            result.summary,
         )
 
     def test_a_label_already_gone_is_reported_as_gone(self):
