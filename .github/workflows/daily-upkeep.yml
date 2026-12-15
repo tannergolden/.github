@@ -367,7 +367,9 @@ jobs:
               title, _, rest = c["commit"]["message"].replace("\r\n", "\n").strip().partition("\n")
               m = re.match(r"^(\w+(?:\([^)]*\))?!?):\s*(.*)$", title.strip())
               lead, subject = ("", title.strip()) if not m else (f"`{m.group(1)}`", m.group(2))
-              e = re.match(r"^([^\w\s`'\"(\[]+)\s+(.*)$", subject) if m else None
+              # A keycap starts with a digit and the information sign is a letter, so both are
+              # named; any other emoji starts with a code point that is neither.
+              e = re.match(r"^((?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\s`'\"(\[])+)\s+(.*)$", subject) if m else None
               if e:  # a bot that writes an emoji keeps it; none is made up for one that does not
                   lead, subject = f"{e.group(1)} {lead}", e.group(2)
               what = subject

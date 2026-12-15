@@ -58,6 +58,9 @@ MARKER_RE = re.compile(r"<!-- discussion-posts: (?P<kind>[a-z-]+) (?P<key>\S+) -
 NO_RESPONSE = "_No response_"
 FALLBACK = "Something else"
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
+# What leads a subject before its first word: any emoji, marks and spaces. A keycap starts with
+# a digit and the information sign is a letter, so both are named.
+EMOJI_LEAD = re.compile(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w`])+")
 FOOTER = re.compile(
     r"^BREAKING[ -]CHANGE: (?P<text>.+(?:\n(?!\n)(?![A-Za-z-]+: ).+)*)", re.MULTILINE
 )
@@ -351,7 +354,7 @@ def sections(body):
 
 def subject(title):
     """A pull request title without its type, scope and emoji, capitalized."""
-    text = re.sub(r"^[^\w`]+", "", HEADER.sub("", title).strip())
+    text = re.sub(EMOJI_LEAD, "", HEADER.sub("", title).strip())
     text = re.sub(r"\s*\(#\d+\)$", "", text)
     return text[:1].upper() + text[1:]
 

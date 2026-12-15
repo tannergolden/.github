@@ -1,0 +1,95 @@
+"""Title emoji: a title may lead its subject with any emoji, not only one Unicode files as a
+symbol. Keycaps such as 1️⃣, and ‼️, ℹ️ or ↔️, start with a digit, a punctuation mark, a letter
+or a math sign, and the check and the scripts that read titles take each of them."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from fake_api import needs_yq
+from test_discussion_posts import posts
+from test_promotions import REPOSITORY, step
+
+# One emoji whose first code point is each kind Unicode files an emoji under, besides a symbol,
+# and a few of the longest sequences: a skin tone, a tag flag and a joined pair.
+EMOJI = ["🐛", "1️⃣", "#️⃣", "‼️", "ℹ️", "↔️", "〰️", "◽", "🧑🏽‍🔬", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🙂‍↔️"]
+# A first word that is not an emoji, though some are made of what an emoji can hold.
+NOT_EMOJI = ["1", "#", "*", "^", "a️", "add"]
+
+FAKE_GH = "import sys\n# Lists no commits, so only the pull request's own title is checked.\n"
+
+
+@needs_yq
+class TitleCheck(unittest.TestCase):
+    """The commit lint step of pull-request-checks.yml, run on the pull request's title."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        bin_dir = Path(self.dir.name, "bin")
+        bin_dir.mkdir()
+        fake = bin_dir / "gh"
+        fake.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+        fake.chmod(0o755)
+        self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        self.script = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+
+    def lint(self, title):
+        env = {
+            "PATH": self.path,
+            "RUNNER_TEMP": self.dir.name,
+            "GITHUB_STEP_SUMMARY": str(Path(self.dir.name, "summary")),
+            "REPOSITORY": REPOSITORY,
+            "HEAD_REPOSITORY": REPOSITORY,
+            "HEAD_REF": "fix/something",
+            "LONG_LIVED": "Development",
+            "BASE_REF": "Development",
+            "BASE_SHA": "0" * 64,
+            "NUMBER": "1",
+            "COMMITS": "1",
+            "TITLE": title,
+            "BODY": "Why.",
+            "PR_AUTHOR": "someone",
+            "TYPES": "feat, fix, docs",
+            "REQUIRE_SCOPE": "true",
+            "REQUIRE_EMOJI": "true",
+            "EMOJI_EXEMPT": "",
+            "MAX_LENGTH": "72",
+            "MAX_PR_LENGTH": "65",
+            "REQUIRE_BODY": "true",
+            "EXEMPT": "",
+        }
+        return subprocess.run(
+            ["bash", "-e", "-c", self.script], env=env, capture_output=True, text=True
+        )
+
+    def test_any_emoji_leads_the_subject(self):
+        for emoji in EMOJI:
+            with self.subTest(emoji=emoji):
+                done = self.lint(f"docs(readme): {emoji} explain the flag")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_word_that_is_not_an_emoji_still_fails(self):
+        for word in NOT_EMOJI:
+            with self.subTest(word=word):
+                done = self.lint(f"docs(readme): {word} explain the flag")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("has no emoji between the colon and the subject", done.stdout)
+
+
+class TitleReaders(unittest.TestCase):
+    """The scripts that take the emoji off a title, or carry it into a summary."""
+
+    def test_a_discussion_post_drops_any_emoji_from_a_subject(self):
+        for emoji in EMOJI:
+            with self.subTest(emoji=emoji):
+                self.assertEqual(posts.subject(f"docs(x): {emoji} explain it (#3)"), "Explain it")
+
+
+if __name__ == "__main__":
+    unittest.main()
