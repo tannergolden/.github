@@ -891,7 +891,7 @@ class MonthlySummary(unittest.TestCase):
         (made,) = fake.made("createDiscussion")
         self.assertEqual(
             (made["category"], made["title"]),
-            ("C_gen", "📅 November 2026: 1 release and 2 changes merged"),
+            ("C_gen", "🗓️ November 2026: 1 release and 2 changes merged"),
         )
         message = section(made["body"], "💬 Message")
         self.assertIn("#### 🔀 Changes merged (2)", message)
@@ -953,7 +953,7 @@ class MonthlySummary(unittest.TestCase):
         fake = self.fake([pull(12, "feat: ✨ x")])
         run(fake, "schedule", {}, POSTS="release,question,close")
         (made,) = fake.made("createDiscussion")
-        self.assertTrue(made["title"].startswith("📅 November 2026: "), made["title"])
+        self.assertTrue(made["title"].startswith("🗓️ November 2026: "), made["title"])
 
     def test_a_month_of_upkeep_by_the_owner_and_bots_gets_no_summary(self):
         merged = [
@@ -1100,7 +1100,7 @@ class MonthlySummary(unittest.TestCase):
         fake = self.fake([pull(12, "feat: ✨ x")])
         self.on_day(7, fake)
         (made,) = fake.made("createDiscussion")
-        self.assertEqual(made["title"], "📅 November 2026: 1 release and 1 change merged")
+        self.assertEqual(made["title"], "🗓️ November 2026: 1 release and 1 change merged")
 
     def test_a_posted_summary_is_not_counted_again(self):
         fake = self.fake([pull(12, "feat: ✨ x")])

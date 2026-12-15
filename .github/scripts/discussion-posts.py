@@ -1558,9 +1558,7 @@ class Run:
         }
         # The summary fills only the General form's fields that fit a report: not the event's
         # date and place, and not the promises the form asks of a person posting.
-        made, new = self.create(
-            "summary", key, f"📅 {month}: {listed(counts)}", values, fitted=True
-        )
+        made, new = self.create("summary", key, f"🗓️ {month}: {listed(counts)}", values, fitted=True)
         if new:
             # One summary stays open at a time: the new one takes over from any before it.
             for node, kind, earlier in self.automated():
