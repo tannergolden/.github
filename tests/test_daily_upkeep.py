@@ -8,6 +8,7 @@ from fake_gh import route, run, step
 
 ENV = {
     "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
     "WAITING": "status: needs info",
     "STALE": "status: stale",
     "TRIAGE": "status: triage",
