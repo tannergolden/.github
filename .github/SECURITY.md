@@ -23,9 +23,8 @@ _Report privately. Fix first. Disclose by agreement._
 
 > [!NOTE]
 > This is the **default security policy** for repositories owned by
-> [@tannergolden](https://github.com/tannergolden). It applies to any repository that does not
-> publish its own `SECURITY.md`. Where a repository ships its own, report a vulnerability as that
-> one says.
+> [@tannergolden](https://github.com/tannergolden). It applies to any repository without its own
+> `SECURITY.md`. Where a repository ships its own, report a vulnerability as that one says.
 
 ---
 
