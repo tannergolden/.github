@@ -14,10 +14,13 @@ from test_discussion_posts import posts
 from test_promotions import REPOSITORY, step
 
 # One emoji whose first code point is each kind Unicode files an emoji under, besides a symbol,
-# and a few of the longest sequences: a skin tone, a tag flag and a joined pair.
-EMOJI = ["🐛", "1️⃣", "#️⃣", "‼️", "ℹ️", "↔️", "〰️", "◽", "🧑🏽‍🔬", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🙂‍↔️"]
+# and a few of the longest sequences: a skin tone, a tag flag, a two-letter flag and joined pairs.
+EMOJI = ["🐛", "1️⃣", "#️⃣", "‼️", "ℹ️", "↔️", "〰️", "◽", "🧑🏽‍🔬", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🇺🇸", "🙂‍↔️", "❤️‍🔥"]
 # A first word that is not an emoji, though some are made of what an emoji can hold.
 NOT_EMOJI = ["1", "#", "*", "^", "a️", "add"]
+# Two emoji with nothing between them, where the title takes one: two symbols, two flags, a
+# keycap and a symbol, and a joined sequence with a symbol after it that U+200D does not join.
+TWO_EMOJI = ["🐛🐛", "✅🐛", "❤️🔥", "🇺🇸🇬🇧", "1️⃣2️⃣", "🧑🏽‍🔬🔬"]
 
 FAKE_GH = "import sys\n# Lists no commits, so only the pull request's own title is checked.\n"
 
@@ -80,6 +83,13 @@ class TitleCheck(unittest.TestCase):
                 done = self.lint(f"docs(readme): {word} explain the flag")
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn("has no emoji between the colon and the subject", done.stdout)
+
+    def test_two_emoji_fail_as_two(self):
+        for word in TWO_EMOJI:
+            with self.subTest(word=word):
+                done = self.lint(f"docs(readme): {word} explain the flag")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("has 2 emoji between the colon and the subject, not one", done.stdout)
 
 
 class TitleReaders(unittest.TestCase):

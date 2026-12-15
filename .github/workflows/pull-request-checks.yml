@@ -4,12 +4,12 @@ name: Pull Request Checks
 # short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
 # own permissions and inputs. What each one does:
 #
-# Sign-off: Checks that every commit a pull request adds, other than a merge commit, ends with its
-# author's 'Signed-off-by:', which certifies the Developer Certificate of Origin, as Conventional
-# Commits and Continuous Integration & Delivery set: the sign-off ends the message, beside any
-# 'Co-Authored-By:' lines, and it names the commit's author email, or for a bot the address it signs
-# off with. Bots are held to it like people. Reads only commit messages, through the API. Runs only
-# on pull requests.
+# Sign-off: Checks that every commit a pull request adds, a merge included, ends with its author's
+# 'Signed-off-by:', which certifies the Developer Certificate of Origin, as Conventional Commits and
+# Continuous Integration & Delivery set: the sign-off ends the message, beside any 'Co-Authored-By:'
+# lines, and it names the commit's author email, or for a bot the address it signs off with. Bots
+# are held to it like people. Reads only commit messages, through the API. Runs only on pull
+# requests.
 #
 # Commit Lint: Checks a pull request's title and description, and every commit it adds, against
 # Conventional Commits as the account's standard narrows the specification: a known type, a
@@ -145,6 +145,22 @@ jobs:
           # Why no commit is read, if none is, for the summary to say: a promotion, more commits
           # than the API lists, or a listing that failed.
           export UNREAD=""
+          # Lists the pull request's commits through the jq filter in $1. A 4xx would answer the
+          # same again, so it ends the listing. Any other failure, such as a 5xx in a brief
+          # outage, an error page that is not JSON or a dropped connection, is tried again after
+          # 10 and then 30 seconds.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion.
           if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
@@ -154,9 +170,7 @@ jobs:
           elif [ "$COMMITS" -gt 250 ]; then
             echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
             UNREAD=too-many
-          elif ! gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-            --jq '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}' \
-            > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+          elif ! list_commits '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}'; then
             # gh's message can quote what the API sent, a commit's text included, so workflow
             # commands stay stopped while it prints, under a token the message cannot hold:
             # SRANDOM draws from the kernel's random source. Each command starts its own line,
@@ -232,13 +246,10 @@ jobs:
           problems = []
           # The summary's rows: each problem's commit, and the problem with its text escaped.
           rows = []
-          checked = listed = merges = exempted = 0
+          checked = listed = exempted = 0
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
               listed += 1
-              if c["parents"] > 1:
-                  merges += 1
-                  continue
               if c["login"] in exempt:
                   exempted += 1
                   continue
@@ -250,12 +261,21 @@ jobs:
               end = len(lines)
               while end > 1 and co_author.match(lines[end - 1]):
                   end -= 1
-              m = sign_off.match(lines[end - 1]) if end > 1 else None
+              last = lines[end - 1] if end > 1 else ""
+              m = sign_off.match(last)
               if not m:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
-                  if anywhere:
+                  # A sign-off where it belongs but in the wrong form, such as one without its <email>.
+                  if last.startswith("Signed-off-by:"):
+                      problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
+                  elif anywhere:
                       problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors")
                       rows.append((c["sha"], "its `Signed-off-by:` is not at the end, beside the co-authors"))
+                  # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
+                  elif c["parents"] > 1:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; merge with --signoff")
+                      rows.append((c["sha"], "has no `Signed-off-by:`; merge with `--signoff`"))
                   else:
                       problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
                       rows.append((c["sha"], "has no `Signed-off-by:`; commit with `-s`"))
@@ -272,23 +292,19 @@ jobs:
 
           for p in problems:
               print(f"::error title=Sign-off::{escaped(p)}")
-          left = ([plural(merges, "merge commit")] if merges else []) + ([f"{exempted} by exempt accounts"] if exempted else [])
           bots = "".join(f", or for {code(login)}, {code(email)}" for login, email in sorted(bot_emails.items()))
-          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {' and '.join(left)}" if left else ""),
+          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {exempted} by exempt accounts" if exempted else ""),
                    f"- **Sign-off must name:** the commit's author email{bots}",
                    f"- **Exempt accounts:** {', '.join(code(a) for a in sorted(exempt)) or 'none'}"]
           lead = (f"Checked that each commit {pull} adds ends with a `Signed-off-by:` naming its author, beside any "
-                  "`Co-Authored-By:` lines, which certifies the Developer Certificate of Origin. Merge commits are left "
-                  "out, and so are commits by exempt accounts.")
+                  "`Co-Authored-By:` lines, which certifies the Developer Certificate of Origin. A merge commit is held "
+                  "to it too, and commits by exempt accounts are left out.")
           if problems:
               summary("❌", f"{plural(len(problems), 'problem')} in {plural(checked, 'commit')}", lead, facts, rows)
           elif checked:
               summary("✅", f"{plural(checked, 'commit')} signed off", lead, facts)
-          elif exempted and not merges:
+          elif exempted:
               summary("➖", "every commit exempt", f"Every commit {pull} adds is by an exempt account, so none was checked.", facts)
-          elif listed:
-              summary("⚠️", "no commits checked", f"None of the commits {pull} adds was checked: merge commits are left out"
-                      + (", and so are commits by exempt accounts." if exempted else "."), facts)
           else:
               summary("⚠️", "no commits checked", f"The API listed no commits for {pull}, so none was checked.", facts)
           sys.exit(1 if problems else 0)
@@ -333,6 +349,20 @@ jobs:
           # Why no commit is read, if none is, for the summary to say: a promotion, more commits
           # than the API lists, or a listing that failed.
           export UNREAD=""
+          # As in Sign-off: lists the commits through the jq filter in $1, and tries a failure
+          # again after 10 and then 30 seconds, unless it is a 4xx.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion, so its commits are checked.
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
@@ -340,9 +370,7 @@ jobs:
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
               UNREAD=too-many
-            elif ! gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-              --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
-              > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+            elif ! list_commits '.[] | {sha, message: .commit.message, login: (.author.login // "")}'; then
               # As in Sign-off: gh's message prints with workflow commands stopped, under a
               # random token it cannot hold, each command on its own line.
               printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
@@ -461,18 +489,33 @@ jobs:
           KEYCAP_BASES = set("#*0123456789")
           OTHER_BASES = set("‼⁉〽ℹ↔◻◼◽◾⤴⤵〰🏻🏼🏽🏾🏿")
 
-          def is_emoji(word):
-              # Any one emoji, which may be several code points: symbols joined by U+200D, a
-              # U+FE0F variation selector, skin tones, tag characters or a keycap.
-              if not word:
-                  return False
-              first, rest = word[0], word[1:]
-              joined = {unicodedata.category(c) for c in rest if c not in OTHER_BASES}
-              if joined - {"So", "Sk", "Mn", "Me", "Cf"}:
-                  return False
-              if first in KEYCAP_BASES:
-                  return "\u20e3" in rest
-              return unicodedata.category(first) == "So" or first in OTHER_BASES
+          def is_flag_letter(c):
+              return "\U0001f1e6" <= c <= "\U0001f1ff"
+
+          def emoji_count(word):
+              """How many emoji WORD is, or 0 when it holds anything else. One emoji may be several
+              code points: a keycap, a flag's two letters, or symbols joined by U+200D, each with
+              any U+FE0F variation selector, skin tone or tag characters after it."""
+              count, i = 0, 0
+              while i < len(word):
+                  count += 1
+                  while True:
+                      c, start = word[i], i
+                      if c not in KEYCAP_BASES and c not in OTHER_BASES:
+                          if unicodedata.category(c) != "So":
+                              return 0
+                      i += 2 if is_flag_letter(c) and is_flag_letter(word[i + 1 : i + 2]) else 1
+                      while i < len(word) and word[i] != "\u200d":
+                          if unicodedata.category(word[i]) not in ("Sk", "Mn", "Me", "Cf"):
+                              break
+                          i += 1
+                      if c in KEYCAP_BASES and "\u20e3" not in word[start:i]:
+                          return 0
+                      # U+200D joins the next symbol on; any other symbol starts another emoji.
+                      if word[i : i + 1] != "\u200d" or i + 1 == len(word):
+                          break
+                      i += 1
+              return count
 
           def check_title(title, limit, emoji=True):
               found = []
@@ -490,9 +533,12 @@ jobs:
                   found.append(f"scope '{scope}' is not a kebab-case noun")
               subject = m.group("subject")
               words = subject.split(" ", 1)
-              if len(words) == 2 and is_emoji(words[0]):
+              count = emoji_count(words[0]) if len(words) == 2 else 0
+              if count:
                   subject = words[1]
-              elif require_emoji and emoji:
+              if require_emoji and emoji and count > 1:
+                  found.append(f"has {count} emoji between the colon and the subject, not one")
+              elif require_emoji and emoji and not count:
                   found.append("has no emoji between the colon and the subject")
               if not subject.strip():
                   found.append("has no subject")
@@ -678,6 +724,13 @@ jobs:
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
               return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
 
+          def into(name):
+              """Where a topic branch goes, each named once, with the default branch's name shown by
+              name(): the default branch, unless only promotions and hotfixes reach it, and
+              Experimental, for a spike, when it is not the default."""
+              places = [f"the default branch, {name(default)}"] if default not in ("Preview", "Release") else []
+              return ", into ".join(places + (["Experimental for a spike"] if default != "Experimental" else []))
+
           def look_alike(name):
               # No other branch takes a long-lived name in any letter case.
               return any(name.lower() == n.lower() and name != n for n in long_lived)
@@ -716,7 +769,11 @@ jobs:
               elif not is_hotfix and base in long_lived and (
                   base not in (default, "Experimental") or base in ("Preview", "Release")
               ):
-                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, never into {base}: only a hotfix goes into Release")
+                  why = {"Preview": "only the promotion from Development goes into Preview",
+                         "Release": "only a hotfix goes into Release"}.get(base)
+                  problems.append(f"a topic branch merges into {into(str)}, or stacks on another topic branch, "
+                                  f"never into {base}{', though it is the default branch' if base == default else ''}"
+                                  f"{f': {why}' if why else ''}")
 
           rules = {
               "Archived": "Archived takes no pull requests.",
@@ -724,8 +781,9 @@ jobs:
                            "Preview into Release.",
               "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
               "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
-              "topic branch": f"A topic branch, named `<type>/<topic>`, merges into the default branch, {code(default)}, into "
-                              "Experimental for a spike, or into the topic branch it stacks on; never into Preview or Release.",
+              "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
+                              "branch it stacks on; never into Preview or Release"
+                              + (", even as the default branch." if default in ("Preview", "Release") else "."),
           }
           lead = rules[rule]
           facts = [f"- **Head:** {code(head)}" + ("" if same else ", from a fork"),
@@ -745,7 +803,8 @@ jobs:
               lines += ["", f"#### Problems ({len(problems)})", ""] + [f"- {text(p[:200])}" for p in problems]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("\n".join(lines) + "\n")
+          # A branch name may hold %, which the runner decodes in a command's message.
           for p in problems:
-              print(f"::error title=Branch flow::{p}")
+              print("::error title=Branch flow::" + p.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           sys.exit(1 if problems else 0)
           PY

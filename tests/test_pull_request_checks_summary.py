@@ -81,6 +81,11 @@ def only_stopped(test, log):
 
 # What gh says when a call fails can quote what the API sent: a command in each form.
 GH_FORGED = "gh: x\r::warning title=Forged::Injected\ny ##[warning]Forged (HTTP 502)"
+# What gh said when GitHub had no server free to list a pull request's commits.
+OUTAGE = (
+    "gh: No server is currently available to service your request. Sorry about that. Please "
+    "try resubmitting your request and contact us if the problem persists. (HTTP 503)"
+)
 
 SIGN_OFF_ENV = {
     "REPOSITORY": "owner/repo",
@@ -112,18 +117,18 @@ class SignOff(unittest.TestCase):
         return run(self.script, {**SIGN_OFF_ENV, **env}, found)
 
     def test_signed_commits_pass_and_say_what_was_checked_and_left_out(self):
-        merge = signed(3, "Merge", parents=2)
+        merge = signed(3, parents=2)
         result = self.check([signed(1), signed(2), merge, signed(4, "", login="ci-bot")])
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(
             result.summary,
-            "### ✅ Sign-off: 2 commits signed off\n\n"
+            "### ✅ Sign-off: 3 commits signed off\n\n"
             f"Checked that each commit {PULL} adds ends with a `Signed-off-by:` naming its "
             "author, beside any `Co-Authored-By:` lines, which certifies the Developer "
-            "Certificate of Origin. Merge commits are left out, and so are commits by exempt "
-            "accounts.\n\n"
+            "Certificate of Origin. A merge commit is held to it too, and commits by exempt "
+            "accounts are left out.\n\n"
             f"- **Pull request:** {PULL}, from `fix/auth`\n"
-            "- **Commits checked:** 2 of 4; left out: 1 merge commit and 1 by exempt accounts\n"
+            "- **Commits checked:** 3 of 4; left out: 1 by exempt accounts\n"
             "- **Sign-off must name:** the commit's author email, or for `dependabot[bot]`, "
             "`support@github.com`\n"
             "- **Exempt accounts:** `ci-bot`\n",
@@ -156,6 +161,46 @@ class SignOff(unittest.TestCase):
         self.assertIn(f"::error title=Sign-off::Commit {sha(1)[:12]}: has no", result.log)
         self.assertEqual(result.log.count("::error title=Sign-off::"), 4)
 
+    def test_a_malformed_sign_off_at_the_end_is_named_as_malformed(self):
+        # The sign-off is where it belongs but lacks its <email>, so the problem is its form.
+        commits = [
+            signed(1, "Signed-off-by: Ada"),
+            signed(2, "Signed-off-by: Ada <ada@example.com>\nCo-Authored-By: Bo <bo@example.com>"),
+            signed(3, "Signed-off-by: Ada ada@example.com\nCo-Authored-By: Bo <bo@example.com>"),
+        ]
+        result = self.check(commits)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: 2 problems in 3 commits\n"))
+        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada ada@example.com")):
+            self.assertIn(
+                f"| {link(n)} | its sign-off, `{line}`, is not `Signed-off-by: Name <email>` |\n",
+                result.summary,
+            )
+            self.assertIn(
+                f"::error title=Sign-off::Commit {sha(n)[:12]}: its sign-off, '{line}', is not "
+                "'Signed-off-by: Name <email>'\n",
+                result.log,
+            )
+        self.assertNotIn("not at the end", result.summary)
+
+    def test_a_merge_commit_signs_off_like_any_other(self):
+        # Conventional Commits has every commit sign off, a merge included. git merge's -s picks a
+        # strategy, so a merge is told to use --signoff.
+        result = self.check([signed(1), signed(3, "Merge", parents=2)])
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: 1 problem in 2 commits\n"))
+        self.assertIn(
+            f"| {link(3)} | has no `Signed-off-by:`; merge with `--signoff` |\n", result.summary
+        )
+        self.assertIn(
+            f"::error title=Sign-off::Commit {sha(3)[:12]}: has no 'Signed-off-by:'; merge with "
+            "--signoff\n",
+            result.log,
+        )
+        result = self.check([signed(1), signed(3, parents=2)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("- **Commits checked:** 2 of 2\n", result.summary)
+
     def test_a_long_problem_list_stops_at_50_and_the_log_has_every_one(self):
         result = self.check([signed(n, "") for n in range(1, 56)], COMMITS="55")
         self.assertEqual(result.code, 1)
@@ -177,15 +222,12 @@ class SignOff(unittest.TestCase):
         )
 
     def test_a_run_that_checks_no_commit_says_why(self):
-        merge = signed(3, "Merge", parents=2)
         cases = [
             ([signed(4, "", login="ci-bot")], "### ➖ Sign-off: every commit exempt\n\n"),
-            ([merge], "### ⚠️ Sign-off: no commits checked\n\n"),
             ([], "### ⚠️ Sign-off: no commits checked\n\n"),
         ]
         whys = [
             f"Every commit {PULL} adds is by an exempt account, so none was checked.",
-            f"None of the commits {PULL} adds was checked: merge commits are left out.",
             f"The API listed no commits for {PULL}, so none was checked.",
         ]
         for (commits, heading), why in zip(cases, whys, strict=True):
@@ -210,6 +252,8 @@ class SignOff(unittest.TestCase):
         result = self.check(status=1, stderr="gh: Not Found (HTTP 404)")
         self.assertEqual(result.code, 1)
         self.assertIn("gh: Not Found (HTTP 404)", result.log)
+        # Only a 5xx is tried again.
+        self.assertEqual((len(result.calls), result.waits), (1, []))
         self.assertTrue(
             result.summary.startswith(
                 "### ❌ Sign-off: could not finish\n\n"
@@ -217,6 +261,30 @@ class SignOff(unittest.TestCase):
                 "`gh: Not Found (HTTP 404)`\n"
             )
         )
+
+    def test_a_brief_outage_is_tried_again(self):
+        # A 5xx, an error page gh cannot read as JSON, and a dropped connection, each once.
+        failures = [
+            OUTAGE,
+            "invalid character '<' looking for beginning of value",
+            'Get "https://api.github.com/repos/owner/repo/pulls/12/commits": EOF',
+        ]
+        for stderr in failures:
+            with self.subTest(stderr=stderr):
+                outage = route(COMMITS, status=1, stderr=stderr, times=1)
+                listing = route(COMMITS, listed(signed(1)))
+                result = run(self.script, SIGN_OFF_ENV, [outage, listing])
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual((len(result.calls), result.waits), (2, ["10"]))
+                self.assertNotIn(stderr, result.log)
+                self.assertTrue(result.summary.startswith("### ✅ Sign-off: "), result.summary)
+
+    def test_an_outage_that_lasts_fails_after_three_tries(self):
+        result = self.check(status=1, stderr=OUTAGE)
+        self.assertEqual(result.code, 1)
+        self.assertEqual((len(result.calls), result.waits), (3, ["10", "30"]))
+        self.assertEqual(result.log.count(OUTAGE), 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: could not finish\n"))
 
     def test_a_listing_error_in_the_log_cannot_run_a_workflow_command(self):
         tokens = []
@@ -392,6 +460,8 @@ class ConventionalCommits(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn("gh: Bad credentials (HTTP 401)", result.log)
         self.assertFalse(result.called("GET", "/compare/"))
+        # Only a 5xx is tried again.
+        self.assertEqual((len(result.calls), result.waits), (1, []))
         self.assertTrue(
             result.summary.startswith(
                 "### ❌ Conventional commits: could not finish\n\n"
@@ -408,6 +478,22 @@ class ConventionalCommits(unittest.TestCase):
             self.assertIn("y ##[warning]Forged (HTTP 502)", result.log)
             tokens.append(only_stopped(self, result.log))
         self.assertNotEqual(*tokens)
+
+    def test_a_brief_outage_is_tried_again(self):
+        outage = route(COMMITS, status=1, stderr=OUTAGE, times=1)
+        result = run(self.script, LINT_ENV, [outage, route(COMMITS, listed(commit(1)))])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.waits, ["10"])
+        self.assertEqual(sum(COMMITS in " ".join(call) for call in result.calls), 2)
+        self.assertNotIn(OUTAGE, result.log)
+        self.assertTrue(result.summary.startswith("### ✅ Conventional commits: "))
+
+    def test_an_outage_that_lasts_fails_after_three_tries(self):
+        result = self.check(status=1, stderr=OUTAGE)
+        self.assertEqual(result.code, 1)
+        self.assertEqual((len(result.calls), result.waits), (3, ["10", "30"]))
+        self.assertEqual(result.log.count(OUTAGE), 1)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: could not finish"))
 
     def test_a_commit_already_on_another_long_lived_branch_is_left_out(self):
         # Commit 1 reached Experimental first, so it was checked when it merged there.
@@ -641,6 +727,48 @@ class BranchFlow(unittest.TestCase):
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
 
+    def test_the_topic_rule_names_each_place_once_whatever_the_default(self):
+        # Experimental as the default takes spikes as the default branch, and Preview or Release
+        # as the default still takes no topic branch, so neither is offered.
+        cases = {
+            "Experimental": (
+                "merges into the default branch, `Experimental`, or into the topic branch it "
+                "stacks on; never into Preview or Release.",
+                "Release",
+                "- a topic branch merges into the default branch, Experimental, or stacks on "
+                "another topic branch, never into Release: only a hotfix goes into Release",
+            ),
+            "Release": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Release",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Release, though it is the default branch: only a "
+                "hotfix goes into Release",
+            ),
+            "Preview": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Preview",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Preview, though it is the default branch: only the "
+                "promotion from Development goes into Preview",
+            ),
+        }
+        for default, (lead, base, row) in cases.items():
+            with self.subTest(default=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF=base)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"\n\nA topic branch, named `<type>/<topic>`, {lead}\n\n", result.summary
+                )
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # Experimental takes a spike whichever branch is the default.
+        for default in ("Experimental", "Development", "Preview", "Release"):
+            with self.subTest(spike=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF="Experimental")
+                self.assertEqual(result.code, 0, result.log)
+
     def test_a_tool_s_branch_needs_only_its_type_and_lowercase(self):
         result = self.check(
             HEAD_REF="build/npm_and_yarn/lodash-4.17.21", PR_AUTHOR="dependabot[bot]"
@@ -652,6 +780,17 @@ class BranchFlow(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+
+    def test_a_branch_name_cannot_change_its_annotation(self):
+        # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's
+        # message, so the name is escaped: feat/x%0Ay would otherwise split its annotation.
+        result = self.check(HEAD_REF="feat/x%0Ay")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Branch flow::'feat/x%250Ay' is not '<type>/<topic>' in lowercase words "
+            "joined by hyphens, such as feat/sign-in-page\n",
+            result.log,
+        )
 
     def test_a_hostile_branch_name_shows_as_code_or_escaped(self):
         result = self.check(HEAD_REF=HOSTILE)
