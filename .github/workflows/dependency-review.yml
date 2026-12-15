@@ -47,8 +47,9 @@ on:
         default: Experimental, Development, Preview, Release
       run-on-private:
         description: >-
-          Run on a private repository. Leave false unless the repository has a GitHub Code Security
-          license, without which dependency review refuses to run.
+          Run on a private repository. Leave false unless the repository has GitHub Code Security or
+          GitHub Advanced Security, without which dependency review refuses to run. Only a GitHub
+          Team or Enterprise plan can buy them, so no private repository of a personal account can.
         type: boolean
         required: false
         default: false
@@ -135,7 +136,6 @@ jobs:
           FORBIDDEN: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"forbidden":[]}').forbidden.*.change_type, ',') }}
           UNRESOLVED: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"unresolved":[]}').unresolved.*.change_type, ',') }}
           UNKNOWN: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"unlicensed":[]}').unlicensed.*.change_type, ',') }}
-          DENIED: ${{ join(fromJSON(steps.review.outputs.denied-changes || '[]').*.change_type, ',') }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -160,9 +160,9 @@ jobs:
               return env(name, "").split(",") if env(name) else []
 
           changes = types("CHANGES")
-          vulnerable, forbidden, unresolved, unknown, denied = (
-              len(types(name)) for name in ("VULNERABLE", "FORBIDDEN", "UNRESOLVED", "UNKNOWN", "DENIED"))
-          problems = vulnerable + forbidden + unresolved + denied
+          vulnerable, forbidden, unresolved, unknown = (
+              len(types(name)) for name in ("VULNERABLE", "FORBIDDEN", "UNRESOLVED", "UNKNOWN"))
+          problems = vulnerable + forbidden + unresolved
 
           base, head, sha = env("BASE_SHA", ""), env("HEAD_SHA", ""), r"[0-9a-f]{40}|[0-9a-f]{64}"
           compared = (f"[`{base[:12]}...{head[:12]}`]({server}/{repo}/compare/{base}...{head})"
@@ -223,8 +223,7 @@ jobs:
           if reported:
               facts += [f"- **Dependency changes:** {changes.count('added')} added, {changes.count('removed')} removed",
                         f"- **Vulnerable changes:** {vulnerable}",
-                        f"- **License problems:** {forbidden} outside the allowlist, {unresolved} unresolved, {unknown} unknown",
-                        f"- **Denied changes:** {denied}"]
+                        f"- **License problems:** {forbidden} outside the allowlist, {unresolved} unresolved, {unknown} unknown"]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("\n".join([f"### {icon} Dependency review: {words}", "", lead, *([""] + facts if facts else [])]) + "\n")
           PY
