@@ -201,21 +201,25 @@ class Context(SimpleNamespace):
         return None
 
 
-def runs(condition, github, inputs=None):
+def runs(condition, github, inputs=None, status="success"):
     """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
-    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and always()."""
-    if condition is None:
-        return True
-    text = str(condition).strip()
+    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and the status
+    functions, after the jobs before it ended in this status: success, failure or cancelled. A
+    condition that names no status function gets success() added, as GitHub adds it."""
+    text = "success()" if condition is None else str(condition).strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
+    if not re.search(r"\b(?:always|success|failure|cancelled)\(\)", text):
+        text = f"success() && ({text})"
     swaps = {"&&": " and ", "||": " or ", "!": " not "}
     python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
     names = {
         "github": github,
         "inputs": inputs or Context(),
         "always": lambda: True,
-        "success": lambda: True,
+        "success": lambda: status == "success",
+        "failure": lambda: status == "failure",
+        "cancelled": lambda: status == "cancelled",
         "fromJSON": json.loads,
         "contains": lambda within, item: item in within,
         "true": True,
@@ -284,6 +288,27 @@ class GroupedWorkflows(unittest.TestCase):
                                 runs(inner.get("if"), github),
                                 f"{job_id} is skipped on {context}: move it to a group "
                                 "that runs on the same events",
+                            )
+
+    def test_a_shared_job_called_after_failed_jobs_runs_after_them(self):
+        """A calling job with `if: always()` starts after the jobs it needs fail. No document says
+        whether the success() GitHub adds to a called job's condition sees those failures, so a
+        job there that must run after them names a status function itself."""
+        callers, shared = workflows()
+        for path, workflow in callers:
+            for job in (workflow.get("jobs") or {}).values():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if not called or not job.get("needs"):
+                    continue
+                for name, github in events([(path, workflow)]):
+                    if not runs(job.get("if"), github, status="failure"):
+                        continue
+                    for job_id, inner in (shared[called.group(1)].get("jobs") or {}).items():
+                        with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
+                            self.assertTrue(
+                                runs(inner.get("if"), github, status="failure"),
+                                f"{job_id} is skipped after a failed job: name a status "
+                                "function in its condition, such as !cancelled()",
                             )
 
     def test_no_other_event_reports_a_name_a_ruleset_requires(self):
