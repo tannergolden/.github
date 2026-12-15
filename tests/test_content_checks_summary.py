@@ -51,6 +51,12 @@ TYPOS_FINDINGS = (
     '{"type":"typo","path":"docs/colour-name.md","byte_offset":0,"typo":"colour",'
     '"corrections":["color"]}\n'
 )
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"zorp",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"docs/zorp-name.md","byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
 TYPOS_BROKEN = (
     "TOML parse error at line 1, column 5\n  |\n1 | [bad\n  |     ^\n"
     "unclosed table, expected `]`\n\n"
@@ -423,6 +429,18 @@ class ProseLint(unittest.TestCase):
             summary,
         )
         self.assertIn("| `README.md` | Not formatted as Prettier formats it |", summary)
+
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        # A word the typos configuration marks as never valid comes with no corrections.
+        summary = self.job().run(spelling=(2, TYPOS_NO_SUGGESTION, "")).summary
+        self.assertIn(
+            "| `README.md` | 3 | `zorp` | Misspelled, and typos has no suggestion |", summary
+        )
+        self.assertIn(
+            "| `docs/zorp-name.md` |  | `zorp` | Misspelled in the file name, and typos has no "
+            "suggestion |",
+            summary,
+        )
 
     def test_misspellings_list_a_misspelled_file_name_without_a_line(self):
         files = {**FILES, "_typos.toml": '[default]\nlocale = "en-us"\n'}

@@ -154,6 +154,14 @@ TYPOS_CONFIGURED = (
     '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
     '"corrections":["The\\n::warning::forged 100%"]}\n'
 )
+# What typos 1.53.0 printed for words that its configuration marks as never valid, as
+# zorp = "" under [default.extend-words] does: they come with no corrections.
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"docs/rec\u0069eve, notes.md","byte_offset":0,"typo":"rec\u0069eve",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
 
 
 @needs_yq
@@ -202,6 +210,23 @@ class CheckSpelling(unittest.TestCase):
             ],
         )
         self.assertEqual(result.summary, "")
+
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        result, commands = self.check(TYPOS_NO_SUGGESTION)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            commands,
+            [
+                (
+                    "::error file=docs/rec\u0069eve%2C notes.md,title=Spelling::'rec\u0069eve'"
+                    " in the file name is misspelled, and typos has no suggestion."
+                ),
+                (
+                    "::error file=guide.md,line=3,title=Spelling::'zorp' is misspelled, and typos"
+                    " has no suggestion."
+                ),
+            ],
+        )
 
     def test_a_configured_correction_cannot_start_a_workflow_command(self):
         result, commands = self.check(TYPOS_CONFIGURED)

@@ -489,13 +489,15 @@ jobs:
               if item.get("type") != "typo":
                   continue
               found += 1
-              fixes = ", ".join(item.get("corrections") or []) or "no suggestion"
+              # A word the configuration marks as never valid comes with no corrections.
+              fixes = ", ".join(item.get("corrections") or [])
               # A misspelling in a file's name comes with no line. The repository's typos
               # configuration can set any correction, so the message is escaped too.
               line_num = item.get("line_num")
               where = f"file={esc(item['path'])}" + (f",line={line_num}" if line_num else "")
               typo = f"'{item['typo']}'" + ("" if line_num else " in the file name")
-              message = f"{typo} should be {fixes}.".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              message = f"{typo} should be {fixes}." if fixes else f"{typo} is misspelled, and typos has no suggestion."
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::error {where},title=Spelling::{message}")
           sys.exit(1 if found else 0)
           PY
@@ -767,10 +769,14 @@ jobs:
                   continue
               if isinstance(item, dict) and item.get("type") == "typo":
                   number = item.get("line_num")
-                  fixes = ", ".join(map(str, item.get("corrections") or [])) or "no suggestion"
+                  # A word the configuration marks as never valid comes with no corrections.
+                  fixes = ", ".join(map(str, item.get("corrections") or []))
                   where = str(number) if isinstance(number, int) else ""
-                  rows.append((str(item.get("path", "")), where, str(item.get("typo", "")),
-                               f"Should be {fixes}" + ("" if where else ", in the file name")))
+                  if fixes:
+                      message = f"Should be {fixes}" + ("" if where else ", in the file name")
+                  else:
+                      message = "Misspelled" + ("" if where else " in the file name") + ", and typos has no suggestion"
+                  rows.append((str(item.get("path", "")), where, str(item.get("typo", "")), message))
           add("Spelling", "spelling", {"": None, "0": "pass", "2": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Word", "code"), ("Message", "text")), noun="misspelling",
               facts=version("spelling.version") + [f"- **Configuration:** {at_root('_typos.toml', 'typos.toml', '.typos.toml')}"],
