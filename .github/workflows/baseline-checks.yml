@@ -585,9 +585,11 @@ jobs:
           # Each tool step leaves its results here for the summary step.
           part="${RUNNER_TEMP}/workflow-lint"
           mkdir -p "$part"
-          # dotglob: a workflow file may start with a dot, such as .github-push.yml.
-          shopt -s nullglob dotglob
-          files=(.github/workflows/*.yml .github/workflows/*.yaml)
+          # Given no files, actionlint lints every .yml and .yaml under .github/workflows, so the
+          # check looks as far: globstar for subfolders, dotglob for names that start with a dot,
+          # such as .github-push.yml.
+          shopt -s nullglob dotglob globstar
+          files=(.github/workflows/**/*.yml .github/workflows/**/*.yaml)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No workflow files, so there is nothing to lint."
             echo '{"files": [], "findings": []}' > "$part/actionlint.json"

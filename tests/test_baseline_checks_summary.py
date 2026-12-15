@@ -1037,6 +1037,27 @@ class WorkflowLint(unittest.TestCase):
             summary,
         )
 
+    def test_workflow_files_only_in_a_subfolder_are_still_linted(self):
+        # Given no files, actionlint lints every .yml and .yaml under .github/workflows, nested
+        # ones and those in a hidden folder too, so finding only those is not finding none.
+        for name in WORKFLOWS:
+            Path(self.repo, name).unlink()
+        for name in (".github/workflows/release/ci.yml", ".github/workflows/.drafts/ci.yaml"):
+            Path(self.repo, name).parent.mkdir()
+            Path(self.repo, name).write_text("on: pushh\n", encoding="utf-8")
+            with self.subTest(name):
+                errors = [lint_error(name, 1, "events", 'unknown Webhook event "pushh"')]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1, audited=[name])
+                self.assertEqual(runs["ACTIONLINT"].code, 1)
+                self.assertIn(
+                    f"::error file={name},line=1,col=5,title=actionlint (events)::",
+                    runs["ACTIONLINT"].log,
+                )
+                self.assertTrue(summary.startswith("### ❌ Workflow lint: 1 problem in 1 file\n"))
+                self.assertIn(f"- `{name}`\n", summary)
+            Path(self.repo, name).unlink()
+            Path(self.repo, name).parent.rmdir()
+
     def test_hostile_names_come_out_escaped_in_the_summary_and_the_annotations(self):
         findings = [finding("template-injection", HOSTILE, 0, HOSTILE)]
         runs, summary, _ = self.lint(findings=findings, zizmor_status=14)
