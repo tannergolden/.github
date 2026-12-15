@@ -314,7 +314,6 @@ class MergeConflict(unittest.TestCase):
                 "REPOSITORY": "acme/demo",
                 "SERVER": "https://github.com",
                 "EVENT": "push",
-                "ACTOR": "octocat",
                 "DELETED": "false",
                 "BRANCH": "main",
                 "NUMBER": "",
@@ -387,8 +386,19 @@ class MergeConflict(unittest.TestCase):
         )
 
     def test_a_run_dependabot_starts_labels_its_pull_request_and_a_fork_s_run_does_not(self):
+        # Nothing in the job asks who started the run: Dependabot's pull requests come from a
+        # branch in this repository, and the token of a run it starts holds what the job's
+        # permissions grant, so its pull request is checked and labeled like any other.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.dumps(json.loads(out)["jobs"]["merge-conflict"])
+        self.assertNotRegex(job, r"github\.(triggering_)?actor")
         event = {"EVENT": "pull_request", "NUMBER": 5}
-        result, _ = self.label([pull(5, False, "dirty")], ACTOR="dependabot[bot]", **event)
+        result, _ = self.label([pull(5, False, "dirty")], **event)
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("#5: conflicts with main; labeled.", result.log)
         self.assertTrue(result.called("POST", "repos/acme/demo/issues/5/labels"))

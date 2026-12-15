@@ -947,6 +947,8 @@ class MergeConflict(unittest.TestCase):
             "- **Event:** pull request [#12](https://github.com/owner/repo/pull/12)", result.summary
         )
         result = self.label(answers([pull(12, False, "dirty")]), **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/12/labels"))
         self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"))
         result = self.label(answers([pull(12, open_=False)]), **env)
         self.assertTrue(
@@ -1001,16 +1003,6 @@ class MergeConflict(unittest.TestCase):
                 self.assertTrue(
                     result.summary.startswith(f"### ➖ Merge conflict: {outcome}\n"), result.summary
                 )
-
-    def test_a_run_dependabot_starts_checks_its_pull_request(self):
-        env = {"EVENT": "pull_request", "NUMBER": "12", "ACTOR": "dependabot[bot]"}
-        result = self.label(answers([pull(12, False, "dirty")]), **env)
-        self.assertEqual(result.code, 0, result.log)
-        self.assertTrue(result.called("POST", "issues/12/labels"))
-        self.assertTrue(
-            result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"),
-            result.summary,
-        )
 
     def test_a_fork_and_a_missing_label_say_so(self):
         env = {"EVENT": "pull_request", "NUMBER": "12", "FROM_FORK": "true"}
