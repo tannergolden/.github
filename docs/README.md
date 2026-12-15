@@ -31,9 +31,20 @@ carry out, and each page links to the standard behind it rather than repeating i
 
 ## 🧭 Where To Start
 
-| To                                        | Read                                                                       |
-| :---------------------------------------- | :------------------------------------------------------------------------- |
-| Bring every repository's settings in line | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) |
+| To                                                   | Read                                                                       |
+| :--------------------------------------------------- | :------------------------------------------------------------------------- |
+| Bring every repository's settings in line            | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) |
+| Release this repository, or move a repository to one | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)               |
+
+---
+
+## 🌿 Distribution
+
+How a change to this repository is checked, released and taken up.
+
+| Document                                                     | Covers                                                                                                    |
+| :----------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| [Versioning & Rollout](distribution/Versioning-&-Rollout.md) | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back |
 
 ---
 
