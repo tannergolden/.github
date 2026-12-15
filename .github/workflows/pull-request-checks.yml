@@ -4,11 +4,12 @@ name: Pull Request Checks
 # short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
 # own permissions and inputs. What each one does:
 #
-# Sign-off: Checks that every commit a pull request adds ends with its author's 'Signed-off-by:',
-# which certifies the Developer Certificate of Origin, as Conventional Commits and Continuous
-# Integration & Delivery set: the sign-off ends the message, beside any 'Co-Authored-By:' lines, and
-# it names the commit's author email, or for a bot the address it signs off with. Bots are held to
-# it like people. Reads only commit messages, through the API. Runs only on pull requests.
+# Sign-off: Checks that every commit a pull request adds, other than a merge commit, ends with its
+# author's 'Signed-off-by:', which certifies the Developer Certificate of Origin, as Conventional
+# Commits and Continuous Integration & Delivery set: the sign-off ends the message, beside any
+# 'Co-Authored-By:' lines, and it names the commit's author email, or for a bot the address it signs
+# off with. Bots are held to it like people. Reads only commit messages, through the API. Runs only
+# on pull requests.
 #
 # Commit Lint: Checks a pull request's title and description, and every commit it adds, against
 # Conventional Commits as the account's standard narrows the specification: a known type, a
@@ -18,14 +19,17 @@ name: Pull Request Checks
 # merge makes the title the whole commit on the base branch, linked to the description, so both are
 # held to the same rules. A merge commit is held to the same rules, so a branch is brought up to
 # date by a rebase or by a merge whose message follows them, never by the Update branch button's
-# 'Merge branch ...' message. Sign-off is Sign-off's job. Reads only commit messages, through the
-# API. Runs only on pull requests.
+# 'Merge branch ...' message. A commit already on another long-lived branch, such as one of
+# Development's squash commits on a branch cut from it into Experimental, was checked when it
+# merged there, so it is left out. Sign-off is Sign-off's job. Reads only commit messages, through
+# the API. Runs only on pull requests.
 #
 # Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
 # allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
 # Experimental or the branch it stacks on, never Preview or Release; a hotfix into Release, the one
-# exception; and each promotion one tier up. Reads only the pull request's head and base branch
-# names. Runs only on pull requests.
+# exception; and each promotion one tier up. It follows the long-lived branches that standard
+# names, whatever the long-lived-branches input lists, since a list gives neither their order nor
+# their roles. Reads only the pull request's head and base branch names. Runs only on pull requests.
 
 on:
   workflow_call:
@@ -48,7 +52,8 @@ on:
         description: >-
           Comma-separated branches whose pull requests are promotions. A promotion's commits were
           checked when they merged, so Sign-off passes it and Commit Lint checks only its title and
-          description.
+          description. Commit Lint also leaves out any commit already on one of these branches.
+          Branch Flow follows the branches Branching Strategy & Workflow names, whatever this lists.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -186,12 +191,17 @@ jobs:
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
                   problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
 
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Sign-off: {len(problems)} problems in {checked} commits\n\n")
               for p in problems:
                   out.write(f"- {p}\n")
           for p in problems:
-              print(f"::error title=Sign-off::{p}")
+              print(f"::error title=Sign-off::{escaped(p)}")
           sys.exit(1 if problems else 0)
           PY
 
@@ -212,6 +222,8 @@ jobs:
           COMMITS: ${{ github.event.pull_request.commits }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -227,6 +239,7 @@ jobs:
         run: |
           set -euo pipefail
           : > "${RUNNER_TEMP}/commits.jsonl"
+          : > "${RUNNER_TEMP}/merged.txt"
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion, so its commits are checked.
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
@@ -238,8 +251,23 @@ jobs:
             gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
               --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
               > "${RUNNER_TEMP}/commits.jsonl"
+            # The commits on each other long-lived branch that the base lacks, so the ones this
+            # pull request carries from it are left out below. A branch the repository lacks
+            # holds none. One that cannot be compared leaves its commits to be checked.
+            for branch in ${LONG_LIVED//,/ }; do
+              if [ "$branch" = "$BASE_REF" ]; then
+                continue
+              fi
+              if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
+                --jq '.commits[].sha' > "${RUNNER_TEMP}/branch.txt" 2> "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
+              elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.err" >&2
+                echo "::warning title=Commit lint::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+              fi
+            done
           fi
-          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          python3 - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
           import json, os, re, sys, unicodedata
 
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
@@ -256,13 +284,23 @@ jobs:
           trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
           problems = []
 
+          # Emoji whose first code point Unicode files as other than a symbol (emoji-data.txt):
+          # a keycap's base needs U+20E3 after it, since alone it is a digit, "#" or "*".
+          KEYCAP_BASES = set("#*0123456789")
+          OTHER_BASES = set("‼⁉〽ℹ↔◻◼◽◾⤴⤵〰🏻🏼🏽🏾🏿")
+
           def is_emoji(word):
-              # One emoji, which may be several code points: symbols joined by U+200D, a U+FE0F
-              # variation selector, skin tones or a keycap. At least one is a symbol.
+              # Any one emoji, which may be several code points: symbols joined by U+200D, a
+              # U+FE0F variation selector, skin tones, tag characters or a keycap.
               if not word:
                   return False
-              kinds = {unicodedata.category(c) for c in word}
-              return "So" in kinds and kinds <= {"So", "Sk", "Mn", "Me", "Cf"}
+              first, rest = word[0], word[1:]
+              joined = {unicodedata.category(c) for c in rest if c not in OTHER_BASES}
+              if joined - {"So", "Sk", "Mn", "Me", "Cf"}:
+                  return False
+              if first in KEYCAP_BASES:
+                  return "\u20e3" in rest
+              return unicodedata.category(first) == "So" or first in OTHER_BASES
 
           def check_title(title, limit, emoji=True):
               found = []
@@ -318,6 +356,11 @@ jobs:
               if re.search(r"^BREAKING-CHANGE: ", body, re.M):
                   problems.append(f"{where}: writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
 
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
           title = os.environ["TITLE"]
           body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
           pr_exempt = os.environ["PR_AUTHOR"] in exempt
@@ -327,8 +370,15 @@ jobs:
           if require_body and not body.strip():
               problems.append("Pull request: the description is empty, and it is the record the squash commit links to")
 
+          # A commit already on another long-lived branch was checked when it merged there, as a
+          # promotion's commits were, and changes only if that branch is rewritten.
+          merged = set(open(sys.argv[2], encoding="utf-8").read().split())
+          carried = 0
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
+              if c["sha"] in merged:
+                  carried += 1
+                  continue
               if c["login"] in exempt:
                   continue
               where = f"Commit {c['sha'][:12]}"
@@ -340,13 +390,15 @@ jobs:
               text, _ = footer_block(cbody)
               if require_body and not text:
                   problems.append(f"{where}: has no body saying why")
+          if carried:
+              print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write(f"### Commit lint: {len(problems)} problems\n\n")
               for p in problems:
                   out.write(f"- {p}\n")
           for p in problems:
-              print(f"::error title=Commit lint::{p}")
+              print(f"::error title=Commit lint::{escaped(p)}")
           sys.exit(1 if problems else 0)
           PY
 

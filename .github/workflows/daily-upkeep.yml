@@ -34,7 +34,9 @@ name: Daily Upkeep
 # arrive, and left alone when the bot filled in the template itself or no check has started in its
 # first hour. The template is the repository's own, or else its owner's default from the owner's
 # .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs hold a
-# read-only token. Reads only pull requests, their checks and the template.
+# read-only token. Reads only pull requests, their checks and the template. Two comments mark what
+# it writes, so text a person adds above or below them stays when it is laid out again. The bot's
+# notes are cut short, at a line, when the whole would pass GitHub's limit on a description.
 
 on:
   workflow_call:
@@ -123,6 +125,11 @@ jobs:
           def quote(label):
               return urllib.parse.quote(label, safe="")
 
+          # The items waiting on their author are listed through the issues API, and GitHub does not
+          # document what it answers with issues turned off, so the job stops before it asks.
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
+              print("This repository has issues turned off, so nothing is handed back to triage.")
+              sys.exit(0)
           triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", check=False).returncode == 0
           handed_back = []
           for item in pages(f"repos/{repo}/issues?state=open&labels={quote(waiting)}&per_page=100"):
@@ -158,6 +165,10 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Stale keeps its place between runs in the Actions cache, which takes actions: write to find
+    # and replace. No actions permission is granted, so a run that operations-per-run cuts short
+    # starts again from the newest item the next day. That matters only for a backlog larger than
+    # one run's operations.
     permissions:
       issues: write # label, comment on and close stale issues
       pull-requests: write # label, comment on and close stale pull requests
@@ -215,12 +226,21 @@ jobs:
           repo, owner = os.environ["REPOSITORY"], os.environ["OWNER"]
           bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
           marker = "<!-- Laid out by the Bot Pull Requests workflow at "
+          # Ends what the workflow writes, so a person's text above the first marker or below this
+          # one stays when new commits lay the description out again.
+          end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
+                        "again from its first comment to this one, and what you write above or below stays. -->")
 
-          def gh(*args, check=True):
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+          def gh(*args, check=True, stdin=None):
+              r = subprocess.run(["gh", "api", *args], input=stdin, capture_output=True, text=True)
               if check and r.returncode:
                   sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
               return r
+
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so text from elsewhere goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
           def pages(path):
               return [x for page in json.loads(gh("--paginate", "--slurp", path).stdout) for x in page]
@@ -347,7 +367,9 @@ jobs:
               title, _, rest = c["commit"]["message"].replace("\r\n", "\n").strip().partition("\n")
               m = re.match(r"^(\w+(?:\([^)]*\))?!?):\s*(.*)$", title.strip())
               lead, subject = ("", title.strip()) if not m else (f"`{m.group(1)}`", m.group(2))
-              e = re.match(r"^([^\w\s`'\"(\[]+)\s+(.*)$", subject) if m else None
+              # A keycap starts with a digit and the information sign is a letter, so both are
+              # named; any other emoji starts with a code point that is neither.
+              e = re.match(r"^((?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\s`'\"(\[])+)\s+(.*)$", subject) if m else None
               if e:  # a bot that writes an emoji keeps it; none is made up for one that does not
                   lead, subject = f"{e.group(1)} {lead}", e.group(2)
               what = subject
@@ -475,6 +497,40 @@ jobs:
                   return ""
               return body[start + len(f"<summary>{bot}'s notes</summary>\n\n"):end].strip()
 
+          def left_open(text):
+              # Closes what a cut at the end of this text leaves open: a code fence, then the bot's
+              # block HTML, innermost first, so the layout's own </details> still ends the notes.
+              fence, tags = "", []
+              for line in text.split("\n"):
+                  m = re.match(r" {0,3}(`{3,}|~{3,})", line)
+                  if m and not fence:
+                      fence = m.group(1)
+                  elif m and m.group(1).startswith(fence) and not line.strip(" `~"):
+                      fence = ""
+                  elif not fence:
+                      for slash, tag, empty in re.findall(r"<(/?)(details|blockquote|ul|ol|li|table|div|pre)\b[^>]*?(/?)>", line, re.I):
+                          if not slash and not empty:
+                              tags.append(tag.lower())
+                          elif slash and tag.lower() in tags:
+                              del tags[len(tags) - 1 - tags[::-1].index(tag.lower()):]
+              return (f"\n{fence}" if fence else "") + "".join(f"\n</{t}>" for t in reversed(tags))
+
+          def cut_to_fit(notes, over, bot):
+              # The notes, at least `over` characters shorter, cut at a line, closed and saying so.
+              # A note from an earlier cut ends them, so it goes first.
+              note = (f"_Cut here to fit GitHub's limit on a description's length. This description's "
+                      f"edit history keeps all of {bot}'s notes._")
+              room, end = len(notes) - over, len(notes)
+              while True:
+                  kept = notes[:max(min(end, room - len(note) - 2), 0)]
+                  if kept.rfind("\n") > 0:
+                      kept = kept[:kept.rfind("\n")]
+                  kept = kept.rstrip()
+                  cut = f"{kept}{left_open(kept)}\n\n{note}".lstrip()
+                  if len(cut) <= room or not kept:
+                      return cut
+                  end = len(kept) - (len(cut) - room)  # the closing took room, so cut further back
+
           names = {"dependabot": "Dependabot", "renovate": "Renovate", "github-actions": "GitHub Actions"}
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
@@ -487,6 +543,7 @@ jobs:
           parts = re.split(r"(?m)^(## .*)$", text)
           headings = [parts[i].strip() for i in range(1, len(parts), 2)]
           now = datetime.now(timezone.utc)
+          failed = []  # the pull requests whose description GitHub refused
           done = []
           for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
               login, sha = pr["user"]["login"], pr["head"]["sha"]
@@ -494,10 +551,17 @@ jobs:
                   continue
               body = (pr.get("body") or "").replace("\r\n", "\n")
               bot = names.get(login.removesuffix("[bot]"), login.removesuffix("[bot]"))
+              above = below = ""  # what a person wrote outside the layout, kept as it is
               if marker in body:
                   if f"{marker}{sha}. -->" in body:
                       continue  # laid out, and nothing has been pushed since
-                  body = bot_notes(body, bot)  # new commits: lay it out again from the bot's own notes
+                  # New commits: lay it out again from the bot's own notes, between the markers. A
+                  # layout from before the end marker runs to the end of the description.
+                  start = body.find(marker)
+                  end = body.find(end_marker, start)
+                  end = len(body) if end < 0 else end
+                  above, below = body[:start], body[end + len(end_marker):]
+                  body = bot_notes(body[start:end], bot)
               elif all(h in body for h in headings):
                   continue  # the bot filled in the template itself
               ran = checks(sha)
@@ -535,11 +599,32 @@ jobs:
                   inner = uncomment(re.sub(r"\n---\s*$", "", content)).strip("\n")
                   out += [heading, "\n\n", wrap(fill(heading, inner, facts)), "\n", rule]
               if body.strip():
-                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n{body.strip()}\n\n</details>\n"]
+                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n", body.strip(), "\n\n</details>\n"]
               out += (["\n"] if body.strip() else []) + last
-              gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "-f", "body=" + "".join(out))
+              description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
+              if len(description) > 65536 and body.strip():
+                  # GitHub refuses a description over 65,536 characters, and a bot may write notes
+                  # near that, so they are cut to leave room for the layout around them.
+                  at = out.index(body.strip())
+                  out[at] = cut_to_fit(out[at], len(description) - 65536, bot)
+                  description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
+              # The description goes on standard input: Linux holds one argument to 128 KiB, which
+              # one within GitHub's limit can pass when its characters take several bytes.
+              r = gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "--input", "-",
+                     check=False, stdin=json.dumps({"body": description}))
+              if r.returncode:
+                  # A refusal holds back this pull request alone, so the rest are still laid out,
+                  # and the job fails once every one is tried.
+                  failed.append(pr["number"])
+                  print(f"::warning title=Bot pull requests::#{pr['number']} was not laid out: {escaped(r.stderr.strip())}")
+                  continue
               done.append(pr["number"])
               print(f"#{pr['number']}: laid out in the template.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
               summary_file.write(f"### Bot pull requests: {len(done)} laid out in the template\n")
+          if failed:
+              numbers = ", ".join(f"#{n}" for n in failed)
+              message = f"Not laid out, as GitHub refused the update: {numbers}. The warnings above say why."
+              print(f"::error title=Bot pull requests::{escaped(message)}")
+              sys.exit(1)
           PY

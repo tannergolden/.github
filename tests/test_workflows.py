@@ -201,21 +201,25 @@ class Context(SimpleNamespace):
         return None
 
 
-def runs(condition, github, inputs=None):
+def runs(condition, github, inputs=None, status="success"):
     """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
-    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and always()."""
-    if condition is None:
-        return True
-    text = str(condition).strip()
+    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and the status
+    functions, after the jobs before it ended in this status: success, failure or cancelled. A
+    condition that names no status function gets success() added, as GitHub adds it."""
+    text = "success()" if condition is None else str(condition).strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
+    if not re.search(r"\b(?:always|success|failure|cancelled)\(\)", text):
+        text = f"success() && ({text})"
     swaps = {"&&": " and ", "||": " or ", "!": " not "}
     python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
     names = {
         "github": github,
         "inputs": inputs or Context(),
         "always": lambda: True,
-        "success": lambda: True,
+        "success": lambda: status == "success",
+        "failure": lambda: status == "failure",
+        "cancelled": lambda: status == "cancelled",
         "fromJSON": json.loads,
         "contains": lambda within, item: item in within,
         "true": True,
@@ -225,23 +229,46 @@ def runs(condition, github, inputs=None):
     return bool(eval(f"({python})", {"__builtins__": {}}, names))
 
 
+# The default branch of a repository here, as fake_api's repository has it.
+DEFAULT_BRANCH = "Development"
+
+
+def refs(event, spec):
+    """The refs GitHub runs an event on, each with its kind: a push on each branch its filter names
+    and on a version tag if it names tags, a release on its tag, a pull request on its merge ref,
+    and any other event on the default branch."""
+    spec = spec if isinstance(spec, dict) else {}
+    if event == "push" and (spec.get("branches") or spec.get("tags")):
+        found = [(f"refs/heads/{branch}", "branch") for branch in spec.get("branches") or []]
+        return found + ([("refs/tags/v1.2.0", "tag")] if spec.get("tags") else [])
+    if event == "release":
+        return [("refs/tags/v1.2.0", "tag")]
+    if event == "pull_request":
+        return [("refs/pull/12/merge", "branch")]
+    return [(f"refs/heads/{DEFAULT_BRANCH}", "branch")]
+
+
 def events(callers):
-    """Each caller's file name with a GitHub context for every event and activity type it starts
-    on."""
+    """Each caller's file name with a GitHub context for every event, activity type and ref it
+    starts on. Each context holds the ref names GitHub sets, since a condition comparing two names
+    that are missing would read null on both sides and always hold."""
     for path, workflow in callers:
         on = workflow.get("on")
         for event, types in triggers(workflow).items():
             spec = on.get(event) if isinstance(on, dict) else None
-            tag = event == "push" and isinstance(spec, dict) and bool(spec.get("tags"))
-            for action in types or [None]:
-                yield (
-                    path.name,
-                    Context(
-                        event_name=event,
-                        ref_type="tag" if tag else "branch",
-                        event=Context(action=action, repository=Context(private=False)),
-                    ),
-                )
+            for ref, ref_type in refs(event, spec):
+                for action in types or [None]:
+                    repository = Context(private=False, default_branch=DEFAULT_BRANCH)
+                    yield (
+                        path.name,
+                        Context(
+                            event_name=event,
+                            ref=ref,
+                            ref_name=ref.split("/", 2)[2],
+                            ref_type=ref_type,
+                            event=Context(action=action, repository=repository),
+                        ),
+                    )
 
 
 def workflows():
@@ -285,6 +312,67 @@ class GroupedWorkflows(unittest.TestCase):
                                 f"{job_id} is skipped on {context}: move it to a group "
                                 "that runs on the same events",
                             )
+
+    def test_a_shared_job_called_after_failed_jobs_runs_after_them(self):
+        """A calling job with `if: always()` starts after the jobs it needs fail. No document says
+        whether the success() GitHub adds to a called job's condition sees those failures, so a
+        job there that must run after them names a status function itself."""
+        callers, shared = workflows()
+        for path, workflow in callers:
+            for job in (workflow.get("jobs") or {}).values():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if not called or not job.get("needs"):
+                    continue
+                for name, github in events([(path, workflow)]):
+                    if not runs(job.get("if"), github, status="failure"):
+                        continue
+                    for job_id, inner in (shared[called.group(1)].get("jobs") or {}).items():
+                        with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
+                            self.assertTrue(
+                                runs(inner.get("if"), github, status="failure"),
+                                f"{job_id} is skipped after a failed job: name a status "
+                                "function in its condition, such as !cancelled()",
+                            )
+
+    def test_every_caller_job_runs_on_every_event_its_caller_starts_on(self):
+        callers, _ = workflows()
+        for path, workflow in callers:
+            for name, github in events([(path, workflow)]):
+                for job_id, job in (workflow.get("jobs") or {}).items():
+                    with self.subTest(caller=name, job=job_id):
+                        context = f"{github.event_name} {github.event.action or ''}".strip()
+                        self.assertTrue(
+                            runs(job.get("if"), github),
+                            f"{job_id} is skipped on {context}: a caller's every job runs on "
+                            "every event that starts it",
+                        )
+
+    def test_no_event_starts_a_shared_workflow_from_two_callers(self):
+        """One event that started two callers of a shared workflow would run it twice."""
+        callers, _ = workflows()
+        starts = []
+        for path, workflow in callers:
+            for job in (workflow.get("jobs") or {}).values():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if called:
+                    starts += [(called.group(1), *start) for start in events([(path, workflow)])]
+        for index, (target, name, github) in enumerate(starts):
+            for other_target, other, theirs in starts[index + 1 :]:
+                if other_target != target or other == name:
+                    continue
+                # The same event on the same kind of ref, of one activity type or of any where
+                # either caller starts on every type.
+                actions = {github.event.action, theirs.event.action}
+                same = (
+                    github.event_name == theirs.event_name
+                    and github.ref_type == theirs.ref_type
+                    and (None in actions or len(actions) == 1)
+                )
+                with self.subTest(shared=target, callers=f"{name} {other}"):
+                    context = f"{github.event_name} {github.event.action or ''}".strip()
+                    self.assertFalse(
+                        same, f"{context} starts {target} from both {name} and {other}"
+                    )
 
     def test_no_other_event_reports_a_name_a_ruleset_requires(self):
         """A required check counts by name on the pull request's last commit, whatever event
@@ -334,6 +422,23 @@ class GroupedWorkflows(unittest.TestCase):
                 self.assertTrue(
                     (workflow.get("name") or "")[:1].isalpha(), "name a shared workflow plainly"
                 )
+
+
+@needs_yq
+class CallerConcurrency(unittest.TestCase):
+    def test_the_sweeps_run_one_at_a_time_however_they_start(self):
+        """Every sweep acts on the whole repository, so a run by hand that overlaps a scheduled
+        one would run each sweep twice. One group holds every run, whatever starts it and
+        whatever branch it runs on, and a run waits rather than cancel the one before it."""
+        concurrency = read(WORKFLOWS / ".github-schedule.yml").get("concurrency") or {}
+        group = str(concurrency.get("group") or "")
+        self.assertTrue(group, "give the schedule a concurrency group")
+        self.assertLessEqual(
+            set(re.findall(r"\b(?:github|inputs|vars)\.[\w.-]+", group)),
+            {"github.workflow", "github.repository"},
+            "key the group on nothing that differs between runs",
+        )
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
 
 
 @needs_yq

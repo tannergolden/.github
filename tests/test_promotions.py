@@ -265,6 +265,8 @@ class PassedAsAPromotion(unittest.TestCase):
         lint = {
             "NUMBER": "1",
             "COMMITS": "1",
+            "BASE_REF": "Development",
+            "BASE_SHA": "b" * 64,
             "TITLE": "feat(checks): ✅ check something",
             "BODY": "Why.",
             "PR_AUTHOR": "someone",
