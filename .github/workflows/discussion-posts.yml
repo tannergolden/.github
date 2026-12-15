@@ -22,10 +22,10 @@ name: Discussion Posts
 # the reply that answers them, which only a discussion's author or a maintainer can.
 #
 # The daily schedule: on the first run of a month that finds none yet, up to the 7th, a summary of
-# the month before in General, which closes the summary before it. The later days make up for a
-# run GitHub dropped or that failed. A month with no news for readers gets none: no release, no
-# change in a group readers notice (features, fixes, security and the like) and nobody but the
-# owner and bots taking part.
+# the month before in General, which closes the summary before it. Every caller gets it: the posts
+# input can't leave it out. The later days make up for a run GitHub dropped or that failed. A month
+# with no news for readers gets none: no release, no change in a group readers notice (features,
+# fixes, security and the like) and nobody but the owner and bots taking part.
 # Every day, closes each automated post that is done: a release post or summary after the set
 # number of days with no new comments or replies. A note says why before each one closes.
 #
@@ -41,8 +41,8 @@ on:
     inputs:
       posts:
         description: >-
-          Comma-separated posts to make: release, question, summary and close. Empty makes all of
-          them.
+          Comma-separated posts to make: release, question and close. Empty makes all of them. The
+          monthly summary is always made, whatever this lists; naming summary is allowed.
         type: string
         required: false
         default: ''

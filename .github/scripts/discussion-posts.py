@@ -82,7 +82,7 @@ MAINTAINERS = re.compile(
     r"(?:reaches\b|blast radius\b|no step\b|steps? after\b|after (?:it )?merges?\b|merge order\b)",
     re.IGNORECASE,
 )
-# The posts a run may make, as the workflow's posts input names them.
+# The posts a run may make, as the workflow's posts input names them. The summary is always made.
 POSTS = ("release", "question", "summary", "close")
 # The groups a change falls in, in the order posts list them: by its "type:" label, or else by the
 # type its Conventional Commits title gives.
@@ -528,6 +528,9 @@ class Run:
             raise SystemExit(
                 f"Unknown posts: {', '.join(sorted(unknown))}. Known: {', '.join(POSTS)}."
             )
+        # Every repository gets its monthly summary: the posts input can't leave it out. It may
+        # still name it, so a caller that lists it keeps working.
+        self.posts.add("summary")
         self.close_after = int(env.get("CLOSE_AFTER_DAYS") or 30)
         self.help_order = [
             x.strip()
