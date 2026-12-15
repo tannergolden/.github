@@ -19,7 +19,8 @@ answer.
 
 Before you ask for review, check that:
 
-- it holds one change, with a commit per task, each titled `type(scope): emoji subject`;
+- it holds one change, with a commit per task, each titled `type(scope): emoji subject`, with an
+  emoji that fits what that commit does rather than one repeated on every commit;
 - the whole diff is reviewed and holds no accidental change;
 - the checks CI runs pass, and tests cover each change in behavior;
 - docs change along with what they describe;
