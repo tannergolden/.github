@@ -20,6 +20,13 @@ on:
 
 permissions: {}
 
+concurrency:
+  # One run at a time, scheduled or by hand and from any branch, since every sweep acts on the
+  # whole repository: a run waits for the one before it rather than repeat its sweeps alongside
+  # it, and none is cancelled midway.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   schedule-baseline-checks:
     name: schedule-baseline-checks

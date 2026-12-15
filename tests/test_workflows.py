@@ -337,6 +337,23 @@ class GroupedWorkflows(unittest.TestCase):
 
 
 @needs_yq
+class CallerConcurrency(unittest.TestCase):
+    def test_the_sweeps_run_one_at_a_time_however_they_start(self):
+        """Every sweep acts on the whole repository, so a run by hand that overlaps a scheduled
+        one would run each sweep twice. One group holds every run, whatever starts it and
+        whatever branch it runs on, and a run waits rather than cancel the one before it."""
+        concurrency = read(WORKFLOWS / ".github-schedule.yml").get("concurrency") or {}
+        group = str(concurrency.get("group") or "")
+        self.assertTrue(group, "give the schedule a concurrency group")
+        self.assertLessEqual(
+            set(re.findall(r"\b(?:github|inputs|vars)\.[\w.-]+", group)),
+            {"github.workflow", "github.repository"},
+            "key the group on nothing that differs between runs",
+        )
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
+
+
+@needs_yq
 class CodeQLWorkflow(unittest.TestCase):
     def setUp(self):
         self.m = load()
