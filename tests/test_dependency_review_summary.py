@@ -27,7 +27,6 @@ ENV = {
     "FORBIDDEN": "",
     "UNRESOLVED": "",
     "UNKNOWN": "",
-    "DENIED": "",
 }
 PULL = (
     "pull request [#12](https://github.com/owner/repo/pull/12), "
@@ -78,8 +77,7 @@ class DependencyReviewSummary(unittest.TestCase):
             "allowlist, in `runtime` dependencies\n"
             "- **Dependency changes:** 2 added, 1 removed\n"
             "- **Vulnerable changes:** 0\n"
-            "- **License problems:** 0 outside the allowlist, 0 unresolved, 0 unknown\n"
-            "- **Denied changes:** 0\n",
+            "- **License problems:** 0 outside the allowlist, 0 unresolved, 0 unknown\n",
         )
 
     def test_a_pull_request_without_dependency_changes_passes(self):
@@ -111,8 +109,7 @@ class DependencyReviewSummary(unittest.TestCase):
             f"{PROMOTION}\n"
             "- **Dependency changes:** 2 added, 1 removed\n"
             "- **Vulnerable changes:** 0\n"
-            "- **License problems:** 0 outside the allowlist, 1 unresolved, 0 unknown\n"
-            "- **Denied changes:** 0\n",
+            "- **License problems:** 0 outside the allowlist, 1 unresolved, 0 unknown\n",
         )
         summary = self.summary(**promotion, VULNERABLE="added")
         self.assertTrue(summary.startswith("### ⚠️ Dependency review: failed, reported only\n"))
