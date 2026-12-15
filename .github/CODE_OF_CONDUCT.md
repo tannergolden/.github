@@ -111,20 +111,17 @@ be asked for.
 
 **Impact**: a breach in a single incident, or a series of them.
 
-**Consequence**: a warning, with no contact with the people involved, including those enforcing
-this code, for a set time. Breaking those terms may lead to a temporary or permanent ban.
+**Consequence**: a no-contact period with those involved and enforcers; breaking it risks a ban.
 
 ### 3. Temporary Ban
 
 **Impact**: a serious breach, including sustained inappropriate behavior.
 
-**Consequence**: a ban from any contact with this repository and its people for a set time.
-Breaking the ban may make it permanent.
+**Consequence**: a ban from this repository and its people; breaking it may make it permanent.
 
 ### 4. Permanent Ban
 
-**Impact**: a pattern of breaches, harassment of a person, or aggression toward or disparagement of
-a group of people.
+**Impact**: a pattern of breaches, harassing someone, or attacking or disparaging a group of people.
 
 **Consequence**: a permanent ban from any public contact with this repository.
 
