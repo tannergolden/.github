@@ -23,8 +23,8 @@ _Small diffs. Green checks. Shared standards._
 
 > [!NOTE]
 > This is the **default contributing guide** for repositories owned by
-> [@tannergolden](https://github.com/tannergolden). It applies to any repository that does not
-> publish its own `CONTRIBUTING.md`. Where a repository ships its own, follow that one instead.
+> [@tannergolden](https://github.com/tannergolden). It applies to any repository without its own
+> `CONTRIBUTING.md`. Where a repository ships its own, follow that one instead.
 
 ---
 

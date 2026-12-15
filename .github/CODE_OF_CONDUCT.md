@@ -23,8 +23,8 @@ _Assume good faith. Act in good faith._
 
 > [!NOTE]
 > This is the **default code of conduct** for repositories owned by
-> [@tannergolden](https://github.com/tannergolden). It applies to any repository that does not
-> publish its own `CODE_OF_CONDUCT.md`. Where a repository ships its own, that one wins.
+> [@tannergolden](https://github.com/tannergolden). It applies to any repository without its own
+> `CODE_OF_CONDUCT.md`. Where a repository ships its own, that one wins.
 
 ---
 
