@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 SEMVER = re.compile(
@@ -520,14 +521,20 @@ def git(*args):
 
 
 def api(path):
-    """One GET from the REST API through gh, every page of a list joined into one. What gh says
-    about a failure goes to the log."""
+    """One GET from the REST API through gh, every page of a list joined into one. A 4xx would
+    answer the same again, so it fails at once. Any other failure, such as a 5xx in a brief
+    outage or a dropped connection, is tried again after 10 and then 30 seconds. What gh says
+    about a failure that lasts goes to the log."""
     command = ["gh", "api", "--paginate", "--slurp", path]
-    done = subprocess.run(command, capture_output=True, text=True)
-    if done.returncode:
-        said = done.stderr.strip().splitlines() or [f"exit code {done.returncode}"]
-        logged(f"gh api {path} failed: {said[0]}", *said[1:])
-        raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
+    for wait in (10, 30, None):
+        done = subprocess.run(command, capture_output=True, text=True)
+        if not done.returncode:
+            break
+        if wait is None or re.search(r"HTTP 4\d\d", done.stderr):
+            said = done.stderr.strip().splitlines() or [f"exit code {done.returncode}"]
+            logged(f"gh api {path} failed: {said[0]}", *said[1:])
+            raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
+        time.sleep(wait)
     pages = json.loads(done.stdout)
     if all(isinstance(page, list) for page in pages):
         return [item for page in pages for item in page]
