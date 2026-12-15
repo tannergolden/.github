@@ -1,6 +1,7 @@
 """Runs a workflow step as the workflow runs it, with a fake gh, so a test needs no network and no
 token: the fake answers each API call from the routes the test gives, logs every call, and answers
-any other call as a 404. The step's summary, outputs and log come back for the test to read."""
+any other call as a 404. A body a call sends on standard input, with --input -, is logged as the
+call's last item. The step's summary, outputs and log come back for the test to read."""
 
 import json
 import os
@@ -15,8 +16,9 @@ FAKE_GH = """
 import json, os, re, sys
 
 args = sys.argv[1:]
+body = [sys.stdin.read()] if "--input" in args and args[args.index("--input") + 1] == "-" else []
 with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\\n")
+    log.write(json.dumps(args + body) + "\\n")
 if args and args[0] == "api":
     args = args[1:]
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
