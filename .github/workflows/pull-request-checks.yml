@@ -145,6 +145,22 @@ jobs:
           # Why no commit is read, if none is, for the summary to say: a promotion, more commits
           # than the API lists, or a listing that failed.
           export UNREAD=""
+          # Lists the pull request's commits through the jq filter in $1. A 4xx would answer the
+          # same again, so it ends the listing. Any other failure, such as a 5xx in a brief
+          # outage, an error page that is not JSON or a dropped connection, is tried again after
+          # 10 and then 30 seconds.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion.
           if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
@@ -154,9 +170,7 @@ jobs:
           elif [ "$COMMITS" -gt 250 ]; then
             echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
             UNREAD=too-many
-          elif ! gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-            --jq '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}' \
-            > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+          elif ! list_commits '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}'; then
             # gh's message can quote what the API sent, a commit's text included, so workflow
             # commands stay stopped while it prints, under a token the message cannot hold:
             # SRANDOM draws from the kernel's random source. Each command starts its own line,
@@ -335,6 +349,20 @@ jobs:
           # Why no commit is read, if none is, for the summary to say: a promotion, more commits
           # than the API lists, or a listing that failed.
           export UNREAD=""
+          # As in Sign-off: lists the commits through the jq filter in $1, and tries a failure
+          # again after 10 and then 30 seconds, unless it is a 4xx.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion, so its commits are checked.
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
@@ -342,9 +370,7 @@ jobs:
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
               UNREAD=too-many
-            elif ! gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-              --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
-              > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+            elif ! list_commits '.[] | {sha, message: .commit.message, login: (.author.login // "")}'; then
               # As in Sign-off: gh's message prints with workflow commands stopped, under a
               # random token it cannot hold, each command on its own line.
               printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"

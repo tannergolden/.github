@@ -81,6 +81,11 @@ def only_stopped(test, log):
 
 # What gh says when a call fails can quote what the API sent: a command in each form.
 GH_FORGED = "gh: x\r::warning title=Forged::Injected\ny ##[warning]Forged (HTTP 502)"
+# What gh said when GitHub had no server free to list a pull request's commits.
+OUTAGE = (
+    "gh: No server is currently available to service your request. Sorry about that. Please "
+    "try resubmitting your request and contact us if the problem persists. (HTTP 503)"
+)
 
 SIGN_OFF_ENV = {
     "REPOSITORY": "owner/repo",
@@ -247,6 +252,8 @@ class SignOff(unittest.TestCase):
         result = self.check(status=1, stderr="gh: Not Found (HTTP 404)")
         self.assertEqual(result.code, 1)
         self.assertIn("gh: Not Found (HTTP 404)", result.log)
+        # Only a 5xx is tried again.
+        self.assertEqual((len(result.calls), result.waits), (1, []))
         self.assertTrue(
             result.summary.startswith(
                 "### ❌ Sign-off: could not finish\n\n"
@@ -254,6 +261,30 @@ class SignOff(unittest.TestCase):
                 "`gh: Not Found (HTTP 404)`\n"
             )
         )
+
+    def test_a_brief_outage_is_tried_again(self):
+        # A 5xx, an error page gh cannot read as JSON, and a dropped connection, each once.
+        failures = [
+            OUTAGE,
+            "invalid character '<' looking for beginning of value",
+            'Get "https://api.github.com/repos/owner/repo/pulls/12/commits": EOF',
+        ]
+        for stderr in failures:
+            with self.subTest(stderr=stderr):
+                outage = route(COMMITS, status=1, stderr=stderr, times=1)
+                listing = route(COMMITS, listed(signed(1)))
+                result = run(self.script, SIGN_OFF_ENV, [outage, listing])
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual((len(result.calls), result.waits), (2, ["10"]))
+                self.assertNotIn(stderr, result.log)
+                self.assertTrue(result.summary.startswith("### ✅ Sign-off: "), result.summary)
+
+    def test_an_outage_that_lasts_fails_after_three_tries(self):
+        result = self.check(status=1, stderr=OUTAGE)
+        self.assertEqual(result.code, 1)
+        self.assertEqual((len(result.calls), result.waits), (3, ["10", "30"]))
+        self.assertEqual(result.log.count(OUTAGE), 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: could not finish\n"))
 
     def test_a_listing_error_in_the_log_cannot_run_a_workflow_command(self):
         tokens = []
@@ -429,6 +460,8 @@ class ConventionalCommits(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn("gh: Bad credentials (HTTP 401)", result.log)
         self.assertFalse(result.called("GET", "/compare/"))
+        # Only a 5xx is tried again.
+        self.assertEqual((len(result.calls), result.waits), (1, []))
         self.assertTrue(
             result.summary.startswith(
                 "### ❌ Conventional commits: could not finish\n\n"
@@ -445,6 +478,22 @@ class ConventionalCommits(unittest.TestCase):
             self.assertIn("y ##[warning]Forged (HTTP 502)", result.log)
             tokens.append(only_stopped(self, result.log))
         self.assertNotEqual(*tokens)
+
+    def test_a_brief_outage_is_tried_again(self):
+        outage = route(COMMITS, status=1, stderr=OUTAGE, times=1)
+        result = run(self.script, LINT_ENV, [outage, route(COMMITS, listed(commit(1)))])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.waits, ["10"])
+        self.assertEqual(sum(COMMITS in " ".join(call) for call in result.calls), 2)
+        self.assertNotIn(OUTAGE, result.log)
+        self.assertTrue(result.summary.startswith("### ✅ Conventional commits: "))
+
+    def test_an_outage_that_lasts_fails_after_three_tries(self):
+        result = self.check(status=1, stderr=OUTAGE)
+        self.assertEqual(result.code, 1)
+        self.assertEqual((len(result.calls), result.waits), (3, ["10", "30"]))
+        self.assertEqual(result.log.count(OUTAGE), 1)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: could not finish"))
 
     def test_a_commit_already_on_another_long_lived_branch_is_left_out(self):
         # Commit 1 reached Experimental first, so it was checked when it merged there.
