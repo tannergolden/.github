@@ -36,6 +36,8 @@ def load():
 
 
 posts = load()
+# A day past the first week of the month, when the schedule closes posts but makes no summary.
+SWEEP_DAY = NOW.replace(day=posts.CATCH_UP_DAYS + 1)
 
 
 def missing(path):
@@ -155,15 +157,15 @@ class FakeGitHub:
         return [v for n, v in self.mutations if n == name]
 
 
-def run(fake, event_name, event, **env):
-    """Run the script's entry on EVENT, and return the run and what it printed."""
+def run(fake, event_name, event, now=NOW, **env):
+    """Run the script's entry on EVENT as of NOW, and return the run and what it printed."""
     values = {"REPOSITORY": REPO, "SERVER_URL": SERVER}
     values.update(env)
     out = io.StringIO()
     with mock.patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(out):
         os.environ.pop("GITHUB_STEP_SUMMARY", None)
         job = posts.Run(fake, values)
-        job.now = NOW
+        job.now = now
         job.main(event_name, event)
     return job, out.getvalue()
 
@@ -694,7 +696,7 @@ class ReleasePost(unittest.TestCase):
         quiet = (NOW - datetime.timedelta(days=40)).isoformat()
         fake.discussions[0].update(body=update["body"], createdAt=quiet, comments={"nodes": []})
         fake.mutations.clear()
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual([v["id"] for v in fake.made("closeDiscussion")], ["D_5"])
 
     def test_a_post_someone_wrote_stays_open_when_its_release_links_another(self):
@@ -708,7 +710,7 @@ class ReleasePost(unittest.TestCase):
             createdAt=(NOW - datetime.timedelta(days=40)).isoformat(),
             comments={"nodes": []},
         )
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(fake.made("closeDiscussion"), [])
         self.assertIn(f"repos/{REPO}/releases/tags/v2.0.0", fake.reads)
 
@@ -889,7 +891,7 @@ class MonthlySummary(unittest.TestCase):
         (made,) = fake.made("createDiscussion")
         self.assertEqual(
             (made["category"], made["title"]),
-            ("C_gen", "📅 November 2026: 1 release and 2 changes merged"),
+            ("C_gen", "🗓️ November 2026: 1 release and 2 changes merged"),
         )
         message = section(made["body"], "💬 Message")
         self.assertIn("#### 🔀 Changes merged (2)", message)
@@ -942,10 +944,16 @@ class MonthlySummary(unittest.TestCase):
         fake.routes[f"{q}+is:issue+created:{self.SPAN}&per_page=100"] = {"items": list(opened)}
         return fake
 
-    def test_the_summary_is_on_unless_the_posts_input_leaves_it_out(self):
+    def test_the_summary_is_on_by_default(self):
         fake = self.fake([pull(12, "feat: ✨ x")])
         run(fake, "schedule", {})
         self.assertEqual(len(fake.made("createDiscussion")), 1)
+
+    def test_the_posts_input_cannot_leave_the_summary_out(self):
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        run(fake, "schedule", {}, POSTS="release,question,close")
+        (made,) = fake.made("createDiscussion")
+        self.assertTrue(made["title"].startswith("🗓️ November 2026: "), made["title"])
 
     def test_a_month_of_upkeep_by_the_owner_and_bots_gets_no_summary(self):
         merged = [
@@ -1092,7 +1100,7 @@ class MonthlySummary(unittest.TestCase):
         fake = self.fake([pull(12, "feat: ✨ x")])
         self.on_day(7, fake)
         (made,) = fake.made("createDiscussion")
-        self.assertEqual(made["title"], "📅 November 2026: 1 release and 1 change merged")
+        self.assertEqual(made["title"], "🗓️ November 2026: 1 release and 1 change merged")
 
     def test_a_posted_summary_is_not_counted_again(self):
         fake = self.fake([pull(12, "feat: ✨ x")])
@@ -1146,7 +1154,7 @@ class Sweep(unittest.TestCase):
                 {**self.node(4, "release", "v0.9.0", "2026-01-01T00:00:00Z"), "body": "by hand"},
             ]
         )
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED"), ("D_3", "OUTDATED")])
         (note, _) = fake.made("addDiscussionComment")
         self.assertIn("no new comments or replies for 30 days", note["body"])
@@ -1161,7 +1169,7 @@ class Sweep(unittest.TestCase):
                 self.node(2, "summary", "2026-09", old, [(old, [old])]),
             ]
         )
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
         note = fake.made("addDiscussionComment")[0]["body"]
         self.assertIn("has had no new comments or replies for 30 days", note)
@@ -1177,17 +1185,17 @@ class Sweep(unittest.TestCase):
                 self.node(3, "release", "v0.9.0", old),
             ]
         )
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(self.closed(fake), [("D_3", "OUTDATED")])
 
     def test_the_close_after_days_input_sets_the_wait(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1.0.0", "2026-11-20T00:00:00Z")])
-        run(fake, "schedule", {}, POSTS="close", CLOSE_AFTER_DAYS="7")
+        run(fake, "schedule", {}, now=SWEEP_DAY, CLOSE_AFTER_DAYS="7")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
 
     def test_a_note_says_why_before_each_close(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
-        run(fake, "schedule", {}, POSTS="close")
+        run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(
             [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
         )
@@ -1793,10 +1801,12 @@ class StepRuns(unittest.TestCase):
         }
 
     def sweep(self, *nodes):
-        """Run the daily sweep on the open posts NODES."""
+        """Run the daily sweep on the open posts NODES. In a month's first week the run also
+        makes the summary, which the repository's lack of categories skips with a warning."""
         found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
-        answer = {"data": {"viewer": {"login": VIEWER}, "repository": {"discussions": found}}}
-        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)], POSTS="close")
+        repository = {"id": "R_1", "discussionCategories": {"nodes": []}, "discussions": found}
+        answer = {"data": {"viewer": {"login": VIEWER}, "repository": repository}}
+        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)])
 
     def test_the_sweep_counts_a_reply_as_activity(self):
         # A reply two days old, under a comment from 60 days ago, keeps its post open.
