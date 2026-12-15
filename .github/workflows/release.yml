@@ -13,8 +13,9 @@ name: Release
 # GitHub sorts the notes into groups by the calling repository's own .github/release.yml, which,
 # unlike a community health file, it never takes from the account's .github repository. Without
 # one, the notes have no groups and list the promotions too, and the job warns.
-# Builds nothing and uploads no assets, and posts nothing to Discussions: the discussion posts
-# workflow announces a release once it is published.
+# Its run summary gives the tag, the check's result with the changes it read, and the release with
+# its address, or why the tag was refused. Builds nothing and uploads no assets, and posts nothing
+# to Discussions: the discussion posts workflow announces a release once it is published.
 
 on:
   workflow_call:
@@ -70,7 +71,7 @@ jobs:
   release:
     name: Release
     # A published release needs nothing here, but its caller's later jobs need this one to run: on
-    # that event every step skips.
+    # that event every step skips but the summary, which says so.
     if: github.ref_type == 'tag' || github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -86,6 +87,7 @@ jobs:
     steps:
       - name: Check out the full history and tags
         if: github.event_name != 'release'
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -101,19 +103,28 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          # A failure leaves its reason for the summary step, which writes the job's one heading.
+          reason="${RUNNER_TEMP}/release-source.err"
           # The run lists each reusable workflow it calls with the commit it resolved to, so the
           # script below runs from the same commit as this file. (job.workflow_sha says the same,
           # but actionlint does not know it yet.)
+          status=0
           sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
             [.referenced_workflows[]
               | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/release\\.yml@"))
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]')"
+            | unique | .[]' 2> "$reason")" || status=$?
+          cat "$reason" >&2
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          passed=""
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
             # A caller that also calls a file of its own by this name lists that one too: take the
             # one from the other repository.
             others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
             if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              passed="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) == tolower(own)')"
               sources="$others"
             fi
           fi
@@ -122,7 +133,12 @@ jobs:
             # Every entry, on the one line a workflow command takes.
             listed="${sources//$'\n'/, }"
             echo "::error title=Release::${message}: ${listed:-none}."
+            echo "${message}: ${listed:-none}." > "$reason"
             exit 1
+          fi
+          if [ -n "$passed" ]; then
+            # The summary names the entry taken and those passed over, a line each.
+            printf '%s\n' "$sources" "$passed" > "${RUNNER_TEMP}/release-script-source"
           fi
           read -r repository sha <<< "$sources"
           echo "repository=${repository}" >> "$GITHUB_OUTPUT"
@@ -130,6 +146,7 @@ jobs:
 
       - name: Check out the script beside this workflow
         if: github.event_name != 'release'
+        id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.source.outputs.repository }}
@@ -163,6 +180,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          # Each gh call's error stays in the log and is kept for the summary step, which writes the
+          # job's one heading, as is what this step did: record ACTION URL DRAFT PRERELEASE.
+          gh() {
+            local status=0
+            command gh "$@" 2> "${RUNNER_TEMP}/release-draft.err" || status=$?
+            cat "${RUNNER_TEMP}/release-draft.err" >&2
+            return "$status"
+          }
+          record() {
+            printf 'action=%s\nurl=%s\ndraft=%s\nprerelease=%s\n' "$@" > "${RUNNER_TEMP}/release-draft"
+          }
           # GitHub sorts the generated notes by the repository's own .github/release.yml. Warn when
           # neither the tag nor the default branch holds one, whichever of them GitHub reads.
           warn_if_ungrouped() {
@@ -176,7 +204,7 @@ jobs:
             done
             message="The notes are not sorted into groups and list the promotions too, since this repository has no .github/release.yml. Copy the one beside this workflow to sort them by label."
             echo "::warning title=Release::${message}"
-            printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "ungrouped=${message}" >> "${RUNNER_TEMP}/release-draft"
           }
           existing="$(gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.TAG) | [.id, .draft, (.body // "" | length), .html_url] | @tsv' \
@@ -193,10 +221,11 @@ jobs:
               gh api -X POST "repos/${REPOSITORY}/releases/generate-notes" "${notes_args[@]}" --jq .body \
                 > "${RUNNER_TEMP}/notes.md"
               gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" -F "body=@${RUNNER_TEMP}/notes.md" > /dev/null
-              echo "### Release: notes filled in on the draft ${url}" >> "$GITHUB_STEP_SUMMARY"
+              record filled "$url" true ''
               warn_if_ungrouped
             else
               echo "The release for ${TAG} already has notes or is published, so it is left as it is: ${url}"
+              record kept "$url" "$draft" ''
             fi
             exit 0
           fi
@@ -208,10 +237,130 @@ jobs:
             args+=(--draft)
           fi
           # A hyphen before any build metadata marks a pre-release.
+          prerelease=false
           if [[ "${TAG%%+*}" == *-* ]]; then
             args+=(--prerelease)
+            prerelease=true
           fi
           url="$(gh "${args[@]}")"
           echo "release-url=${url}" >> "$GITHUB_OUTPUT"
-          echo "### Release: ${url}" >> "$GITHUB_STEP_SUMMARY"
+          record created "$url" "$DRAFT" "$prerelease"
           warn_if_ungrouped
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        env:
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+          SCRIPT: ${{ steps.script.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, sys
+
+          tag, repo = os.environ["TAG"], os.environ["REPOSITORY"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def read(name):
+              """What an earlier step left under RUNNER_TEMP for this summary, or None."""
+              try:
+                  with open(os.path.join(os.environ["RUNNER_TEMP"], name), encoding="utf-8") as found:
+                      return found.read()
+              except FileNotFoundError:
+                  return None
+
+          def source():
+              """Where the source step passed the caller's own workflow of the same name over, it
+              left the entry it took, then each one it passed over: the summary names them."""
+              entries = [line.partition(" ") for line in (read("release-script-source") or "").splitlines() if line.strip()]
+              if len(entries) < 2:
+                  return []
+              shown = [f"{code(name)} at {code(sha[:12] or 'unknown')}" for name, _, sha in entries]
+              return [f"- **Release script:** from {shown[0]}, not from the caller's own workflow of the same name, "
+                      + ", ".join(shown[1:])]
+
+          def summary(icon, outcome, lead, parts=()):
+              # One heading for the job: the outcome, a lead, then each step's part with its own icon.
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n\n".join([f"### {icon} Release: {outcome}", lead, *source(), *parts]) + "\n")
+
+          def not_run(part, why):
+              return f"#### ➖ {part}: not run\n\n{why}"
+
+          if os.environ["EVENT"] == "release":
+              summary("➖", "nothing to check", "This job checks a version tag and drafts its release when the tag is pushed. "
+                      "On a release event it checks nothing, and runs only so the caller's later jobs can follow it.")
+              sys.exit(0)
+
+          # The steps before the check only set it up: the first that failed is why nothing was checked.
+          setup = (("CHECKOUT", "Checking out the repository"), ("SOURCE", "Finding the commit this workflow runs from"),
+                   ("SCRIPT", "Checking out the release script"))
+          failed = next((words for step, words in setup if os.environ[step] == "failure"), None)
+          check = json.loads(read("release-check.json") or "null")
+          if failed:
+              error = (read("release-source.err") or "").strip() if os.environ["SOURCE"] == "failure" else ""
+              summary("❌", "could not finish", f"{failed} failed, so {code(tag)} was not checked"
+                      + (f": {code(error[:1000])}" if error else "; the step's log says why."),
+                      [not_run("Version check", "Its script was not ready."), not_run("GitHub release", "No tag was checked.")])
+          elif os.environ["VERIFY"] != "success":
+              refused = bool(check) and check["outcome"] == "refused"
+              summary("❌", f"{code(tag)} refused" if refused else "could not finish",
+                      check["lead"] if check else "The version check stopped without a result; the step's log says why.",
+                      ([check["markdown"]] if check else [])
+                      + [not_run("GitHub release", "The tag was refused, so no release was drafted." if refused
+                                 else "The tag was not checked through, so no release was drafted.")])
+          else:
+              parts = [check["markdown"]] if check else []
+              if os.environ["PUBLISH"] != "success":
+                  error = (read("release-draft.err") or "").strip()
+                  parts.append("#### ❌ GitHub release: could not finish\n\n"
+                               + (f"A call failed: {code(error[:1000])}" if error else "The step's log says why."))
+                  summary("❌", "could not finish", f"{code(tag)} passed its check, but its release could not be drafted.", parts)
+                  sys.exit(0)
+              done = dict(line.split("=", 1) for line in (read("release-draft") or "").splitlines() if "=" in line)
+              url = done.get("url", "")
+              # The address comes from GitHub, but only one on this repository's releases becomes a link.
+              shown = (f"[{code(tag)}]({url})" if re.fullmatch(re.escape(f"{server}/{repo}/releases/") + r"[A-Za-z0-9._~/%+-]+", url)
+                       else code(url or tag))
+              since = (f"generated from the pull requests merged since {code(os.environ['PREVIOUS'])}" if os.environ["PREVIOUS"]
+                       else "generated with no start tag, since the version check named no previous release, so GitHub "
+                       "chose where they start")
+              action, draft = done.get("action"), done.get("draft") == "true"
+              # Notes with no release.yml to sort them by have no groups: the step warned, and so does this.
+              ungrouped = done.get("ungrouped", "")
+              mark = "⚠️" if ungrouped else "✅"
+              groups = f"\n- **Groups:** none. {ungrouped}" if ungrouped else ""
+              if action == "created":
+                  outcome = f"{'drafted' if draft else 'published'} {code(tag)}" + (", its notes ungrouped" if ungrouped else "")
+                  what = "a draft for a person to read and publish" if draft else "published"
+                  if done.get("prerelease") == "true":
+                      what += ", marked as a pre-release"
+                  parts.append(f"#### {mark} GitHub release: {'drafted' if draft else 'published'}\n\n- **Release:** {shown}, {what}\n"
+                               f"- **Notes:** {since}{groups}")
+              elif action == "filled":
+                  outcome = f"filled in the notes of {code(tag)}" + (", ungrouped" if ungrouped else "")
+                  parts.append(f"#### {mark} GitHub release: notes filled in\n\n- **Release:** {shown}, a draft made before the tag "
+                               f"existed, which had no notes\n- **Notes:** {since}{groups}")
+              elif action == "kept":
+                  outcome = f"{code(tag)} checked, its release already there"
+                  parts.append(f"#### ➖ GitHub release: already there\n\n- **Release:** {shown}, "
+                               f"{'a draft with notes already' if draft else 'published already'}, so this run left it as it is")
+              else:
+                  outcome = f"{code(tag)} checked"
+                  parts.append("#### ✅ GitHub release: done\n\nThe step left no record of what it did; its log says.")
+              summary("⚠️" if ungrouped and action in ("created", "filled") else "✅", outcome,
+                      check["lead"] if check else f"{code(tag)} passed its check.", parts)
+          PY
