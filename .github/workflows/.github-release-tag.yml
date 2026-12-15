@@ -4,6 +4,10 @@ name: 🏷️ Release Tag
 # a full release is published, but not a pre-release, the discussion posts workflow announces it
 # in Announcements from that category's form. Callers pin a release, so each one is checked before
 # anyone can use it.
+# Once a full release is published, the issue status workflow takes 'status: awaiting release'
+# off the issues it ships: on the release published, or on the tag push when the release job
+# publishes it at once, which starts no run of its own. Tracking runs on no release, so each
+# release runs it once.
 
 on:
   push:
@@ -40,3 +44,13 @@ jobs:
       issues: write # unused on a release; the workflow's job asks for it
       pull-requests: read # read the labels and description of each pull request released
     uses: ./.github/workflows/discussion-posts.yml
+
+  issue-status:
+    name: issue-status
+    # After the release job, so a release it publishes at once is handled from the tag push.
+    needs: release
+    permissions:
+      contents: read # read the commit that closed an issue, and the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
