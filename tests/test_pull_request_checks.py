@@ -68,19 +68,21 @@ class CarriedCommits(unittest.TestCase):
     def test_a_squash_commit_already_on_development_is_left_out(self):
         result = self.lint(WITH_BODY)
         self.assertEqual(result.code, 0, result.log)
-        self.assertIn("### Commit lint: 0 problems", result.summary)
+        self.assertIn(
+            "### ✅ Conventional commits: title, description and 1 commit pass", result.summary
+        )
 
     def test_the_branch_s_own_commits_are_still_checked(self):
         result = self.lint(f"feat(checks): ✅ try a spike\n\n{TRAILERS}")
         self.assertEqual(result.code, 1, result.log)
-        self.assertIn(f"Commit {TOPIC[:12]}: has no body saying why", result.summary)
+        self.assertIn(f"{TOPIC}) | has no body saying why |", result.summary)
         self.assertNotIn(SQUASH[:12], result.summary)
 
     def test_a_branch_that_cannot_be_compared_leaves_its_commits_checked(self):
         failed = route(r"/compare/", status=1, stderr="gh: Server Error (HTTP 502)")
         result = self.lint(WITH_BODY, failed)
         self.assertEqual(result.code, 1, result.log)
-        self.assertIn(f"Commit {SQUASH[:12]}: has no body saying why", result.summary)
+        self.assertIn(f"{SQUASH}) | has no body saying why |", result.summary)
         self.assertIn(
             "::warning title=Commit lint::Could not compare the base with Development, so the "
             "commits this pull request carries from it are checked too.",
