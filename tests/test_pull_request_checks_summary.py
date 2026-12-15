@@ -156,6 +156,28 @@ class SignOff(unittest.TestCase):
         self.assertIn(f"::error title=Sign-off::Commit {sha(1)[:12]}: has no", result.log)
         self.assertEqual(result.log.count("::error title=Sign-off::"), 4)
 
+    def test_a_malformed_sign_off_at_the_end_is_named_as_malformed(self):
+        # The sign-off is where it belongs but lacks its <email>, so the problem is its form.
+        commits = [
+            signed(1, "Signed-off-by: Ada"),
+            signed(2, "Signed-off-by: Ada <ada@example.com>\nCo-Authored-By: Bo <bo@example.com>"),
+            signed(3, "Signed-off-by: Ada ada@example.com\nCo-Authored-By: Bo <bo@example.com>"),
+        ]
+        result = self.check(commits)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: 2 problems in 3 commits\n"))
+        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada ada@example.com")):
+            self.assertIn(
+                f"| {link(n)} | its sign-off, `{line}`, is not `Signed-off-by: Name <email>` |\n",
+                result.summary,
+            )
+            self.assertIn(
+                f"::error title=Sign-off::Commit {sha(n)[:12]}: its sign-off, '{line}', is not "
+                "'Signed-off-by: Name <email>'\n",
+                result.log,
+            )
+        self.assertNotIn("not at the end", result.summary)
+
     def test_a_merge_commit_signs_off_like_any_other(self):
         # Conventional Commits has every commit sign off, a merge included. git merge's -s picks a
         # strategy, so a merge is told to use --signoff.

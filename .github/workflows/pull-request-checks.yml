@@ -247,10 +247,15 @@ jobs:
               end = len(lines)
               while end > 1 and co_author.match(lines[end - 1]):
                   end -= 1
-              m = sign_off.match(lines[end - 1]) if end > 1 else None
+              last = lines[end - 1] if end > 1 else ""
+              m = sign_off.match(last)
               if not m:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
-                  if anywhere:
+                  # A sign-off where it belongs but in the wrong form, such as one without its <email>.
+                  if last.startswith("Signed-off-by:"):
+                      problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
+                  elif anywhere:
                       problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors")
                       rows.append((c["sha"], "its `Signed-off-by:` is not at the end, beside the co-authors"))
                   # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
