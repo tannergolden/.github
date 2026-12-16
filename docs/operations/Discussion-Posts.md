@@ -95,12 +95,16 @@ person submits:
 No post uses the Ideas or Q&A form: the job points a question to Q&A, and its author asks it there.
 
 **On a published release**, the job posts in Announcements, the category `announcements-category`
-names, as the form's `A release`. A draft or a pre-release gets no post, since a candidate is not
-announced, as [Cutting A Release][cutting] sets out. The post covers the pull requests merged since
-the previous published release that is not a pre-release. A promotion, labeled `type: release`,
-stands for the pull requests it carries, which the job finds from its commits. A first release has
-no release before it, so the job reads the commits up to its tag, up to five pages of 100. Where the
-history runs on past them, or a page fails to read, the post says it holds at least what it counted.
+names, as the form's `A release`. A pre-release gets no post, since a candidate is not announced, as
+[Cutting A Release][cutting] sets out, and the summary says
+`It is a pre-release, which gets no announcement.` A draft gets no post until it is published, which
+starts the run that posts it, and the summary says
+`It is a draft, which gets no announcement until it is published.` The post covers the pull requests
+merged since the previous published release that is not a pre-release. A promotion, labeled
+`type: release`, stands for the pull requests it carries, which the job finds from its commits. A
+first release has no release before it, so the job reads the commits up to its tag, up to five pages
+of 100. Where the history runs on past them, or a page fails to read, the post says it holds at
+least what it counted.
 
 A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries

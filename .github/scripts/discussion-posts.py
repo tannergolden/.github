@@ -940,10 +940,14 @@ class Run:
 
     def release(self, event):
         release = event["release"]
-        if release.get("prerelease") or release.get("draft"):
+        if release.get("prerelease"):
             print("A pre-release gets no announcement.")
-            what = "a draft" if release.get("draft") else "a pre-release"
-            self.notes.append(f"It is {what}, which gets no announcement.")
+            self.notes.append("It is a pre-release, which gets no announcement.")
+            return
+        if release.get("draft"):
+            # Publishing it starts the run that announces it.
+            print("A draft gets no announcement until it is published.")
+            self.notes.append("It is a draft, which gets no announcement until it is published.")
             return
         release = self.api.get(f"repos/{self.repo}/releases/{release['id']}")
         tag = release["tag_name"]

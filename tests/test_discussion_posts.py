@@ -720,6 +720,18 @@ class ReleasePost(unittest.TestCase):
         run(fake, "release", self.event(prerelease=True))
         self.assertEqual(fake.mutations, [])
 
+    def test_a_draft_posts_nothing_until_it_is_published(self):
+        cases = [
+            ({"draft": True}, "A draft gets no announcement until it is published."),
+            ({"draft": True, "prerelease": True}, "A pre-release gets no announcement."),
+        ]
+        for extra, said in cases:
+            with self.subTest(said=said):
+                fake = self.fake()
+                _, out = run(fake, "release", self.event(**extra))
+                self.assertEqual(fake.mutations, [])
+                self.assertEqual(out, said + "\n")
+
     def test_a_plain_release_needs_no_action(self):
         fake = self.fake(
             extra_routes={
@@ -1899,6 +1911,12 @@ class RunSummary(unittest.TestCase):
                 *self.release(prerelease=True),
                 {},
                 "Ran for the release `v2.0.0`. It is a pre-release, which gets no announcement.",
+            ),
+            (
+                *self.release(draft=True),
+                {},
+                "Ran for the release `v2.0.0`. It is a draft, which gets no announcement until it "
+                "is published.",
             ),
             (
                 replied,
