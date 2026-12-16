@@ -192,6 +192,28 @@ class Validation(unittest.TestCase):
         result = self.lint(described(closing=f"{CLOSING}\n\n{comment}"))
         self.assertEqual(result.code, 0, result.log)
 
+    def test_the_template_s_empty_skeleton_fails_until_filled_in(self):
+        template = TEMPLATE.read_text(encoding="utf-8")
+        result = self.lint(template)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.errors(result),
+            [
+                "a Validation row leaves Check, Result and Ran on empty; fill in every cell: "
+                "'| | | |'",
+                "the Validation section does not end with a plain 'Not verified:' line; end it "
+                "with one naming what nobody checked, or 'Not verified: nothing.': "
+                "'Not verified:'",
+            ],
+        )
+        filled = template.replace(
+            "|       |        |        |\n\nNot verified:\n",
+            "| Unit tests | Pass: 12 tests | Head |\n\nNot verified: nothing.\n",
+        )
+        self.assertNotEqual(filled, template)
+        result = self.lint(filled)
+        self.assertEqual(result.code, 0, result.log)
+
     def test_an_escaped_pipe_stays_in_its_cell(self):
         table = HEADER + "| `a \\| b` checks | Pass | Head |\n"
         result = self.lint(described(table=table))
