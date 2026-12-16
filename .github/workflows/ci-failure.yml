@@ -138,7 +138,8 @@ jobs:
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
               if failed:
-                  print(f"::warning title=CI failure::This repository has issues turned off, so no issue tracks the failure of {', '.join(failed)}.")
+                  warning = f"This repository has issues turned off, so no issue tracks the failure of {', '.join(failed)}."
+                  print("::warning title=CI failure::" + warning.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
                   summary("⚠️", head, "This repository has issues turned off, so no issue tracks the failure.")
               elif unsettled:
                   summary("⏸️", f"cannot tell whether {code(branch)} passes",
