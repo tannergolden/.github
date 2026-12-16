@@ -95,7 +95,7 @@ jobs:
               path = next((a for a in args if a.startswith("repos/")), "")
               error = r.stderr.strip() or f"exit code {r.returncode}"
               summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
-              sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+              sys.exit(f"gh api {method} {path} failed: {error}")
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)

@@ -211,6 +211,15 @@ class CIFailure(unittest.TestCase):
                 result = self.track([failed], issues=[issue(3)], routes=[broken])
                 self.assertEqual(result.code, 1, result.log)
                 self.assertIn(f"gh api {call} failed: {error}", result.log)
+        with self.subTest("a call that writes no error"):
+            silent = route(r"/attempts/1/jobs", status=4)
+            result = self.track([failed], issues=[issue(3)], routes=[silent])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(
+                "gh api GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100 "
+                "failed: exit code 4\n",
+                result.log,
+            )
 
     def test_job_and_branch_names_with_a_backtick_stay_whole_code_spans(self):
         """The issue body and comments name jobs and the branch as code spans fenced by more
