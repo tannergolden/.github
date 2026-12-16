@@ -61,17 +61,13 @@ How a change to this repository is checked, released and taken up.
 
 How every repository on the account is kept in line.
 
-| Document                                                                   | Covers                                                                                     |
-| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
-| [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures |
-
-The release post, the question pointer, the monthly summary, when posts close, and each warning
-
-Handing answered items back to triage, closing stale ones, laying out bot pull requests, and failures
-
-Which branches of closed pull requests it deletes or keeps, when it warns or fails, and its summary
-
-What moves an issue's status label, the holds a person sets, the daily catch-up, and each failure
+| Document                                                                   | Covers                                                                                                |
+| :------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures            |
+| [Discussion Posts](operations/Discussion-Posts.md)                         | The release post, the question pointer, the monthly summary, when posts close, and each warning       |
+| [Daily Upkeep](operations/Daily-Upkeep.md)                                 | Handing answered items back to triage, closing stale ones, laying out bot pull requests, and failures |
+| [Branch Cleanup](operations/Branch-Cleanup.md)                             | Which branches of closed pull requests it deletes or keeps, when it warns or fails, and its summary   |
+| [Issue Status](operations/Issue-Status.md)                                 | What moves an issue's status label, the holds a person sets, the daily catch-up, and each failure     |
 
 ---
 
