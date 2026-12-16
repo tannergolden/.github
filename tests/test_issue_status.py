@@ -249,6 +249,21 @@ class IssueStatus(unittest.TestCase):
         self.assertIn(f"gh api DELETE {path} failed: gh: Server Error (HTTP 502)", result.log)
         self.assertFalse(added(result, 7, REVIEW))
 
+    def test_a_label_lookup_that_fails_fails_the_run(self):
+        failed = route(
+            r"^repos/[^/]+/[^/]+/labels/", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
+        result = self.status([failed, graphql(closes=[issue(7, "status: ready")])])
+        self.assertEqual(result.code, 1)
+        path = "repos/owner/repo/labels/status%3A%20needs%20review"
+        self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(added(result, 7, REVIEW))
+        self.assertIn(
+            f"The call `GET {path}` failed: `gh: Server Error (HTTP 502)`", result.summary
+        )
+        self.assertIn("; stopped at the failed call |", result.summary)
+
     def test_an_issue_closed_as_not_planned_or_a_duplicate_loses_its_pull_request_status(self):
         for reason in ("not_planned", "duplicate"):
             for status in (REVIEW, PROGRESS):
@@ -311,7 +326,9 @@ class IssueStatus(unittest.TestCase):
             for event, env in events.items():
                 with self.subTest(repository=repository, event=event):
                     answer = graphql(closes=[issue(7, repo=repository)])
-                    result = self.status([answer], REPOSITORY=repository, **env)
+                    # The issue closed by hand, so the step reads its labels too.
+                    labels = route(r"/issues/7/labels$", [])
+                    result = self.status([answer, labels], REPOSITORY=repository, **env)
                     self.assertEqual(result.code, 0, result.log)
                     flags = {}
                     for args in (a for a in result.calls if "graphql" in a):
@@ -357,7 +374,8 @@ class IssueStatus(unittest.TestCase):
         failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
         result = self.status([failed], **TAG_PUSH)
         self.assertEqual(result.code, 1)
-        self.assertIn("gh: Server Error (HTTP 502)", result.log)
+        path = "repos/owner/repo/releases/tags/v1.2.0"
+        self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
 
     def test_the_job_and_its_checkout_run_on_a_version_tag_push(self):
         job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]

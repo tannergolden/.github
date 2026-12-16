@@ -477,18 +477,44 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
-    def test_an_issue_closed_by_hand_keeps_its_labels(self):
-        result = self.issue_closed(None)
+    def test_an_issue_closed_as_completed_by_hand_loses_its_pull_request_status(self):
+        result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
         self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "issues/5/labels/status%3A%20needs%20review"))
         self.assertFalse(result.called("POST", "labels"))
         self.assertTrue(
             result.summary.startswith(
-                "### ➖ Issue status: not closed by a change here, labels kept\n"
+                "### ✅ Issue status: 1 issue updated\n\n"
+                f"{link('issues', 5)} closed as completed by hand, with no commit or pull request "
+                "behind it, so the work is done and no release here ships it: it loses "
+                "`status: needs review` and `status: in progress`, and any other status label "
+                "stays.\n"
             ),
             result.summary,
         )
-        self.assertIn(f"- **Issue:** {link('issues', 5)}, closed by hand", result.summary)
-        self.assertIn("#5 was not closed by a change merged here", result.log)
+        self.assertIn(
+            f"- **Issue:** {link('issues', 5)}, closed as completed by hand", result.summary
+        )
+        self.assertIn(
+            f"| {link('issues', 5)} | `status: needs review` | none | "
+            "closed as completed by hand |",
+            result.summary,
+        )
+
+    def test_an_issue_closed_as_completed_by_hand_keeps_a_hold_and_any_other_status(self):
+        cases = {
+            "no change\n": ["status: needs triage"],
+            "no change, 1 kept by hand\n": ["status: blocked", PROGRESS],
+        }
+        for outcome, labels in cases.items():
+            with self.subTest(outcome):
+                result = self.issue_closed(None, labels=labels)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("DELETE", "labels"))
+                self.assertTrue(
+                    result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
+                )
+                self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
 
     def tagged(self, shipped):
         """A repository whose tag v1.0.0 holds one fix and not a later one, and one closed issue
