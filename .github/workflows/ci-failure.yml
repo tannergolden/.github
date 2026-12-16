@@ -178,7 +178,7 @@ jobs:
               return any(f"({run_url})" in (text or "") for text in texts)
 
           if failed:
-              names = "\n".join(f"- `{name}`" for name in failed)
+              names = "\n".join(f"- {code(name)}" for name in failed)
               if tracking:
                   number = tracking[0]["number"]
                   link = f"[#{number}]({server}/{repo}/issues/{number})"
@@ -191,7 +191,7 @@ jobs:
                       print(f"#{number}: added this failed run.")
                       lead = f"Added this run to {link}, which tracks the failure."
               else:
-                  body = (f"{workflow} failed on `{branch}` at {sha}, in [this run]({run_url}).\n\n"
+                  body = (f"{workflow} failed on {code(branch)} at {sha}, in [this run]({run_url}).\n\n"
                           f"The jobs that failed:\n\n{names}\n\n"
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
@@ -216,7 +216,7 @@ jobs:
               closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
-                     "-f", f"body={workflow} passes again on `{branch}` at {sha}, in [this run]({run_url}).")
+                     "-f", f"body={workflow} passes again on {code(branch)} at {sha}, in [this run]({run_url}).")
                   gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
                   print(f"#{issue['number']}: closed, since the branch passes again.")
                   closed.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
