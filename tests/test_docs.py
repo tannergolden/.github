@@ -1,5 +1,6 @@
 """Docs: each block in docs/ that doc_blocks.py writes matches the workflow file it comes from, so a
-page never shows an input, a permission or a caller the files no longer hold."""
+page never shows an input, a permission or a caller the files no longer hold, and every universal
+workflow has a page."""
 
 import difflib
 import re
@@ -72,6 +73,17 @@ class Pages(unittest.TestCase):
         text = (doc_blocks.DOCS / "references" / "Callers.md").read_text("utf-8")
         shown = {match["source"] for match in doc_blocks.blocks(text) if match["kind"] == "caller"}
         self.assertEqual(shown, set(doc_blocks.callers()))
+
+    def test_every_universal_workflow_has_a_page(self):
+        found = doc_blocks.universal()
+        self.assertIn("release.yml", found, "found no universal workflows to check")
+        for name in found:
+            with self.subTest(name):
+                self.assertIsNotNone(
+                    doc_blocks.documented(name),
+                    f"{name} has no page: add one to docs/ named after its name:, as Content "
+                    f"Checks is docs/distribution/Content-Checks.md",
+                )
 
 
 @needs_yq

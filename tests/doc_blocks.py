@@ -139,8 +139,12 @@ def table(header, rows):
 def code(value):
     """Inline code for a value as the file holds it. A character outside printable ASCII shows as
     its code point, so the cell reads the same in any font, and a character the documents forbid,
-    such as the em dash some checks look for, never lands in one."""
+    such as the em dash some checks look for, never lands in one. A value that starts or ends with
+    a space shows quoted, as YAML writes it, so the space can be seen and no code span starts or
+    ends with one, which Markdown lint rejects (MD038)."""
     text = "".join(char if " " <= char <= "~" else f"U+{ord(char):04X}" for char in str(value))
+    if text != text.strip(" "):
+        text = "'" + text.replace("'", "''") + "'"
     if "`" in text:
         return f"`` {text} ``"
     return f"`{text}`"
@@ -341,13 +345,20 @@ def events(on):
     return "\n".join(items)
 
 
+def documented(name):
+    """The page that documents a workflow: the one named after its name:, or None."""
+    title = prose(workflow(name)[1].get("name") or name)
+    found = sorted(DOCS.rglob(f"{title.replace(' ', '-')}.md"))
+    return (title, found[0]) if found else None
+
+
 def called(uses, page):
     """What a calling job calls: the page that documents it, or its file."""
     name = uses.split("@")[0].removeprefix("./.github/workflows/")
-    title = prose(workflow(name)[1].get("name") or name)
-    found = sorted(DOCS.rglob(f"{title.replace(' ', '-')}.md"))
+    found = documented(name)
     if found:
-        target = os.path.relpath(found[0], page.parent).replace(os.sep, "/")
+        title, path = found
+        target = os.path.relpath(path, page.parent).replace(os.sep, "/")
         return f"[{markdown(title)}]({target})"
     return link(page, name)
 
@@ -453,6 +464,16 @@ def refresh(text, page):
 
 def pages():
     return sorted(DOCS.rglob("*.md"))
+
+
+def universal():
+    """The universal workflows: the files in .github/workflows that a caller calls."""
+    return sorted(
+        path.name
+        for path in WORKFLOWS.glob("*.yml")
+        if isinstance(workflow(path.name)[1].get("on"), dict)
+        and "workflow_call" in workflow(path.name)[1]["on"]
+    )
 
 
 def callers():
