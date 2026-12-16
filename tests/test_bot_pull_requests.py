@@ -46,7 +46,7 @@ FAKE_GH = textwrap.dedent(
     elif "/check-runs" in path:
         names = json.loads(os.environ["FAKE_CHECKS"])
         runs = [{"name": n, "app": {"slug": "github-actions"}} for n in names]
-        print(json.dumps({"check_runs": runs}))
+        print(json.dumps([{"check_runs": runs}]))
     elif path.endswith("/commits?per_page=100"):
         print(json.dumps([json.loads(os.environ["FAKE_COMMITS"])]))
     elif path.endswith("/files?per_page=100"):
@@ -136,6 +136,7 @@ class BotRun(unittest.TestCase):
             "SERVER": "https://github.com",
             "OWNER": "owner",
             "BOTS": "",
+            "CHECK_RUN_ID": "99",
         }
         run = subprocess.run(
             [sys.executable, "-I", "-c", script()], env=env, capture_output=True, text=True
@@ -347,18 +348,38 @@ class LaidOutAgain(unittest.TestCase):
                 "SERVER": "https://github.com",
                 "OWNER": "owner",
                 "BOTS": "",
+                "CHECK_RUN_ID": "99",
             },
             [
                 *routes,
                 route(r"^repos/owner/repo$", {"has_pull_requests": True}),
                 route(r"/contents/\.github/pull_request_template\.md$", TEMPLATE.read_text()),
                 route(r"/pulls\?state=open", [list(pulls)]),
-                route(r"/check-runs", {"check_runs": [{"name": "lint", "app": {}}]}),
+                route(r"/check-runs", [{"check_runs": [{"id": 1, "name": "lint", "app": {}}]}]),
                 route(r"/pulls/\d+/commits", [[bump("actions/checkout", "4.1.0", "4.2.0")]]),
                 route(r"/pulls/\d+/files", [[{"filename": ".github/workflows/ci.yml"}]]),
                 route(r"/pulls/\d+$", method="PATCH"),
             ],
         )
+
+    def test_validation_names_every_check_but_this_job_s_own(self):
+        own = {"id": 99, "name": "upkeep / Bot pull requests", "app": {"slug": "github-actions"}}
+        first = [
+            {"id": 1000 + n, "name": f"check {n:03}", "app": {"slug": "github-actions"}}
+            for n in range(100)
+        ]
+        last = {"id": 2000, "name": "on the second page", "app": {"slug": "some-app"}}
+        pages = [{"check_runs": [own, *first[:99]]}, {"check_runs": [first[99], last]}]
+        result = self.lay_out(
+            dependabot_pull(5, DEPENDABOT_BODY, "a" * 64), routes=[route(r"/check-runs", pages)]
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("GET", "--paginate"), result.calls)
+        text = " ".join(written(result, 5).split())
+        self.assertIn("`check 000`, `check 001`", text)
+        # Twenty are named and the rest counted: 99 on the first page but its own, and two more.
+        # Its own would sort last, so it would make 82.
+        self.assertIn("`check 019` and 81 more.", text)
 
     def test_new_commits_keep_what_a_person_wrote_above_and_below_the_layout(self):
         first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)

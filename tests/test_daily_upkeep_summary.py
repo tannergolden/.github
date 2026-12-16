@@ -602,11 +602,12 @@ def bot_routes(pulls, no_checks=(), template=True, has_pull_requests=True, patch
         )
     found.append(route(r"/pulls\?state=open", [list(pulls)]))
     for number in no_checks:
-        found.append(route(rf"/commits/{sha(number)}/check-runs", {"check_runs": []}))
+        found.append(route(rf"/commits/{sha(number)}/check-runs", [{"check_runs": []}]))
         found.append(route(rf"/pulls/{number}/commits", [[head_commit(number)]]))
     found += [
         route(
-            r"/check-runs", {"check_runs": [{"name": "lint", "app": {"slug": "github-actions"}}]}
+            r"/check-runs",
+            [{"check_runs": [{"id": 1, "name": "lint", "app": {"slug": "github-actions"}}]}],
         ),
         route(r"/pulls/\d+/commits", [[{"commit": {"message": "build(deps): bump a"}}]]),
         route(r"/pulls/\d+/files", [[{"filename": "package.json"}]]),
@@ -620,6 +621,7 @@ BOT_PULLS = {
     "SERVER": "https://github.com",
     "OWNER": "owner",
     "BOTS": "",
+    "CHECK_RUN_ID": "99",
 }
 
 

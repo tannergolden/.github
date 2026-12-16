@@ -431,6 +431,7 @@ jobs:
           SERVER: ${{ github.server_url }}
           OWNER: ${{ github.repository_owner }}
           BOTS: ${{ inputs.bots }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -629,8 +630,11 @@ jobs:
                       "allow to break, if the project follows it.")
 
           def checks(sha):
-              runs = json.loads(gh(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout).get("check_runs", [])
-              return sorted({r["name"] for r in runs if r.get("app", {}).get("slug") != "bot-pull-requests"})
+              # Every check run on the commit, page by page, but this job's own, which job.check_run_id
+              # names: it runs on a schedule, not against the pull request.
+              found = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout)
+              runs = [r for page in found for r in page.get("check_runs", [])]
+              return sorted({r["name"] for r in runs if str(r.get("id")) != os.environ["CHECK_RUN_ID"]})
 
           numbers = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
           def counted(n):

@@ -144,8 +144,8 @@ section by its heading's words:
 - **Linked Work** points to Footers when a commit carries a `Refs:` or `Closes:` line, and
   otherwise says `None:` and why.
 - **Validation** takes the shape [Validation][validation] sets. It names the checks that run on the
-  head commit, and leaves their results to the checks list, since those change after it writes. It
-  ends with `Not verified:` and what those checks leave to the reviewer.
+  head commit, all but its own, and leaves their results to the checks list, since those change
+  after it writes. It ends with `Not verified:` and what those checks leave to the reviewer.
 - **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
   takes effect on, and whether it changes a dependency, workflow, ownership or secret file. It names
   each major version jump, or else each minor or patch one, that the title or the bot's first
