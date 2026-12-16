@@ -382,7 +382,7 @@ class FormContract(unittest.TestCase):
             "links",
             "checklist",
         },
-        "general": {"kind", "message", "when", "links"},
+        "general": {"kind", "message", "links"},
     }
     OPTIONS = {
         ("announcements", "kind"): ["A release"],
