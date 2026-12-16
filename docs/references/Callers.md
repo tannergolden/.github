@@ -77,9 +77,9 @@ It runs on:
 
 - `pull_request`: `closed`
 
-| Calling job      | Calls                                                              | Grants                                                                                                | Passes  |
-| :--------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- | :------ |
-| `branch-cleanup` | [`branch-cleanup.yml`](../../.github/workflows/branch-cleanup.yml) | `contents: write`: delete the branch<br />`pull-requests: read`: find other pull requests that use it | Nothing |
+| Calling job      | Calls                                             | Grants                                                                                                | Passes  |
+| :--------------- | :------------------------------------------------ | :---------------------------------------------------------------------------------------------------- | :------ |
+| `branch-cleanup` | [Branch Cleanup](../operations/Branch-Cleanup.md) | `contents: write`: delete the branch<br />`pull-requests: read`: find other pull requests that use it | Nothing |
 
 <!-- end of generated block -->
 

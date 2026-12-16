@@ -1,14 +1,9 @@
 name: Branch Cleanup
 
-# Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets. A
-# merged branch is the repository setting's to delete. GitHub can restore the branch from the pull
-# request if the work returns. A branch any open pull request uses, as its head or as the base
-# it stacks on, stays, and so do the default branch, long-lived branches and branches in forks. So
-# does a branch that GitHub will not delete, with a warning that says why. Any other failed lookup
-# or deletion fails the job, unless it shows the branch is already gone. Dependabot deletes the
-# branches of the pull requests it closes itself. Reads only the pull request event, the
-# repository's open pull requests and the commit the branch points to. Runs only when a pull
-# request closes.
+# Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets,
+# and keeps any branch an open pull request uses, the default branch, long-lived branches and
+# branches in forks. Runs only when a pull request closes. docs/operations/Branch-Cleanup.md sets
+# out how it works.
 
 on:
   workflow_call:
