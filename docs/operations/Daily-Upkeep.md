@@ -193,8 +193,9 @@ on it.
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
 job is skipped. In a repository with pull requests turned off, it stops with a note and passes. With
-no template in either place, it leaves a notice, lays out nothing and passes. A read that fails
-counts as no template in that place, so the job tries the next one.
+no template in either place, it leaves a notice, lays out nothing and passes. Only a 404 counts as
+no template in that place, so the job tries the next one. A read that fails any other way stops the
+job, and fails it.
 
 GitHub refuses a description over 65,536 characters, and a bot may write notes near that. Where the
 whole would pass that limit, the job cuts the bot's notes at a line. It closes any code fence or

@@ -701,6 +701,31 @@ class BotPullRequests(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_failed_template_read_fails_rather_than_reading_as_no_template(self):
+        found = bot_routes([pull(5)], template=False)
+        outage = route(
+            r"^repos/owner/repo/contents/\.github/pull_request_template\.md$",
+            status=1,
+            stderr="gh: Forbidden (HTTP 403)",
+        )
+        found.insert(1, outage)
+        found.insert(2, route(r"^repos/owner/\.github/contents/\.github/pull_request_", TEMPLATE))
+        result = self.lay_out(found)
+        self.assertNotEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("GET", "contents/.github/PULL_REQUEST_TEMPLATE.md"))
+        self.assertFalse(result.called("GET", "repos/owner/.github/"), result.calls)
+        self.assertFalse(result.called("PATCH", "pulls"), result.calls)
+        self.assertNotIn("::notice", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Bot pull requests: could not finish\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "The call `GET repos/owner/repo/contents/.github/pull_request_template.md` failed: "
+            "`gh: Forbidden (HTTP 403)`",
+            result.summary,
+        )
+
     def test_no_bot_pull_requests_says_so(self):
         result = self.lay_out(bot_routes([pull(9, login="ada", kind="User")]))
         self.assertTrue(

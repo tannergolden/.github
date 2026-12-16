@@ -499,9 +499,11 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
-          def gh(*args, check=True, stdin=None):
+          def gh(*args, check=True, stdin=None, missing_ok=False):
+              # With missing_ok, a 404 comes back for the caller to read as "not there". Without
+              # check, any failure does. Otherwise a failure, such as a brief outage, ends the step.
               r = subprocess.run(["gh", "api", *args], input=stdin, capture_output=True, text=True)
-              if check and r.returncode:
+              if check and r.returncode and not (missing_ok and "(HTTP 404)" in r.stderr):
                   call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
                   error = r.stderr.strip() or f"exit code {r.returncode}"
                   summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
@@ -525,11 +527,12 @@ jobs:
 
           def template():
               # GitHub reads .github/, then the root, then docs/, then the owner's .github repository.
+              # Only a 404 means no template in that place; any other failed read ends the step.
               for source in (repo, f"{owner}/.github"):
                   for path in (".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md",
                                "pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
                                "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md"):
-                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", check=False)
+                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", missing_ok=True)
                       if r.returncode == 0:
                           print(f"Template: {source}/{path}")
                           return source, path, r.stdout.replace("\r\n", "\n")
