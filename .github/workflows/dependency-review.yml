@@ -1,11 +1,8 @@
 name: Dependency Review
 
-# Blocks a pull request that adds a dependency with a known vulnerability, or one whose license is
-# outside the allowlist, as Dependency Management's license policy sets. GitHub reads the
-# manifests and lockfiles itself, so nothing here knows the caller's language. Runs only on
-# pull requests. On a promotion it reports without failing: each dependency it carries passed review
-# on its own pull request, and an advisory published since is fixed there, not on the promotion.
-# A review that could not finish still fails, since it reviewed nothing.
+# Fails a pull request that adds a dependency with a known vulnerability, or a license outside the
+# allowlist. Runs only on pull requests. docs/distribution/Dependency-Review.md sets out how it
+# works.
 
 on:
   workflow_call:
