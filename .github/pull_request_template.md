@@ -64,20 +64,35 @@ needs first. Name each issue it closes in Footers, so GitHub closes it. -->
 
 ## ✅ Validation
 
-<!-- How you know it works, as bullets in this order, as Pull Requests & Code Reviews sets out:
+<!-- How you know it works, in this shape, as Pull Requests & Code Reviews sets out, so a person, a
+bot or a script can write it and a script can read it back:
 https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 
-1. Each new or changed test file by its path, with its number of tests, and what each pins down.
-   A bug fix names the test that fails without the fix, and says you saw it fail.
-2. The checks it passed, each by name and with its result, such as "All 198 tests pass", run on
-   the commit that will merge.
-3. Where tests alone do not show it: a dry run and what it printed, steps a reviewer can follow
-   and what each shows, or screenshots and clips described for anyone who can't see them, with
-   secrets and private data removed.
-4. A line that starts "Not breaking:" and gives the reason, where the breaking-change check asks
-   for one.
-5. A closing line that starts "Not verified:", naming what nobody checked and why, or
+1. A sentence or two on what the evidence shows, such as "The new tests fail on `Development` and
+   pass here, and every check passed on the commit that will merge."
+2. The table below, with a row for each new or changed test file, by its path and what it pins
+   down, and a row for each check you ran, by its name, never "all checks". A bug fix's test reads
+   "Fixed:", which says you saw it fail without the fix. Conventional commits checks the table's
+   layout. Write a `|` inside a cell as `\|`.
+   - Result starts with one of six words, and any detail follows after ": ": Pass, Fail, Fixed
+     (it fails without the change and passes with it), Pending (not finished, so the checks list
+     shows the result), Skipped or Not run. Skipped and Not run give the reason, such as
+     "Not run: it needs a live token".
+   - Ran on is the commit the row ran on, by its ID, which should be the commit that will merge,
+     or Head for a check that runs on the pull request itself.
+3. Where tests alone do not show it, after the table: numbered steps a reviewer can follow and
+   what each shows, a dry run and what it printed, or screenshots and clips described for anyone
+   who can't see them, with secrets and private data removed.
+4. A line of its own, never a list item, that starts "Not breaking:" and gives the reason, where
+   the breaking-change check asks for one.
+5. Last, a line of its own that starts "Not verified:", naming what nobody checked and why, or
    "Not verified: nothing." -->
+
+| Check | Result | Ran on |
+| :---- | :----- | :----- |
+|       |        |        |
+
+Not verified:
 
 ## 💥 Risk & Rollback
 

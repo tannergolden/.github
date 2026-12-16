@@ -345,13 +345,15 @@ LINT_ENV = {
     "MAX_LENGTH": "72",
     "MAX_PR_LENGTH": "65",
     "REQUIRE_BODY": "true",
+    "REQUIRE_VALIDATION": "true",
     "EXEMPT": "",
     "LONG_LIVED": LONG_LIVED,
     "GITHUB_SERVER_URL": SERVER,
 }
 RULES = (
     "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
-    "`dependabot[bot]`; body required; titles at most 72 characters, a pull request's at most 65\n"
+    "`dependabot[bot]`; body required; validation table required; titles at most 72 characters, "
+    "a pull request's at most 65\n"
 )
 
 
