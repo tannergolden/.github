@@ -28,8 +28,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  schedule-baseline-checks:
-    name: schedule-baseline-checks
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml

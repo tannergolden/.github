@@ -38,8 +38,8 @@ workflow, so none lists as skipped, and each keeps its own permissions and input
 Each reports a check that a merge needs, as [Required Checks][required-checks] lists. None builds,
 installs or runs the repository's code, as [The Universal Rules][universal-rules] require.
 
-In this repository, the `🔀 Pull Request`, `📤 Push` and `⏰ Schedule` callers call it from the
-calling jobs `baseline-checks`, `push-baseline-checks` and `schedule-baseline-checks`.
+In this repository, the `🔀 Pull Request`, `📤 Push` and `⏰ Schedule` callers each call it from a
+calling job named `baseline-checks`.
 [Callers](../references/Callers.md) shows what each grants and passes. On a push, `ci-failure` runs
 after it, whatever its result, and tracks a failure in an issue.
 

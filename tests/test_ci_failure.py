@@ -36,7 +36,7 @@ def job(check_run, name, conclusion, status="completed"):
 
 # This job's own entry: it is still running when it reads the run's jobs.
 ITSELF = job(7, "ci-failure / CI failure", None, "in_progress")
-PASSED = job(9, "push-content-checks / License check", "success")
+PASSED = job(9, "content-checks / License check", "success")
 
 
 def issue(number, body=""):
@@ -75,9 +75,9 @@ class CIFailure(unittest.TestCase):
 
     def test_another_job_cancelled_or_unfinished_leaves_the_issue_as_it_is(self):
         cases = {
-            "cancelled": job(8, "push-baseline-checks / Gitleaks", "cancelled"),
+            "cancelled": job(8, "baseline-checks / Gitleaks", "cancelled"),
             # Its check run ID starts with this job's, which must not pass for it.
-            "still running": job(70, "push-content-checks / Prose lint", None, "in_progress"),
+            "still running": job(70, "content-checks / Prose lint", None, "in_progress"),
         }
         for case, other in cases.items():
             with self.subTest(case):
@@ -97,7 +97,7 @@ class CIFailure(unittest.TestCase):
                     result.summary,
                 )
         with self.subTest("only this job still running"):
-            failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+            failed = job(8, "baseline-checks / Gitleaks", "failure")
             result = self.track([failed, PASSED], issues=[issue(3)])
             self.assertEqual(result.code, 0, result.log)
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
@@ -105,8 +105,8 @@ class CIFailure(unittest.TestCase):
 
     def test_a_failed_job_is_tracked_even_when_another_was_cancelled(self):
         """A fail-fast matrix cancels the jobs beside one that fails, and the run still fails."""
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
-        cancelled = job(10, "push-content-checks / Prose lint", "cancelled")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        cancelled = job(10, "content-checks / Prose lint", "cancelled")
         with self.subTest("no issue open"):
             result = self.track([failed, cancelled, PASSED])
             self.assertEqual(result.code, 0, result.log)
@@ -147,7 +147,7 @@ class CIFailure(unittest.TestCase):
         )
         cases = {
             # Overlapping failed runs would each open an issue.
-            "failed": ([job(8, "push-baseline-checks / Gitleaks", "failure")], []),
+            "failed": ([job(8, "baseline-checks / Gitleaks", "failure")], []),
             # An older run that passes and finishes late would close it while the tip fails.
             "passed": ([PASSED], [issue(3)]),
         }
@@ -172,7 +172,7 @@ class CIFailure(unittest.TestCase):
                 )
 
     def test_a_rerun_adds_no_second_comment_for_its_run(self):
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
         cases = {
             "a comment links it": (issue(3), [{"body": f"It failed again, in [this run]({RUN})."}]),
             "the issue links it": (issue(3, body=f"Push failed, in [this run]({RUN})."), []),
@@ -197,7 +197,7 @@ class CIFailure(unittest.TestCase):
 
     def test_a_failed_call_fails_the_job_and_names_its_method_and_path(self):
         error = "gh: Server Error (HTTP 502)"
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
         cases = {
             "GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100": (
                 route(r"/attempts/1/jobs", status=1, stderr=error)
@@ -248,7 +248,7 @@ class CIFailure(unittest.TestCase):
 
     def test_only_a_404_reads_the_label_as_missing(self):
         """Any other failed lookup fails the job, rather than opening the issue with no label."""
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
         with self.subTest("missing"):
             missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
             result = self.track([failed], routes=[missing])

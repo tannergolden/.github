@@ -160,8 +160,8 @@ jobs:
 <!-- end of generated block -->
 
 Add two keys to it, as [What A Caller Holds][caller] sets out, so it runs last, whatever the other
-jobs' results. In this repository's 📤 Push caller, its `needs:` names `push-baseline-checks` and
-`push-content-checks`.
+jobs' results. In this repository's 📤 Push caller, its `needs:` names `baseline-checks` and
+`content-checks`.
 
 - **`needs:`, naming every other job in the caller.** A job left out may still be running when CI
   failure reads the run. With no failure yet, the run then cannot tell whether the branch passes,

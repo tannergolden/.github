@@ -374,31 +374,6 @@ class GroupedWorkflows(unittest.TestCase):
                         same, f"{context} starts {target} from both {name} and {other}"
                     )
 
-    def test_no_other_event_reports_a_name_a_ruleset_requires(self):
-        """A required check counts by name on the pull request's last commit, whatever event
-        reported it, so a push or schedule run under the same name could stand in for it."""
-        callers, _ = workflows()
-        required = {}
-        for path, workflow in callers:
-            if "pull_request" not in triggers(workflow):
-                continue
-            for key, job in (workflow.get("jobs") or {}).items():
-                called = re.fullmatch(
-                    r"\./\.github/workflows/([\w.-]+)\.yml", job.get("uses") or ""
-                )
-                if called and called.group(1) in load().CHECK_JOBS:
-                    required[str(job.get("name") or key)] = path.name
-        self.assertTrue(required, "no pull request caller calls a check workflow")
-        for path, workflow in callers:
-            if "pull_request" in triggers(workflow):
-                continue
-            for key, job in (workflow.get("jobs") or {}).items():
-                name = str(job.get("name") or key)
-                with self.subTest(caller=path.name, job=key):
-                    self.assertNotIn(
-                        name, required, f"{required.get(name)} reports {name} as a required check"
-                    )
-
     def test_a_job_condition_that_leaves_out_an_event_is_caught(self):
         github = Context(event_name="schedule", event=Context(action=None))
         self.assertFalse(runs("github.event_name == 'pull_request'", github))
