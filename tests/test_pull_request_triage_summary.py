@@ -674,7 +674,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary.startswith(
                 "### ⚠️ Type and semver labels: title not a Conventional Commit\n\n"
                 f"The title of [#7]({PULL}/7) is not a Conventional Commit, so no label was added "
-                "or removed. Commit Lint says why.\n"
+                "or removed. The Conventional commits check says why.\n"
             )
         )
         self.assertIn("- **Labels now:** `semver: patch`", result.summary)

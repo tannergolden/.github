@@ -72,8 +72,8 @@ on:
           .terraform.lock.hcl
       long-lived-branches:
         description: >-
-          Comma-separated branches whose pull requests are promotions, which are neither sized nor
-          labeled.
+          Comma-separated branches whose pull requests are promotions, which are not sized and take
+          only promotion-label.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -821,9 +821,9 @@ jobs:
                   if os.environ.get("OLD_TITLE"):
                       facts.append(("Retitled from", text(os.environ["OLD_TITLE"][:200])))
               if result is None:
-                  print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
+                  print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.")
                   summary("⚠️", "title not a Conventional Commit", f"The title of {link(number)} is not a Conventional Commit, "
-                          "so no label was added or removed. Commit Lint says why.", facts + [("Labels now", names(current))])
+                          "so no label was added or removed. The Conventional commits check says why.", facts + [("Labels now", names(current))])
                   sys.exit(0)
               wanted, add, remove, _ = result
               print(f"Wants {sorted(wanted)}; adds {add}; removes {remove}.")
