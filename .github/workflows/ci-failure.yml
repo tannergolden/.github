@@ -1,13 +1,9 @@
 name: CI Failure
 
-# Tracks a workflow failing on a long-lived branch in an issue, as Repository Labels and Continuous
-# Integration & Delivery set: the first failed run opens an issue labeled 'ci: failure', each later
-# failure adds the run to it, and the first passing run closes it. A run in which another job was
-# cancelled or has not finished, and none failed, leaves the issue as it is, since it cannot tell
-# whether the branch passes, and so does any run but the workflow's newest push run on the branch,
-# which decides. A re-run adds no second comment for its run. The caller runs it as its last job,
-# after every other job with 'if: always()', on a push. Reads only the run's own job results and
-# the workflow's newest run.
+# Tracks a workflow failing on a long-lived branch in one issue labeled 'ci: failure': the first
+# failed run opens it, each later failure adds the run to it, and the first passing run closes it.
+# The caller runs it as its last job, after every other job with 'if: always()', on a push.
+# docs/distribution/CI-Failure.md sets out how it works.
 
 on:
   workflow_call:

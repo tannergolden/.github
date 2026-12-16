@@ -53,6 +53,7 @@ How a change to this repository is checked, released and taken up.
 | [Dependency Review](distribution/Dependency-Review.md)       | What fails the review, how a promotion and a private repository differ, and how to fix a failure                |
 | [Pull Request Triage](distribution/Pull-Request-Triage.md)   | Size label, Type and semver labels and Release preview: what each sets or notes, and how to fix what it reports |
 | [Release](distribution/Release.md)                           | The rules a version tag must pass, the release it drafts and how its notes are grouped, and each refusal        |
+| [CI Failure](distribution/CI-Failure.md)                     | The issue that tracks a failing long-lived branch: when it opens, grows and closes, and how to fix a failure    |
 
 ---
 

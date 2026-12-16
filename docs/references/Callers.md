@@ -97,11 +97,11 @@ It runs on:
 
 - `push`: branches `Experimental`, `Development`, `Preview`, `Release`
 
-| Calling job            | Calls                                                      | Grants                                                                                                                         | Passes                                                          |
-| :--------------------- | :--------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------- |
-| `push-baseline-checks` | [Baseline Checks](../distribution/Baseline-Checks.md)      | `contents: read`: check out the repository                                                                                     | Nothing                                                         |
-| `push-content-checks`  | [Content Checks](../distribution/Content-Checks.md)        | `contents: read`: check out the repository<br />`pull-requests: write`: read each pull request and set its conflict label      | `check-external-links`: `false`<br />`expected-license`: `none` |
-| `ci-failure`           | [`ci-failure.yml`](../../.github/workflows/ci-failure.yml) | `actions: read`: read the results of this run's other jobs<br />`issues: write`: open, comment on and close the tracking issue | Nothing                                                         |
+| Calling job            | Calls                                                 | Grants                                                                                                                         | Passes                                                          |
+| :--------------------- | :---------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------- |
+| `push-baseline-checks` | [Baseline Checks](../distribution/Baseline-Checks.md) | `contents: read`: check out the repository                                                                                     | Nothing                                                         |
+| `push-content-checks`  | [Content Checks](../distribution/Content-Checks.md)   | `contents: read`: check out the repository<br />`pull-requests: write`: read each pull request and set its conflict label      | `check-external-links`: `false`<br />`expected-license`: `none` |
+| `ci-failure`           | [CI Failure](../distribution/CI-Failure.md)           | `actions: read`: read the results of this run's other jobs<br />`issues: write`: open, comment on and close the tracking issue | Nothing                                                         |
 
 - `ci-failure` runs after `push-baseline-checks` and `push-content-checks`, whatever their results.
 
