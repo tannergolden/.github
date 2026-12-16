@@ -2006,6 +2006,28 @@ class RunSummary(unittest.TestCase):
         self.assertIn("::warning title=Discussion posts::No 'Kind' option matches", out)
         self.assertIn("::warning title=Discussion posts::The form's label 'news' does not", out)
 
+    def test_a_label_lookup_that_fails_stops_the_run_rather_than_leave_the_label_off(self):
+        fake, _, event = self.release()
+        dropdown = {"label": "Kind", "options": ["A release"]}
+        self.form(fake, [{"type": "dropdown", "id": "kind", "attributes": dropdown}], ["news"])
+        path = f"repos/{REPO}/labels/news"
+        get = fake.get
+
+        def get_or_fail(asked):
+            if asked == path:
+                stderr = "gh: Server Error (HTTP 502)"
+                raise subprocess.CalledProcessError(1, ["gh", "api", asked], stderr=stderr)
+            return get(asked)
+
+        fake.get = get_or_fail
+        summary, out = self.summary(fake, "release", event, raises=subprocess.CalledProcessError)
+        self.assertNotIn("does not exist", out + summary)
+        self.assertTrue(summary.startswith("### ❌ Discussion posts: could not finish\n"), summary)
+        self.assertIn(
+            f"The call `gh api GET {path}` failed: `gh: Server Error (HTTP 502)`.", summary
+        )
+        self.assertEqual(fake.made("addLabelsToLabelable"), [])
+
     def test_a_post_or_a_reply_lists_each_of_the_form_s_warnings_once(self):
         # The post is composed once, as what it will be, so a warning about its form comes once.
         dropdown = {"label": "Kind", "options": ["Something else"]}

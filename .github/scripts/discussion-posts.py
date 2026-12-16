@@ -847,7 +847,11 @@ class Run:
                 ids.append(
                     self.api.get(f"repos/{self.repo}/labels/{urllib.parse.quote(name)}")["node_id"]
                 )
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as error:
+                # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+                # outage, fails the run, rather than post without a label the repository has.
+                if "HTTP 404" not in (error.stderr or ""):
+                    raise
                 warn(f"The form's label {name!r} does not exist, so the post goes without it.")
                 self.warnings.append(
                     f"The form's label {code(name)} does not exist here, so the post went "

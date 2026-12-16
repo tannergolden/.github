@@ -86,7 +86,8 @@ person submits:
   an optional box only when it makes that promise true itself. So the box about checking an AI
   tool's work stays empty.
 - **The form's title prefix and labels** carry over: the prefix leads the post's title, and a post
-  the job starts takes the labels. A label the repository lacks is left off, with a warning.
+  the job starts takes the labels. A label the repository lacks is left off, with a warning. Only
+  a 404 means it lacks one: any other error reading a label fails the run.
 - **A required field with nothing to fill it** skips the post, with a warning that names the field.
   So does a required dropdown that offers neither the option the post wants nor `Something else`,
   and sets no default.
