@@ -381,15 +381,19 @@ jobs:
                      "Each one has it already." if issues else "It closes no open issue here.")
 
           elif event == "issues":
-              number = os.environ["ISSUE_NUMBER"]
-              if os.environ["STATE_REASON"] != "completed":
-                  # Closed as not planned or as a duplicate: no pull request will finish it, so the status
-                  # its pull requests gave it no longer holds. Any other status label stays, and an issue
-                  # a person marked blocked or on hold keeps them all.
+              number, reason = os.environ["ISSUE_NUMBER"], os.environ["STATE_REASON"]
+              # Only an issue closed as completed can wait for a release here, so only its closer is read.
+              commit = closer_commit(number) if reason == "completed" else None
+              by_hand = reason == "completed" and closers[int(number)] is None
+              if reason != "completed" or by_hand:
+                  # Closed as not planned or as a duplicate, or as completed by hand with no commit or pull
+                  # request behind it: no pull request will finish it, so the status its pull requests gave
+                  # it no longer holds. Any other status label stays, and an issue a person marked blocked
+                  # or on hold keeps them all.
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
                   gone = [l for l in (os.environ["REVIEW"], os.environ["PROGRESS"]) if l in labels]
-                  reason = os.environ["STATE_REASON"]
-                  how = ({"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
+                  how = ("as completed by hand" if by_hand
+                         else {"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
                          or (f"with {code(reason)}" if reason else "with no reason"))
                   facts.append(f"- **Issue:** {issue_link(number)}, closed {how}")
                   if gone and not held(number, labels):
@@ -398,10 +402,11 @@ jobs:
                           remove(number, label)
                           record(number, labels, gone[:gone.index(label) + 1], None, cell(f"closed {how}"))
                       unfinished.discard(int(number))
-                  finish(f"{issue_link(number)} closed {how}, so no pull request will finish it: it loses "
-                         f"{code(os.environ['REVIEW'])} and {code(os.environ['PROGRESS'])}, and any other status "
-                         "label stays.", "It carries neither.")
-              elif closer_commit(number):
+                  so = (", with no commit or pull request behind it, so the work is done and no release here "
+                        "ships it" if by_hand else ", so no pull request will finish it")
+                  finish(f"{issue_link(number)} closed {how}{so}: it loses {code(os.environ['REVIEW'])} and "
+                         f"{code(os.environ['PROGRESS'])}, and any other status label stays.", "It carries neither.")
+              elif commit:
                   why = closed_by(number)
                   facts.append(f"- **Issue:** {issue_link(number)}, {why}")
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)

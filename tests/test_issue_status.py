@@ -326,7 +326,9 @@ class IssueStatus(unittest.TestCase):
             for event, env in events.items():
                 with self.subTest(repository=repository, event=event):
                     answer = graphql(closes=[issue(7, repo=repository)])
-                    result = self.status([answer], REPOSITORY=repository, **env)
+                    # The issue closed by hand, so the step reads its labels too.
+                    labels = route(r"/issues/7/labels$", [])
+                    result = self.status([answer, labels], REPOSITORY=repository, **env)
                     self.assertEqual(result.code, 0, result.log)
                     flags = {}
                     for args in (a for a in result.calls if "graphql" in a):
