@@ -249,6 +249,21 @@ class IssueStatus(unittest.TestCase):
         self.assertIn(f"gh api DELETE {path} failed: gh: Server Error (HTTP 502)", result.log)
         self.assertFalse(added(result, 7, REVIEW))
 
+    def test_a_label_lookup_that_fails_fails_the_run(self):
+        failed = route(
+            r"^repos/[^/]+/[^/]+/labels/", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
+        result = self.status([failed, graphql(closes=[issue(7, "status: ready")])])
+        self.assertEqual(result.code, 1)
+        path = "repos/owner/repo/labels/status%3A%20needs%20review"
+        self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(added(result, 7, REVIEW))
+        self.assertIn(
+            f"The call `GET {path}` failed: `gh: Server Error (HTTP 502)`", result.summary
+        )
+        self.assertIn("; stopped at the failed call |", result.summary)
+
     def test_an_issue_closed_as_not_planned_or_a_duplicate_loses_its_pull_request_status(self):
         for reason in ("not_planned", "duplicate"):
             for status in (REVIEW, PROGRESS):
