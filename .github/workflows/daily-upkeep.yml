@@ -707,7 +707,7 @@ jobs:
                       unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
                                     "test of its own, so the reviewer judges the rest from the diff.")
                   else:
-                      items.append(bullet("No check ran on it in its first hour, so the evidence is the "
+                      items.append(bullet("No check ran on it within an hour, so the evidence is the "
                                           "diff: read all of it."))
                       unverified = "Not verified: all of it, since no check ran on it."
                   links = [k for k in ("release notes", "changelog", "commits")
@@ -861,12 +861,20 @@ jobs:
                   rows.append((pr, "left alone", f"Left alone: {why}"))
                   continue  # the bot filled in the template itself
               ran = checks(sha)
-              opened = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
-              if not ran and now - opened < timedelta(hours=1):
-                  print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
-                  rows.append((pr, "waiting for checks", "Waiting: no check has started, and it opened under an hour ago, so it waits for a later run"))
-                  continue
               commits = pages(f"repos/{repo}/pulls/{pr['number']}/commits?per_page=100")
+              if not ran:
+                  # The hour counts from the later of its opening and its head commit, so checks a
+                  # new commit starts on an old pull request get their hour too. The list holds at
+                  # most 250 commits, so a head past those is read on its own.
+                  head = next((c for c in commits if c.get("sha") == sha), None)
+                  head = head or json.loads(gh(f"repos/{repo}/commits/{sha}").stdout)
+                  since = max(datetime.fromisoformat(d.replace("Z", "+00:00"))
+                              for d in (pr["created_at"], head["commit"]["committer"]["date"]))
+                  if now - since < timedelta(hours=1):
+                      print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
+                      rows.append((pr, "waiting for checks", "Waiting: no check has started, and it opened or got its "
+                                   "head commit under an hour ago, so it waits for a later run"))
+                      continue
               files = [x["filename"] for x in pages(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100")]
               title = pr["title"]
               subject = re.sub(r"^\w+(\([^)]*\))?!?:\s*", "", title)

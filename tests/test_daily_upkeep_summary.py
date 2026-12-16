@@ -584,8 +584,17 @@ def pull(number, login="dependabot[bot]", kind="Bot", body="Bumps a from 1.0.0 t
     }
 
 
+def head_commit(number, at=LONG_AGO):
+    """A pull request's head commit as its commits list gives it, committed at AT."""
+    return {
+        "sha": sha(number),
+        "commit": {"message": "build(deps): bump a", "committer": {"date": at}},
+    }
+
+
 def bot_routes(pulls, no_checks=(), template=True, has_pull_requests=True, patch=None):
-    """The answers for these open pull requests; those in no_checks have no check run yet."""
+    """The answers for these open pull requests; those in no_checks have no check run yet, and a
+    head commit made long ago."""
     found = [route(r"^repos/owner/repo$", {"has_pull_requests": has_pull_requests})]
     if template:
         found.append(
@@ -594,6 +603,7 @@ def bot_routes(pulls, no_checks=(), template=True, has_pull_requests=True, patch
     found.append(route(r"/pulls\?state=open", [list(pulls)]))
     for number in no_checks:
         found.append(route(rf"/commits/{sha(number)}/check-runs", {"check_runs": []}))
+        found.append(route(rf"/pulls/{number}/commits", [[head_commit(number)]]))
     found += [
         route(
             r"/check-runs", {"check_runs": [{"name": "lint", "app": {"slug": "github-actions"}}]}
@@ -662,13 +672,33 @@ class BotPullRequests(unittest.TestCase):
             "[some-bot\\[bot\\]](https://github.com/apps/some-bot) | Left alone: its bot filled in "
             "the template itself |",
             f"| [#8](https://github.com/owner/repo/pull/8) {title.format(8)} | {app} | Waiting: no "
-            "check has started, and it opened under an hour ago, so it waits for a later run |",
+            "check has started, and it opened or got its head commit under an hour ago, so it "
+            "waits for a later run |",
             f"| [#10](https://github.com/owner/repo/pull/10) {title.format(10)} | {app} | "
             "Laid out again, since its head commit changed |",
         ]
         for row in rows:
             self.assertIn(row, result.summary)
         self.assertNotIn("[#9]", result.summary)
+
+    def test_a_new_commit_on_an_old_pull_request_waits_an_hour_for_its_checks(self):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = bot_routes([pull(5)], no_checks=(5,))
+        found.insert(1, route(r"/pulls/5/commits", [[head_commit(4), head_commit(5, at=now)]]))
+        result = self.lay_out(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertIn("got its head commit under an hour ago, so it waits", result.summary)
+
+    def test_a_head_commit_past_the_list_is_read_on_its_own(self):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = bot_routes([pull(5)], no_checks=(5,))
+        found.insert(1, route(r"/pulls/5/commits", [[head_commit(4)]]))
+        found.insert(1, route(rf"^repos/owner/repo/commits/{sha(5)}$", head_commit(5, at=now)))
+        result = self.lay_out(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertIn("got its head commit under an hour ago, so it waits", result.summary)
 
     def test_pull_requests_turned_off_says_so(self):
         result = self.lay_out(bot_routes([], has_pull_requests=False))

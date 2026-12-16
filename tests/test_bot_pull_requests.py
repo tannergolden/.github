@@ -40,6 +40,9 @@ FAKE_GH = textwrap.dedent(
         sys.exit("gh: Not Found (HTTP 404)")
     elif path.startswith("repos/owner/repo/pulls?"):
         print(json.dumps([[pr]]))
+    elif path == "repos/owner/repo/commits/" + pr["head"]["sha"]:
+        head = {"committer": {"date": pr["created_at"]}}
+        print(json.dumps({"sha": pr["head"]["sha"], "commit": head}))
     elif "/check-runs" in path:
         names = json.loads(os.environ["FAKE_CHECKS"])
         runs = [{"name": n, "app": {"slug": "github-actions"}} for n in names]
@@ -236,7 +239,7 @@ class Validation(BotRun):
 
     def test_with_no_check_all_of_it_is_unverified(self):
         text = self.validation(checks=())
-        self.assertIn("No check ran on it in its first hour", flat(text))
+        self.assertIn("No check ran on it within an hour", flat(text))
         self.assertTrue(text.endswith("Not verified: all of it, since no check ran on it."), text)
 
     def test_notes_are_named_only_when_they_hold_that_section(self):

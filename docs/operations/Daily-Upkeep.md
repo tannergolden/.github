@@ -178,17 +178,18 @@ or below the second stays each time the job lays it out again.
 
 For each bot's pull request, the first row below that holds decides what the job does:
 
-| When                                                                                    | The job                                               |
-| :-------------------------------------------------------------------------------------- | :---------------------------------------------------- |
-| Its opening comment names its head commit                                               | Leaves it alone, laid out already                     |
-| It has no opening comment, and its description holds every `##` heading of the template | Leaves it alone, since the bot filled in the template |
-| No check has started on its head commit, and it opened under an hour ago                | Waits for a later run                                 |
-| Its opening comment names another commit                                                | Lays it out again, from the bot's notes in the fold   |
-| Anything else                                                                           | Lays it out                                           |
+| When                                                                                        | The job                                               |
+| :------------------------------------------------------------------------------------------ | :---------------------------------------------------- |
+| Its opening comment names its head commit                                                   | Leaves it alone, laid out already                     |
+| It has no opening comment, and its description holds every `##` heading of the template     | Leaves it alone, since the bot filled in the template |
+| No check has started on its head commit, and it opened or got that commit under an hour ago | Waits for a later run                                 |
+| Its opening comment names another commit                                                    | Lays it out again, from the bot's notes in the fold   |
+| Anything else                                                                               | Lays it out                                           |
 
-A template with no `##` heading leaves alone every pull request not laid out before. After its first
-hour, a pull request with no check is laid out all the same, and Validation says that no check ran
-on it.
+A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
+from the later of its opening and its head commit's committer date, so a new commit on an older pull
+request waits for its checks too. After that hour, a pull request with no check is laid out all the
+same, and Validation says that no check ran on it.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
@@ -312,7 +313,7 @@ jobs:
 | `Not laid out, as GitHub refused the update: <numbers>. The warnings above say why.`                                                                      | GitHub refused at least one description, so the job failed once it had tried every pull request                                                                 | Fix the cause each warning gives. The next run tries again, or run the caller again by hand                                                                                                           |
 | `Neither this repository nor its owner has a pull request template, so nothing is laid out.`                                                              | Bot pull requests found no template in the repository or in the owner's `.github` repository, and passes                                                        | Add a pull request template, as [The Title & Body][title-body] sets out                                                                                                                               |
 | ``the template has no `## ` sections to lay out``                                                                                                         | The template holds no `##` heading, so the job has no section to fill, and leaves each pull request alone                                                       | Give the template a `##` heading for each section                                                                                                                                                     |
-| `Waiting: no check has started, and it opened under an hour ago, so it waits for a later run`                                                             | It opened under an hour ago, and no check has started on its head commit yet                                                                                    | Wait for a later run, which lays it out with or without checks                                                                                                                                        |
+| `Waiting: no check has started, and it opened or got its head commit under an hour ago, so it waits for a later run`                                      | It opened or got its head commit under an hour ago, and no check has started on that commit yet                                                                 | Wait for a later run, which lays it out with or without checks                                                                                                                                        |
 | `could not finish`, with `The call <call> failed: <error>`                                                                                                | GitHub answered one of the job's calls with an error, so Author answered or Bot pull requests stopped, and failed. The log ends `gh api <call> failed: <error>` | Read the error, and run the caller again by hand once its cause is gone. The summary lists what the run did before it stopped                                                                         |
 | `The step stopped on an error: <error>`                                                                                                                   | The step met a fault of its own, and the log holds the traceback                                                                                                | Read the traceback in the step's log                                                                                                                                                                  |
 
