@@ -13,6 +13,8 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import route, run, step
+from test_pull_request_checks import LINT
+from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "daily-upkeep.yml"
@@ -143,6 +145,7 @@ class BotRun(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         written = self.out.read_text()
+        self.written = written
         return written.split(f"## {heading}\n\n", 1)[1].split("\n## ", 1)[0].strip()
 
 
@@ -223,30 +226,54 @@ class Validation(BotRun):
     def validation(self, **kwargs):
         return self.section("✅ Validation", [bump("actions/checkout", "4.1.0", "4.2.0")], **kwargs)
 
-    def test_it_names_the_checks_and_leaves_their_results_to_the_checks_list(self):
+    def test_it_names_the_checks_in_a_table_and_leaves_their_results_to_the_checks_list(self):
         text = self.validation(checks=("lint", "test"))
-        self.assertIn(
-            "- These checks run against it on this pull request, and its checks list shows each "
-            "result: `lint` and `test`.",
-            flat(text),
-        )
-        self.assertTrue(
-            flat(text).endswith(
-                "Not verified: whatever these checks do not cover. Dependabot reports no test of "
-                "its own, so the reviewer judges the rest from the diff."
-            ),
+        self.assertEqual(
             text,
+            "These checks run against it on this pull request, and its checks list\n"
+            "shows each result.\n\n"
+            "| Check | Result | Ran on |\n"
+            "| :--- | :--- | :--- |\n"
+            "| `lint` | Pending: its checks list shows the result | ffffffffffff |\n"
+            "| `test` | Pending: its checks list shows the result | ffffffffffff |\n\n"
+            "Dependabot's notes below hold its release notes.\n\n"
+            "Not verified: whatever these checks do not cover. Dependabot reports no test of its "
+            "own, so the reviewer judges the rest from the diff.",
+        )
+
+    def test_a_pipe_in_a_check_s_name_stays_in_its_cell(self):
+        text = self.validation(checks=("test (a | b)",))
+        self.assertIn("This check runs against it", text)
+        self.assertIn(
+            "| `test (a \\| b)` | Pending: its checks list shows the result | ffffffffffff |", text
         )
 
     def test_with_no_check_all_of_it_is_unverified(self):
         text = self.validation(checks=())
-        self.assertIn("No check ran on it within an hour", flat(text))
-        self.assertTrue(text.endswith("Not verified: all of it, since no check ran on it."), text)
+        self.assertTrue(text.startswith("No check ran on it within an hour"), text)
+        self.assertIn("| Checks | Not run: none started within an hour | ffffffffffff |", text)
+        self.assertTrue(
+            text.endswith("\n\nNot verified: all of it, since no check ran on it."), text
+        )
 
     def test_notes_are_named_only_when_they_hold_that_section(self):
         self.assertIn("Dependabot's notes below hold its release notes.", flat(self.validation()))
         text = self.validation(body="It changes the commits and the changelog wording.")
         self.assertNotIn("notes below hold", text)
+
+    def test_what_it_writes_passes_the_validation_check(self):
+        # Conventional commits reads the description the job writes, so its layout must pass.
+        lint, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
+        for checks in (("lint", "test (a | b)"), ()):
+            with self.subTest(checks=checks):
+                self.validation(checks=checks)
+                result = run(lint, {**LINT, "COMMITS": "1", "BODY": self.written}, commits)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("- **Description:** passes\n", result.summary)
+                self.assertNotIn("Validation", result.log)
 
 
 @needs_yq
@@ -375,11 +402,16 @@ class LaidOutAgain(unittest.TestCase):
         )
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("GET", "--paginate"), result.calls)
-        text = " ".join(written(result, 5).split())
-        self.assertIn("`check 000`, `check 001`", text)
-        # Twenty are named and the rest counted: 99 on the first page but its own, and two more.
-        # Its own would sort last, so it would make 82.
-        self.assertIn("`check 019` and 81 more.", text)
+        text = written(result, 5)
+        self.assertIn(
+            "| `check 000` | Pending: its checks list shows the result | aaaaaaaaaaaa |", text
+        )
+        self.assertIn("| `on the second page` | Pending: ", text)
+        # A row for each: 99 on the first page but its own, and two more. Its own would make 102.
+        self.assertEqual(
+            text.count("| Pending: its checks list shows the result | aaaaaaaaaaaa |"), 101
+        )
+        self.assertNotIn("upkeep / Bot pull requests", text)
 
     def test_new_commits_keep_what_a_person_wrote_above_and_below_the_layout(self):
         first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)

@@ -143,9 +143,14 @@ section by its heading's words:
   the bot or its configuration leaves out.
 - **Linked Work** points to Footers when a commit carries a `Refs:` or `Closes:` line, and
   otherwise says `None:` and why.
-- **Validation** takes the shape [Validation][validation] sets. It names the checks that run on the
-  head commit, all but its own, and leaves their results to the checks list, since those change
-  after it writes. It ends with `Not verified:` and what those checks leave to the reviewer.
+- **Validation** takes the shape [Validation][validation] sets, which Conventional commits checks
+  in [Pull Request Checks](../distribution/Pull-Request-Checks.md). A sentence says the checks run
+  on the pull request and its checks list shows each result. A table then gives a row to each check
+  on the head commit, all but its own: its name as code, with any `|` written `\|`, the result
+  `Pending: its checks list shows the result`, since results change after it writes, and Ran on the
+  head commit's first 12 characters. A sentence names the bot's release notes, changelog or commits
+  where its notes hold them, and a `Not verified:` line, kept on one line, ends it with what those
+  checks leave to the reviewer.
 - **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
   takes effect on, and whether it changes a dependency, workflow, ownership or secret file. It names
   each major version jump, or else each minor or patch one, that the title or the bot's first
@@ -189,7 +194,9 @@ For each bot's pull request, the first row below that holds decides what the job
 A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
 from the later of its opening and its head commit's committer date, so a new commit on an older pull
 request waits for its checks too. After that hour, a pull request with no check is laid out all the
-same, and Validation says that no check ran on it.
+same. Validation then says that no check ran on it. Its one row, `Checks`, reads
+`Not run: none started within an hour`, and the section ends
+`Not verified: all of it, since no check ran on it.`
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the

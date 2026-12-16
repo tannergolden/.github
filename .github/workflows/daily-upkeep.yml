@@ -701,24 +701,29 @@ jobs:
                       return f"Footers names the issues it {verbs}."
                   return f"None: {bot} opened it from its configuration, not from an issue or discussion."
               if "valid" in h or "test" in h:
-                  # Laid out as Pull Requests & Code Reviews sets Validation, with only what this
-                  # workflow knows: which checks run, not their results, which change after it writes.
-                  items, checks = [], f["checks"]
+                  # Laid out as Pull Requests & Code Reviews sets Validation, which Conventional
+                  # commits checks, with only what this workflow knows: which checks run on the head
+                  # commit, not their results, which change after it writes. So each is Pending, in
+                  # a table a script can read back, and 'Not verified:' comes last.
+                  checks, ran_on = f["checks"], f["sha"][:12]
                   if checks:
                       runs = "These checks run" if len(checks) > 1 else "This check runs"
-                      items.append(bullet(f"{runs} against it on this pull request, and its checks list "
-                                          f"shows each result: {listed(checks, 20)}."))
+                      verdict = f"{runs} against it on this pull request, and its checks list shows each result."
+                      results = [(cell(code(c)), "Pending: its checks list shows the result") for c in checks]
                       unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
                                     "test of its own, so the reviewer judges the rest from the diff.")
                   else:
-                      items.append(bullet("No check ran on it within an hour, so the evidence is the "
-                                          "diff: read all of it."))
+                      verdict = "No check ran on it within an hour, so the evidence is the diff: read all of it."
+                      results = [("Checks", "Not run: none started within an hour")]
                       unverified = "Not verified: all of it, since no check ran on it."
+                  table = "\n".join(["| Check | Result | Ran on |", "| :--- | :--- | :--- |"]
+                                    + [f"| {c} | {r} | {ran_on} |" for c, r in results])
+                  parts = [verdict, table]
                   links = [k for k in ("release notes", "changelog", "commits")
                            if re.search(rf"(?i)<summary>\s*{k}\s*</summary>|\[{k}\]\(", f["body"])]
                   if links:
-                      items.append(bullet(f"{bot}'s notes below hold its {listed(links, code=False)}."))
-                  return "\n".join(items) + "\n\n" + unverified
+                      parts.append(f"{bot}'s notes below hold its {listed(links, code=False)}.")
+                  return "\n\n".join(parts + [unverified])
               if "risk" in h or "rollback" in h:
                   # Laid out as Pull Requests & Code Reviews sets Risk & Rollback, with only what this
                   # workflow knows from the files, the title and the commits.
@@ -761,10 +766,13 @@ jobs:
 
           def wrap(text):
               # Prose lines stop at 72 characters, as a commit body's do. Lists, HTML and
-              # other structured lines are left as they are.
+              # other structured lines are left as they are, and a 'Not verified:' or 'Not
+              # breaking:' line stays one line, as the checks that read it need.
               out = []
               for para in text.split("\n\n"):
-                  if any(l.lstrip().startswith(("-", "*", "<", "#", "|", "```", ">")) for l in para.splitlines()):
+                  if para.startswith(("Not verified:", "Not breaking:")):
+                      out.append(" ".join(para.split()))
+                  elif any(l.lstrip().startswith(("-", "*", "<", "#", "|", "```", ">")) for l in para.splitlines()):
                       out.append(para)
                   else:
                       out.append(textwrap.fill(" ".join(para.split()), 72, break_long_words=False, break_on_hyphens=False))
@@ -887,6 +895,7 @@ jobs:
               facts = {
                   "bot": bot, "body": body, "subject": subject, "summary": paragraph, "files": files,
                   "commits": commits, "base": pr["base"]["ref"], "footers": footers, "checks": ran, "areas": areas(files),
+                  "sha": sha,
                   "dependency": bool(re.match(r"^\w+\(deps(-dev)?\)", title)
                                      or login in ("dependabot[bot]", "renovate[bot]")
                                      or (files and all(dependency_files.search(x) for x in files))),
