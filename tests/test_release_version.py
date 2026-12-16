@@ -233,6 +233,18 @@ class Bump(unittest.TestCase):
         outputs = check("v2.0.0", ["v1.2.0"], changes_since=lambda name: changes)
         self.assertIn("1 of them read from the title", outputs["notice"])
 
+    def test_a_commit_with_no_pull_request_that_changes_a_shipped_file_is_a_patch(self):
+        # As Pull Request Triage labels a pull request that changes one 'semver: patch'.
+        shipped = [rv.Change("docs(x): 📚 a", ships=True)]
+        self.assertEqual(
+            rv.bump_of(shipped[0]),
+            ("patch", "title, but it changes a file `shipped-paths` names"),
+        )
+        outputs = check("v1.2.1", ["v1.2.0"], changes_since=lambda name: shipped)
+        self.assertIn("1 of them read from the title", outputs["notice"])
+        # Breaking changes and features still count by their title.
+        self.assertEqual(rv.bump_of(rv.Change("feat(x): ✨ a", ships=True)), ("minor", "title"))
+
     def test_nothing_that_ships_is_nothing_to_release(self):
         for tag in ("v1.2.1", "v1.3.0-rc.1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "nothing to release"):
@@ -462,7 +474,7 @@ class Repository(unittest.TestCase):
             sha = self.git("rev-parse", branch).strip()
             self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
 
-    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview"):
+    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview", shipped=""):
         self.push()
         out = Path(self.dir.name + "-output")
         out.write_text("")
@@ -474,6 +486,7 @@ class Repository(unittest.TestCase):
             "PRERELEASE_BRANCH": prerelease_branch,
             "REQUIRE_SIGNED": "false",
             "ALLOW_PRERELEASE": "true",
+            "SHIPPED": shipped,
             "GITHUB_OUTPUT": str(out),
             "GITHUB_SERVER_URL": "https://github.com",
             "RUNNER_TEMP": str(self.runner),
@@ -523,7 +536,7 @@ class Repository(unittest.TestCase):
             "base": {"ref": base},
         }
 
-    def run_preview(self, number=None):
+    def run_preview(self, number=None, shipped=""):
         """preview() for pull request number, or for every open one as on a schedule. Returns
         its log and the note each pull request now carries."""
         self.push()
@@ -534,6 +547,7 @@ class Repository(unittest.TestCase):
             "PRERELEASE_BRANCH": "Preview",
             "RELEASE_BRANCH": "Release",
             "NUMBER": "" if number is None else str(number),
+            "SHIPPED": shipped,
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_STEP_SUMMARY": str(self.runner / "summary.md"),
         }
@@ -686,6 +700,37 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs["bump"], "minor")
         self.assertIn("its 1 commit(s) call for at least a minor release.", log)
+
+    def test_a_commit_with_no_pull_request_counts_by_the_files_it_changes(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        # Each commit writes a file of its own, change-3 here, and no pull request merged it.
+        self.commit("ci(a): 👷 move the script")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("so there is nothing to release", log)
+        for shipped in ("change-3", "other/*\nchange-*"):
+            with self.subTest(shipped=shipped):
+                code, log, outputs = self.run_main("v1.0.1", shipped=shipped)
+                self.assertEqual(code, 0, log)
+                self.assertEqual(outputs["bump"], "patch")
+                self.assertIn(
+                    "| ci\\(a\\): 👷 move the script | none | none | patch, by its title, but it "
+                    "changes a file `shipped-paths` names |",
+                    self.check["markdown"],
+                )
+        self.pull(2, "Development", "Preview")
+        _, notes = self.run_preview(2, shipped="change-*")
+        self.assertIn(
+            "| ci(a): 👷 move the script | patch, by its title, but it changes a file "
+            "`shipped-paths` names |",
+            notes[2],
+        )
 
     def test_a_tag_off_its_branch_is_refused(self):
         self.commit("feat(a): ✨ one")
@@ -1834,6 +1879,18 @@ class Api(unittest.TestCase):
                 "y ##[warning]Forged (HTTP 404)",
             ],
         )
+
+
+@needs_yq
+class ShippedPaths(unittest.TestCase):
+    def test_the_check_and_the_preview_pass_the_shipped_paths_input(self):
+        for workflow, job, name in (
+            ("release.yml", "release", "Verify the tag"),
+            ("pull-request-triage.yml", "release-preview", "Write the version note"),
+        ):
+            with self.subTest(workflow=workflow):
+                _, env = step(workflow, job, name)
+                self.assertEqual(env["SHIPPED"], "${{ inputs.shipped-paths }}")
 
 
 if __name__ == "__main__":

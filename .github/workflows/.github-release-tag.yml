@@ -32,6 +32,11 @@ jobs:
     with:
       release-branch: Release
       prerelease-branch: Preview
+      # The same patterns the pull request caller passes to Pull Request Triage, so a commit no
+      # pull request merged counts by the files it changes as a pull request does.
+      shipped-paths: |-
+        .github/workflows/[!.]*.yml
+        .github/scripts/*
 
   discussion-posts:
     name: discussion-posts

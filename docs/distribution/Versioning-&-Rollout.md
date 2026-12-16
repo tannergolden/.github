@@ -90,6 +90,8 @@ Each pull request's `semver:` label says how far it moves the version:
   `.github/workflows/[!.]*.yml` and `.github/scripts/*`, which
   [`.github-pull-request.yml`](../../.github/workflows/.github-pull-request.yml) passes to Pull
   Request Triage. A script that only this repository's callers run errs toward a release.
+  [`.github-release-tag.yml`](../../.github/workflows/.github-release-tag.yml) passes the same
+  patterns to the release check, so a commit no pull request merged counts the same way.
 - **A promotion or hotfix pull request gets a version note.** Pull Request Triage's Release preview
   job works out the version the labels of the pull requests it holds lead to, and comments it there.
 
