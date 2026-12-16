@@ -1,46 +1,10 @@
 name: Daily Upkeep
 
-# The shared jobs a caller runs on every daily schedule, held in one file so the Actions list stays
-# short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
-# own permissions and inputs. What each one does:
-#
-# Author answered: Hands an item back to triage once its author answers, as Repository Labels sets:
-# an issue or pull request waiting on its author whose author has commented since the waiting label
-# went on loses that label and the stale label, and an issue takes the triage label again, so it is
-# not left to go stale while the owner owes the next move. It runs on a schedule rather than on each
-# comment, since comment events hand a write token to a run anyone can start. Reads only labels,
-# label events and comments. Its summary lists each item handed back, with the answer and what
-# changed, and each item left waiting, with why.
-#
-# Stale: Warns about, then closes, issues and pull requests that wait on their author and see no
-# activity, as Repository Hygiene and Repository Labels set: stale after 30 quiet days, closed 14
-# days after the warning, and only items labeled as waiting on their author. Items the owner means
-# to work on are exempt. Touches only issues and pull requests. Call it from a schedule, or a
-# manual run of one. Its summary lists what actions/stale reports it marked stale and closed, with
-# the thresholds and labels it used.
-#
-# Bot Pull Requests: Lays out the description of each open pull request any bot opened in the pull
-# request template's sections, as Pull Requests & Code Reviews asks of every pull request: a bot has
-# no setting for its description, and a person reviews and merges it like any other. Each section is
-# filled from facts about the change: Summary in the shape Pull Requests & Code Reviews sets, from
-# why the bot opened it, its own first paragraph or the title and the files, then a bullet per
-# commit led by any emoji it wrote and its type(scope), and what its configuration leaves out;
-# Linked Work from the issues its commits name; Validation, in the shape that standard sets, from
-# the checks that run on it and what they leave unverified; Risk & Rollback, likewise, from the
-# branch it merges into, the kinds of file it changes, each version jump, any breaking change and
-# how to undo it, saying where it cannot see; Footers from
-# the BREAKING CHANGE, Refs, Closes, Co-Authored-By and Signed-off-by lines its commits carry, or
-# left out. A checklist stays for the reviewer, any other section says why it is empty, and the
-# bot's own notes follow, folded. The template's guidance comments are left out and the prose is
-# wrapped at 72 characters, as a commit body is. A pull request is laid out again when new commits
-# arrive, and left alone when the bot filled in the template itself or no check has started in its
-# first hour. The template is the repository's own, or else its owner's default from the owner's
-# .github repository, as GitHub picks it. Runs on a schedule, since a bot's own runs hold a
-# read-only token. Reads only pull requests, their checks and the template. Two comments mark what
-# it writes, so text a person adds above or below them stays when it is laid out again. The bot's
-# notes are cut short, at a line, when the whole would pass GitHub's limit on a description.
-# Its summary lists each bot's pull request and what the run did with it: laid out, left alone and
-# why, waiting, or refused by GitHub.
+# The shared jobs a caller runs on every daily schedule: Author answered hands an item back to
+# triage once its author answers, Stale warns about and then closes items left waiting on their
+# author, and Bot pull requests lays out each bot's pull request description in the template's
+# sections. They share one file so the Actions list stays short, and each keeps its own
+# permissions and inputs. docs/operations/Daily-Upkeep.md sets out how each one works.
 
 on:
   workflow_call:
