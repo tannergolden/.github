@@ -163,9 +163,11 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
-          def gh(*args, check=True):
+          def gh(*args, missing_ok=False):
+              # With missing_ok, a 404 comes back for the caller to read as "not there". Any other
+              # failure, such as a brief GitHub outage, ends the step.
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
-              if check and r.returncode:
+              if r.returncode and not (missing_ok and "(HTTP 404)" in r.stderr):
                   call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
                   error = r.stderr.strip() or f"exit code {r.returncode}"
                   summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
@@ -201,7 +203,8 @@ jobs:
                       "This repository has issues turned off, so nothing is handed back to triage. The job finds "
                       "what waits on its author through issues, so a pull request waiting here stays as it is too.")
               sys.exit(0)
-          triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", check=False).returncode == 0
+          # Only a 404 means the triage label is missing.
+          triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", missing_ok=True).returncode == 0
           items = pages(f"repos/{repo}/issues?state=open&labels={quote(waiting)}&per_page=100")
           for item in items:
               number, author = item["number"], item["user"]["login"]
@@ -233,7 +236,7 @@ jobs:
                       print(f"#{number}: put on '{triage}'.")
                       row["notes"].append(f"put on {cell(code(triage))}")
                   else:
-                      print(f"::warning title=Needs info::The label '{triage}' does not exist here, so none was added.")
+                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
                       row["notes"].append(f"{cell(code(triage))} does not exist here, so none was put on")
                       unlabeled.append(number)
               elif "pull_request" not in item and triage:
@@ -428,6 +431,7 @@ jobs:
           SERVER: ${{ github.server_url }}
           OWNER: ${{ github.repository_owner }}
           BOTS: ${{ inputs.bots }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -496,9 +500,11 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
-          def gh(*args, check=True, stdin=None):
+          def gh(*args, check=True, stdin=None, missing_ok=False):
+              # With missing_ok, a 404 comes back for the caller to read as "not there". Without
+              # check, any failure does. Otherwise a failure, such as a brief outage, ends the step.
               r = subprocess.run(["gh", "api", *args], input=stdin, capture_output=True, text=True)
-              if check and r.returncode:
+              if check and r.returncode and not (missing_ok and "(HTTP 404)" in r.stderr):
                   call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
                   error = r.stderr.strip() or f"exit code {r.returncode}"
                   summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
@@ -522,11 +528,12 @@ jobs:
 
           def template():
               # GitHub reads .github/, then the root, then docs/, then the owner's .github repository.
+              # Only a 404 means no template in that place; any other failed read ends the step.
               for source in (repo, f"{owner}/.github"):
                   for path in (".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md",
                                "pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
                                "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md"):
-                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", check=False)
+                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", missing_ok=True)
                       if r.returncode == 0:
                           print(f"Template: {source}/{path}")
                           return source, path, r.stdout.replace("\r\n", "\n")
@@ -623,8 +630,11 @@ jobs:
                       "allow to break, if the project follows it.")
 
           def checks(sha):
-              runs = json.loads(gh(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout).get("check_runs", [])
-              return sorted({r["name"] for r in runs if r.get("app", {}).get("slug") != "bot-pull-requests"})
+              # Every check run on the commit, page by page, but this job's own, which job.check_run_id
+              # names: it runs on a schedule, not against the pull request.
+              found = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout)
+              runs = [r for page in found for r in page.get("check_runs", [])]
+              return sorted({r["name"] for r in runs if str(r.get("id")) != os.environ["CHECK_RUN_ID"]})
 
           numbers = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
           def counted(n):
@@ -701,7 +711,7 @@ jobs:
                       unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
                                     "test of its own, so the reviewer judges the rest from the diff.")
                   else:
-                      items.append(bullet("No check ran on it in its first hour, so the evidence is the "
+                      items.append(bullet("No check ran on it within an hour, so the evidence is the "
                                           "diff: read all of it."))
                       unverified = "Not verified: all of it, since no check ran on it."
                   links = [k for k in ("release notes", "changelog", "commits")
@@ -855,12 +865,20 @@ jobs:
                   rows.append((pr, "left alone", f"Left alone: {why}"))
                   continue  # the bot filled in the template itself
               ran = checks(sha)
-              opened = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
-              if not ran and now - opened < timedelta(hours=1):
-                  print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
-                  rows.append((pr, "waiting for checks", "Waiting: no check has started, and it opened under an hour ago, so it waits for a later run"))
-                  continue
               commits = pages(f"repos/{repo}/pulls/{pr['number']}/commits?per_page=100")
+              if not ran:
+                  # The hour counts from the later of its opening and its head commit, so checks a
+                  # new commit starts on an old pull request get their hour too. The list holds at
+                  # most 250 commits, so a head past those is read on its own.
+                  head = next((c for c in commits if c.get("sha") == sha), None)
+                  head = head or json.loads(gh(f"repos/{repo}/commits/{sha}").stdout)
+                  since = max(datetime.fromisoformat(d.replace("Z", "+00:00"))
+                              for d in (pr["created_at"], head["commit"]["committer"]["date"]))
+                  if now - since < timedelta(hours=1):
+                      print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
+                      rows.append((pr, "waiting for checks", "Waiting: no check has started, and it opened or got its "
+                                   "head commit under an hour ago, so it waits for a later run"))
+                      continue
               files = [x["filename"] for x in pages(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100")]
               title = pr["title"]
               subject = re.sub(r"^\w+(\([^)]*\))?!?:\s*", "", title)

@@ -260,7 +260,9 @@ class AuthorAnswered(unittest.TestCase):
         result = self.answered(answered_routes([item(12)], triage=False))
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(result.called("POST", "issues/12/labels"))
-        self.assertIn("::warning title=Needs info::The label 'status: needs triage'", result.log)
+        self.assertIn(
+            "::warning title=Author answered::The label 'status: needs triage'", result.log
+        )
         self.assertTrue(
             result.summary.startswith(
                 "### ⚠️ Author answered: 1 item handed back, `status: needs triage` missing\n"
@@ -280,6 +282,25 @@ class AuthorAnswered(unittest.TestCase):
         self.assertIn(
             "Took off `status: needs info`; `status: needs triage` does not exist here, so none "
             "was put on |",
+            result.summary,
+        )
+
+    def test_a_failed_triage_label_lookup_fails_rather_than_reading_as_missing(self):
+        outage = route(
+            r"/labels/status%3A%20needs%20triage$",
+            status=1,
+            stderr="gh: Server Error (HTTP 502)",
+        )
+        result = self.answered([outage, *answered_routes([item(12)], triage=False)])
+        self.assertNotEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("GET", "issues?state=open"), result.calls)
+        self.assertNotIn("does not exist here", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Author answered: could not finish\n"), result.summary
+        )
+        self.assertIn(
+            "The call `GET repos/owner/repo/labels/status%3A%20needs%20triage` failed: "
+            "`gh: Server Error (HTTP 502)`",
             result.summary,
         )
 
@@ -563,8 +584,17 @@ def pull(number, login="dependabot[bot]", kind="Bot", body="Bumps a from 1.0.0 t
     }
 
 
+def head_commit(number, at=LONG_AGO):
+    """A pull request's head commit as its commits list gives it, committed at AT."""
+    return {
+        "sha": sha(number),
+        "commit": {"message": "build(deps): bump a", "committer": {"date": at}},
+    }
+
+
 def bot_routes(pulls, no_checks=(), template=True, has_pull_requests=True, patch=None):
-    """The answers for these open pull requests; those in no_checks have no check run yet."""
+    """The answers for these open pull requests; those in no_checks have no check run yet, and a
+    head commit made long ago."""
     found = [route(r"^repos/owner/repo$", {"has_pull_requests": has_pull_requests})]
     if template:
         found.append(
@@ -572,10 +602,12 @@ def bot_routes(pulls, no_checks=(), template=True, has_pull_requests=True, patch
         )
     found.append(route(r"/pulls\?state=open", [list(pulls)]))
     for number in no_checks:
-        found.append(route(rf"/commits/{sha(number)}/check-runs", {"check_runs": []}))
+        found.append(route(rf"/commits/{sha(number)}/check-runs", [{"check_runs": []}]))
+        found.append(route(rf"/pulls/{number}/commits", [[head_commit(number)]]))
     found += [
         route(
-            r"/check-runs", {"check_runs": [{"name": "lint", "app": {"slug": "github-actions"}}]}
+            r"/check-runs",
+            [{"check_runs": [{"id": 1, "name": "lint", "app": {"slug": "github-actions"}}]}],
         ),
         route(r"/pulls/\d+/commits", [[{"commit": {"message": "build(deps): bump a"}}]]),
         route(r"/pulls/\d+/files", [[{"filename": "package.json"}]]),
@@ -589,6 +621,7 @@ BOT_PULLS = {
     "SERVER": "https://github.com",
     "OWNER": "owner",
     "BOTS": "",
+    "CHECK_RUN_ID": "99",
 }
 
 
@@ -641,13 +674,33 @@ class BotPullRequests(unittest.TestCase):
             "[some-bot\\[bot\\]](https://github.com/apps/some-bot) | Left alone: its bot filled in "
             "the template itself |",
             f"| [#8](https://github.com/owner/repo/pull/8) {title.format(8)} | {app} | Waiting: no "
-            "check has started, and it opened under an hour ago, so it waits for a later run |",
+            "check has started, and it opened or got its head commit under an hour ago, so it "
+            "waits for a later run |",
             f"| [#10](https://github.com/owner/repo/pull/10) {title.format(10)} | {app} | "
             "Laid out again, since its head commit changed |",
         ]
         for row in rows:
             self.assertIn(row, result.summary)
         self.assertNotIn("[#9]", result.summary)
+
+    def test_a_new_commit_on_an_old_pull_request_waits_an_hour_for_its_checks(self):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = bot_routes([pull(5)], no_checks=(5,))
+        found.insert(1, route(r"/pulls/5/commits", [[head_commit(4), head_commit(5, at=now)]]))
+        result = self.lay_out(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertIn("got its head commit under an hour ago, so it waits", result.summary)
+
+    def test_a_head_commit_past_the_list_is_read_on_its_own(self):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = bot_routes([pull(5)], no_checks=(5,))
+        found.insert(1, route(r"/pulls/5/commits", [[head_commit(4)]]))
+        found.insert(1, route(rf"^repos/owner/repo/commits/{sha(5)}$", head_commit(5, at=now)))
+        result = self.lay_out(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertIn("got its head commit under an hour ago, so it waits", result.summary)
 
     def test_pull_requests_turned_off_says_so(self):
         result = self.lay_out(bot_routes([], has_pull_requests=False))
@@ -677,6 +730,31 @@ class BotPullRequests(unittest.TestCase):
         self.assertIn(
             "- **Template:** `.github/pull_request_template.md`, the owner's default, from "
             "`owner/.github`",
+            result.summary,
+        )
+
+    def test_a_failed_template_read_fails_rather_than_reading_as_no_template(self):
+        found = bot_routes([pull(5)], template=False)
+        outage = route(
+            r"^repos/owner/repo/contents/\.github/pull_request_template\.md$",
+            status=1,
+            stderr="gh: Forbidden (HTTP 403)",
+        )
+        found.insert(1, outage)
+        found.insert(2, route(r"^repos/owner/\.github/contents/\.github/pull_request_", TEMPLATE))
+        result = self.lay_out(found)
+        self.assertNotEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("GET", "contents/.github/PULL_REQUEST_TEMPLATE.md"))
+        self.assertFalse(result.called("GET", "repos/owner/.github/"), result.calls)
+        self.assertFalse(result.called("PATCH", "pulls"), result.calls)
+        self.assertNotIn("::notice", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Bot pull requests: could not finish\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "The call `GET repos/owner/repo/contents/.github/pull_request_template.md` failed: "
+            "`gh: Forbidden (HTTP 403)`",
             result.summary,
         )
 
