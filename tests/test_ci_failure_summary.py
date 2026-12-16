@@ -218,6 +218,18 @@ class CIFailureSummary(unittest.TestCase):
         self.assertTrue(result.summary.startswith("### ✅ CI failure: `Development` passes\n"))
         self.assertIn("issues turned off, so no issue tracks failures.", result.summary)
 
+    def test_issues_turned_off_warn_with_the_job_names_escaped(self):
+        """A job name is untrusted, so a newline in it cannot start a command of its own."""
+        jobs = [job("x\n::error::Forged", "failure"), job("y\r%0A", "failure")]
+        result = self.track(routes(jobs, has_issues=False))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=CI failure::This repository has issues turned off, so no issue "
+            "tracks the failure of x%0A::error::Forged, y%0D%250A.\n",
+            result.log,
+        )
+        self.assertIsNone(re.search(r"^::error", result.log, re.M), result.log)
+
     def test_issues_turned_off_and_an_unfinished_job_cannot_tell_whether_the_branch_passes(self):
         jobs = [*PASSED, job("push-content-checks / Merge conflict", "cancelled")]
         result = self.track(routes(jobs, has_issues=False))

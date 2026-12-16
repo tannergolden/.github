@@ -211,6 +211,60 @@ class CIFailure(unittest.TestCase):
                 result = self.track([failed], issues=[issue(3)], routes=[broken])
                 self.assertEqual(result.code, 1, result.log)
                 self.assertIn(f"gh api {call} failed: {error}", result.log)
+        with self.subTest("a call that writes no error"):
+            silent = route(r"/attempts/1/jobs", status=4)
+            result = self.track([failed], issues=[issue(3)], routes=[silent])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(
+                "gh api GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100 "
+                "failed: exit code 4\n",
+                result.log,
+            )
+
+    def test_job_and_branch_names_with_a_backtick_stay_whole_code_spans(self):
+        """The issue body and comments name jobs and the branch as code spans fenced by more
+        backticks than they hold, so a backtick in a name cannot end the span early."""
+        failed = job(8, "lint `x` / y", "failure")
+        env = {"BRANCH": "dev`x", "LONG_LIVED": "dev`x"}
+        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": ""}
+
+        def body(result, path):
+            sent = next(c for c in result.calls if any(a.endswith(path) for a in c))
+            return next(a for a in sent if a.startswith("body="))
+
+        with self.subTest("opened"):
+            result = self.track([failed], **env)
+            self.assertEqual(result.code, 0, result.log)
+            sent = body(result, "repos/owner/repo/issues")
+            self.assertIn("body=Push failed on ``dev`x`` at ", sent)
+            self.assertIn("\n- ``lint `x` / y``\n", sent)
+        with self.subTest("commented"):
+            result = self.track([failed], issues=[tracked], **env)
+            self.assertIn("\n- ``lint `x` / y``\n", body(result, "issues/3/comments"))
+        with self.subTest("closed"):
+            result = self.track([PASSED], issues=[tracked], **env)
+            sent = body(result, "issues/3/comments")
+            self.assertTrue(sent.startswith("body=Push passes again on ``dev`x`` at "), sent)
+
+    def test_only_a_404_reads_the_label_as_missing(self):
+        """Any other failed lookup fails the job, rather than opening the issue with no label."""
+        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        with self.subTest("missing"):
+            missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
+            result = self.track([failed], routes=[missing])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
+            self.assertIn("The label 'ci: failure' does not exist here", result.log)
+        with self.subTest("lookup failed"):
+            error = "gh: Forbidden (HTTP 403)"
+            broken = route(r"/labels/", status=1, stderr=error)
+            result = self.track([failed], routes=[broken])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
+            self.assertNotIn("does not exist here", result.log)
+            self.assertIn(
+                f"gh api GET repos/owner/repo/labels/ci%3A%20failure failed: {error}", result.log
+            )
 
 
 if __name__ == "__main__":
