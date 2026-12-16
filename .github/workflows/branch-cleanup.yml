@@ -83,8 +83,11 @@ jobs:
                   method = args[args.index("-X") + 1] if "-X" in args else "GET"
                   path = next((a for a in args if a.startswith("repos/")), "")
                   error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed = f"gh api {method} {path} failed: {error}"
+                  failed = failed.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Branch cleanup::{failed}")
                   summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
-                  sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+                  sys.exit(1)
               return r
 
           def done(icon, outcome, message, users=()):
@@ -118,14 +121,16 @@ jobs:
           # A fork's branch comes first: GitHub's automatic deletion never removes it, merged or not.
           if os.environ["HEAD_REPOSITORY"] != repo:
               done("➖", "a fork's branch, left alone", "{branch} lives in a fork, which this run cannot change.")
-          if os.environ["MERGED"] == "true":
-              done("➖", "merged, left to GitHub", "{branch} merged, so GitHub's automatic deletion removes it.")
-          if os.environ["ACTOR"] == "dependabot[bot]":
-              done("➖", "left to Dependabot", "Dependabot closed it, and removes {branch} itself.")
+          # A long-lived or default branch comes before a merge: the rulesets keep it, so a merged
+          # promotion's head stays rather than goes to GitHub's automatic deletion.
           if branch in long_lived:
               done("➖", "long-lived branch, kept", "{branch} is a long-lived branch, so it stays.")
           if branch == os.environ["DEFAULT_BRANCH"]:
               done("➖", "default branch, kept", "{branch} is the default branch, so it stays.")
+          if os.environ["MERGED"] == "true":
+              done("➖", "merged, left to GitHub", "{branch} merged, so GitHub's automatic deletion removes it.")
+          if os.environ["ACTOR"] == "dependabot[bot]":
+              done("➖", "left to Dependabot", "Dependabot closed it, and removes {branch} itself.")
           pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
           # The pull request that closed counts too: reopened before this list, it uses the branch.
           users = [p["number"] for page in pages for p in page

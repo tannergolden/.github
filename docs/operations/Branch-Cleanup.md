@@ -60,13 +60,14 @@ the branch where it is, and names its outcome in the summary's heading:
 1. **A fork's branch stays**, merged or not, as `a fork's branch, left alone`. It lives in the fork,
    which this run cannot change. A branch whose fork was deleted counts as one too, and the summary
    says it lives in `a deleted fork`.
-2. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`.
-3. **A Dependabot-closed pull request's branch is left to Dependabot**, as `left to Dependabot`,
+2. **A long-lived branch stays**, merged or not, as `long-lived branch, kept`, when
+   `long-lived-branches` names it.
+3. **The default branch stays**, merged or not, as `default branch, kept`, whatever its name.
+4. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`.
+5. **A Dependabot-closed pull request's branch is left to Dependabot**, as `left to Dependabot`,
    since Dependabot deletes the branches of the pull requests it closes itself. The job goes by who
    closed the pull request, so a Dependabot pull request that a person closes is judged like any
    other.
-4. **A long-lived branch stays**, as `long-lived branch, kept`, when `long-lived-branches` names it.
-5. **The default branch stays**, as `default branch, kept`, whatever its name.
 6. **A branch an open pull request uses stays**, as `in use, kept`. It is the base of an open pull
    request, such as one [stacked on it][stacking], or the head of an open pull request from this
    repository. The closed pull request counts too, if it is reopened before the job lists the open
@@ -90,13 +91,13 @@ A deletion can fail too:
 - **Any other failure**, such as a 403 or a 502, fails the job, as `deletion failed`.
 
 The job also fails, as `could not finish`, when listing the open pull requests fails, and the
-summary names the call. A failed lookup or deletion prints an `::error` titled `Branch cleanup`,
-and a refusal a `::warning`, each with GitHub's answer. [Troubleshooting](#-troubleshooting) says
-what to do about each.
+summary names the call. A failed listing, lookup or deletion prints an `::error` titled
+`Branch cleanup`, and a refusal a `::warning`, each with GitHub's answer.
+[Troubleshooting](#-troubleshooting) says what to do about each.
 
-On a promotion, the head is a long-lived branch. A promotion closed without merging keeps it, as
-`long-lived branch, kept`. A merged one shows as `merged, left to GitHub`, like any merged pull
-request, and the rulesets keep GitHub from deleting its head, as [The Rulesets][rulesets] sets.
+On a promotion, the head is a long-lived branch, so it shows as `long-lived branch, kept`, merged or
+not. The rulesets keep GitHub's automatic deletion from removing it, as [The Rulesets][rulesets]
+sets, so the job does not say GitHub removes it.
 
 The run's summary has a heading with `Branch cleanup:` and the outcome, after an icon: ✅ deleted,
 ➖ left in place or already gone, ⚠️ GitHub refused the deletion, and ❌ failed. Only ❌ fails the
@@ -176,13 +177,13 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                                                               | Because                                                                                                                                                                                              | Do this                                                                                                                                                                                              |
-| :------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<branch>: looking it up failed: <answer>`                                                                                 | Looking the branch up failed with an answer other than a 404, the one answer that says it is gone. The job fails, the summary says `lookup failed`, and the branch stays                             | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
-| `<branch>: deleting it failed: <answer>`                                                                                   | The deletion failed with an answer other than a 404 or a 422, such as a 403 or a 502, which does not show whether the branch went. The job fails, and the summary says `deletion failed`             | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
-| `<branch> stays: deleting it failed: <answer>`                                                                             | GitHub answered the deletion with a 422 other than `Reference does not exist`: it will not delete the branch, and its answer says why. The job passes, and the summary says `deletion refused, kept` | Read why in GitHub's answer. If the repository keeps the branch, add it to the caller's `long-lived-branches`, keeping the branches the default names. Otherwise fix the cause and run the job again |
-| `could not finish` and `The call <call> failed: <answer>` in the summary, with `gh api <call> failed: <answer>` in the log | Listing the repository's open pull requests failed, so the job decided nothing, and the branch stays. The job fails                                                                                  | Read GitHub's answer, fix its cause, and run the job again                                                                                                                                           |
-| The job shows as skipped                                                                                                   | A caller ran it on an event other than a pull request closing                                                                                                                                        | Call it only from the 🏁 Pull Request Closed caller, on `pull_request` `closed`                                                                                                                      |
+| The run says                                   | Because                                                                                                                                                                                              | Do this                                                                                                                                                                                              |
+| :--------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<branch>: looking it up failed: <answer>`     | Looking the branch up failed with an answer other than a 404, the one answer that says it is gone. The job fails, the summary says `lookup failed`, and the branch stays                             | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
+| `<branch>: deleting it failed: <answer>`       | The deletion failed with an answer other than a 404 or a 422, such as a 403 or a 502, which does not show whether the branch went. The job fails, and the summary says `deletion failed`             | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
+| `<branch> stays: deleting it failed: <answer>` | GitHub answered the deletion with a 422 other than `Reference does not exist`: it will not delete the branch, and its answer says why. The job passes, and the summary says `deletion refused, kept` | Read why in GitHub's answer. If the repository keeps the branch, add it to the caller's `long-lived-branches`, keeping the branches the default names. Otherwise fix the cause and run the job again |
+| `gh api <call> failed: <answer>`               | Listing the repository's open pull requests failed, so the job decided nothing, and the branch stays. The job fails, and the summary says `could not finish` and `The call <call> failed: <answer>`  | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
+| The job shows as skipped                       | A caller ran it on an event other than a pull request closing                                                                                                                                        | Call it only from the 🏁 Pull Request Closed caller, on `pull_request` `closed`                                                                                                                      |
 
 ---
 
