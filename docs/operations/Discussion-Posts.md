@@ -238,7 +238,8 @@ closes posts. The **Forms** it read show each with its repository and the commit
 list the **Changes**, each linked to its discussion or issue, the posts **Skipped** and why, and the
 **Warnings**. A list stops at 50, then says `…and <n> more, listed in the log.`, and the log holds
 every one. Text from GitHub, such as a label, a category's name or an error, shows as code or with
-its Markdown escaped. So it can't add a link, a tag or a mention.
+its Markdown escaped. So it can't add a link, a tag or a mention. In the log, each warning and error
+escapes its line breaks, so such text stays on its line and can't run a workflow command.
 
 ---
 

@@ -166,7 +166,9 @@ TIMED = ("release", "summary")
 
 
 def warn(message):
-    print(f"::warning title=Discussion posts::{message}")
+    """Warn in the log. MESSAGE can hold text from GitHub, such as a label, so it is escaped as
+    the ::error line is: a line break in it can't end the warning or start a workflow command."""
+    print(f"::warning title=Discussion posts::{escaped(message)}")
 
 
 def escaped(message):

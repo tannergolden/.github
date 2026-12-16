@@ -2006,6 +2006,19 @@ class RunSummary(unittest.TestCase):
         self.assertIn("::warning title=Discussion posts::No 'Kind' option matches", out)
         self.assertIn("::warning title=Discussion posts::The form's label 'news' does not", out)
 
+    def test_a_warning_escapes_the_text_from_github_so_it_stays_one_line(self):
+        fake, _, event = self.release()
+        label = "100% sure\r\n::error::injected"
+        field = {"type": "input", "id": "x", "attributes": {"label": label}}
+        self.form(fake, [{**field, "validations": {"required": True}}])
+        _, out = self.summary(fake, "release", event)
+        self.assertIn(
+            "::warning title=Discussion posts::Skipped the release post v2.0.0: the "
+            "'announcements' form requires 100%25 sure%0D%0A::error::injected.\n",
+            out,
+        )
+        self.assertFalse([line for line in out.splitlines() if line.startswith("::error")])
+
     def test_a_label_lookup_that_fails_stops_the_run_rather_than_leave_the_label_off(self):
         fake, _, event = self.release()
         dropdown = {"label": "Kind", "options": ["A release"]}
