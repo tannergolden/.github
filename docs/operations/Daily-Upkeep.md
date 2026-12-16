@@ -71,7 +71,7 @@ after that.
   comments, so a pushed commit is no answer.
 - **A missing triage label warns.** Where the repository lacks the label `triage-label` names, or
   the job's lookup of it fails, the answered issue takes none. The job warns, with the title
-  `Needs info`, and passes.
+  `Author answered`, and passes.
 - **An item it cannot date keeps waiting.** Where no label event records `waiting-label` going on
   under that name, as after the label is renamed, no answer can be dated. The job leaves the item
   as it is, and its summary warns.

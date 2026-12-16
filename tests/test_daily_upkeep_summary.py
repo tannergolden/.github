@@ -260,7 +260,9 @@ class AuthorAnswered(unittest.TestCase):
         result = self.answered(answered_routes([item(12)], triage=False))
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(result.called("POST", "issues/12/labels"))
-        self.assertIn("::warning title=Needs info::The label 'status: needs triage'", result.log)
+        self.assertIn(
+            "::warning title=Author answered::The label 'status: needs triage'", result.log
+        )
         self.assertTrue(
             result.summary.startswith(
                 "### ⚠️ Author answered: 1 item handed back, `status: needs triage` missing\n"

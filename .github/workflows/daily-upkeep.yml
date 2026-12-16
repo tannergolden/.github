@@ -233,7 +233,7 @@ jobs:
                       print(f"#{number}: put on '{triage}'.")
                       row["notes"].append(f"put on {cell(code(triage))}")
                   else:
-                      print(f"::warning title=Needs info::The label '{triage}' does not exist here, so none was added.")
+                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
                       row["notes"].append(f"{cell(code(triage))} does not exist here, so none was put on")
                       unlabeled.append(number)
               elif "pull_request" not in item and triage:
