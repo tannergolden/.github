@@ -432,7 +432,7 @@ jobs:
                   found = gh(path, check=False)
                   if found.returncode and "(HTTP 404)" not in found.stderr:
                       summary("❌", "could not finish", f"The call {code(f'GET {path}')} failed: {code(found.stderr.strip())}")
-                      sys.exit(f"gh api {path} failed: {found.stderr.strip()}")
+                      sys.exit(f"gh api GET {path} failed: {found.stderr.strip()}")
                   release = json.loads(found.stdout) if found.returncode == 0 else {}
                   if not release or release.get("draft"):
                       print(f"{tag} has no published release yet, so no status label changes until it is published.")

@@ -372,7 +372,8 @@ class IssueStatus(unittest.TestCase):
         failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
         result = self.status([failed], **TAG_PUSH)
         self.assertEqual(result.code, 1)
-        self.assertIn("gh: Server Error (HTTP 502)", result.log)
+        path = "repos/owner/repo/releases/tags/v1.2.0"
+        self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
 
     def test_the_job_and_its_checkout_run_on_a_version_tag_push(self):
         job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
