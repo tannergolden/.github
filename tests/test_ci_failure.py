@@ -212,6 +212,26 @@ class CIFailure(unittest.TestCase):
                 self.assertEqual(result.code, 1, result.log)
                 self.assertIn(f"gh api {call} failed: {error}", result.log)
 
+    def test_only_a_404_reads_the_label_as_missing(self):
+        """Any other failed lookup fails the job, rather than opening the issue with no label."""
+        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        with self.subTest("missing"):
+            missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
+            result = self.track([failed], routes=[missing])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
+            self.assertIn("The label 'ci: failure' does not exist here", result.log)
+        with self.subTest("lookup failed"):
+            error = "gh: Forbidden (HTTP 403)"
+            broken = route(r"/labels/", status=1, stderr=error)
+            result = self.track([failed], routes=[broken])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
+            self.assertNotIn("does not exist here", result.log)
+            self.assertIn(
+                f"gh api GET repos/owner/repo/labels/ci%3A%20failure failed: {error}", result.log
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,14 +89,18 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
+          def call_failed(args, r):
+              """Fails the step on a gh call that failed, naming the call in the log and the summary."""
+              method = args[args.index("-X") + 1] if "-X" in args else "GET"
+              path = next((a for a in args if a.startswith("repos/")), "")
+              error = r.stderr.strip() or f"exit code {r.returncode}"
+              summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
+              sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
-                  method = args[args.index("-X") + 1] if "-X" in args else "GET"
-                  path = next((a for a in args if a.startswith("repos/")), "")
-                  error = r.stderr.strip() or f"exit code {r.returncode}"
-                  summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
-                  sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+                  call_failed(args, r)
               return r
 
           def leave(note, icon, outcome, lead):
@@ -191,7 +195,13 @@ jobs:
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
                   args = ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}"]
-                  if gh(f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}", check=False).returncode == 0:
+                  # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+                  # outage, fails the step, rather than opening the issue with no label.
+                  path = f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}"
+                  r = gh(path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      call_failed((path,), r)
+                  if r.returncode == 0:
                       args += ["-f", f"labels[]={os.environ['LABEL']}"]
                       labeled = f", labeled {code(os.environ['LABEL'])}"
                   else:
