@@ -629,6 +629,21 @@ class TypeAndSemverLabels(unittest.TestCase):
         self.assertIn("- **Retitled from:** feat: ✨ drop the old flag", result.summary)
         self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
 
+    def test_a_breaking_change_footer_with_a_hyphen_counts_too(self):
+        # Conventional Commits and the release script take either form of the footer.
+        result = self.label(
+            ["semver: patch", "type: accessibility", "type: bug"],
+            TITLE="fix: 🐛 drop the old flag",
+            BODY="Drops it.\n\nBREAKING-CHANGE: the flag is gone",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "- **Parsed:** type `fix`, breaking: yes, by a `BREAKING-CHANGE:` footer",
+            result.summary,
+        )
+        self.assertIn("- **Semver:** `semver: major`, for a breaking change", result.summary)
+        self.assertIn("- Added `semver: major`\n- Removed `semver: patch`\n", result.summary)
+
     def test_a_read_only_run_says_what_it_would_change(self):
         result = self.label(
             ["semver: patch", "type: bug"], HEAD_REPOSITORY="someone/fork", READ_ONLY="true"

@@ -633,7 +633,7 @@ jobs:
                   return None
               kind = m.group("type")
               body = (body or "").replace("\r\n", "\n")
-              footer = re.search(r"^BREAKING CHANGE: \S", body, re.M)
+              footer = re.search(r"^(BREAKING[ -]CHANGE): \S", body, re.M)
               if m.group("bang") or footer:
                   semver, why = "semver: major", "a breaking change"
               elif kind == "feat" or "type: deprecation" in current | extra:
@@ -657,7 +657,7 @@ jobs:
               old = header.match(old_title or "")
               if old and old.group("type") != kind and old.group("type") in type_labels:
                   unwanted.add(type_labels[old.group("type")])
-              breaking = "yes, by the `!` in the title" if m.group("bang") else "yes, by a `BREAKING CHANGE:` footer" if footer else "no"
+              breaking = "yes, by the `!` in the title" if m.group("bang") else f"yes, by a `{footer.group(1)}:` footer" if footer else "no"
               scope = f", scope {code(m.group('scope'))}" if m.group("scope") else ""
               facts = [("Parsed", f"type {code(kind)}{scope}, breaking: {breaking}"),
                        ("Semver", f"{code(semver)}, for {why}"),

@@ -114,12 +114,12 @@ Commits title, it sets these labels, and removes any other `semver:` label:
   none.
 - **One `semver:` label**, by the first row below that holds.
 
-| The pull request                                                                             | Takes           |
-| :------------------------------------------------------------------------------------------- | :-------------- |
-| Has a `!` before its title's colon, or a description line that starts `BREAKING CHANGE:`     | `semver: major` |
-| Has a `feat` title, or carries `type: deprecation` or takes it from an issue                 | `semver: minor` |
-| Has a title whose type `no-release-types` names, and changes no file `shipped-paths` matches | `semver: none`  |
-| Has any other title, a `no-release-types` one that changes such a file included              | `semver: patch` |
+| The pull request                                                                                               | Takes           |
+| :------------------------------------------------------------------------------------------------------------- | :-------------- |
+| Has a `!` before its title's colon, or a description line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:` | `semver: major` |
+| Has a `feat` title, or carries `type: deprecation` or takes it from an issue                                   | `semver: minor` |
+| Has a title whose type `no-release-types` names, and changes no file `shipped-paths` matches                   | `semver: none`  |
+| Has any other title, a `no-release-types` one that changes such a file included                                | `semver: patch` |
 
 A title that is not a Conventional Commit gets no label. The job changes nothing, leaves a notice
 and passes, and [Conventional Commits](Pull-Request-Checks.md#conventional-commits) says what is
