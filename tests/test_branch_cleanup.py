@@ -144,6 +144,27 @@ class BranchCleanup(unittest.TestCase):
             result.log,
         )
 
+    def test_a_failed_listing_of_open_pull_requests_prints_an_error(self):
+        cases = {
+            "gh: Server Error (HTTP 502)": "gh: Server Error (HTTP 502)",
+            # A line break in GitHub's answer cannot start another workflow command.
+            "gh: Server Error (HTTP 502)\n::warning::forged 100%": (
+                "gh: Server Error (HTTP 502)%0A::warning::forged 100%25"
+            ),
+        }
+        for error, escaped in cases.items():
+            with self.subTest(error):
+                listing = route(r"/pulls\?state=open", status=1, stderr=error)
+                result = self.cleanup(routes=[listing])
+                self.assertEqual(result.code, 1, result.log)
+                self.assertFalse(result.called("DELETE", "git/refs"))
+                self.assertIn(
+                    "::error title=Branch cleanup::gh api GET "
+                    f"repos/owner/repo/pulls?state=open&per_page=100 failed: {escaped}\n",
+                    result.log,
+                )
+                self.assertIsNone(re.search(r"^::warning::", result.log, re.M), result.log)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,8 +83,11 @@ jobs:
                   method = args[args.index("-X") + 1] if "-X" in args else "GET"
                   path = next((a for a in args if a.startswith("repos/")), "")
                   error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed = f"gh api {method} {path} failed: {error}"
+                  failed = failed.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Branch cleanup::{failed}")
                   summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
-                  sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+                  sys.exit(1)
               return r
 
           def done(icon, outcome, message, users=()):
