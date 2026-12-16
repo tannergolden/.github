@@ -88,6 +88,23 @@ class BranchCleanupSummary(unittest.TestCase):
         )
         self.assertNotIn("automatic deletion", result.summary + result.log)
 
+    def test_a_merged_promotion_keeps_its_long_lived_or_default_head(self):
+        # The rulesets keep these branches, so GitHub's automatic deletion never removes them.
+        cases = {
+            "long-lived branch, kept": dict(HEAD_REF="Development", DEFAULT_BRANCH="main"),
+            "default branch, kept": dict(HEAD_REF="main", DEFAULT_BRANCH="main"),
+        }
+        for outcome, env in cases.items():
+            with self.subTest(outcome):
+                result = self.cleanup(MERGED="true", **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("DELETE", "git/refs"))
+                self.assertTrue(
+                    result.summary.startswith(f"### ➖ Branch cleanup: {outcome}\n"), result.summary
+                )
+                self.assertIn("so it stays.", result.log)
+                self.assertNotIn("automatic deletion", result.summary + result.log)
+
     def test_a_branch_another_pull_request_uses_stays_and_links_it(self):
         result = self.cleanup(open_pulls=[pull(3, base="feat/x"), pull(5, head="feat/x")])
         self.assertFalse(result.called("DELETE", "git/refs"))

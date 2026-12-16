@@ -60,13 +60,14 @@ the branch where it is, and names its outcome in the summary's heading:
 1. **A fork's branch stays**, merged or not, as `a fork's branch, left alone`. It lives in the fork,
    which this run cannot change. A branch whose fork was deleted counts as one too, and the summary
    says it lives in `a deleted fork`.
-2. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`.
-3. **A Dependabot-closed pull request's branch is left to Dependabot**, as `left to Dependabot`,
+2. **A long-lived branch stays**, merged or not, as `long-lived branch, kept`, when
+   `long-lived-branches` names it.
+3. **The default branch stays**, merged or not, as `default branch, kept`, whatever its name.
+4. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`.
+5. **A Dependabot-closed pull request's branch is left to Dependabot**, as `left to Dependabot`,
    since Dependabot deletes the branches of the pull requests it closes itself. The job goes by who
    closed the pull request, so a Dependabot pull request that a person closes is judged like any
    other.
-4. **A long-lived branch stays**, as `long-lived branch, kept`, when `long-lived-branches` names it.
-5. **The default branch stays**, as `default branch, kept`, whatever its name.
 6. **A branch an open pull request uses stays**, as `in use, kept`. It is the base of an open pull
    request, such as one [stacked on it][stacking], or the head of an open pull request from this
    repository. The closed pull request counts too, if it is reopened before the job lists the open
@@ -94,9 +95,9 @@ summary names the call. A failed lookup or deletion prints an `::error` titled `
 and a refusal a `::warning`, each with GitHub's answer. [Troubleshooting](#-troubleshooting) says
 what to do about each.
 
-On a promotion, the head is a long-lived branch. A promotion closed without merging keeps it, as
-`long-lived branch, kept`. A merged one shows as `merged, left to GitHub`, like any merged pull
-request, and the rulesets keep GitHub from deleting its head, as [The Rulesets][rulesets] sets.
+On a promotion, the head is a long-lived branch, so it shows as `long-lived branch, kept`, merged or
+not. The rulesets keep GitHub's automatic deletion from removing it, as [The Rulesets][rulesets]
+sets, so the job does not say GitHub removes it.
 
 The run's summary has a heading with `Branch cleanup:` and the outcome, after an icon: ✅ deleted,
 ➖ left in place or already gone, ⚠️ GitHub refused the deletion, and ❌ failed. Only ❌ fails the
