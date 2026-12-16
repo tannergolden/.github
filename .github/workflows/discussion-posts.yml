@@ -1,41 +1,9 @@
 name: Discussion Posts
 
-# Posts to the repository's discussions what its own activity calls for, and closes each automated
-# post once it has served its purpose, so the forum keeps up without anyone copying news into it.
-# Each post fills in its category's discussion form, read at run time: the repository's own form
-# from its default branch, or else its owner's default. A form in the repository this workflow comes
-# from is read at this workflow's commit, so a caller pinned to a tag gets the forms that match the
-# script. Fields are matched by id, so a form can change its wording, order and options and the
-# posts follow; a post skips with a warning when the form requires a field the workflow has nothing
-# for. What each event posts:
-#
-# A published release (not a pre-release): a post in Announcements, as its form's "A release",
-# from the pull requests the release holds: what breaks, what it deprecates or fixes for security,
-# who it affects, how urgent it is, what to do before updating, and links. It lists the changes only
-# when the release has no notes. A version tag pushed does the same once the release workflow has
-# published its release at once, since that publishing starts no run; call it after that workflow.
-# A discussion a person linked to the release when publishing it is filled in instead, or gets the
-# post as a reply where the workflow can't edit it, so a release never has two.
-#
-# An issue taking the question label: a comment asks its author to ask it in Q&A, and the issue
-# closes as not planned. The workflow starts no discussion for it: the asker does, so they can mark
-# the reply that answers them, which only a discussion's author or a maintainer can.
-#
-# The daily schedule: on the first run of a month that finds none yet, up to the 7th, a summary of
-# the month before in General, which closes the summary before it. Every caller gets it: the posts
-# input can't leave it out. The later days make up for a run GitHub dropped or that failed. A month
-# with no news for readers gets none: no release, no change in a group readers notice (features,
-# fixes, security and the like) and nobody but the owner and bots taking part.
-# Every day, closes each automated post that is done: a release post or summary after the set
-# number of days with no new comments or replies. A note says why before each one closes.
-#
-# Each post adds what readers can't get where the facts already live, and links the rest: it gives
-# the gist of a pull request, never a copy of its description, diff or notes.
-#
-# The logic is in discussion-posts.py beside this workflow, which the job checks out at this
-# workflow's commit. Posting needs Discussions on and the categories in place; a category the
-# repository lacks is skipped with a warning. The run's summary links what it posted, filled in,
-# replied to and closed, and says what it skipped and why, or why there was nothing to do.
+# Posts to the repository's discussions what its own activity calls for, a published release in
+# Announcements and a monthly summary in General, and closes each automated post once it has
+# served its purpose. An issue labeled as a question is pointed to Q&A and closed. The logic is in
+# .github/scripts/discussion-posts.py. docs/operations/Discussion-Posts.md sets out how it works.
 
 on:
   workflow_call:

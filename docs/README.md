@@ -65,6 +65,8 @@ How every repository on the account is kept in line.
 | :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
 | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md) | Its token, starting a run, what a run reads and changes, reading its summary, and failures |
 
+The release post, the question pointer, the monthly summary, when posts close, and each warning
+
 Handing answered items back to triage, closing stale ones, laying out bot pull requests, and failures
 
 Which branches of closed pull requests it deletes or keeps, when it warns or fails, and its summary
