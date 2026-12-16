@@ -1,26 +1,9 @@
 name: Issue Status
 
-# Keeps each issue's status label true as its pull request moves, as Repository Labels sets:
-# 'status: needs review' while a pull request that closes it is open for review, 'status: in
-# progress' while those pull requests are drafts or after they close unmerged, 'status: awaiting
-# release' once a merged change closes it, and no status label once a published release holds that
-# change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
-# issue and release events, and on a schedule catches up every open pull request's
-# issues, since a pull request from a fork runs with a read-only token.
-# The catch-up also moves an issue in review that no open pull request closes any more to
-# 'status: in progress', as after its pull request closes unmerged.
-# An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
-# are while either is on. When a merged change closes it, the work is done, so it takes 'status:
-# awaiting release' in place of every other status label, those two included.
-# An issue closed as not planned or as a duplicate loses 'status: needs review' and 'status: in
-# progress', since no pull request will finish it. One closed by a change from another repository
-# takes no 'status: awaiting release', since no release here ships that change.
-# A version tag pushed does what a published release does once the release workflow has published
-# its release at once, since that publishing starts no run. Call it on both events from the caller
-# of that workflow, after it, and on neither from any other caller, so each release runs it once.
-# Its summary lists each issue whose status changed, from what to what, and the pull request, commit
-# or release behind it, with each issue a person's hold kept as it was.
-# A run whose checkout of the history fails says so in its summary.
+# Keeps each issue's status label true as its pull request moves from review to release, on pull
+# request, issue and release events and on the daily schedule. Call it on a published release and
+# a pushed version tag from the caller of the release workflow, after it, and on neither from any
+# other caller. docs/operations/Issue-Status.md sets out how it works.
 
 on:
   workflow_call:

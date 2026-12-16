@@ -139,8 +139,12 @@ def table(header, rows):
 def code(value):
     """Inline code for a value as the file holds it. A character outside printable ASCII shows as
     its code point, so the cell reads the same in any font, and a character the documents forbid,
-    such as the em dash some checks look for, never lands in one."""
+    such as the em dash some checks look for, never lands in one. A value that starts or ends with
+    a space shows quoted, as YAML writes it, so the space can be seen and no code span starts or
+    ends with one, which Markdown lint rejects (MD038)."""
     text = "".join(char if " " <= char <= "~" else f"U+{ord(char):04X}" for char in str(value))
+    if text != text.strip(" "):
+        text = "'" + text.replace("'", "''") + "'"
     if "`" in text:
         return f"`` {text} ``"
     return f"`{text}`"
