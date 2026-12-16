@@ -166,7 +166,9 @@ TIMED = ("release", "summary")
 
 
 def warn(message):
-    print(f"::warning title=Discussion posts::{message}")
+    """Warn in the log. MESSAGE can hold text from GitHub, such as a label, so it is escaped as
+    the ::error line is: a line break in it can't end the warning or start a workflow command."""
+    print(f"::warning title=Discussion posts::{escaped(message)}")
 
 
 def escaped(message):
@@ -750,27 +752,34 @@ class Run:
         return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
 
     def find(self, category, kind, key):
-        """Of the 100 newest discussions in CATEGORY, open or closed, the one the workflow's own
-        account wrote that carries the marker, if any."""
+        """Of the discussions in CATEGORY, open or closed, the one the workflow's own account
+        wrote that carries the marker, if any. It reads them 100 at a time, newest first, until it
+        finds the marker or the list ends, so a busy category's older post is still found."""
         owner, name = self.repo.split("/")
-        data = self.api.graphql(
-            """query($owner: String!, $name: String!, $category: ID!) {
-              repository(owner: $owner, name: $name) {
-                discussions(first: 100, categoryId: $category,
-                            orderBy: {field: CREATED_AT, direction: DESC}) {
-                  nodes { id number url body author { login } }
-                }
-              }
-            }""",
-            owner=owner,
-            name=name,
-            category=category["id"],
-        )
         marker = MARKER.format(kind=kind, key=key)
-        for node in data["repository"]["discussions"]["nodes"]:
-            if marker in node["body"] and self.wrote(node.get("author")):
-                return node
-        return None
+        cursor = None
+        while True:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!, $category: ID!, $after: String) {
+                  repository(owner: $owner, name: $name) {
+                    discussions(first: 100, after: $after, categoryId: $category,
+                                orderBy: {field: CREATED_AT, direction: DESC}) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { id number url body author { login } }
+                    }
+                  }
+                }""",
+                owner=owner,
+                name=name,
+                category=category["id"],
+                after=cursor,
+            )["repository"]["discussions"]
+            for node in data["nodes"]:
+                if marker in node["body"] and self.wrote(node.get("author")):
+                    return node
+            if not data["pageInfo"]["hasNextPage"]:
+                return None
+            cursor = data["pageInfo"]["endCursor"]
 
     def compose(self, post, key, title, values, fitted=False, promises=True):
         """The category, title and body of a post, or None when the form cannot take it. A FITTED
@@ -847,7 +856,11 @@ class Run:
                 ids.append(
                     self.api.get(f"repos/{self.repo}/labels/{urllib.parse.quote(name)}")["node_id"]
                 )
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as error:
+                # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+                # outage, fails the run, rather than post without a label the repository has.
+                if "HTTP 404" not in (error.stderr or ""):
+                    raise
                 warn(f"The form's label {name!r} does not exist, so the post goes without it.")
                 self.warnings.append(
                     f"The form's label {code(name)} does not exist here, so the post went "
@@ -934,10 +947,14 @@ class Run:
 
     def release(self, event):
         release = event["release"]
-        if release.get("prerelease") or release.get("draft"):
+        if release.get("prerelease"):
             print("A pre-release gets no announcement.")
-            what = "a draft" if release.get("draft") else "a pre-release"
-            self.notes.append(f"It is {what}, which gets no announcement.")
+            self.notes.append("It is a pre-release, which gets no announcement.")
+            return
+        if release.get("draft"):
+            # Publishing it starts the run that announces it.
+            print("A draft gets no announcement until it is published.")
+            self.notes.append("It is a draft, which gets no announcement until it is published.")
             return
         release = self.api.get(f"repos/{self.repo}/releases/{release['id']}")
         tag = release["tag_name"]
@@ -2005,6 +2022,15 @@ def main():
         message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
         print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
+    except Exception as error:
+        # A GraphQL error, or one the script does not expect, is annotated as a failed call is,
+        # with the words its summary uses. Any other keeps its traceback in the log.
+        if type(error) is RuntimeError:
+            print(f"::error title=Discussion posts::{escaped(f'A GraphQL call failed: {error}')}")
+            sys.exit(1)
+        message = f"It stopped on {type(error).__name__}: {error}"
+        print(f"::error title=Discussion posts::{escaped(message)}")
+        raise
 
 
 if __name__ == "__main__":

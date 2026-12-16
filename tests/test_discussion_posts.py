@@ -137,8 +137,13 @@ class FakeGitHub:
                 }
             }
         if "categoryId: $category" in query:
+            # Newest first, 100 to a page, as GitHub answers.
             nodes = [d for d in self.discussions if d.get("category") == variables["category"]]
-            return {"repository": {"discussions": {"nodes": nodes}}}
+            nodes = sorted(nodes, key=lambda d: d.get("createdAt") or "", reverse=True)
+            start = int(variables.get("after") or 0)
+            more = start + 100 < len(nodes)
+            page = {"hasNextPage": more, "endCursor": str(start + 100) if more else None}
+            return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         if "discussion(number" in query:
             found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
             return {"repository": {"discussion": found}}
@@ -382,7 +387,7 @@ class FormContract(unittest.TestCase):
             "links",
             "checklist",
         },
-        "general": {"kind", "message", "when", "links"},
+        "general": {"kind", "message", "links"},
     }
     OPTIONS = {
         ("announcements", "kind"): ["A release"],
@@ -720,6 +725,18 @@ class ReleasePost(unittest.TestCase):
         run(fake, "release", self.event(prerelease=True))
         self.assertEqual(fake.mutations, [])
 
+    def test_a_draft_posts_nothing_until_it_is_published(self):
+        cases = [
+            ({"draft": True}, "A draft gets no announcement until it is published."),
+            ({"draft": True, "prerelease": True}, "A pre-release gets no announcement."),
+        ]
+        for extra, said in cases:
+            with self.subTest(said=said):
+                fake = self.fake()
+                _, out = run(fake, "release", self.event(**extra))
+                self.assertEqual(fake.mutations, [])
+                self.assertEqual(out, said + "\n")
+
     def test_a_plain_release_needs_no_action(self):
         fake = self.fake(
             extra_routes={
@@ -1047,6 +1064,35 @@ class MonthlySummary(unittest.TestCase):
             discussion["author"] = BOT
         run(fake, "schedule", {}, POSTS="summary")
         self.assertEqual(fake.mutations, [])
+
+    def test_a_summary_past_the_100_newest_discussions_is_still_found(self):
+        # A busy category: 150 newer discussions stand before this month's summary.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        newer = [
+            {
+                "id": f"D_{n}",
+                "number": n,
+                "url": f"u{n}",
+                "body": "chatter",
+                "category": "C_gen",
+                "createdAt": f"2026-12-01T{n // 60:02d}:{n % 60:02d}:00Z",
+                "author": {"login": "someone"},
+            }
+            for n in range(10, 160)
+        ]
+        posted = {
+            "id": "D_2",
+            "number": 2,
+            "url": "u2",
+            "body": "<!-- discussion-posts: summary 2026-11 -->",
+            "category": "C_gen",
+            "createdAt": "2026-11-30T23:00:00Z",
+            "author": BOT,
+        }
+        fake.discussions = [*newer, posted]
+        _, out = run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.mutations, [])
+        self.assertIn("The November 2026 summary is posted already", out)
 
     def test_a_marker_counts_only_in_a_post_the_workflow_wrote(self):
         # Anyone can copy a marker into a post of their own: theirs neither stands in for this
@@ -1901,6 +1947,12 @@ class RunSummary(unittest.TestCase):
                 "Ran for the release `v2.0.0`. It is a pre-release, which gets no announcement.",
             ),
             (
+                *self.release(draft=True),
+                {},
+                "Ran for the release `v2.0.0`. It is a draft, which gets no announcement until it "
+                "is published.",
+            ),
+            (
                 replied,
                 "release",
                 ReleasePost("run").event(tag_name="v2.0.0"),
@@ -2005,6 +2057,41 @@ class RunSummary(unittest.TestCase):
         # The log warns as each happens; the summary says each once.
         self.assertIn("::warning title=Discussion posts::No 'Kind' option matches", out)
         self.assertIn("::warning title=Discussion posts::The form's label 'news' does not", out)
+
+    def test_a_warning_escapes_the_text_from_github_so_it_stays_one_line(self):
+        fake, _, event = self.release()
+        label = "100% sure\r\n::error::injected"
+        field = {"type": "input", "id": "x", "attributes": {"label": label}}
+        self.form(fake, [{**field, "validations": {"required": True}}])
+        _, out = self.summary(fake, "release", event)
+        self.assertIn(
+            "::warning title=Discussion posts::Skipped the release post v2.0.0: the "
+            "'announcements' form requires 100%25 sure%0D%0A::error::injected.\n",
+            out,
+        )
+        self.assertFalse([line for line in out.splitlines() if line.startswith("::error")])
+
+    def test_a_label_lookup_that_fails_stops_the_run_rather_than_leave_the_label_off(self):
+        fake, _, event = self.release()
+        dropdown = {"label": "Kind", "options": ["A release"]}
+        self.form(fake, [{"type": "dropdown", "id": "kind", "attributes": dropdown}], ["news"])
+        path = f"repos/{REPO}/labels/news"
+        get = fake.get
+
+        def get_or_fail(asked):
+            if asked == path:
+                stderr = "gh: Server Error (HTTP 502)"
+                raise subprocess.CalledProcessError(1, ["gh", "api", asked], stderr=stderr)
+            return get(asked)
+
+        fake.get = get_or_fail
+        summary, out = self.summary(fake, "release", event, raises=subprocess.CalledProcessError)
+        self.assertNotIn("does not exist", out + summary)
+        self.assertTrue(summary.startswith("### ❌ Discussion posts: could not finish\n"), summary)
+        self.assertIn(
+            f"The call `gh api GET {path}` failed: `gh: Server Error (HTTP 502)`.", summary
+        )
+        self.assertEqual(fake.made("addLabelsToLabelable"), [])
 
     def test_a_post_or_a_reply_lists_each_of_the_form_s_warnings_once(self):
         # The post is composed once, as what it will be, so a warning about its form comes once.
@@ -2691,6 +2778,33 @@ class RunStart(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_graphql_error_is_annotated_in_the_log_and_named_in_the_summary(self):
+        said = {"errors": [{"message": "Something went wrong\n::warning::injected 100%"}]}
+        result = self.script([fake_gh.route(r"^graphql$", said)], POSTS="close")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Discussion posts::A GraphQL call failed: Something went wrong%0A"
+            "::warning::injected 100%25\n",
+            result.log,
+        )
+        self.assertNotIn("Traceback", result.log)
+        self.assertIn(
+            "A GraphQL call failed: `Something went wrong ::warning::injected 100%`. It stopped "
+            "before it finished any change.",
+            result.summary,
+        )
+
+    def test_an_unexpected_error_is_annotated_and_keeps_its_traceback(self):
+        result = self.script([fake_gh.route(r"^graphql$", "not JSON")], POSTS="close")
+        self.assertEqual(result.code, 1)
+        self.assertIn("::error title=Discussion posts::It stopped on JSONDecodeError: ", result.log)
+        self.assertIn("Traceback", result.log)
+        self.assertIn(
+            "It stopped on `JSONDecodeError`: `Expecting value: line 1 column 1 (char 0)`. The log "
+            "has the traceback.",
+            result.summary,
+        )
+
 
 @needs_yq
 class StepRuns(unittest.TestCase):
@@ -2816,7 +2930,10 @@ class StepRuns(unittest.TestCase):
                 "repository": {
                     "id": "R_1",
                     "discussionCategories": {"nodes": CATEGORIES},
-                    "discussions": {"nodes": []},
+                    "discussions": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [],
+                    },
                 },
                 "createDiscussion": {"discussion": made},
             }

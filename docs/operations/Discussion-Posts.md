@@ -86,7 +86,8 @@ person submits:
   an optional box only when it makes that promise true itself. So the box about checking an AI
   tool's work stays empty.
 - **The form's title prefix and labels** carry over: the prefix leads the post's title, and a post
-  the job starts takes the labels. A label the repository lacks is left off, with a warning.
+  the job starts takes the labels. A label the repository lacks is left off, with a warning. Only
+  a 404 means it lacks one: any other error reading a label fails the run.
 - **A required field with nothing to fill it** skips the post, with a warning that names the field.
   So does a required dropdown that offers neither the option the post wants nor `Something else`,
   and sets no default.
@@ -94,12 +95,16 @@ person submits:
 No post uses the Ideas or Q&A form: the job points a question to Q&A, and its author asks it there.
 
 **On a published release**, the job posts in Announcements, the category `announcements-category`
-names, as the form's `A release`. A draft or a pre-release gets no post, since a candidate is not
-announced, as [Cutting A Release][cutting] sets out. The post covers the pull requests merged since
-the previous published release that is not a pre-release. A promotion, labeled `type: release`,
-stands for the pull requests it carries, which the job finds from its commits. A first release has
-no release before it, so the job reads the commits up to its tag, up to five pages of 100. Where the
-history runs on past them, or a page fails to read, the post says it holds at least what it counted.
+names, as the form's `A release`. A pre-release gets no post, since a candidate is not announced, as
+[Cutting A Release][cutting] sets out, and the summary says
+`It is a pre-release, which gets no announcement.` A draft gets no post until it is published, which
+starts the run that posts it, and the summary says
+`It is a draft, which gets no announcement until it is published.` The post covers the pull requests
+merged since the previous published release that is not a pre-release. A promotion, labeled
+`type: release`, stands for the pull requests it carries, which the job finds from its commits. A
+first release has no release before it, so the job reads the commits up to its tag, up to five pages
+of 100. Where the history runs on past them, or a page fails to read, the post says it holds at
+least what it counted.
 
 A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries
@@ -137,10 +142,11 @@ it fails the run, so a published release is never left unannounced.
 
 Each post, reply and question comment ends with a hidden marker,
 `<!-- discussion-posts: <kind> <key> -->`, whose key is the tag, the issue's number or the month. A
-run that repeats finds it among the 100 newest discussions in the category, so nothing is posted
-twice. It fills in a release post again, and leaves a summary, a reply or a comment as it is. A
-marker counts only in what the job's own account wrote, or in the discussion a release links to. So
-a copy someone else pastes stands in for nothing, and never closes as an automated post.
+run that repeats finds it among the category's discussions, which it reads 100 at a time from the
+newest until it finds the marker or reaches the oldest, so nothing is posted twice. It fills in a
+release post again, and leaves a summary, a reply or a comment as it is. A marker counts only in
+what the job's own account wrote, or in the discussion a release links to. So a copy someone else
+pastes stands in for nothing, and never closes as an automated post.
 
 **On an issue that takes the label `question-label` names**, the job points it to Q&A, which
 `questions-category` names, and closes it as not planned. It reads the issue again first,
@@ -237,7 +243,8 @@ closes posts. The **Forms** it read show each with its repository and the commit
 list the **Changes**, each linked to its discussion or issue, the posts **Skipped** and why, and the
 **Warnings**. A list stops at 50, then says `…and <n> more, listed in the log.`, and the log holds
 every one. Text from GitHub, such as a label, a category's name or an error, shows as code or with
-its Markdown escaped. So it can't add a link, a tag or a mention.
+its Markdown escaped. So it can't add a link, a tag or a mention. In the log, each warning and error
+escapes its line breaks, so such text stays on its line and can't run a workflow command.
 
 ---
 
@@ -327,8 +334,8 @@ jobs:
 | `Checking out the script from <repository> at <commit> failed, so nothing was posted or closed.`                                                                        | Checking out `.github/scripts` at the workflow's commit failed                                                                                                                                                                  | Read the checkout step's log, then re-run the job                                                                                                                                             |
 | `It could not start: <error>. Nothing was posted or closed.`                                                                                                            | The script stopped before it read anything, such as on `Unknown posts: <names>`, when `posts` names a post the job does not make                                                                                                | Pass `posts` only the posts its description names, or leave it empty                                                                                                                          |
 | `The call <call> failed: <error>.`, with `<command> failed: <error>` in the log                                                                                         | A call failed, and the summary quotes its error: a request to GitHub, or yq reading a form. On a pushed tag, any answer about its release but a 404 stops the run                                                               | Fix what the error names, such as a permission the calling job lacks or a form yq can't read, then re-run the job. A run that repeats posts nothing twice                                     |
-| `A GraphQL call failed: <error>.`                                                                                                                                       | GitHub's GraphQL API answered a read or a change with an error, which the summary quotes                                                                                                                                        | Fix what the error names, then re-run the job                                                                                                                                                 |
-| `It stopped on <error>: <detail>. The log has the traceback.`                                                                                                           | The script stopped on an error it does not expect                                                                                                                                                                               | Read the traceback in the step's log. A fix to the script reaches a repository with the release its pins move to, as [Versioning & Rollout](../distribution/Versioning-&-Rollout.md) sets out |
+| `A GraphQL call failed: <error>.`, in the summary and the log                                                                                                           | GitHub's GraphQL API answered a read or a change with an error, which the summary quotes                                                                                                                                        | Fix what the error names, then re-run the job                                                                                                                                                 |
+| `It stopped on <error>: <detail>. The log has the traceback.`, with `It stopped on <error>: <detail>` in the log                                                        | The script stopped on an error it does not expect                                                                                                                                                                               | Read the traceback in the step's log. A fix to the script reaches a repository with the release its pins move to, as [Versioning & Rollout](../distribution/Versioning-&-Rollout.md) sets out |
 | `<repository> has no discussion category <slug>, so nothing is posted to it.`, or `the repository has no discussion category <slug>` in the summary                     | The repository has no category with the slug the post's category input names, so the post is skipped. A question's issue stays open                                                                                             | Check that Discussions is on, as [Features][features] sets, and that the category exists. Or pass the slug of the category to use                                                             |
 | `No form for the <slug> category, so nothing is posted to it.`, or `there is no form for the <slug> category` in the summary                                            | Neither the repository nor its owner's `.github` repository holds `.github/DISCUSSION_TEMPLATE/<slug>.yml`                                                                                                                      | Add the form to the repository, or to the owner's `.github` repository for every repository without one                                                                                       |
 | `Skipped the <post> post <key>: the <slug> form requires <fields>.`, or `form requires fields the workflow has nothing for: <fields>` in the summary                    | The form requires a field the job has nothing for, or a dropdown option it can't pick                                                                                                                                           | Make the field optional, or give it a value the post can keep: prefilled text, or a dropdown's default option                                                                                 |
