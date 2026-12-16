@@ -1,53 +1,11 @@
 name: Pull Request Triage
 
-# The shared jobs a caller runs on every pull request and the daily schedule, held in one file so
-# the Actions list stays short. Each job runs every time a caller calls this, so none lists as
-# skipped, and each keeps its own permissions and inputs. What each one does:
-#
-# Pull Request Size: Labels a topic branch's pull request by the lines a person reads, as Pull
-# Requests & Code Reviews and Repository Labels set: lines added plus lines removed, leaving out
-# lockfiles, files .gitattributes marks linguist-generated, and files deleted whole. It replaces any
-# other size label the pull request carries. A promotion carries changes already reviewed, so it is
-# not sized. A run for a fork's pull request holds a read-only token, so it reports the size, and a
-# scheduled run labels every open pull request, a fork's included. Its run summary gives the lines
-# it counted, the files it left out and why, the thresholds, and the label it set or would set; a
-# scheduled run's gives a row for each pull request.
-#
-# Pull Request Labels: Labels a topic branch's pull request with the 'type:' its title names and the
-# one 'semver:' label it calls for, as Repository Labels sets: 'semver: major' for a '!' or a
-# 'BREAKING CHANGE:' footer, 'semver: minor' for a feat title or 'type: deprecation', 'semver: none'
-# for a docs, test or ci title, and 'semver: patch' for anything else. A docs, test or ci title on a
-# pull request that changes a file 'shipped-paths' names takes 'semver: patch' instead, since what
-# ships changed whatever the title says. A changed title swaps the type label it set. A promotion
-# carries pull requests already labeled, so it takes only 'type: release', which keeps it out of the
-# release notes. A pull request also takes the labels the issues it closes carry that
-# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A Dependabot pull
-# request that fixes a Dependabot alert takes 'type: security', which its chore title doesn't show:
-# while open, when it moves a package to the first version an open alert names as fixed; once
-# merged, when an alert for a package it moves was fixed within a day of the merge. It reads the
-# packages and versions from the metadata Dependabot writes in each commit message. With alerts off
-# or unreadable it warns and labels by the title alone. A run for a fork's pull request holds a
-# read-only token, so it reports the labels. A scheduled run labels every open pull request, a
-# fork's included, and every one merged since the latest release, so
-# the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
-# issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, the
-# latest release's date, and for Dependabot's pull requests their commit messages and the
-# repository's Dependabot alerts. Its run summary gives the title as it read it, each label added
-# and removed, and the labels the pull request ends with, or the changes a read-only run leaves;
-# a scheduled run's gives a row for each pull request it labeled and the release it counted from.
-#
-# Release Preview: Comments on each promotion and hotfix pull request with the version to tag once
-# it merges, and the commands that tag it, as Releases & Versioning sets: a release candidate for a
-# promotion to the pre-release branch, a release for one to the release branch, and a patch for a
-# hotfix. It works the version out with release-version.py, the release workflow's own checks, from
-# each change's semver label, and lists the changes behind it. It says instead when a promotion
-# waits for a hotfix to merge back, when nothing in it ships, or when the pre-release branch moved
-# on from its last candidate. The comment is updated on each run, never repeated. It cannot see a
-# draft release, so it counts a tag whose release is still a draft as refused until it is
-# published. A fork's or Dependabot's pull request is a topic pull request, which gets no note, and
-# a scheduled run brings every open note up to date. Its run summary gives, for each pull request,
-# the version it proposes or why none, the release it counts from, the step and the changes that
-# set it, and what became of the note.
+# The shared jobs a caller runs on every pull request and the daily schedule: Size label sizes a
+# topic branch's pull request by the lines a person reads, Type and semver labels sets its 'type:'
+# and 'semver:' labels from its title and changes, and Release preview comments on each promotion
+# and hotfix with the version to tag. They share one file so the Actions list stays short, and each
+# keeps its own permissions and inputs. docs/distribution/Pull-Request-Triage.md sets out how each
+# one works.
 
 on:
   workflow_call:
