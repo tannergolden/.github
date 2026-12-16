@@ -12,6 +12,7 @@ or its release was deleted: it sets no version to follow, but its number stays t
 exists, so the next tag moves past it, as a wrong tag is answered with the next version.
 """
 
+import fnmatch
 import json
 import os
 import re
@@ -41,11 +42,13 @@ class Refused(Exception):
 
 class Change(NamedTuple):
     """One commit since the previous release, and the labels of the pull request that merged it,
-    or None when no pull request did."""
+    or None when no pull request did. ships says whether a commit no pull request merged changes
+    a file 'shipped-paths' names."""
 
     message: str
     labels: tuple | None = None
     number: int | None = None
+    ships: bool = False
 
 
 class Version(NamedTuple):
@@ -108,7 +111,9 @@ def change(old, new):
 def bump_of(change):
     """The step one change calls for: its pull request's 'semver:' label, which Pull Request
     Triage sets by the bump table in Releases & Versioning and which also counts a deprecation, or
-    without one, its title by the same table. Returns the step and what it was read from."""
+    without one, its title by the same table. A commit no pull request merged that changes a
+    shipped file takes at least a patch, as Pull Request Triage labels a pull request that does.
+    Returns the step and what it was read from, in words that follow 'by its'."""
     labelled = [
         label.removeprefix("semver: ")
         for label in change.labels or ()
@@ -124,6 +129,8 @@ def bump_of(change):
         return "major", "title"
     if match.group("type") == "feat":
         return "minor", "title"
+    if match.group("type") in NO_RELEASE and change.ships:
+        return "patch", f"title, but it changes a file {code('shipped-paths')} names"
     if match.group("type") in NO_RELEASE:
         return "none", "title"
     return "patch", "title"
@@ -273,7 +280,7 @@ def verify(
             f"The commits since {base} call for a {required} release, but {tag} is a {actual} one."
         )
     outputs["bump"] = actual
-    unlabelled = sum(1 for c in changes if bump_of(c)[1] == "title")
+    unlabelled = sum(1 for c in changes if bump_of(c)[1] != "label")
     read = f", {unlabelled} of them read from the title for want of a label" if unlabelled else ""
     outputs["notice"] = (
         f"{tag} is a {actual} release after {base}; its {len(changes)} commit(s) call for at "
@@ -491,8 +498,7 @@ def note(proposal, branches):
             size, source = bump_of(item)
             title = item.message.strip().split("\n", 1)[0]
             number = f"#{item.number} " if item.number else ""
-            by = "its label" if source == "label" else "its title"
-            lines.append(f"| {number}{cell(title)} | {size}, by {by} |")
+            lines.append(f"| {number}{cell(title)} | {size}, by its {source} |")
     return "\n".join(lines) + "\n"
 
 
@@ -560,9 +566,10 @@ def api_write(method, path, fields):
 class History:
     """The repository's version tags, releases and commits, from the checkout and the API."""
 
-    def __init__(self, repo, release_branch):
+    def __init__(self, repo, release_branch, shipped=()):
         self.repo = repo
         self.release_branch = release_branch
+        self.shipped = shipped
 
     def tags(self, leave_out=None):
         found = {}
@@ -600,8 +607,26 @@ class History:
             ]
             labels = tuple(label["name"] for label in merged[0]["labels"]) if merged else None
             number = merged[0]["number"] if merged else None
-            changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number))
+            ships = not merged and self.ships(sha)
+            changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number, ships))
         return changes
+
+    def ships(self, sha):
+        """Whether the commit changes a file the repository ships, as Pull Request Triage reads a
+        pull request's files: a pattern's * also matches across folders, and a renamed file counts
+        by its old path too."""
+        if not self.shipped:
+            return False
+        listed = git(
+            "diff-tree", "--no-commit-id", "--root", "-r", "-z", "--name-only", "--no-renames", sha
+        )
+        paths = {path for path in listed.split("\0") if path}
+        return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in self.shipped)
+
+
+def shipped_paths():
+    """The patterns of the shipped-paths input, one a line."""
+    return [line.strip() for line in os.environ.get("SHIPPED", "").splitlines() if line.strip()]
 
 
 def check_tag():
@@ -621,7 +646,7 @@ def verify_tag(seen):
     repo = os.environ["REPOSITORY"]
     release_branch = os.environ["RELEASE_BRANCH"]
     prerelease_branch = os.environ["PRERELEASE_BRANCH"]
-    history = History(repo, release_branch)
+    history = History(repo, release_branch, shipped_paths())
     seen["release_branch"] = release_branch
 
     def fail(message):
@@ -898,7 +923,7 @@ def put_notes(report):
     if not (branches["prerelease"] and branches["release"]):
         print("No pre-release or release branch is set, so no pull request gets a version note.")
         return
-    history = History(repo, branches["release"])
+    history = History(repo, branches["release"], shipped_paths())
     if os.environ.get("NUMBER"):
         pulls = [api(f"repos/{repo}/pulls/{os.environ['NUMBER']}")]
     else:

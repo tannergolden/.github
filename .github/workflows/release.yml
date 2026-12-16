@@ -39,6 +39,14 @@ on:
         type: boolean
         required: false
         default: true
+      shipped-paths:
+        description: >-
+          Newline-separated file patterns for what the repository ships, such as src/**. A commit
+          no pull request merged that changes a matching file counts as at least a patch, whatever
+          its title type, as Pull Request Triage labels a pull request that does. Empty for none.
+        type: string
+        required: false
+        default: ''
     outputs:
       version:
         description: The version the tag names, without its leading v.
@@ -154,6 +162,7 @@ jobs:
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
           REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
           ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+          SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
       - name: Draft the release
