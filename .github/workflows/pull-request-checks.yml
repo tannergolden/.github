@@ -72,6 +72,14 @@ on:
         type: boolean
         required: false
         default: true
+      require-validation:
+        description: >-
+          A description with a Validation section lays it out as Pull Requests & Code Reviews sets:
+          a table with the columns Check, Result and Ran on, and a closing 'Not verified:' line. A
+          description without one is not checked.
+        type: boolean
+        required: false
+        default: true
       commit-lint-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
@@ -313,6 +321,7 @@ jobs:
           MAX_LENGTH: ${{ inputs.max-title-length }}
           MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
           REQUIRE_BODY: ${{ inputs.require-body }}
+          REQUIRE_VALIDATION: ${{ inputs.require-validation }}
           EXEMPT: ${{ inputs.commit-lint-exempt-authors }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
@@ -387,6 +396,7 @@ jobs:
           max_length = int(float(os.environ["MAX_LENGTH"]))
           max_pr_length = int(float(os.environ["MAX_PR_LENGTH"]))
           require_body = os.environ["REQUIRE_BODY"] == "true"
+          require_validation = os.environ["REQUIRE_VALIDATION"] == "true"
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
           header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
           scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -550,6 +560,110 @@ jobs:
                   found.append("writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
               return found
 
+          # Validation as Pull Requests & Code Reviews lays it out, so a person, a bot or a script
+          # can write it and a script can read it back: a table of Check, Result and Ran on, then
+          # a closing 'Not verified:' line. Its heading may carry an emoji, as the template's does.
+          validation_heading = re.compile(r"^#{1,6}\s+(?:\S+\s+)?Validation\s*$", re.I)
+          any_heading = re.compile(r"^(#{1,6})\s")
+          fence_line = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+          result_form = re.compile(r"^(Pass|Fail|Fixed|Pending|Skipped|Not run)(?:: *(.*))?$")
+          ran_on_form = re.compile(r"^(`?)[0-9a-f]{7,64}\1$", re.I)
+          listed_not_breaking = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not breaking\b[*_]*:")
+          columns = ["Check", "Result", "Ran on"]
+
+          def cells(row):
+              """A table row's cells, split at each | no backslash escapes, without the pipes that
+              open and close the row."""
+              row = row.strip()
+              row = row[1:] if row.startswith("|") else row
+              row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+              return [cell.strip() for cell in re.split(r"(?<!\\)\|", row)]
+
+          def quoted(line):
+              # A row or line a problem names, on one line, cut to leave room for the problem.
+              line = " ".join(line.split())
+              return f"'{line[:80]}…'" if len(line) > 80 else f"'{line}'"
+
+          def check_rows(rows):
+              # The table's rows, header and delimiter first, as Validation sets them.
+              if [c.lower() for c in cells(rows[0])] != [c.lower() for c in columns]:
+                  return ["the Validation table's header is not 'Check | Result | Ran on'; name its three columns so: "
+                          + quoted(rows[0])]
+              if len(rows) < 2 or len(cells(rows[1])) != 3 or not all(re.match(r"^:?-+:?$", c) for c in cells(rows[1])):
+                  return ["the Validation table has no delimiter row; put '| --- | --- | --- |' under its header"]
+              if len(rows) < 3:
+                  return ["the Validation table has no row; add one for each test file and check you ran"]
+              found = []
+              for row in rows[2:]:
+                  values, shown = cells(row), quoted(row)
+                  if len(values) != 3:
+                      found.append(f"a Validation row has {len(values)} cells, not 3; give it a Check, Result and Ran on, "
+                                   f"and write a '|' inside a cell as '\\|': {shown}")
+                      continue
+                  empty = [name for name, value in zip(columns, values) if not value]
+                  if empty:
+                      named = ", ".join(empty[:-1]) + " and " + empty[-1] if len(empty) > 1 else empty[0]
+                      found.append(f"a Validation row leaves {named} empty; fill in every cell: {shown}")
+                      continue
+                  m = result_form.match(values[1])
+                  if not m:
+                      found.append("a Validation row's Result does not start with Pass, Fail, Fixed, Pending, Skipped or "
+                                   f"Not run, with any detail after ': ': {shown}")
+                  elif m.group(1) in ("Skipped", "Not run") and not (m.group(2) or "").strip():
+                      found.append(f"a Validation row says {m.group(1)} with no reason; give it after ': ': {shown}")
+                  if values[2] != "Head" and not ran_on_form.match(values[2]):
+                      found.append(f"a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran on: {shown}")
+              return found
+
+          def check_validation(body):
+              """The problems in the layout of each Validation section of BODY, once its HTML comments,
+              such as the template's guidance, are taken out. A section runs to the next heading of its
+              level or higher. A line inside a code fence is never a heading, a table row or a closing
+              line, but it is the last line when a fence ends the section."""
+              lines, fence = [], ""
+              for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
+                  m = fence_line.match(line)
+                  fenced = bool(fence or m)
+                  if m and not fence:
+                      fence = m.group(1)
+                  elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip(" `~"):
+                      fence = ""
+                  lines.append((line, fenced))
+              found = []
+              for start, (line, fenced) in enumerate(lines):
+                  if fenced or not validation_heading.match(line):
+                      continue
+                  level, end = len(any_heading.match(line).group(1)), len(lines)
+                  for i in range(start + 1, len(lines)):
+                      m = any_heading.match(lines[i][0])
+                      if m and not lines[i][1] and len(m.group(1)) <= level:
+                          end = i
+                          break
+                  section = lines[start + 1 : end]
+                  at = next((i for i, (l, f) in enumerate(section) if not f and l.lstrip().startswith("|")), None)
+                  if at is None:
+                      found.append("the Validation section has no table; add one with the columns Check, Result and Ran on")
+                  else:
+                      rows = []
+                      for l, f in section[at:]:
+                          if f or not l.lstrip().startswith("|"):
+                              break
+                          rows.append(l)
+                      found += check_rows(rows)
+                  for l, f in section:
+                      if not f and listed_not_breaking.match(l):
+                          found.append("'Not breaking:' is a list item in Validation; write it as a plain line, the only kind "
+                                       f"the breaking-change check reads: {quoted(l)}")
+                  filled = [l for l, _ in section if l.strip()]
+                  # A rule that a template puts under the section, before its next heading, is no line.
+                  while filled and re.match(r"^ {0,3}([-*_])(?: *\1){2,} *$", filled[-1]):
+                      filled.pop()
+                  if not filled or not re.match(r"^Not verified: *\S", filled[-1]):
+                      found.append("the Validation section does not end with a plain 'Not verified:' line; end it with one "
+                                   "naming what nobody checked, or 'Not verified: nothing.'"
+                                   + (f": {quoted(filled[-1])}" if filled else ""))
+              return found
+
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
               # back into characters, so commit text goes into one escaped.
@@ -579,6 +693,9 @@ jobs:
               problem("Pull request", "Description", item)
           if require_body and not body.strip():
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
+          if require_validation:
+              for item in check_validation(body):
+                  problem("Pull request", "Description", item)
           title_problems, description_problems = len(found), len(problems) - len(found)
 
           # A commit already on another long-lived branch was checked when it merged there, as a
@@ -624,6 +741,7 @@ jobs:
           rules = ["types " + ", ".join(code(t) for t in sorted(types)),
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
+                   f"validation table {'required' if require_validation else 'off'}",
                    f"titles at most {max_length} characters, a pull request's at most {max_pr_length}"]
           exempt_shown = ", ".join(code(a) for a in sorted(exempt))
           facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
