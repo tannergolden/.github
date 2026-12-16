@@ -137,8 +137,13 @@ class FakeGitHub:
                 }
             }
         if "categoryId: $category" in query:
+            # Newest first, 100 to a page, as GitHub answers.
             nodes = [d for d in self.discussions if d.get("category") == variables["category"]]
-            return {"repository": {"discussions": {"nodes": nodes}}}
+            nodes = sorted(nodes, key=lambda d: d.get("createdAt") or "", reverse=True)
+            start = int(variables.get("after") or 0)
+            more = start + 100 < len(nodes)
+            page = {"hasNextPage": more, "endCursor": str(start + 100) if more else None}
+            return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         if "discussion(number" in query:
             found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
             return {"repository": {"discussion": found}}
@@ -1059,6 +1064,35 @@ class MonthlySummary(unittest.TestCase):
             discussion["author"] = BOT
         run(fake, "schedule", {}, POSTS="summary")
         self.assertEqual(fake.mutations, [])
+
+    def test_a_summary_past_the_100_newest_discussions_is_still_found(self):
+        # A busy category: 150 newer discussions stand before this month's summary.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        newer = [
+            {
+                "id": f"D_{n}",
+                "number": n,
+                "url": f"u{n}",
+                "body": "chatter",
+                "category": "C_gen",
+                "createdAt": f"2026-12-01T{n // 60:02d}:{n % 60:02d}:00Z",
+                "author": {"login": "someone"},
+            }
+            for n in range(10, 160)
+        ]
+        posted = {
+            "id": "D_2",
+            "number": 2,
+            "url": "u2",
+            "body": "<!-- discussion-posts: summary 2026-11 -->",
+            "category": "C_gen",
+            "createdAt": "2026-11-30T23:00:00Z",
+            "author": BOT,
+        }
+        fake.discussions = [*newer, posted]
+        _, out = run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.mutations, [])
+        self.assertIn("The November 2026 summary is posted already", out)
 
     def test_a_marker_counts_only_in_a_post_the_workflow_wrote(self):
         # Anyone can copy a marker into a post of their own: theirs neither stands in for this
@@ -2896,7 +2930,10 @@ class StepRuns(unittest.TestCase):
                 "repository": {
                     "id": "R_1",
                     "discussionCategories": {"nodes": CATEGORIES},
-                    "discussions": {"nodes": []},
+                    "discussions": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [],
+                    },
                 },
                 "createDiscussion": {"discussion": made},
             }

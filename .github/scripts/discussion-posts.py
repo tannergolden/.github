@@ -752,27 +752,34 @@ class Run:
         return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
 
     def find(self, category, kind, key):
-        """Of the 100 newest discussions in CATEGORY, open or closed, the one the workflow's own
-        account wrote that carries the marker, if any."""
+        """Of the discussions in CATEGORY, open or closed, the one the workflow's own account
+        wrote that carries the marker, if any. It reads them 100 at a time, newest first, until it
+        finds the marker or the list ends, so a busy category's older post is still found."""
         owner, name = self.repo.split("/")
-        data = self.api.graphql(
-            """query($owner: String!, $name: String!, $category: ID!) {
-              repository(owner: $owner, name: $name) {
-                discussions(first: 100, categoryId: $category,
-                            orderBy: {field: CREATED_AT, direction: DESC}) {
-                  nodes { id number url body author { login } }
-                }
-              }
-            }""",
-            owner=owner,
-            name=name,
-            category=category["id"],
-        )
         marker = MARKER.format(kind=kind, key=key)
-        for node in data["repository"]["discussions"]["nodes"]:
-            if marker in node["body"] and self.wrote(node.get("author")):
-                return node
-        return None
+        cursor = None
+        while True:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!, $category: ID!, $after: String) {
+                  repository(owner: $owner, name: $name) {
+                    discussions(first: 100, after: $after, categoryId: $category,
+                                orderBy: {field: CREATED_AT, direction: DESC}) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { id number url body author { login } }
+                    }
+                  }
+                }""",
+                owner=owner,
+                name=name,
+                category=category["id"],
+                after=cursor,
+            )["repository"]["discussions"]
+            for node in data["nodes"]:
+                if marker in node["body"] and self.wrote(node.get("author")):
+                    return node
+            if not data["pageInfo"]["hasNextPage"]:
+                return None
+            cursor = data["pageInfo"]["endCursor"]
 
     def compose(self, post, key, title, values, fitted=False, promises=True):
         """The category, title and body of a post, or None when the form cannot take it. A FITTED

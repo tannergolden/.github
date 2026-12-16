@@ -142,10 +142,11 @@ it fails the run, so a published release is never left unannounced.
 
 Each post, reply and question comment ends with a hidden marker,
 `<!-- discussion-posts: <kind> <key> -->`, whose key is the tag, the issue's number or the month. A
-run that repeats finds it among the 100 newest discussions in the category, so nothing is posted
-twice. It fills in a release post again, and leaves a summary, a reply or a comment as it is. A
-marker counts only in what the job's own account wrote, or in the discussion a release links to. So
-a copy someone else pastes stands in for nothing, and never closes as an automated post.
+run that repeats finds it among the category's discussions, which it reads 100 at a time from the
+newest until it finds the marker or reaches the oldest, so nothing is posted twice. It fills in a
+release post again, and leaves a summary, a reply or a comment as it is. A marker counts only in
+what the job's own account wrote, or in the discussion a release links to. So a copy someone else
+pastes stands in for nothing, and never closes as an automated post.
 
 **On an issue that takes the label `question-label` names**, the job points it to Q&A, which
 `questions-category` names, and closes it as not planned. It reads the issue again first,
