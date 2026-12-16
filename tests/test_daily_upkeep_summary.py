@@ -285,6 +285,25 @@ class AuthorAnswered(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_failed_triage_label_lookup_fails_rather_than_reading_as_missing(self):
+        outage = route(
+            r"/labels/status%3A%20needs%20triage$",
+            status=1,
+            stderr="gh: Server Error (HTTP 502)",
+        )
+        result = self.answered([outage, *answered_routes([item(12)], triage=False)])
+        self.assertNotEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("GET", "issues?state=open"), result.calls)
+        self.assertNotIn("does not exist here", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Author answered: could not finish\n"), result.summary
+        )
+        self.assertIn(
+            "The call `GET repos/owner/repo/labels/status%3A%20needs%20triage` failed: "
+            "`gh: Server Error (HTTP 502)`",
+            result.summary,
+        )
+
     def test_no_triage_label_set_puts_none_on(self):
         result = self.answered(answered_routes([item(12)]), TRIAGE="")
         self.assertFalse(result.called("POST", "issues/12/labels"))
