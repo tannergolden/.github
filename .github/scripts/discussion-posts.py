@@ -2011,6 +2011,15 @@ def main():
         message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
         print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
+    except Exception as error:
+        # A GraphQL error, or one the script does not expect, is annotated as a failed call is,
+        # with the words its summary uses. Any other keeps its traceback in the log.
+        if type(error) is RuntimeError:
+            print(f"::error title=Discussion posts::{escaped(f'A GraphQL call failed: {error}')}")
+            sys.exit(1)
+        message = f"It stopped on {type(error).__name__}: {error}"
+        print(f"::error title=Discussion posts::{escaped(message)}")
+        raise
 
 
 if __name__ == "__main__":

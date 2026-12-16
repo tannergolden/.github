@@ -2726,6 +2726,33 @@ class RunStart(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_graphql_error_is_annotated_in_the_log_and_named_in_the_summary(self):
+        said = {"errors": [{"message": "Something went wrong\n::warning::injected 100%"}]}
+        result = self.script([fake_gh.route(r"^graphql$", said)], POSTS="close")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Discussion posts::A GraphQL call failed: Something went wrong%0A"
+            "::warning::injected 100%25\n",
+            result.log,
+        )
+        self.assertNotIn("Traceback", result.log)
+        self.assertIn(
+            "A GraphQL call failed: `Something went wrong ::warning::injected 100%`. It stopped "
+            "before it finished any change.",
+            result.summary,
+        )
+
+    def test_an_unexpected_error_is_annotated_and_keeps_its_traceback(self):
+        result = self.script([fake_gh.route(r"^graphql$", "not JSON")], POSTS="close")
+        self.assertEqual(result.code, 1)
+        self.assertIn("::error title=Discussion posts::It stopped on JSONDecodeError: ", result.log)
+        self.assertIn("Traceback", result.log)
+        self.assertIn(
+            "It stopped on `JSONDecodeError`: `Expecting value: line 1 column 1 (char 0)`. The log "
+            "has the traceback.",
+            result.summary,
+        )
+
 
 @needs_yq
 class StepRuns(unittest.TestCase):
