@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read # find the commit this workflow runs from, to run its script
-      contents: write # create the draft release
+      contents: write # create the release, as a draft or published, or fill in a draft's notes
       pull-requests: read # read the semver label of each pull request the release holds
     outputs:
       version: ${{ steps.verify.outputs.version }}
