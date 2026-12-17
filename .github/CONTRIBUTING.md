@@ -197,7 +197,7 @@ A commit an AI helped with ends like this:
 
 ```text
 Co-Authored-By: <model> <vendor no-reply address>
-Signed-off-by: Your Name <you@example.com>
+Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 ```
 
 ---
@@ -220,7 +220,8 @@ Signed-off-by: Your Name <you@example.com>
   One with no description may be closed.
 - **Sign off every commit.** A `Signed-off-by:` line certifies the Developer Certificate of
   Origin: that you wrote the change or have the right to submit it. Git adds it from your git
-  identity:
+  identity, so set `git config user.email` to your ID-based GitHub no-reply address,
+  `ID+USERNAME@users.noreply.github.com`, before you run:
 
   ```bash
   git commit -s
