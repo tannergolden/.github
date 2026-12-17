@@ -229,9 +229,9 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 
 ### 2. CI Gating
 
-- **Every pull request runs this repository's checks**, on the result of merging it into its base
-  branch: lint, test, build and the checks every repository on the account shares, such as the
-  secret scan and the commit title check.
+- **Every pull request runs the checks this repository has set up**, on the result of merging it
+  into its base branch: its own lint, test and build, and the account's shared checks, such as the
+  secret scan and the commit title check, where it calls them.
 - **Every required check must pass before it merges.** Fix a failing check before you ask for
   review. A re-run tells you whether a failure is flaky; it never fixes one.
 
