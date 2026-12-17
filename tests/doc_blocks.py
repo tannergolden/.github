@@ -205,7 +205,8 @@ def link(page, name):
 
 
 def default(spec, page, name):
-    """An input's default as a table cell, or that a caller must pass it."""
+    """An input's default as a table cell, or that a caller must pass it. A default over several
+    lines shows one entry a line, so a newline list never reads as a comma-separated one."""
     if spec.get("required"):
         return "Required"
     value = spec.get("default")
@@ -220,7 +221,7 @@ def default(spec, page, name):
     lines = [line for line in str(value).splitlines() if line.strip()]
     if len(lines) > LONGEST_LIST:
         return f"The list in {link(page, name)}"
-    return ", ".join(code(line) for line in lines)
+    return "<br />".join(code(line) for line in lines)
 
 
 def call(doc):
@@ -364,7 +365,8 @@ def called(uses, page):
 
 
 def passes(given):
-    """The inputs a calling job passes, as a table cell."""
+    """The inputs a calling job passes, as a table cell. A value over several lines shows below
+    its input, one entry a line, so a newline list never reads as a comma-separated one."""
     if not given:
         return "Nothing"
     cells = []
@@ -372,7 +374,10 @@ def passes(given):
         if isinstance(value, bool):
             value = str(value).lower()
         lines = [line for line in str(value).splitlines() if line.strip()]
-        cells.append(code(key) + ": " + ", ".join(code(line) for line in lines))
+        if len(lines) > 1:
+            cells.append(code(key) + ":<br />" + "<br />".join(code(line) for line in lines))
+        else:
+            cells.append(code(key) + ": " + "".join(code(line) for line in lines))
     return "<br />".join(cells)
 
 
