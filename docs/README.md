@@ -78,6 +78,7 @@ What to look up: tables of what each file holds, what reads it, and where it is 
 | Document                                                           | Covers                                                                                                                |
 | :----------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
 | [Callers](references/Callers.md)                                   | Each caller's events, the workflows it calls, and what each calling job grants and passes                             |
+| [Community Health Files](references/Community-Health-Files.md)     | Each default file served to the account's repositories, how GitHub picks it, and how a repository replaces it         |
 | [Issue & Discussion Forms](references/Issue-&-Discussion-Forms.md) | Each issue, discussion and vulnerability report form: its fields, what it sets, and what a repository needs for it    |
 | [Labels](references/Labels.md)                                     | Each shared label, with the form, workflow or script that sets, removes or reads it, and how every repository gets it |
 
