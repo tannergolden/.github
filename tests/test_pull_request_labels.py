@@ -15,7 +15,7 @@ import urllib.parse
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import route, run, step
+from fake_gh import referenced, route, run, step
 from test_workflows import Context, runs
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pull-request-triage.yml"
@@ -391,7 +391,7 @@ def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
     a label's removal, which succeeds by default."""
     return [
         route(r"^repos/owner/repo$", {"has_pull_requests": True}),
-        route(r"/issues/7/labels$", json.dumps(list(current))),
+        route(r"/issues/7/labels$", [{"name": name} for name in current]),
         route(r"/pulls\?state=open", [list(pulls)]),
         route(r"/pulls\?state=closed", []),
         route(r"^repos/owner/repo/labels/", {}),
@@ -742,7 +742,7 @@ class ScriptSource(unittest.TestCase):
 
     def source(self, *entries):
         """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        routes = [route(r"/actions/runs/5$", referenced("pull-request-triage.yml", *entries))]
         return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
 
     def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
@@ -757,8 +757,9 @@ class ScriptSource(unittest.TestCase):
             with self.subTest(entries=entries):
                 result = self.source(*entries)
                 self.assertEqual(result.code, 1)
-                # Every entry, on the one line an annotation shows.
-                listed = ", ".join(entries) or "none"
+                # Every entry, sorted as the filter's unique sorts them, on the one line an
+                # annotation shows.
+                listed = ", ".join(sorted(entries)) or "none"
                 self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 

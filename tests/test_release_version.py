@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, route, run, step
+from fake_gh import HOSTILE, referenced, route, run, step
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -1075,6 +1075,12 @@ def fixture_git(path, *args):
     ).stdout
 
 
+def listed_release(number, url, tag, draft=True, body=None):
+    """A release named for its tag, as GET repos/{owner}/{repo}/releases lists it."""
+    found = {"id": number, "tag_name": tag, "name": tag, "draft": draft, "body": body}
+    return {**found, "html_url": url}
+
+
 @needs_yq
 class DraftNotes(unittest.TestCase):
     """GitHub sorts the draft's notes by the repository's own .github/release.yml, which no
@@ -1123,11 +1129,11 @@ class DraftNotes(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-q", "-m", f"ci: 👷 add {name}")
 
-    def draft(self, existing=""):
-        """The step for tag v1.0.0, with the release list giving existing for it."""
+    def draft(self, existing=()):
+        """The step for tag v1.0.0, with the releases list holding EXISTING."""
         routes = [
-            route(r"/releases\?per_page=100", existing),
-            route(r"/releases/generate-notes$", "notes", method="POST"),
+            route(r"/releases\?per_page=100", list(existing)),
+            route(r"/releases/generate-notes$", {"name": "v1.0.0", "body": "notes"}, method="POST"),
             route(r"/releases/\d+$", method="PATCH"),
             route(r"^$", self.URL + "\n"),  # gh release create names no API path
         ]
@@ -1157,7 +1163,7 @@ class DraftNotes(unittest.TestCase):
     def test_filling_in_a_draft_s_notes_warns_too(self):
         self.git("tag", "v1.0.0")
         draft = "https://github.com/owner/repo/releases/tag/untagged-1"
-        result = self.draft(existing=f"7\ttrue\t0\t{draft}\n")
+        result = self.draft(existing=[listed_release(7, draft, "v1.0.0")])
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
         self.assertIn(
@@ -1201,7 +1207,7 @@ class ScriptSource(unittest.TestCase):
 
     def source(self, *entries):
         """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        routes = [route(r"/actions/runs/5$", referenced("release.yml", *entries))]
         return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
 
     def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
@@ -1216,8 +1222,9 @@ class ScriptSource(unittest.TestCase):
             with self.subTest(entries=entries):
                 result = self.source(*entries)
                 self.assertEqual(result.code, 1)
-                # Every entry, on the one line an annotation shows.
-                listed = ", ".join(entries) or "none"
+                # Every entry, sorted as the filter's unique sorts them, on the one line an
+                # annotation shows.
+                listed = ", ".join(sorted(entries)) or "none"
                 self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 

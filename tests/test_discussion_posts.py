@@ -2984,7 +2984,9 @@ class ScriptSource(unittest.TestCase):
 
     def source(self, *entries):
         """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [fake_gh.route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
+        routes = [
+            fake_gh.route(r"/actions/runs/5$", fake_gh.referenced("discussion-posts.yml", *entries))
+        ]
         return fake_gh.run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
 
     def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
@@ -2999,8 +3001,9 @@ class ScriptSource(unittest.TestCase):
             with self.subTest(entries=entries):
                 result = self.source(*entries)
                 self.assertEqual(result.code, 1)
-                # Every entry, on the one line an annotation shows.
-                listed = ", ".join(entries) or "none"
+                # Every entry, sorted as the filter's unique sorts them, on the one line an
+                # annotation shows.
+                listed = ", ".join(sorted(entries)) or "none"
                 self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 

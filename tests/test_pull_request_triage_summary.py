@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
 from test_pull_request_labels import git
 
 WORKFLOW = "pull-request-triage.yml"
@@ -574,7 +574,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         repository unless missing. Earlier routes win."""
         routes = [
             *routes,
-            route(r"/issues/7/labels$", json.dumps(list(current))),
+            route(r"/issues/7/labels$", [{"name": name} for name in current]),
             route(r"^graphql$", ISSUES),
             route(r"/issues/7/labels/", method="DELETE"),
             route(r"/issues/7/labels$", method="POST"),
@@ -1054,14 +1054,17 @@ class ReleasePreviewSource(unittest.TestCase):
         return run(self.script, env, routes)
 
     def test_the_commit_found_leaves_the_summary_and_any_entry_passed_over_to_the_script(self):
-        result = self.find(route(r"actions/runs/5$", f"owner/.github {'a' * 40}\n"))
+        triage = referenced("pull-request-triage.yml", f"owner/.github {'a' * 40}")
+        result = self.find(route(r"actions/runs/5$", triage))
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(result.summary, "")
         self.assertIn("repository=owner/.github\n", result.outputs)
         self.assertFalse((self.temp / "release-script-source").exists())
         # The caller's own file of the same name, passed over, for the script's summary to name.
         own, shared = f"owner/repo {'a' * 40}", f"owner/.github {'b' * 40}"
-        result = self.find(route(r"actions/runs/5$", f"{own}\n{shared}\n"))
+        result = self.find(
+            route(r"actions/runs/5$", referenced("pull-request-triage.yml", own, shared))
+        )
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(result.summary, "")
         self.assertEqual((self.temp / "release-script-source").read_text(), f"{shared}\n{own}\n")
@@ -1078,14 +1081,18 @@ class ReleasePreviewSource(unittest.TestCase):
         )
 
     def test_a_run_naming_two_sources_is_its_own_failure(self):
-        result = self.find(route(r"actions/runs/5$", f"{HOSTILE} a\n{HOSTILE} b\n"))
+        # Two sources, each with outside text for its commit, which the summary shows as code.
+        sources = (f"a/.github {HOSTILE}", f"b/.github {HOSTILE}")
+        result = self.find(
+            route(r"actions/runs/5$", referenced("pull-request-triage.yml", *sources))
+        )
         self.assertEqual(result.code, 1)
         self.assertIn("::error title=Release preview::The run does not name one", result.log)
         self.assertTrue(result.summary.startswith("### ❌ Release preview: could not finish\n"))
         # Every entry, as the annotation lists them.
         self.assertIn(
             "``The run does not name one triage workflow to run the release script of: "
-            f"{HOSTILE} a, {HOSTILE} b.``",
+            f"a/.github {HOSTILE}, b/.github {HOSTILE}.``",
             result.summary,
         )
 

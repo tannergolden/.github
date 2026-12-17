@@ -734,7 +734,9 @@ class LicenseCheck(unittest.TestCase):
         if answer is None:
             found = route(r"/license\?ref=", '{"message":"Not Found"}', status=1, stderr=error)
         else:
-            found = route(r"/license\?ref=", "\n".join(answer) + "\n")
+            spdx_id, path = answer
+            detected = {"key": spdx_id.lower(), "name": spdx_id, "spdx_id": spdx_id}
+            found = route(r"/license\?ref=", {"name": path, "path": path, "license": detected})
         return run(self.script, {**LICENSE_ENV, **env}, [found], cwd=folder.name)
 
     def test_the_expected_license_passes_and_says_where_it_is(self):
