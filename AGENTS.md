@@ -58,8 +58,9 @@ Read the page for each kind of change before you make it. Each page links the st
 
 ## ✅ Checks
 
-The scripts and tests need only Python's standard library, `git` and `yq`. Install each linter at
-the version a workflow file pins, as
+The scripts need only Python's standard library, `git` and `yq`, and the tests need `jq` too: the
+fake `gh` runs each `--jq` filter with it. Install each linter at the version a workflow file
+pins, as
 [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
 lists. Run every command from the root, before every push.
 
