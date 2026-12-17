@@ -24,7 +24,7 @@ _One maintainer. Every decision in the open._
 > [!NOTE]
 > This is the **governance** of repositories owned by
 > [@tannergolden](https://github.com/tannergolden). GitHub serves no default `GOVERNANCE.md`, so
-> the other health files link here. Where a repository publishes its own, that one wins.
+> the contributing guide links here. Where a repository publishes its own, that one wins.
 
 ---
 
