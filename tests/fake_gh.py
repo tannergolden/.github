@@ -2,7 +2,12 @@
 token: the fake answers each API call from the routes the test gives, logs every call, and answers
 any other call as a 404. A body a call sends on standard input, with --input -, is logged as the
 call's last item. A fake sleep logs each wait and returns at once. The step's summary, outputs and
-log come back for the test to read, with the waits."""
+log come back for the test to read, with the waits.
+
+A route that answers a call with --jq gives the JSON the API sends, and the fake prints what gh
+would: the filter's results, run with jq and the step's environment. As gh does, it runs the filter
+on each page on its own, so a route answering a --paginate call may give several pages one after
+another, and it leaves a failed call's answer unfiltered."""
 
 import json
 import os
@@ -13,17 +18,70 @@ from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
-FAKE_GH = """
-import json, os, re, sys
+FAKE_GH = r"""
+import json, os, re, subprocess, sys
 
 args = sys.argv[1:]
 body = [sys.stdin.read()] if "--input" in args and args[args.index("--input") + 1] == "-" else []
 with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args + body) + "\\n")
+    log.write(json.dumps(args + body) + "\n")
 if args and args[0] == "api":
     args = args[1:]
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 path = next((a for a in args if re.match(r"(repos/|graphql$|search/|user$)", a)), "")
+flag = next((a for a in args if a in ("--jq", "-q")), None)
+
+
+def fail(printed, error):
+    sys.stdout.write(printed)
+    sys.stderr.write(error.rstrip("\n") + "\n")
+    sys.exit(1)
+
+
+def shown(value):
+    # One result as gh prints it: a string as it is, null as an empty line, a whole number with
+    # no point and any other to two places, and an array or object as compact JSON, its keys
+    # sorted and <, >, &, U+2028 and U+2029 escaped.
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(int(value)) if value == int(value) else f"{value:.2f}"
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    for char in "<>&\u2028\u2029":
+        text = text.replace(char, f"\\u{ord(char):04x}")
+    return text
+
+
+def filtered(answer, query):
+    # Each page the answer holds, in turn, as gh reads the pages of a --paginate call.
+    pages, space, decoder = [], re.compile(r"[ \t\n\r]*"), json.JSONDecoder()
+    at = space.match(answer).end()
+    while at < len(answer):
+        try:
+            end = decoder.raw_decode(answer, at)[1]
+        except ValueError as error:
+            fail("", str(error))
+        pages.append(answer[at:end])
+        at = space.match(answer, end).end()
+    if not pages:
+        fail("", "unexpected end of JSON input")
+    if len(pages) > 1 and "--paginate" not in args:
+        fail("", "invalid character after top-level value: only a --paginate call reads pages")
+    printed = ""
+    for page in pages:
+        jq = subprocess.run(["jq", "-c", query], input=page, capture_output=True, text=True)
+        # jq -c ends each result with a line break and escapes any inside it.
+        lines = jq.stdout.split("\n")[:-1]
+        printed += "".join(shown(json.loads(line)) + "\n" for line in lines)
+        if jq.returncode:
+            fail(printed, jq.stderr)
+    return printed
+
+
 for n, route in enumerate(json.load(open(os.environ["FAKE_GH_ROUTES"], encoding="utf-8"))):
     if route.get("method", "GET") == method and re.search(route["path"], path):
         if route.get("times") is not None:
@@ -33,7 +91,10 @@ for n, route in enumerate(json.load(open(os.environ["FAKE_GH_ROUTES"], encoding=
             if count >= route["times"]:
                 continue
             open(used, "w").write(str(count + 1))
-        sys.stdout.write(route.get("stdout", ""))
+        answer = route.get("stdout", "")
+        if flag and route.get("status", 0) == 0:
+            answer = filtered(answer, args[args.index(flag) + 1])
+        sys.stdout.write(answer)
         sys.stderr.write(route.get("stderr", ""))
         sys.exit(route.get("status", 0))
 sys.stderr.write(f"gh: Not Found (HTTP 404): {method} {path}")
