@@ -646,7 +646,19 @@ def verify_tag(seen):
     repo = os.environ["REPOSITORY"]
     release_branch = os.environ["RELEASE_BRANCH"]
     prerelease_branch = os.environ["PRERELEASE_BRANCH"]
-    history = History(repo, release_branch, shipped_paths())
+    shipped = shipped_paths()
+    # Each line is one pattern, so a comma most likely joins two, which as one line match no
+    # file. A line holds no line break, and a workflow command's message turns %25 back into %,
+    # so only that is escaped. Release Preview reads the same input in Pull Request Triage, whose
+    # labels job warns of it in the same run, so only the tag check warns here.
+    for pattern in shipped:
+        if "," in pattern:
+            shown = pattern.replace("%", "%25")
+            print(
+                f"::warning title=Release::The shipped-paths line '{shown}' holds a comma, but "
+                "each line is one pattern. Write one pattern a line."
+            )
+    history = History(repo, release_branch, shipped)
     seen["release_branch"] = release_branch
 
     def fail(message):
