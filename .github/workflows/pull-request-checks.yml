@@ -163,7 +163,7 @@ jobs:
             printf '\n::%s::\n' "$token"
             UNREAD=failed
           fi
-          python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          python3 -I - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
           import json, os, re, sys
 
           repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
@@ -381,7 +381,7 @@ jobs:
           else
             UNREAD=promotion
           fi
-          python3 - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
+          python3 -I - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
           import json, os, re, sys, unicodedata
           import secrets
 
@@ -790,7 +790,7 @@ jobs:
           TOOLS: ${{ inputs.tool-branch-authors }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import os, re, sys
 
           head, base = os.environ["HEAD_REF"], os.environ["BASE_REF"]

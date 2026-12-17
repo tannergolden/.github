@@ -92,7 +92,7 @@ sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
 
 # The spelling step's tools: a python3 whose venv module does nothing, and the venv's pip and
 # typos, which print what the test gives and exit as it says.
-FAKE_PYTHON = f'[ "$1 $2" = "-m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
+FAKE_PYTHON = f'[ "$1 $2 $3" = "-I -m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
 FAKE_TYPOS = 'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
 
 # The links step's downloads, stood in for: curl and tar do nothing, sha256sum reads the sum it is
@@ -958,14 +958,16 @@ class MergeConflict(unittest.TestCase):
 
     def test_unknown_and_closed_pull_requests_keep_their_label(self):
         # The step waits up to 53 s for GitHub to work out mergeability; time.sleep returns at once
-        # here, through a sitecustomize the step's python3 loads.
+        # here. The step's python3 -I ignores PYTHONPATH, so bash, which runs BASH_ENV first, makes
+        # python3 a function that hands the real one that change ahead of the step's own Python.
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        Path(folder.name, "sitecustomize.py").write_text(
-            "import time\ntime.sleep = lambda s: None\n"
+        Path(folder.name, "no_wait.py").write_text('__import__("time").sleep = lambda s: None\n')
+        Path(folder.name, "bash_env").write_text(
+            f'python3() {{ cat "{folder.name}/no_wait.py" - | "{sys.executable}" "$@"; }}\n'
         )
         pulls = [pull(8, None, "unknown"), pull(9, True, "clean", open_=False), pull(10)]
-        result = self.label(answers(pulls), PYTHONPATH=folder.name)
+        result = self.label(answers(pulls), BASH_ENV=Path(folder.name, "bash_env"))
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(sum("pulls/8" in " ".join(call) for call in result.calls), 6)
         self.assertIn("#8: mergeability unknown, so its label is left as it is.", result.log)

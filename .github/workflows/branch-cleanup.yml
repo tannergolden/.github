@@ -43,7 +43,7 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, subprocess, sys, urllib.parse
 
           repo, branch, server = os.environ["REPOSITORY"], os.environ["HEAD_REF"], os.environ["SERVER"]

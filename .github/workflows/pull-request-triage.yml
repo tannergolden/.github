@@ -190,7 +190,7 @@ jobs:
           LABELS: ${{ inputs.labels }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, secrets, subprocess, sys, urllib.parse
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -507,7 +507,7 @@ jobs:
           SHIPPED: ${{ inputs.shipped-paths }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import datetime, fnmatch, json, os, re, secrets, subprocess, sys, urllib.parse
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")

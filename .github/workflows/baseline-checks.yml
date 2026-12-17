@@ -484,7 +484,7 @@ jobs:
             finish failed "$status"
           fi
 
-          python3 - "$report" <<'PY'
+          python3 -I - "$report" <<'PY'
           import json, os, subprocess, sys
           findings = json.load(open(sys.argv[1], encoding="utf-8"))
           def esc(value):
@@ -557,7 +557,7 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict
           mkdir -p "${RUNNER_TEMP}/bin"
           tar -xzf "$archive" -C "${RUNNER_TEMP}/bin" actionlint
-          python3 -m venv "${RUNNER_TEMP}/zizmor"
+          python3 -I -m venv "${RUNNER_TEMP}/zizmor"
           echo "$ZIZMOR_REQUIREMENT" > "${RUNNER_TEMP}/zizmor-requirements.txt"
           "${RUNNER_TEMP}/zizmor/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
             --requirement "${RUNNER_TEMP}/zizmor-requirements.txt"
@@ -905,7 +905,7 @@ jobs:
           SERVER: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import os, re, secrets, subprocess, sys
 
           server, repo = os.environ["SERVER"], os.environ["REPOSITORY"]
