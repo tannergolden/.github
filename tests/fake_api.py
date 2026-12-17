@@ -12,12 +12,15 @@ import os
 import shutil
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "repository-settings.py"
 OWNER = "tannergolden"
 DOT_GITHUB = f"{OWNER}/.github"
+# The default branch of every repository here, as repo() gives it.
+DEFAULT_BRANCH = "Development"
 
 # The script parses workflow files with the yq GitHub's runners carry, and exits without it. Away
 # from CI the workflow tests skip without yq; in CI they run, so a runner without it fails them.
@@ -110,7 +113,7 @@ def in_line_rulesets(module, checks=(), maintainers=1, codeql=True):
     return saved
 
 
-def repo(module, public=True, open_pull_requests=False, default="Development", **extra):
+def repo(module, public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
     """A repository as GET repos/{owner}/{repo} returns it, in line with the standards."""
     data = {
         "full_name": f"{OWNER}/x",
@@ -143,8 +146,11 @@ class Fake:
     """Answers the script's calls from fixed routes and records every call it makes.
 
     Routes are keyed by the path after repos/{owner}/{repo}/, without its query. Files are keyed by
-    their path in the repository. GraphQL answers are keyed by a piece of the query they answer.
-    A write answers 200 unless WRITE_FAILURES holds a (method, path piece) that matches it.
+    repository, path and ref, written owner/repo/path@ref, so a read finds a file only in the
+    repository and at the ref it names, or on DEFAULT_BRANCH when it names none, as GitHub reads
+    the default branch. A read of a folder lists the files directly in it. GraphQL answers are
+    keyed by a piece of the query they answer. A write answers 200 unless WRITE_FAILURES holds a
+    (method, path piece) that matches it.
     """
 
     def __init__(self, routes=None, files=None, graphql=None, write_failures=None):
@@ -176,21 +182,17 @@ class Fake:
         return 200, {"data": {"repository": {"projectsV2": {"totalCount": 0}}}}
 
     def _read(self, path):
-        plain = path.split("?")[0]
+        plain, _, query = path.partition("?")
         rest = (
             plain.split("/", 3)[3]
             if plain.startswith("repos/") and plain.count("/") >= 3
             else plain
         )
-        if rest == "contents/.github/workflows" and self.files:
-            return 200, [
-                {"type": "file", "name": name.rsplit("/", 1)[-1], "path": name}
-                for name in self.files
-                if name.startswith(".github/workflows/")
-            ]
-        if rest.startswith("contents/") and rest != "contents/.github/workflows":
-            text = self.files.get(rest[len("contents/") :])
-            return (200, text) if text is not None else (404, {"message": "Not Found"})
+        if rest.startswith("contents/"):
+            repository = "/".join(plain.split("/")[1:3])
+            found = self._contents(repository, rest[len("contents/") :], query)
+            if found:
+                return found
         if rest.startswith("rulesets/"):
             wanted = int(rest.split("/")[1])
             for ruleset in self.routes["rulesets"][1]:
@@ -200,6 +202,21 @@ class Fake:
         if rest in self.routes:
             return self.routes[rest]
         return 404, {"message": "Not Found"}
+
+    def _contents(self, repository, wanted, query):
+        """A file, or the files directly in a folder, as REPOSITORY holds them at the ref the
+        query names, or None for nothing there."""
+        ref = urllib.parse.parse_qs(query).get("ref", [DEFAULT_BRANCH])[0]
+        text = self.files.get(f"{repository}/{wanted}@{ref}")
+        if text is not None:
+            return 200, text
+        listing = []
+        for key in self.files:
+            where, _, at = key.rpartition("@")
+            folder, _, name = where.rpartition("/")
+            if at == ref and folder == f"{repository}/{wanted}":
+                listing.append({"type": "file", "name": name, "path": f"{wanted}/{name}"})
+        return (200, listing) if listing else None
 
     def get(self, path, accept=None):
         return self.call("GET", path, accept=accept)
