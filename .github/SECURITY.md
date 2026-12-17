@@ -95,9 +95,10 @@ There is no bug bounty or other payment for reports.
 
 ### 4. Credit For Reporters
 
-If this repository is public, the vulnerability is published as a security advisory once the fix
-ships, and the advisory credits you unless you would rather stay anonymous. Say in the report how
-you'd like to be credited.
+If this repository is public and users must act, such as by updating, the vulnerability is
+published as a security advisory once the fix ships, and the advisory credits you unless you would
+rather stay anonymous. Otherwise you're credited the same way where the fix is announced, such as in
+the release notes. Say in the report how you'd like to be credited.
 
 ---
 
