@@ -194,17 +194,38 @@ jobs:
           EXCLUDE: ${{ inputs.exclude }}
         run: |
           set -euo pipefail
-          specs=()
-          while IFS= read -r glob; do
-            [ -n "$glob" ] && specs+=(":(glob)${glob}")
+          # Each line is one glob, read without the space around it, as the summary reads it, so a
+          # stray space cannot leave a glob that matches nothing.
+          shopt -s extglob
+          include=() exclude=(":(glob,exclude)**/node_modules/**")
+          while IFS= read -r line; do
+            line="${line##+([[:space:]])}"
+            line="${line%%+([[:space:]])}"
+            if [ -n "$line" ]; then
+              include+=(":(glob)${line}")
+            fi
           done <<< "$INCLUDE"
-          while IFS= read -r glob; do
-            [ -n "$glob" ] && specs+=(":(glob,exclude)${glob}")
+          while IFS= read -r line; do
+            line="${line##+([[:space:]])}"
+            line="${line%%+([[:space:]])}"
+            if [ -n "$line" ]; then
+              exclude+=(":(glob,exclude)${line}")
+            fi
           done <<< "$EXCLUDE"
-          specs+=(":(glob,exclude)**/node_modules/**")
-          git ls-files -z -- "${specs[@]}" > "${RUNNER_TEMP}/files.bin"
+          # Git applies exclusions given alone to every file it tracks, so an include with no glob
+          # lists none. Globs that match no tracked file at all are most likely mistyped.
+          matched=0
+          : > "${RUNNER_TEMP}/files.bin"
+          if [ "${#include[@]}" -gt 0 ]; then
+            matched="$(git ls-files -z -- "${include[@]}" | tr -cd '\0' | wc -c)"
+            git ls-files -z -- "${include[@]}" "${exclude[@]}" > "${RUNNER_TEMP}/files.bin"
+            if [ "$matched" = 0 ]; then
+              echo "::warning title=Prose lint::No tracked file matches the include globs, so no file was checked."
+            fi
+          fi
           count="$(tr -cd '\0' < "${RUNNER_TEMP}/files.bin" | wc -c)"
           echo "count=${count}" >> "$GITHUB_OUTPUT"
+          echo "matched=${matched}" >> "$GITHUB_OUTPUT"
           echo "Checking ${count} files."
 
       - name: Refuse configuration that runs code
@@ -802,13 +823,17 @@ jobs:
               facts=[f"- **Forbidden characters:** {', '.join(f'U+{ord(c):04X}' for c in forbidden[:50]) or 'none'}",
                      f"- **Banned phrases:** {len(banned) or 'none, since the banned-phrases input is empty'}"])
 
-          include = [g for g in os.environ["INCLUDE"].splitlines() if g]
-          exclude = [g for g in os.environ["EXCLUDE"].splitlines() if g] + ["**/node_modules/**"]
+          # Each line is one glob without the space around it, as List the files reads it.
+          include = [g.strip() for g in os.environ["INCLUDE"].splitlines() if g.strip()]
+          exclude = [g.strip() for g in os.environ["EXCLUDE"].splitlines() if g.strip()] + ["**/node_modules/**"]
           scope = [f"- **Include:** {listing(include) or 'nothing'}", f"- **Exclude:** {listing(exclude)}"]
           setup = next((name for step, name in (("checkout", "Check out"), ("node", "Set up Node.js"), ("files", "List the files"))
                         if steps.get(step, {}).get("outcome") != "success"), None)
           if setup:
               lines = ["### ❌ Prose lint: could not finish", "", f"{setup} failed, so no check ran; its log says why.", "", *scope]
+          elif not files and include and steps["files"].get("outputs", {}).get("matched") == "0":
+              lines = ["### ⚠️ Prose lint: include matches no file", "",
+                       "No tracked file matches the include globs, so no file was checked.", "", *scope]
           elif not files:
               lines = ["### ➖ Prose lint: no files to check", "",
                        "No tracked file matches these globs, so there is nothing to check.", "", *scope]
