@@ -167,7 +167,8 @@ calling job grant more, which breaks each caller that does not.
 
 1. **Give an input** a `description`, a `type` and, unless every caller must pass it, a `default`.
    The page's inputs table shows each of them, so write the description for a reader of that
-   table. Pass the input to a `run:` step through `env:`.
+   table. Pass the input to a `run:` step through `env:`. `test_workflows.py` fails a step whose
+   script reads a name its `env:` does not set, or whose `env:` sets a name nothing reads.
 2. **Give an output** a `description`, which the page's outputs list shows.
 3. **Raise a permission** in the job's `permissions:`, then on each calling job in this repository's
    callers that calls the workflow, with the same reason beside it.
