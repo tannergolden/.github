@@ -30,6 +30,10 @@ _Ask once. Ask in the right place._
 
 ## 🧭 Pick Your Channel
 
+If you can't open an issue here (issues are off or open only to collaborators), use this
+repository's discussions instead: **General** for a problem or feedback, **Ideas** for a change and
+**Q&A** for a question.
+
 | You have                          | Go to                                                                                                                                              |
 | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A "how do I" question             | 💬 The **Q&A** category of this repository's discussions                                                                                           |
@@ -46,9 +50,7 @@ _Ask once. Ask in the right place._
 If this repository has no discussions, ask [@tannergolden](https://github.com/tannergolden)
 through any contact listed on that profile instead.
 
-If this repository's issues are off, report a bug in the discussions' **General** category, or ask
-for a change in their **Ideas** category. If the cause is in someone else's project, such as a
-dependency, report it there.
+If the cause is in someone else's project, such as a dependency, report it there.
 
 ---
 

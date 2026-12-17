@@ -2,7 +2,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Anything that fits no other category: an introduction, a problem report where issues are off, feedback, an event, or a link worth sharing. Questions go in Q&A and ideas for a change in Ideas, where they're easier to find. Everyone here follows the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md).
+        Anything that fits no other category: an introduction, feedback, an event, a link worth sharing, or a problem report if you can't open an issue here (issues are off or open only to collaborators). Questions go in Q&A and ideas for a change in Ideas, where they're easier to find. Everyone here follows the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md).
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. Leave secrets and personal data out of your post, and if these discussions are public, anything from a private repository.
   - type: dropdown
