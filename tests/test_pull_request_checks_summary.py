@@ -2,7 +2,6 @@
 run as the workflow runs each step with a fake gh: the outcome, what was checked, each problem
 where it is, the cut of a long list, and outside text escaped."""
 
-import json
 import re
 import unittest
 
@@ -31,8 +30,18 @@ def link(n):
 
 
 def listed(*commits):
-    """The commits as the step's --jq filter prints them: one JSON object a line."""
-    return "".join(json.dumps(c) + "\n" for c in commits)
+    """The pull request's commits as the API lists them, in one page."""
+    return list(commits)
+
+
+def listed_commit(n, message, email="ada@example.com", login="ada", parents=1):
+    """Commit N as the API lists a pull request's commits."""
+    return {
+        "sha": sha(n),
+        "parents": [{"sha": sha(200 + p)} for p in range(parents)],
+        "commit": {"message": message, "author": {"name": "Ada", "email": email}},
+        "author": {"login": login},
+    }
 
 
 def rendered(summary):
@@ -101,10 +110,9 @@ SIGN_OFF_ENV = {
 
 
 def signed(n, trailer="Signed-off-by: Ada <ada@example.com>", **extra):
-    """Commit N as the Sign-off step lists it."""
+    """Commit N, ending with TRAILER, as the API lists it for the Sign-off step."""
     message = f"fix(auth): 🐛 accept early tokens\n\nWhy.\n\n{trailer}".rstrip()
-    found = {"sha": sha(n), "parents": 1, "message": message}
-    return {**found, "email": "ada@example.com", "login": "ada", **extra}
+    return listed_commit(n, message, **extra)
 
 
 @needs_yq
@@ -358,8 +366,8 @@ RULES = (
 
 
 def commit(n, title="fix(auth): 🐛 accept early tokens", body="Why it changes.", login="ada"):
-    """Commit N as the Conventional commits step lists it."""
-    return {"sha": sha(n), "message": f"{title}\n\n{body}".rstrip(), "login": login}
+    """Commit N as the API lists it for the Conventional commits step."""
+    return listed_commit(n, f"{title}\n\n{body}".rstrip(), login=login)
 
 
 @needs_yq
@@ -499,7 +507,10 @@ class ConventionalCommits(unittest.TestCase):
 
     def test_a_commit_already_on_another_long_lived_branch_is_left_out(self):
         # Commit 1 reached Experimental first, so it was checked when it merged there.
-        compared = route(rf"/compare/{BASE_SHA}\.\.\.Experimental\?", f"{sha(1)}\n{sha(9)}\n")
+        compared = route(
+            rf"/compare/{BASE_SHA}\.\.\.Experimental\?",
+            {"commits": [{"sha": sha(1)}, {"sha": sha(9)}]},
+        )
         commits = [commit(1, body=""), commit(2)]
         result = self.check(commits, routes=[compared], COMMITS="2")
         self.assertEqual(result.code, 0, result.log)
