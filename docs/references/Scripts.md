@@ -109,7 +109,7 @@ token. Away from CI, a test that parses workflow files skips when `yq` is missin
 
 ## 💻 Running One Locally
 
-Run every command from the root of a clone, with `python3`, `git` and `yq` on your `PATH`.
+Run every command from the root of a clone, with `python3`, `git`, `yq` and `jq` on your `PATH`.
 
 1. Run a script's tests, by the module names in the table above:
 
