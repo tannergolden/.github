@@ -106,16 +106,19 @@ class Inputs(unittest.TestCase):
         self.assertEqual(rows[1], ["`strict`", "boolean", "`false`", "Be strict."])
 
     def test_a_short_list_shows_each_line_and_a_long_one_points_to_the_file(self):
+        # A newline list shows one entry a line, so it never reads as a comma-separated one.
         many = [f"item-{n}" for n in range(doc_blocks.LONGEST_LIST + 1)]
         text = reusable(
             string_input("short", "Few.", ["item-0", "item-1"])
             + string_input("long", "Many.", many)
+            + string_input("commas", "Comma-separated.", "'item-0, item-1'")
         )
         rows = [cells(row) for row in render("inputs", text).splitlines()[2:]]
-        self.assertEqual(rows[0][2], "`item-0`, `item-1`")
+        self.assertEqual(rows[0][2], "`item-0`<br />`item-1`")
         self.assertEqual(
             rows[1][2], "The list in [`example.yml`](../../.github/workflows/example.yml)"
         )
+        self.assertEqual(rows[2][2], "`item-0, item-1`")
 
     def test_a_character_outside_ascii_shows_as_its_code_point(self):
         block = render("inputs", reusable(string_input("forbidden", "Characters.", "\u2014")))
@@ -166,6 +169,20 @@ class CallingJob(unittest.TestCase):
         jobs = "  one:\n    permissions: { contents: read }\n"
         with self.assertRaisesRegex(ValueError, "one to a line"):
             render("calling-job", reusable(jobs=jobs))
+
+
+@needs_yq
+class Caller(unittest.TestCase):
+    def test_a_list_passed_shows_below_its_input_one_entry_a_line(self):
+        text = (
+            "on: push\npermissions: {}\njobs:\n  release:\n"
+            "    uses: ./.github/workflows/release.yml\n    with:\n      release-branch: Release\n"
+            "      shipped-paths: |-\n        src/**\n        lib/**\n"
+        )
+        row = cells(render("caller", text, ".github-example.yml").splitlines()[-1])
+        self.assertEqual(
+            row[3], "`release-branch`: `Release`<br />`shipped-paths`:<br />`src/**`<br />`lib/**`"
+        )
 
 
 class Markers(unittest.TestCase):
