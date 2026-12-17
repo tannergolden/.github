@@ -145,12 +145,12 @@ This repository's [`.github/release.yml`](../../.github/release.yml) sorts them 
 groups [Release Notes & Changelog][notes] sets, and leaves the promotions out. Copy it to sort a
 repository's notes the same way.
 
-The job fails when it refuses the tag, or when a step cannot finish, and warns when the notes have
-no groups. Its last step writes the run summary on every outcome but a cancelled run. The summary's
-heading gives an icon and the outcome. ✅ means the tag passed, and its release was drafted,
-published, filled in or already there. ⚠️ means the tag passed, but the notes the job wrote have no
-groups. ❌ means the tag was refused, or the run could not finish. ➖ marks a release event, on which
-the job checks nothing.
+The job fails when it refuses the tag, or when a step cannot finish. It warns when the notes have no
+groups, and when a `shipped-paths` line holds a comma, since each line is one pattern. Its last step
+writes the run summary on every outcome but a cancelled run. The summary's heading gives an icon and
+the outcome. ✅ means the tag passed, and its release was drafted, published, filled in or already
+there. ⚠️ means the tag passed, but the notes the job wrote have no groups. ❌ means the tag was
+refused, or the run could not finish. ➖ marks a release event, on which the job checks nothing.
 
 Below the heading, a lead gives the check's result in a sentence, or the reason it refused the tag.
 Then come its parts, each marked not run where an earlier step stopped the job:
@@ -271,6 +271,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `<tag> is not the next candidate for <version>: tag v<version>-rc.<n>.`                                                                                                            | The candidate's N is not one more than the highest among its version's candidate tags                                                        | Tag the candidate the message names                                                                                                                         |
 | `<tag> does not hold the code <candidate> was validated with. Tag a new candidate from the pre-release branch, and release that.`                                                  | The release's tree differs from that of `<candidate>`, the last released candidate, as when a change reached the pre-release branch after it | Tag a candidate on the pre-release branch and validate it, then tag the release                                                                             |
 | `Nothing since <previous> changes what ships (<n> commit(s), each docs, test or ci, or labelled 'semver: none'), so there is nothing to release.`                                  | No change since the previous release counts for a release                                                                                    | Tag again once a change that ships has merged                                                                                                               |
+| `The shipped-paths line '<line>' holds a comma, but each line is one pattern. Write one pattern a line.`                                                                           | A line of `shipped-paths` holds a comma: most likely two patterns, read as one that matches no file                                          | Write one pattern a line. A pattern that holds a comma on purpose matches as written                                                                        |
 | `The commits since <previous> call for a <step> release, but <tag> is a <step> one.`                                                                                               | The version moves less far from the previous release than its changes call for                                                               | Tag a version that moves that far. The summary's table shows what each change counts as, and why                                                            |
 | `The run does not name one release workflow to run the script of: <entries>.`                                                                                                      | The run's list of the reusable workflows it called names no `release.yml`, or more than one that the job cannot choose between               | Call `release.yml` once, from `.github`, as [Calling It](#-calling-it) shows                                                                                |
 | `The notes are not sorted into groups and list the promotions too, since this repository has no .github/release.yml. Copy the one beside this workflow to sort them by label.`     | Neither the tag nor the default branch holds `.github/release.yml` or `.github/release.yaml`. The job still passes                           | Copy [`.github/release.yml`](../../.github/release.yml) into the repository for its next release, and sort this draft's notes by hand before you publish it |

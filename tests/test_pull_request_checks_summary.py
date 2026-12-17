@@ -142,6 +142,20 @@ class SignOff(unittest.TestCase):
             "- **Exempt accounts:** `ci-bot`\n",
         )
 
+    def test_a_bot_sign_off_line_with_a_comma_is_warned_about(self):
+        # Each line is one pair, so a comma most likely joins two, and the second then becomes
+        # part of the first's address.
+        pairs = "dependabot[bot]=support@github.com, x[bot]=50%@example.com\ny[bot]=y@example.com"
+        result = self.check([signed(1)], BOT_SIGN_OFFS=pairs)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Sign-off::The bot-sign-offs line 'dependabot[bot]=support@github.com, "
+            "x[bot]=50%25@example.com' holds a comma, but each line is one pair. Write one pair a "
+            "line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 1, result.log)
+
     def test_each_problem_is_a_row_linked_to_its_commit(self):
         commits = [
             signed(1, ""),

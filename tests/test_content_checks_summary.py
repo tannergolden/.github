@@ -619,6 +619,23 @@ class ProseLint(unittest.TestCase):
             job.results["files"].log,
         )
 
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one glob, so a comma most likely joins two, which as one match nothing.
+        job = self.job(INCLUDE="**/*.md, docs/**\n**/*.mdx", EXCLUDE="vendor/**,dist/**\n50%,x")
+        job.run()
+        log = job.results["files"].log
+        for name, line in (
+            ("include", "**/*.md, docs/**"),
+            ("exclude", "vendor/**,dist/**"),
+            ("exclude", "50%25,x"),
+        ):
+            self.assertIn(
+                f"::warning title=Prose lint::The {name} line '{line}' holds a comma, but each "
+                "line is one glob. Write one glob a line.\n",
+                log,
+            )
+        self.assertEqual(log.count("holds a comma"), 3, log)
+
     def test_no_files_is_nothing_to_do(self):
         # Exclude leaves out every file include matches, or include names no glob, which checks
         # no file rather than every one Git tracks.

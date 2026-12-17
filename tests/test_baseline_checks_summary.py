@@ -1137,6 +1137,26 @@ class RepositoryHygiene(unittest.TestCase):
             "- **Size limit:** 1,000 bytes a file, unless Git LFS holds it\n",
         )
 
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two, which as one match nothing.
+        self.repo.commit(GOOD)
+        result = self.check(
+            REQUIRED="README.md, .gitignore",
+            NEVER="**/node_modules/**\n**/.env,**/50%.log",
+            ALLOWED="**/.env.example, **/.env.sample",
+        )
+        for name, line, noun in (
+            ("required-files", "README.md, .gitignore", "file"),
+            ("never-committed", "**/.env,**/50%25.log", "glob"),
+            ("allowed-committed", "**/.env.example, **/.env.sample", "glob"),
+        ):
+            self.assertIn(
+                f"::warning title=Repository hygiene::The {name} line '{line}' holds a comma, "
+                f"but each line is one {noun}. Write one {noun} a line.\n",
+                result.log,
+            )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
+
     def test_on_a_pull_request_it_names_the_merge_commit_it_checked(self):
         head = self.repo.commit(GOOD)
         result = self.check(EVENT="pull_request", NUMBER="12", BASE_REF="Development")

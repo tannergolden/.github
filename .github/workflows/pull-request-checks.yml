@@ -173,6 +173,12 @@ jobs:
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
           bot_emails = {}
           for pair in os.environ["BOT_SIGN_OFFS"].splitlines():
+              # Each line is one pair, so a comma most likely joins two, and the second then
+              # becomes part of the first's address. A line holds no line break, and a workflow
+              # command's message turns %25 back into %, so only that is escaped.
+              if "," in pair:
+                  shown = pair.strip().replace("%", "%25")
+                  print(f"::warning title=Sign-off::The bot-sign-offs line '{shown}' holds a comma, but each line is one pair. Write one pair a line.")
               if "=" in pair:
                   login, email = pair.split("=", 1)
                   bot_emails[login.strip()] = email.strip().lower()

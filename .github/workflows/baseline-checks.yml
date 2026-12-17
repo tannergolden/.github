@@ -993,6 +993,15 @@ jobs:
               sys.__excepthook__(kind, error, trace)
 
           sys.excepthook = crashed
+          # Each line is one entry, so a comma most likely joins two, which as one line match
+          # nothing. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for name, key, noun in (("required-files", "REQUIRED", "file"), ("never-committed", "NEVER", "glob"),
+                                  ("allowed-committed", "ALLOWED", "glob")):
+              for line in lines(key):
+                  if "," in line:
+                      shown = line.replace("%", "%25")
+                      print(f"::warning title=Repository hygiene::The {name} line '{shown}' holds a comma, but each line is one {noun}. Write one {noun} a line.")
           problems = []  # (path, line, message)
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 
