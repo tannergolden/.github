@@ -420,6 +420,96 @@ class IsolatedPython(unittest.TestCase):
         self.assertTrue(calls, "found no python3 call to check")
 
 
+SCRIPTS = WORKFLOWS.parent / "scripts"
+NAME = r"[A-Z_][A-Z0-9_]*"
+# How a script reads a name: in the shell, in Python and in a jq filter. The shell's pattern
+# passes over jq's $ENV.NAME, which the last one reads.
+READS = (
+    rf"\$\{{?(?!ENV\.)({NAME})",
+    rf"environ\[[\"']({NAME})[\"']\]",
+    rf"environ\.get\([\"']({NAME})[\"']",
+    rf"getenv\([\"']({NAME})[\"']",
+    rf"(?:\$ENV|\benv)\.({NAME})",
+)
+# A name a shell script sets itself, to read or to hand to a command it starts.
+SETS = rf"(?:^|[\s;(&|])(?:export\s+)?({NAME})="
+# Names a step may read that no env block sets: CI, HOME and PATH, which the runner sets with
+# every GITHUB_ and RUNNER_ name, and names bash sets itself.
+GIVEN = {"CI", "HOME", "PATH", "PIPESTATUS", "PWD", "RANDOM", "SRANDOM"}
+# The token names each tool a step calls reads, as its --help lists them.
+TOOL_READS = {
+    "gh": {"GH_TOKEN", "GITHUB_TOKEN"},
+    "lychee": {"GITHUB_TOKEN"},
+    "zizmor": {"GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"},
+}
+
+
+def reads(script):
+    """The names a script reads by name."""
+    return {name for pattern in READS for name in re.findall(pattern, script)}
+
+
+def reads_name(text, name):
+    """Whether a script, a script file it runs or a tool it calls reads NAME: by name, through a
+    quoted name it looks up, or through an f-string the name fits."""
+    if name in reads(text) or re.search(rf"[\"']{name}[\"']", text):
+        return True
+    for template in re.findall(r"environ\[f[\"']([^\"']+)[\"']\]", text):
+        if re.fullmatch(re.sub(r"\{[^}]*\}", "[A-Z0-9_]+", template), name):
+            return True
+    return any(
+        name in names and re.search(rf"\b{tool}\b", text) for tool, names in TOOL_READS.items()
+    )
+
+
+@needs_yq
+class StepEnvironments(unittest.TestCase):
+    """A run step's env block sets each name its script reads, and the script reads each name the
+    block sets, so a name spelled two ways, or left behind when a script stops reading it, fails
+    here. A name read by a script file the step runs, or by a tool it calls, counts as read. It
+    checks names, not values: a name set from the wrong field passes it."""
+
+    def test_each_run_step_sets_what_it_reads_and_reads_what_it_sets(self):
+        checked = 0
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            workflow = read(path)
+            in_workflow = ""
+            for job_id, job in (workflow.get("jobs") or {}).items():
+                inherited = {**(workflow.get("env") or {}), **(job.get("env") or {})}
+                in_job = ""
+                for step in job.get("steps") or []:
+                    if "run" not in step:
+                        continue
+                    checked += 1
+                    script, env = step["run"], step.get("env") or {}
+                    text = script + "".join(
+                        (SCRIPTS / name).read_text(encoding="utf-8")
+                        for name in re.findall(r"\.github/scripts/([\w.-]+\.py)", script)
+                    )
+                    in_job += text
+                    known = {*env, *inherited, *GIVEN, *re.findall(SETS, script, re.M)}
+                    unset = sorted(
+                        name
+                        for name in reads(script) - known
+                        if not name.startswith(("GITHUB_", "RUNNER_"))
+                    )
+                    unread = sorted(name for name in env if not reads_name(text, name))
+                    with self.subTest(workflow=path.name, job=job_id, step=step.get("name")):
+                        self.assertEqual(
+                            [f"reads {name}, which no env block sets" for name in unset]
+                            + [f"sets {name}, which nothing reads" for name in unread],
+                            [],
+                        )
+                for name in job.get("env") or {}:
+                    with self.subTest(workflow=path.name, job=job_id, env=name):
+                        self.assertTrue(reads_name(in_job, name), f"no step reads {name}")
+                in_workflow += in_job
+            for name in workflow.get("env") or {}:
+                with self.subTest(workflow=path.name, env=name):
+                    self.assertTrue(reads_name(in_workflow, name), f"no step reads {name}")
+        self.assertTrue(checked, "found no run step to check")
+
+
 @needs_yq
 class CallerConcurrency(unittest.TestCase):
     def test_the_sweeps_run_one_at_a_time_however_they_start(self):
