@@ -9,7 +9,17 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, load, needs_yq, repo
+from fake_api import (
+    DEFAULT_BRANCH,
+    DOT_GITHUB,
+    OWNER,
+    Fake,
+    area,
+    base_routes,
+    load,
+    needs_yq,
+    repo,
+)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 SHARED_BASELINE_CHECKS = (
@@ -29,12 +39,18 @@ jobs:
 """
 
 
-def files(**workflows):
-    """Workflow files by name, plus the shared workflows .github serves, which the script reads at
-    the ref a caller pins."""
-    found = {f".github/workflows/{name}.yml": text for name, text in workflows.items()}
-    found[".github/workflows/baseline-checks.yml"] = SHARED_BASELINE_CHECKS
-    found[".github/workflows/dependency-review.yml"] = SHARED_DEPENDENCY_REVIEW
+def files(repository=f"{OWNER}/x", **workflows):
+    """The repository's workflow files by name, on its default branch, plus the shared workflows
+    .github serves at the ref a caller pins and on its own default branch, keyed as the fake API
+    keys them."""
+    found = {
+        f"{repository}/.github/workflows/{name}.yml@{DEFAULT_BRANCH}": text
+        for name, text in workflows.items()
+    }
+    shared = f"{DOT_GITHUB}/.github/workflows"
+    for ref in ("abc", DEFAULT_BRANCH):
+        found[f"{shared}/baseline-checks.yml@{ref}"] = SHARED_BASELINE_CHECKS
+        found[f"{shared}/dependency-review.yml@{ref}"] = SHARED_DEPENDENCY_REVIEW
     return found
 
 
@@ -57,6 +73,24 @@ class RequiredChecks(unittest.TestCase):
         )
         self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
+    def test_a_shared_check_is_read_from_dot_github_at_the_pinned_ref(self):
+        # Since the pin, .github's default branch has renamed the job, and the calling repository
+        # has a file of its own by that name.
+        shared = ".github/workflows/baseline-checks.yml"
+        workflows = files(secret=caller("baseline-checks", f"{DOT_GITHUB}/{shared}"))
+        workflows[f"{DOT_GITHUB}/{shared}@{DEFAULT_BRANCH}"] = SHARED_BASELINE_CHECKS.replace(
+            "Gitleaks", "Secrets"
+        )
+        workflows[f"{OWNER}/x/{shared}@{DEFAULT_BRANCH}"] = SHARED_BASELINE_CHECKS.replace(
+            "Gitleaks", "Own scan"
+        )
+        self.assertEqual(self.checks(workflows)[0], ["baseline-checks / Gitleaks"])
+
+    def test_a_uses_line_may_name_the_account_in_any_case(self):
+        workflow = f"{OWNER.capitalize()}/.github/.github/workflows/baseline-checks.yml"
+        found, _ = self.checks(files(secret=caller("baseline-checks", workflow)))
+        self.assertEqual(found, ["baseline-checks / Gitleaks"])
+
     def test_every_shared_check_that_judges_a_change_is_required_and_no_labeler(self):
         workflows = files()
         jobs, judged = [], []
@@ -65,40 +99,48 @@ class RequiredChecks(unittest.TestCase):
                 f"  {job}:\n    name: Run {job}\n    runs-on: ubuntu-24.04\n    steps: []\n"
                 for job in sorted(judges)
             )
-            workflows[f".github/workflows/{name}.yml"] = "jobs:\n" + body
+            workflows[f"{DOT_GITHUB}/.github/workflows/{name}.yml@abc"] = "jobs:\n" + body
             jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
             judged += [f"{name} / Run {job}" for job in judges]
         for name in ("pr-labels", "pr-size", "merge-conflict"):
-            workflows[f".github/workflows/{name}.yml"] = (
+            workflows[f"{DOT_GITHUB}/.github/workflows/{name}.yml@abc"] = (
                 "jobs:\n  label:\n    name: Label\n    runs-on: ubuntu-24.04\n    steps: []\n"
             )
             jobs.append(f"  {name}:\n    uses: {OWNER}/.github/.github/workflows/{name}.yml@abc\n")
-        workflows[".github/workflows/pr.yml"] = "on:\n  pull_request:\njobs:\n" + "".join(jobs)
+        caller_file = f"{OWNER}/x/.github/workflows/pr.yml@{DEFAULT_BRANCH}"
+        workflows[caller_file] = "on:\n  pull_request:\njobs:\n" + "".join(jobs)
         found, _ = self.checks(workflows)
         self.assertEqual(found, sorted(judged))
 
     def test_a_labeler_beside_a_check_in_one_workflow_is_not_required(self):
         name, (job,) = next((n, j) for n, j in self.m.CHECK_JOBS.items() if len(j) == 1)
         workflows = files(pr=caller(name, f"{OWNER}/.github/.github/workflows/{name}.yml"))
-        workflows[f".github/workflows/{name}.yml"] = (
+        workflows[f"{DOT_GITHUB}/.github/workflows/{name}.yml@abc"] = (
             f"jobs:\n  {job}:\n    name: Judge\n    runs-on: x\n    steps: []\n"
             "  label:\n    name: Label\n    runs-on: x\n    steps: []\n"
         )
         self.assertEqual(self.checks(workflows)[0], [f"{name} / Judge"])
 
-    def test_a_workflow_filtered_by_path_is_not_required(self):
-        filtered = (
-            "on:\n  pull_request:\n    paths: ['src/**']\n"
-            "jobs:\n  lint:\n    runs-on: x\n    steps: []\n"
-        )
-        found, notes = self.checks(files(lint=filtered))
-        self.assertEqual(found, [])
-        self.assertIn(
-            ".github/workflows/lint.yml filters its pull_request trigger by paths, so no "
-            "ruleset requires its checks: every required check runs on every pull request "
-            "(Branch Protection)",
-            notes,
-        )
+    def test_a_workflow_filtered_by_branch_or_path_is_not_required(self):
+        for key, value in {
+            "branches": "[Development]",
+            "branches-ignore": "[Experimental]",
+            "paths": "['src/**']",
+            "paths-ignore": "['docs/**']",
+        }.items():
+            with self.subTest(key):
+                filtered = (
+                    f"on:\n  pull_request:\n    {key}: {value}\n"
+                    "jobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+                )
+                found, notes = self.checks(files(lint=filtered))
+                self.assertEqual(found, [])
+                self.assertIn(
+                    f".github/workflows/lint.yml filters its pull_request trigger by {key}, so "
+                    "no ruleset requires its checks: every required check runs on every pull "
+                    "request (Branch Protection)",
+                    notes,
+                )
 
     def test_a_workflow_that_never_runs_on_pull_requests_is_not_required(self):
         found, _ = self.checks(
@@ -116,7 +158,9 @@ class RequiredChecks(unittest.TestCase):
     def test_a_local_call_counts_only_in_the_dot_github_repository(self):
         local = caller("baseline-checks", "./.github/workflows/baseline-checks.yml", ref="")
         self.assertEqual(self.checks(files(secret=local))[0], [])
-        found, _ = self.checks(files(secret=local), full_name=DOT_GITHUB, name=".github")
+        found, _ = self.checks(
+            files(DOT_GITHUB, secret=local), full_name=DOT_GITHUB, name=".github"
+        )
         self.assertEqual(found, ["baseline-checks / Gitleaks"])
 
     def test_own_checks_are_named_by_job_and_by_matrix_value(self):
@@ -227,10 +271,6 @@ def runs(condition, github, inputs=None, status="success"):
         "null": None,
     }
     return bool(eval(f"({python})", {"__builtins__": {}}, names))
-
-
-# The default branch of a repository here, as fake_api's repository has it.
-DEFAULT_BRANCH = "Development"
 
 
 def refs(event, spec):
@@ -535,7 +575,7 @@ class CodeQLWorkflow(unittest.TestCase):
     def test_a_codeql_workflow_turns_default_setup_off(self):
         run = area(
             self.m,
-            Fake(files={".github/workflows/codeql.yml": CODEQL}),
+            Fake(files=files(codeql=CODEQL)),
             repo(self.m),
             "code_scanning",
         )
@@ -550,22 +590,20 @@ class CodeQLWorkflow(unittest.TestCase):
     def test_with_default_setup_off_a_codeql_workflow_needs_nothing(self):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        fake = Fake(routes, files={".github/workflows/codeql.yml": CODEQL})
+        fake = Fake(routes, files=files(codeql=CODEQL))
         run = area(self.m, fake, repo(self.m, open_pull_requests=True), "code_scanning")
         self.assertEqual((run.changes, run.notes), ([], []))
 
     def test_a_codeql_workflow_on_pull_requests_earns_the_code_scanning_rule(self):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        run = self.m.Repository(
-            Fake(routes, files={".github/workflows/codeql.yml": CODEQL}), repo(self.m), "x"
-        )
+        run = self.m.Repository(Fake(routes, files=files(codeql=CODEQL)), repo(self.m), "x")
         self.assertIs(run.codeql_languages(), True)
 
     def test_uploading_another_tool_s_results_is_not_codeql(self):
         run = area(
             self.m,
-            Fake(files={".github/workflows/scan.yml": UPLOAD_ONLY}),
+            Fake(files=files(scan=UPLOAD_ONLY)),
             repo(self.m),
             "code_scanning",
         )
@@ -610,7 +648,7 @@ jobs:
       - uses: ./local-action
       - uses: docker://alpine:3
 """
-        run = area(m, Fake(files={".github/workflows/reuse.yml": reuse}), repo(m), "actions")
+        run = area(m, Fake(files=files(reuse=reuse)), repo(m), "actions")
         self.assertEqual(
             run.changes,
             [
