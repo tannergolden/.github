@@ -38,12 +38,13 @@ on:
       labels:
         description: >-
           The five size labels from smallest to largest, comma-separated. Each must already exist
-          in the repository.
+          in the repository. Any other count, empty included, fails the job.
         type: string
         required: false
         default: 'size: extra small, size: small, size: medium, size: large, size: extra large'
       lockfiles:
-        description: Newline-separated file names left out of the count wherever they sit.
+        description: >-
+          Newline-separated file names left out of the count wherever they sit. Empty for none.
         type: string
         required: false
         default: |-
@@ -73,14 +74,15 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions, which are not sized and take
-          only promotion-label.
+          only promotion-label. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
       type-labels:
         description: >-
           Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
-          none.
+          none, and empty adds none for any title. A Dependabot fix of an alert takes the label
+          security pairs with, or type: security if security is left out.
         type: string
         required: false
         default: |-
@@ -98,7 +100,8 @@ on:
           security=type: security
       no-release-types:
         description: >-
-          Comma-separated title types that change nothing that ships, so take 'semver: none'.
+          Comma-separated title types that change nothing that ships, so take 'semver: none'. Empty
+          for none.
         type: string
         required: false
         default: docs, test, ci

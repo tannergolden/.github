@@ -9,22 +9,28 @@ on:
   workflow_call:
     inputs:
       review-label:
-        description: The label of an issue whose pull request is open and waiting for review.
+        description: >-
+          The label of an issue whose pull request is open and waiting for review. Empty is not
+          supported.
         type: string
         required: false
         default: 'status: needs review'
       progress-label:
-        description: The label of an issue someone is working on.
+        description: The label of an issue someone is working on. Empty sets none.
         type: string
         required: false
         default: 'status: in progress'
       release-label:
-        description: The label of a closed issue whose fix merged but has not shipped.
+        description: >-
+          The label of a closed issue whose fix merged but has not shipped. Empty is not
+          supported.
         type: string
         required: false
         default: 'status: awaiting release'
       status-prefix:
-        description: The prefix every status label shares; an issue carries one at a time.
+        description: >-
+          The prefix every status label shares; an issue carries one at a time. Empty fails the
+          job, since every label would count.
         type: string
         required: false
         default: 'status: '
