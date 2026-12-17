@@ -146,7 +146,10 @@ This is a rule, not a preference:
 
 ### Workflow Authoring
 
-- **Every workflow runs on an event or a schedule**, never a manual trigger.
+- **Every workflow runs on an event or a schedule**, never a manual trigger, except the account's
+  settings workflow and the `⏰ Schedule` caller, as
+  [Continuous Integration & Delivery](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause)
+  allows.
 - **Grant nothing by default**: open with `permissions: {}`, and give each job only what it needs,
   with a comment that says why.
 - **Pin every action from another repository to a full commit SHA**, with its version in a comment.
