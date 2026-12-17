@@ -42,23 +42,15 @@ on:
         type: string
         required: false
         default: Experimental, Development, Preview, Release
-      run-on-private:
-        description: >-
-          Run on a private repository. Leave false unless the repository has GitHub Code Security or
-          GitHub Advanced Security, without which dependency review refuses to run. Only a GitHub
-          Team or Enterprise plan can buy them, so no private repository of a personal account can.
-        type: boolean
-        required: false
-        default: false
 
 permissions: {}
 
 jobs:
   review:
     name: Dependency review
-    if: >-
-      github.event_name == 'pull_request' &&
-      (!github.event.repository.private || inputs.run-on-private)
+    # In a private repository, dependency review runs only with GitHub Code Security or GitHub
+    # Advanced Security, which only a Team or Enterprise plan can buy, so the job skips there.
+    if: github.event_name == 'pull_request' && !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
