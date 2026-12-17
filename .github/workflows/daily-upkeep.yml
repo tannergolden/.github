@@ -12,12 +12,14 @@ on:
       waiting-label:
         description: >-
           The label an item waiting on its author carries. Only items carrying it can go stale.
+          Empty is not supported, since Stale would then act on any quiet item.
         type: string
         required: false
         default: 'status: needs info'
       stale-label:
         description: >-
-          The label Stale sets on an item gone quiet, and takes off once its author answers.
+          The label Stale sets on an item gone quiet, and takes off once its author answers. Empty
+          is not supported.
         type: string
         required: false
         default: 'status: stale'
@@ -39,7 +41,7 @@ on:
         required: false
         default: 14
       exempt-labels:
-        description: Comma-separated labels that keep an item from going stale.
+        description: Comma-separated labels that keep an item from going stale. Empty for none.
         type: string
         required: false
         default: 'pinned,status: blocked,status: on hold,priority: critical,priority: high'

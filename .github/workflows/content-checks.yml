@@ -9,14 +9,14 @@ on:
   workflow_call:
     inputs:
       include:
-        description: Newline-separated globs of the Markdown files to check.
+        description: Newline-separated globs of the Markdown files to check. Empty checks none.
         type: string
         required: false
         default: '**/*.md'
       exclude:
         description: >-
-          Newline-separated globs to leave out, such as vendored or generated files. node_modules
-          is always left out.
+          Newline-separated globs to leave out, such as vendored or generated files. Empty for
+          none. node_modules is always left out.
         type: string
         required: false
         default: ''
@@ -57,8 +57,8 @@ on:
         default: true
       forbidden-characters:
         description: >-
-          Characters that may not appear anywhere in the checked files. The default is the em dash
-          (U+2014), which Document Styling forbids.
+          Characters that may not appear anywhere in the checked files. Empty for none. The default
+          is the em dash (U+2014), which Document Styling forbids.
         type: string
         required: false
         default: "\u2014"
@@ -156,7 +156,9 @@ on:
         required: false
         default: all rights reserved
       conflict-label:
-        description: The label a conflicting pull request carries. It must already exist in the repository.
+        description: >-
+          The label a conflicting pull request carries. It must already exist in the repository.
+          Empty is not supported.
         type: string
         required: false
         default: 'status: conflict'

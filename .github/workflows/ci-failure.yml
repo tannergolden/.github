@@ -9,12 +9,14 @@ on:
   workflow_call:
     inputs:
       label:
-        description: The label the tracking issue carries. It is added only if it already exists.
+        description: >-
+          The label the tracking issue carries. It is added only if it already exists. Empty is
+          not supported.
         type: string
         required: false
         default: 'ci: failure'
       long-lived-branches:
-        description: Comma-separated branches whose failures are tracked.
+        description: Comma-separated branches whose failures are tracked. Empty tracks none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
