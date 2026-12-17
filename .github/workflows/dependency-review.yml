@@ -73,9 +73,9 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
-          # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
-          # branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A fork's branch of the same name is not a promotion.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: findings are reported, not failed."
             echo "warn-only=true" >> "$GITHUB_OUTPUT"
           else

@@ -87,6 +87,15 @@ class DependencyReview(unittest.TestCase):
                 continues = value(self.review.get("continue-on-error", False), context)
                 self.assertIs(continues, promotion)
 
+    def test_a_list_written_over_lines_names_each_of_its_branches(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = run(self.script, {**ENV, "HEAD_REF": head, "LONG_LIVED": written})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("warn-only=true\n", result.outputs)
+
     def test_a_review_that_could_not_finish_fails_even_on_a_promotion(self):
         """The action sets dependency-changes once its API calls have answered, whatever it found,
         since a problem marks it failed without stopping it, so a failed review without the output
