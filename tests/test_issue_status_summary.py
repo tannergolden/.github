@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+from test_issue_status import issue_labels
 from test_workflows import Context, runs
 
 REVIEW = "status: needs review"
@@ -346,7 +347,7 @@ class IssueStatus(unittest.TestCase):
                     route(
                         r"/issues/5/labels/status%3A%20in", method="DELETE", status=1, stderr=error
                     ),
-                    route(r"/issues/5/labels$", [REVIEW, PROGRESS]),
+                    issue_labels(5, REVIEW, PROGRESS),
                 ],
                 f"| {link('issues', 5)} | `status: needs review`, `status: in progress` | "
                 "`status: in progress` | closed as not planned; stopped at the failed call |",
@@ -368,7 +369,7 @@ class IssueStatus(unittest.TestCase):
     def test_an_issue_closed_as_not_planned_loses_its_pull_request_status(self):
         for reason, how in (("not_planned", "as not planned"), ("duplicate", "as a duplicate")):
             with self.subTest(reason):
-                labels = route(r"/issues/5/labels$", [REVIEW, "type: bug"])
+                labels = issue_labels(5, REVIEW, "type: bug")
                 result = self.status([labels, *WRITES], **{**CLOSED, "STATE_REASON": reason})
                 self.assertEqual(result.code, 0, result.log)
                 self.assertTrue(
@@ -394,7 +395,7 @@ class IssueStatus(unittest.TestCase):
         }
         for outcome, labels in cases.items():
             with self.subTest(outcome):
-                found = [route(r"/issues/5/labels$", labels), *WRITES]
+                found = [issue_labels(5, *labels), *WRITES]
                 result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
                 self.assertEqual(result.code, 0, result.log)
                 self.assertFalse(result.called("DELETE", "labels"))
@@ -404,7 +405,7 @@ class IssueStatus(unittest.TestCase):
                 self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
 
     def issue_closed(self, closer, labels=(REVIEW,)):
-        found = [answer(closer=closer), route(r"/issues/5/labels$", list(labels)), LABELS, *WRITES]
+        found = [answer(closer=closer), issue_labels(5, *labels), LABELS, *WRITES]
         return self.status(found, **CLOSED)
 
     def test_an_issue_closed_by_a_merged_pull_request_awaits_release(self):
