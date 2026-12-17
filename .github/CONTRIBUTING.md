@@ -71,7 +71,9 @@ every issue, discussion, pull request, review and commit.
 ### 3. Branching
 
 - **Start from the default branch and open the pull request into it.** Other long-lived branches
-  take promotions, not topic branches.
+  take promotions, not topic branches, unless the change is a spike or a hotfix, as
+  [Branching Strategy & Workflow](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-topic-branches)
+  sets out.
 - **Name the branch `<type>/<topic>`**: a commit type below, then what the work is, as in
   `feat/sign-in-page` or `fix/login-error`.
 - **Never name it after who or which tool made it.** Made-up names like
