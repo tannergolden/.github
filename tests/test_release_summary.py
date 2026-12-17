@@ -443,6 +443,23 @@ class StepsLeaveTheirParts(unittest.TestCase):
         self.assertTrue(result.called("PATCH", "releases/5"))
         self.assertIn("### ✅ Release: filled in the notes of `v1.2.0`", self.summarize())
 
+    def test_only_the_tag_s_own_draft_gets_the_notes(self):
+        # Another tag's draft comes first, and this tag's draft has a title that is not its tag.
+        other = "https://github.com/owner/repo/releases/tag/untagged-6"
+        titled = {**listed_release(5, URL, "v1.2.0"), "name": "Faster sign-in"}
+        notes = "## What's Changed\n\n* Faster sign-in"
+        result = self.draft(
+            route(r"/releases\?per_page=100", [listed_release(6, other, "v1.3.0"), titled]),
+            route(r"/releases/generate-notes$", {"name": "v1.2.0", "body": notes}, method="POST"),
+            route(r"/releases/\d+$", "{}", method="PATCH"),
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("PATCH", "releases/5"))
+        self.assertFalse(result.called("PATCH", "releases/6"))
+        self.assertIn(f"release-url={URL}", result.outputs)
+        # The file the PATCH sends holds the generated notes.
+        self.assertEqual(Path(self.runner, "notes.md").read_text(encoding="utf-8"), f"{notes}\n")
+
     def test_notes_with_no_release_config_are_recorded_ungrouped(self):
         fixture_git(self.checkout, "rm", "-q", ".github/release.yml")
         fixture_git(self.checkout, "commit", "-q", "-m", "ci: 👷 drop it")
