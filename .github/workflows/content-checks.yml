@@ -57,8 +57,10 @@ on:
         default: true
       forbidden-characters:
         description: >-
-          Characters that may not appear anywhere in the checked files. Empty for none. The default
-          is the em dash (U+2014), which Document Styling forbids.
+          Characters that may not appear anywhere in the checked files, written together: a comma
+          or space between them is forbidden too. In YAML, "\u2014\u2013" forbids the em and en
+          dashes. Empty for none. The default is the em dash (U+2014), which Document Styling
+          forbids.
         type: string
         required: false
         default: "\u2014"
