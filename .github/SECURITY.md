@@ -123,7 +123,8 @@ Every repository on the account has:
 
 - **Dependabot alerts and security updates**, which warn of a dependency with a known vulnerability
   or one that is malware, and open a pull request that moves it to a fixed version.
-- **Secret scanning**, which looks for committed credentials in every pull request and push.
+- **Secret scanning** of every pull request and push, for committed credentials, once the
+  repository calls the account's shared checks.
 
 A public repository also turns on private vulnerability reporting, GitHub's secret scanning with
 push protection, code scanning with CodeQL, and dependency review, which flags a vulnerable
