@@ -1,0 +1,301 @@
+<!--
+title: '🛠️ CHANGING A UNIVERSAL WORKFLOW'
+description: 'How to change a universal workflow in this repository: where it and its tests live, running the checks as CI runs them, adding a job, input, output or permission, the breaking-change check, the generated doc blocks and the pull request. Read it before you change a universal workflow.'
+type: guide
+keywords: [universal workflows, reusable workflows, workflow_call, breaking changes, doc blocks, unittest, ruff, actionlint]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🛠️ CHANGING A UNIVERSAL WORKFLOW
+
+<a name="top"></a>
+
+**How a change to a universal workflow is made, checked and documented here.**
+
+_The workflow, its tests and its page change in one pull request._
+
+</div>
+
+---
+
+## 💡 What This Covers
+
+This page is for anyone who changes a universal workflow in this repository: the owner, an AI agent,
+or a contributor. It takes the change step by step, from finding the files to the pull request that
+carries it.
+
+The standard sets the rules a universal workflow follows: [The Universal Rules][rules],
+[Coping With Every Repository][coping], [What A Repository May Change][may-change] and
+[Changing A Universal Workflow][changing]. This page says how to carry them out here. Two pages own
+the rest:
+
+- [Versioning & Rollout](Versioning-&-Rollout.md) sets out the breaking-change check in full, and
+  how a change reaches other repositories through a release.
+- [Pull Request Checks](Pull-Request-Checks.md) sets out the rules a pull request's commits, title,
+  description and branch must pass.
+
+---
+
+## 🗂️ Where It Lives
+
+| What                         | Where                                                                                                                                                 |
+| :--------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The universal workflows      | `.github/workflows/<name>.yml`: each file whose name does not start with a dot and that has a `workflow_call` trigger                                 |
+| The scripts some of them run | `.github/scripts/`                                                                                                                                    |
+| This repository's callers    | `.github/workflows/.github-<caller>.yml`, which call the universal workflows by local path, as [Callers](../references/Callers.md) shows              |
+| The tests                    | `tests/`: one or more `test_*.py` files for each workflow, `test_workflows.py` for rules across every workflow file, and `test_docs.py` for the pages |
+| The pages                    | `docs/distribution/` or `docs/operations/`, one for each universal workflow, named after its `name:`                                                  |
+| The required shared checks   | `CHECK_JOBS` in [`repository-settings.py`](../../.github/scripts/repository-settings.py): the jobs of each universal workflow that a ruleset requires |
+
+A workflow's tests run its steps as the workflow runs them, with the fake `gh` in
+[`tests/fake_gh.py`](../../tests/fake_gh.py), so they need no network and no token. Find the tests
+that read a workflow by its file name's stem:
+
+```bash
+grep -l 'content-checks' tests/*.py
+```
+
+---
+
+## 🧪 Running The Checks Locally
+
+Every pull request here runs [🔀 Pull Request](../../.github/workflows/.github-pull-request.yml). Its
+`test` and `lint` jobs are this repository's own checks, and its `baseline-checks` and
+`content-checks` jobs call [Baseline Checks](Baseline-Checks.md) and
+[Content Checks](Content-Checks.md) from your branch. Run the same commands before you push, from
+the repository's root.
+
+1. **Install the tools** at the versions the workflow files pin, and check each download's SHA-256
+   as the step that installs it does:
+
+   | Tool              | Checks                                        | Pinned in                                                                         |
+   | :---------------- | :-------------------------------------------- | :-------------------------------------------------------------------------------- |
+   | yq                | Nothing: it parses the workflow files         | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
+   | ruff              | The Python in `.github/scripts/` and `tests/` | `RUFF_REQUIREMENT`, in the `lint` job of `.github-pull-request.yml`               |
+   | actionlint        | Workflow syntax and expressions               | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
+   | zizmor            | Workflow security flaws                       | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
+   | markdownlint-cli2 | Markdown structure                            | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
+   | Prettier          | Markdown formatting                           | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
+   | typos             | Spelling                                      | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
+   | lychee            | Links and anchors                             | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
+
+   Away from CI, a test that parses workflow files skips when yq is missing, so a run without it
+   passes without checking them.
+
+2. **Run the tests** for the workflow you change first, then all of them as the `test` job does:
+
+   ```bash
+   python3 -m unittest discover --start-directory tests --pattern 'test_content_checks*.py'
+   python3 -m unittest discover --start-directory tests --verbose
+   ```
+
+3. **Lint the Python** as the `lint` job does, without its `--output-format github`:
+
+   ```bash
+   ruff check --select E,F,B --line-length 100 .github/scripts tests
+   ruff format --check --line-length 100 .github/scripts tests
+   ```
+
+4. **Run the breaking-change check** as the `lint` job does, against the branch your pull request
+   merges into, such as `Development`.
+   [Checking The Interface](#-checking-the-interface) says what it reports:
+
+   ```bash
+   BASE=origin/Development python3 -I .github/scripts/workflow-interface.py
+   ```
+
+5. **Lint the workflows** as Workflow lint does on a pull request here, offline and with the
+   defaults of its zizmor inputs. zizmor also reads this repository's
+   [`.github/zizmor.yml`](../../.github/zizmor.yml):
+
+   ```bash
+   actionlint -ignore 'unknown permission scope "vulnerability-alerts"'
+   zizmor --offline --persona regular --min-severity low .
+   ```
+
+6. **Lint the Markdown** as Prose lint does. This repository holds no markdownlint configuration, so
+   write the job's default one first. The commands read the files Git tracks, so add a page you
+   create to Git before you run them. lychee runs with `--offline`, since this repository's callers
+   pass `check-external-links: false`:
+
+   ```bash
+   dir="$(mktemp -d)"
+   printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
+   git ls-files -z -- '*.md' | xargs -0 markdownlint-cli2 --config "$dir/.markdownlint.jsonc"
+   git ls-files -z -- '*.md' | xargs -0 prettier --check --single-quote --
+   git ls-files -z -- '*.md' | xargs -0 typos --force-exclude --
+   git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --root-dir "$PWD" --include-fragments --offline --
+   ```
+
+Prose lint's last check, for forbidden characters and banned phrases, is the job's own scan, with no
+tool to run here. Read its result in the pull request's run summary.
+
+---
+
+## 🔧 Making The Change
+
+Keep each change within [The Universal Rules][rules], and handle what differs between repositories
+as [Coping With Every Repository][coping] sets out.
+
+### Adding A Job
+
+1. **Choose the group** whose events the job runs on, as [Grouping Shared Jobs By Event][grouping]
+   sets out. `test_workflows.py` fails a job that skips on an event its callers start on, with
+   `move it to a group that runs on the same events`.
+2. **Write the job** with a `name:`, which names its check, a `timeout-minutes` and its own
+   `permissions:`. Write each permission on a line of its own with the reason beside it, as
+   `scope: level # why`. `tests/doc_blocks.py` reads the reasons from those lines, and fails on a
+   block written another way.
+3. **Pin every action and tool** it uses, as [The Universal Rules][rules] require and the other
+   jobs in the file show.
+4. **Add its ID to `CHECK_JOBS`** in `repository-settings.py` when it judges a change, so the
+   rulesets require its check. Leave out a job that only labels. `test_workflows.py` fails when a
+   job `CHECK_JOBS` names is missing from its workflow.
+5. **Write its tests** in the workflow's test file, covering each case it passes, warns on and fails
+   on.
+
+A job that asks for a permission, or a level, that no other job in its workflow asks for makes the
+calling job grant more, which breaks each caller that does not.
+
+### Adding Or Changing An Input, Output Or Permission
+
+1. **Give an input** a `description`, a `type` and, unless every caller must pass it, a `default`.
+   The page's inputs table shows each of them, so write the description for a reader of that
+   table. Pass the input to a `run:` step through `env:`.
+2. **Give an output** a `description`, which the page's outputs list shows.
+3. **Raise a permission** in the job's `permissions:`, then on each calling job in this repository's
+   callers that calls the workflow, with the same reason beside it.
+   [Callers](../references/Callers.md) shows which callers call it. A calling job grants what its
+   workflow's jobs ask for, and the workflow can only lower it.
+4. **Run the breaking-change check** to see whether the change could break a caller.
+
+---
+
+## ✅ Checking The Interface
+
+The `lint` job runs [`workflow-interface.py`](../../.github/scripts/workflow-interface.py) on every
+pull request here. It compares each universal workflow's inputs, outputs, secrets, the permissions
+its calling job must grant, and its job names on the base and on the head. It fails when a change
+could break a caller and the pull request does not say so. A changed default only warns.
+[The Breaking-Change Check](Versioning-&-Rollout.md#-the-breaking-change-check) lists each change it
+fails on, and why.
+
+A run that finds nothing prints
+`No reusable workflow changed in a way that could break a caller.` When the check flags a change:
+
+1. **Decide whether the change breaks a caller**, by the standard's
+   [Changing A Universal Workflow][changing].
+2. **Mark a breaking change** with a `!` before the colon of the pull request's title and a
+   `BREAKING CHANGE:` footer in its Footers section. The check passes on either, but Conventional
+   commits in [Pull Request Checks](Pull-Request-Checks.md#conventional-commits) requires both, as
+   [Breaking Changes][breaking] sets.
+3. **Or say why no caller breaks**, such as a renamed job that no ruleset requires, with a line in
+   the description's Validation section that starts `Not breaking:` and gives the reason. Write it
+   as a line of its own, never a list item.
+
+Run it locally with the pull request's title and description to see how they pass it. `TITLE` and
+`BODY` default to empty:
+
+```bash
+BASE=origin/Development TITLE='docs(docs): x' BODY='' python3 -I .github/scripts/workflow-interface.py
+```
+
+---
+
+## 📝 Updating The Docs
+
+Each universal workflow's page holds blocks that `tests/doc_blocks.py` writes from the workflow
+file: its inputs, outputs, jobs with their permissions, and the calling job to copy.
+[Callers](../references/Callers.md) holds one for each caller. Never edit between the markers.
+
+1. **Write the blocks again** from the workflow files. Name a page after the command to write only
+   that page's blocks:
+
+   ```bash
+   python3 tests/doc_blocks.py
+   ```
+
+   It prints `Wrote <page>` for each page it changes, or
+   `Every generated block already matches its workflow file.`
+
+2. **Review the difference** in `docs/`, as you would review the workflow change.
+3. **Update the page's prose** to match: the section that sets out what each job does, and the
+   Troubleshooting table for each failure or warning the change adds or rewords.
+4. **Give a universal workflow you add a page** in `docs/distribution/` or `docs/operations/`,
+   named after its `name:` with each space as a hyphen, as Content Checks is `Content-Checks.md`.
+   Add it to [Documentation](../README.md).
+5. **Run the docs tests**, which fail on a block that no longer matches its workflow file, a caller
+   missing from Callers, and a universal workflow with no page:
+
+   ```bash
+   cd tests && python3 -m unittest test_docs
+   ```
+
+---
+
+## 🌿 Opening The Pull Request
+
+Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
+[Pull Request Checks](Pull-Request-Checks.md). For a universal workflow, the steps are these:
+
+1. **Branch from the default branch**, named `<type>/<topic>`, such as `feat/content-checks-input`.
+2. **Commit each task on its own**, such as the workflow and its tests, then its page, each titled
+   `type(scope): emoji subject` and signed off with `git commit -s`. A commit an AI shaped carries a
+   `Co-Authored-By:` line too.
+3. **Fill in the [pull request template](../../.github/pull_request_template.md)** in full. In
+   Validation, give a row to each test file you add or change and each check you ran, and end with
+   the `Not verified:` line. Add the `Not breaking:` line there when the breaking-change check asks
+   for one.
+4. **Read the pull request's checks.** Its callers call the workflows by local path, so its checks
+   run the workflows as your branch changes them. Pull Request Triage gives a change to a shipped
+   file at least `semver: patch`, as
+   [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets out.
+5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** once a change to
+   `CHECK_JOBS` reaches the default branch. A run sets the checks each ruleset requires, reading
+   each job's name from this repository at the commit or tag the call pins.
+
+Other repositories take the change only when their pins move to a release that holds it.
+[Cutting A Release](Versioning-&-Rollout.md#-cutting-a-release) sets out how this repository cuts
+one.
+
+---
+
+## 🔗 See Also
+
+- [Universal Workflows][universal]: the rules a universal workflow follows, and how a repository
+  calls and pins one.
+- [Versioning & Rollout](Versioning-&-Rollout.md): the breaking-change check, cutting a release, and
+  how each repository moves to it.
+- [Pull Request Checks](Pull-Request-Checks.md): the rules a pull request's commits, title and
+  branch pass.
+- [Callers](../references/Callers.md): which caller runs each workflow, and what it grants.
+- [Conventional Commits][conventional]: how a title and footer mark a breaking change.
+- [Pull Requests & Code Reviews][pr-validation]: the Validation section and its table.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
+[coping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#coping-with-every-repository
+[may-change]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-repository-may-change
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[changing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-changing-a-universal-workflow
+[conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
+[breaking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-breaking-changes
+[pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
+
+---
+
+<div align="center">
+
+**One file, its tests and its page, checked together.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
