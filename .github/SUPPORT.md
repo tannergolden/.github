@@ -47,8 +47,9 @@ repository's discussions instead: **General** for a problem or feedback, **Ideas
 | A security vulnerability          | 🔐 A private report, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says; never an issue          |
 | A problem with someone's behavior | 📣 A private report, as the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) says                   |
 
-If this repository has no discussions, ask [@tannergolden](https://github.com/tannergolden)
-through any contact listed on that profile instead.
+If this repository has no discussions, ask in the
+[discussions of the owner's `.github` repository](https://github.com/tannergolden/.github/discussions)
+instead.
 
 If the cause is in someone else's project, such as a dependency, report it there.
 
