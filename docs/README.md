@@ -75,10 +75,11 @@ How every repository on the account is kept in line.
 
 What to look up: tables of what each file holds, what reads it, and where it is set out.
 
-| Document                         | Covers                                                                                                                |
-| :------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| [Callers](references/Callers.md) | Each caller's events, the workflows it calls, and what each calling job grants and passes                             |
-| [Labels](references/Labels.md)   | Each shared label, with the form, workflow or script that sets, removes or reads it, and how every repository gets it |
+| Document                                                           | Covers                                                                                                                |
+| :----------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| [Callers](references/Callers.md)                                   | Each caller's events, the workflows it calls, and what each calling job grants and passes                             |
+| [Issue & Discussion Forms](references/Issue-&-Discussion-Forms.md) | Each issue, discussion and vulnerability report form: its fields, what it sets, and what a repository needs for it    |
+| [Labels](references/Labels.md)                                     | Each shared label, with the form, workflow or script that sets, removes or reads it, and how every repository gets it |
 
 ---
 
