@@ -20,14 +20,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  push-baseline-checks:
-    name: push-baseline-checks
+  baseline-checks:
+    name: baseline-checks
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
 
-  push-content-checks:
-    name: push-content-checks
+  content-checks:
+    name: content-checks
     permissions:
       contents: read # check out the repository
       pull-requests: write # read each pull request and set its conflict label
@@ -39,8 +39,8 @@ jobs:
   ci-failure:
     name: ci-failure
     needs:
-      - push-baseline-checks
-      - push-content-checks
+      - baseline-checks
+      - content-checks
     # Runs after every check, whatever their results.
     if: always()
     permissions:

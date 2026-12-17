@@ -67,11 +67,11 @@ def routes(jobs, issues=(), has_issues=True, label=True, newest=1, comments=()):
 
 
 FAILED = [
-    job("push-baseline-checks / Gitleaks", "failure"),
-    job("push-content-checks / Prose lint", "timed_out"),
-    job("push-content-checks / License check", "success"),
+    job("baseline-checks / Gitleaks", "failure"),
+    job("content-checks / Prose lint", "timed_out"),
+    job("content-checks / License check", "success"),
 ]
-PASSED = [job("push-baseline-checks / Gitleaks", "success")]
+PASSED = [job("baseline-checks / Gitleaks", "success")]
 
 
 @needs_yq
@@ -114,8 +114,8 @@ class CIFailureSummary(unittest.TestCase):
             result.summary,
         )
         self.assertIn("#### Jobs (3)", result.summary)
-        self.assertIn("| `push-baseline-checks / Gitleaks` | `failure` |", result.summary)
-        self.assertIn("| `push-content-checks / License check` | `success` |", result.summary)
+        self.assertIn("| `baseline-checks / Gitleaks` | `failure` |", result.summary)
+        self.assertIn("| `content-checks / License check` | `success` |", result.summary)
         self.assertNotIn("CI failure | ", result.summary)
 
     def test_a_missing_label_is_named(self):
@@ -160,28 +160,28 @@ class CIFailureSummary(unittest.TestCase):
         )
 
     def test_an_unfinished_job_leaves_the_issue_and_says_which(self):
-        jobs = [*PASSED, job("push-content-checks / Merge conflict", "cancelled")]
+        jobs = [*PASSED, job("content-checks / Merge conflict", "cancelled")]
         result = self.track(routes(jobs, issues=[{"number": 5, "title": TITLE}]))
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(result.called("POST", "issues/5/comments"))
         self.assertTrue(result.summary.startswith("### ⏸️ CI failure: left as it is\n"))
         self.assertIn(
-            "Left the tracking issue as it is: `push-content-checks / Merge conflict` did not "
+            "Left the tracking issue as it is: `content-checks / Merge conflict` did not "
             "finish, so this run cannot tell whether `Development` passes.",
             result.summary,
         )
-        self.assertIn("| `push-content-checks / Merge conflict` | `cancelled` |", result.summary)
+        self.assertIn("| `content-checks / Merge conflict` | `cancelled` |", result.summary)
 
     def test_a_failed_job_is_tracked_even_when_another_was_cancelled(self):
         # A fail-fast matrix cancels the rest once one leg fails: the failure still counts.
-        jobs = [*FAILED, job("push-content-checks / Merge conflict", "cancelled")]
+        jobs = [*FAILED, job("content-checks / Merge conflict", "cancelled")]
         result = self.track(routes(jobs))
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
         self.assertTrue(
             result.summary.startswith("### ⚠️ CI failure: 2 failed jobs on `Development`\n")
         )
-        self.assertIn("| `push-content-checks / Merge conflict` | `cancelled` |", result.summary)
+        self.assertIn("| `content-checks / Merge conflict` | `cancelled` |", result.summary)
         result = self.track(routes(jobs, has_issues=False))
         self.assertTrue(
             result.summary.startswith("### ⚠️ CI failure: 2 failed jobs on `Development`\n")
@@ -231,7 +231,7 @@ class CIFailureSummary(unittest.TestCase):
         self.assertIsNone(re.search(r"^::error", result.log, re.M), result.log)
 
     def test_issues_turned_off_and_an_unfinished_job_cannot_tell_whether_the_branch_passes(self):
-        jobs = [*PASSED, job("push-content-checks / Merge conflict", "cancelled")]
+        jobs = [*PASSED, job("content-checks / Merge conflict", "cancelled")]
         result = self.track(routes(jobs, has_issues=False))
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(
@@ -240,7 +240,7 @@ class CIFailureSummary(unittest.TestCase):
             )
         )
         self.assertIn(
-            "`push-content-checks / Merge conflict` did not finish, so this run cannot tell "
+            "`content-checks / Merge conflict` did not finish, so this run cannot tell "
             "whether `Development` passes. This repository has issues turned off",
             result.summary,
         )
