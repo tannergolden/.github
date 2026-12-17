@@ -48,9 +48,10 @@ why.
 
 Prose lint checks the files that `include` matches, every Markdown file the repository tracks
 unless the caller names others. It leaves out what `exclude` matches, and every `node_modules`
-folder. Each line of either is one glob, read without the spaces around it. An `include` with no
-glob checks no file, and one whose globs match no tracked file checks none and warns. It runs these
-checks in order, and once one fails, the checks after it do not run:
+folder. Each line of either is one glob, read without the spaces around it, and a line that holds a
+comma warns, since it is most likely two globs. An `include` with no glob checks no file, and one
+whose globs match no tracked file checks none and warns. It runs these checks in order, and once one
+fails, the checks after it do not run:
 
 | Check                  | Tool                                              | Fails on                                                      |
 | :--------------------- | :------------------------------------------------ | :------------------------------------------------------------ |
@@ -261,6 +262,7 @@ jobs:
 | `<step> failed, so no check ran; its log says why.`                                                                               | Check out, Set up Node.js or List the files failed                                                               | Read that step's log for the cause                                                                                                 |
 | `Its step, <step>, stopped with exit code <n>: …` or `Its step, <step>, failed before it finished; …`                             | A tool could not run, or its step failed before the tool ran                                                     | Fix the cause the summary quotes, or the step's log gives, such as a broken configuration file                                     |
 | `Prose lint: include matches no file` or `No tracked file matches the include globs, so no file was checked.`                     | No tracked file matches any glob in `include`, such as a mistyped one, so the job checked nothing, and passes    | Correct the globs the summary lists, one to a line                                                                                 |
+| `The <input> line '<line>' holds a comma, but each line is one glob. Write one glob a line.`                                      | A line of `include` or `exclude` holds a comma: most likely two globs, read as one that matches no file          | Write one glob a line. A glob that holds a comma on purpose matches as written                                                     |
 | `Prose lint: no files to check`                                                                                                   | `exclude` leaves out every file `include` matches, or `include` names no glob, and the job passes                | Check the globs the summary lists, if files should have been checked                                                               |
 | `GitHub detects no license file; the repository's license is <id>.`                                                               | GitHub detects no license at the commit checked, or the call failed, which the summary says                      | Add the license file at the root, as [The License][license] sets out, or run the job again if the call failed                      |
 | `GitHub detects the license as <id>, but the repository's license is <id>.`                                                       | The license file holds another license, or `expected-license` differs from GitHub's identifier, case included    | Correct whichever is wrong: the license file, or the identifier the caller passes                                                  |

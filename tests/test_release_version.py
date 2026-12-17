@@ -732,6 +732,32 @@ class Repository(unittest.TestCase):
             notes[2],
         )
 
+    def test_a_shipped_paths_line_with_a_comma_is_warned_about(self):
+        # Each line is one pattern, so a comma most likely joins two, which as one match no file:
+        # 'other/*, change-*' counts no commit, and change-* on a line of its own does.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("ci(a): 👷 move the script")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, outputs = self.run_main("v1.0.1", shipped="other/*, change-*\n50%,x\nchange-*")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["bump"], "patch")
+        for line in ("other/*, change-*", "50%25,x"):
+            self.assertIn(
+                f"::warning title=Release::The shipped-paths line '{line}' holds a comma, but "
+                "each line is one pattern. Write one pattern a line.\n",
+                log,
+            )
+        self.assertEqual(log.count("holds a comma"), 2, log)
+        # Pull Request Triage's labels job warns in the run the preview is part of.
+        self.pull(2, "Development", "Preview")
+        log, _ = self.run_preview(2, shipped="other/*, change-*")
+        self.assertNotIn("holds a comma", log)
+
     def test_a_tag_off_its_branch_is_refused(self):
         self.commit("feat(a): ✨ one")
         self.tag("v0.1.0", "Development")

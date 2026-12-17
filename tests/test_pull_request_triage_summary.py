@@ -197,6 +197,21 @@ class SizeLabel(unittest.TestCase):
         self.assertTrue(result.called("POST", "issues/12/labels"))
         self.assertIn("label=size: small", result.outputs)
 
+    def test_a_lockfiles_line_with_a_comma_is_warned_about(self):
+        # Each line is one name, so a comma most likely joins two, which as one match no file:
+        # the lockfile is counted.
+        files = [changed("src/app.py", 3), changed("package-lock.json", 40)]
+        result = self.size(files, LOCKFILES="package-lock.json, 50%.lock\nuv.lock")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Pull request size::The lockfiles line 'package-lock.json, "
+            "50%25.lock' holds a comma, but each line is one file name. Write one file name a "
+            "line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 1, result.log)
+        self.assertIn("- **Counted:** 43 lines in 2 files\n", result.summary)
+
     def test_a_label_already_set_is_left_as_it_is(self):
         result = self.size([changed("a.py", 3)], labels=["size: extra small"])
         self.assertTrue(
@@ -790,6 +805,40 @@ class TypeAndSemverLabels(unittest.TestCase):
             "`shipped-paths` names\n",
             result.summary,
         )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two: a pair gives its type the rest
+        # of the line as its label, and a pattern matches no file.
+        files = route(r"/pulls/7/files", [[{"filename": "src/app.py"}]])
+        result = self.label(
+            [],
+            files,
+            TITLE="docs: 📝 fix a typo",
+            TYPE_LABELS="feat=type: feature, fix=type: bug\ndocs=type: docs",
+            SHIPPED="src/**, lib/**\n50%,x",
+            INHERITED="",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Type and semver labels: added 2 labels\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "#### Warnings (3)\n\n"
+            "- The `type-labels` line `feat=type: feature, fix=type: bug` holds a comma, but each "
+            "line is one pair. Write one pair a line.\n"
+            "- The `shipped-paths` line `src/**, lib/**` holds a comma, but each line is one "
+            "pattern. Write one pattern a line.\n"
+            "- The `shipped-paths` line `50%,x` holds a comma, but each line is one pattern. "
+            "Write one pattern a line.\n",
+            result.summary,
+        )
+        self.assertIn(
+            "::warning title=Pull request labels::The shipped-paths line '50%25,x' holds a comma, "
+            "but each line is one pattern. Write one pattern a line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
 
     def test_a_failed_call_is_its_own_failure(self):
         failing = route(

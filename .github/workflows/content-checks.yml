@@ -198,9 +198,18 @@ jobs:
           # stray space cannot leave a glob that matches nothing.
           shopt -s extglob
           include=() exclude=(":(glob,exclude)**/node_modules/**")
+          # A comma most likely joins two globs, which as one line match nothing. A workflow
+          # command's message turns %25 and %0D back into characters, so the line is escaped.
+          comma() {
+            if [[ "$2" == *,* ]]; then
+              local shown="${2//%/%25}"
+              echo "::warning title=Prose lint::The $1 line '${shown//$'\r'/%0D}' holds a comma, but each line is one glob. Write one glob a line."
+            fi
+          }
           while IFS= read -r line; do
             line="${line##+([[:space:]])}"
             line="${line%%+([[:space:]])}"
+            comma include "$line"
             if [ -n "$line" ]; then
               include+=(":(glob)${line}")
             fi
@@ -208,6 +217,7 @@ jobs:
           while IFS= read -r line; do
             line="${line##+([[:space:]])}"
             line="${line%%+([[:space:]])}"
+            comma exclude "$line"
             if [ -n "$line" ]; then
               exclude+=(":(glob,exclude)${line}")
             fi
