@@ -32,8 +32,9 @@ _Usable by everyone, whatever they use to get around._
 
 Anyone should be able to use this repository, its code and docs, with a keyboard alone, a screen
 reader, magnification, voice control or anything else. Where it has a user interface, it aims to
-meet the current Web Content Accessibility Guidelines at level AA. Where it doesn't, the aim is the
-same: plain words, text that tools can read, and nothing that works only by sight, color or mouse.
+meet the [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/) at level
+AA. Where it doesn't, the aim is the same: plain words, text that tools can read, and nothing that
+works only by sight, color or mouse.
 
 ---
 
