@@ -143,9 +143,9 @@ jobs:
               sleep "$wait"
             done
           }
-          # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
-          # branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A fork's branch of the same name is not a promotion.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
             UNREAD=promotion
           # The API lists at most 250 commits of a pull request.
@@ -346,9 +346,9 @@ jobs:
               sleep "$wait"
             done
           }
-          # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
-          # branch of the same name is not a promotion, so its commits are checked.
-          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A fork's branch of the same name is not a promotion: its commits are checked.
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
             # The API lists at most 250 commits of a pull request.
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."

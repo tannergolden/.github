@@ -229,6 +229,18 @@ class SignOff(unittest.TestCase):
             "- **Long-lived branches:** `Experimental`, `Development`, `Preview`, `Release`\n",
         )
 
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.check(HEAD_REF=head, LONG_LIVED=written)
+                self.assertEqual((result.code, result.calls), (0, []))
+                self.assertTrue(
+                    result.summary.startswith("### ➖ Sign-off: a promotion, nothing to check\n"),
+                    result.summary,
+                )
+
     def test_a_run_that_checks_no_commit_says_why(self):
         cases = [
             ([signed(4, "", login="ci-bot")], "### ➖ Sign-off: every commit exempt\n\n"),
@@ -454,6 +466,19 @@ class ConventionalCommits(unittest.TestCase):
             result.summary,
         )
         self.assertNotIn("<details>", result.summary)
+
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.check(HEAD_REF=head, LONG_LIVED=written)
+                self.assertEqual((result.code, result.calls), (0, []))
+                self.assertIn(
+                    "- **Commits checked:** none: a promotion's commits were checked when they "
+                    "merged\n",
+                    result.summary,
+                )
 
     def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
         result = self.check(COMMITS="300")
