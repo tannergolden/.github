@@ -177,7 +177,7 @@ class CheckSpelling(unittest.TestCase):
             temp = Path(folder, "runner-temp")
             tools = {
                 Path(folder, "bin", "python3"): (
-                    f'[ "$1 $2" = "-m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
+                    f'[ "$1 $2 $3" = "-I -m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
                 ),
                 temp / "typos" / "bin" / "pip": "exit 0\n",
                 temp / "typos" / "bin" / "typos": f'cat "{folder}/typos.jsonl"\nexit 2\n',
@@ -242,14 +242,13 @@ class CheckSpelling(unittest.TestCase):
         )
 
 
-# A clock for the step's own Python, the one python3 - runs, so a test sees how long the step takes
-# without waiting for it: time.sleep moves the clock on, time.monotonic reads it, and each command
-# the step runs, such as a gh call, takes FAKE_CLOCK_COST seconds. The step's Python writes the
-# seconds it took to FAKE_CLOCK_LOG as it ends.
+# A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step
+# takes without waiting for it: time.sleep moves the clock on, time.monotonic reads it, and each
+# command the step runs, such as a gh call, takes FAKE_CLOCK_COST seconds. The step's Python writes
+# the seconds it took to FAKE_CLOCK_LOG as it ends. It runs ahead of the step's own Python, inside a
+# function, so it leaves no name behind for the step's code to meet.
 FAKE_CLOCK = """\
-import sys
-
-if sys.argv == ["-"]:
+def fake_clock():
     import atexit, os, subprocess, time
 
     now, cost, real_run = [0.0], float(os.environ["FAKE_CLOCK_COST"]), subprocess.run
@@ -267,6 +266,10 @@ if sys.argv == ["-"]:
             out.write(str(now[0]))
 
     time.sleep, time.monotonic, subprocess.run = sleep, lambda: now[0], run
+
+
+fake_clock()
+del fake_clock
 """
 
 
@@ -300,7 +303,14 @@ class MergeConflict(unittest.TestCase):
         with each gh call taking `cost` seconds and the routes in `first` answering before the
         rest; returns the run and the seconds the step took."""
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "sitecustomize.py").write_text(FAKE_CLOCK, encoding="utf-8")
+            # The step's python3 -I ignores PYTHONPATH, so the clock goes in through bash, which
+            # runs BASH_ENV first: it makes python3 a function that hands the real one the clock
+            # ahead of the step's own Python.
+            Path(folder, "clock.py").write_text(FAKE_CLOCK, encoding="utf-8")
+            Path(folder, "bash_env").write_text(
+                f'python3() {{ cat "{folder}/clock.py" - | "{sys.executable}" "$@"; }}\n',
+                encoding="utf-8",
+            )
             routes = [
                 *first,
                 route(r"^repos/acme/demo$", {"has_pull_requests": True}),
@@ -319,7 +329,7 @@ class MergeConflict(unittest.TestCase):
                 "NUMBER": "",
                 "FROM_FORK": "false",
                 "LABEL": "status: conflict",
-                "PYTHONPATH": folder,
+                "BASH_ENV": Path(folder, "bash_env"),
                 "FAKE_CLOCK_COST": cost,
                 "FAKE_CLOCK_LOG": Path(folder, "clock"),
             }
