@@ -1,47 +1,11 @@
 name: Pull Request Triage
 
-# The shared jobs a caller runs on every pull request and the daily schedule, held in one file so
-# the Actions list stays short. Each job runs every time a caller calls this, so none lists as
-# skipped, and each keeps its own permissions and inputs. What each one does:
-#
-# Pull Request Size: Labels a topic branch's pull request by the lines a person reads, as Pull
-# Requests & Code Reviews and Repository Labels set: lines added plus lines removed, leaving out
-# lockfiles, files .gitattributes marks linguist-generated, and files deleted whole. It replaces any
-# other size label the pull request carries. A promotion carries changes already reviewed, so it is
-# not sized. A run for a fork's pull request holds a read-only token, so it reports the size, and a
-# scheduled run labels every open pull request, a fork's included.
-#
-# Pull Request Labels: Labels a topic branch's pull request with the 'type:' its title names and the
-# one 'semver:' label it calls for, as Repository Labels sets: 'semver: major' for a '!' or a
-# 'BREAKING CHANGE:' footer, 'semver: minor' for a feat title or 'type: deprecation', 'semver: none'
-# for a docs, test or ci title, and 'semver: patch' for anything else. A docs, test or ci title on a
-# pull request that changes a file 'shipped-paths' names takes 'semver: patch' instead, since what
-# ships changed whatever the title says. A changed title swaps the type label it set. A promotion
-# carries pull requests already labeled, so it takes only 'type: release', which keeps it out of the
-# release notes. A pull request also takes the labels the issues it closes carry that
-# 'inherited-labels' names, such as 'type: accessibility', which no title shows. A Dependabot pull
-# request that fixes a Dependabot alert takes 'type: security', which its chore title doesn't show:
-# while open, when it moves a package to the first version an open alert names as fixed; once
-# merged, when an alert for a package it moves was fixed within a day of the merge. It reads the
-# packages and versions from the metadata Dependabot writes in each commit message. With alerts off
-# or unreadable it warns and labels by the title alone. A run for a fork's pull request holds a
-# read-only token, so it reports the labels. A scheduled run labels every open pull request, a
-# fork's included, and every one merged since the latest release, so
-# the next release's notes sort them all. Reads only titles, bodies, labels, the labels of the
-# issues a pull request closes, the names of the files it changes when 'shipped-paths' is set, the
-# latest release's date, and for Dependabot's pull requests their commit messages and the
-# repository's Dependabot alerts.
-#
-# Release Preview: Comments on each promotion and hotfix pull request with the version to tag once
-# it merges, and the commands that tag it, as Releases & Versioning sets: a release candidate for a
-# promotion to the pre-release branch, a release for one to the release branch, and a patch for a
-# hotfix. It works the version out with release-version.py, the release workflow's own checks, from
-# each change's semver label, and lists the changes behind it. It says instead when a promotion
-# waits for a hotfix to merge back, when nothing in it ships, or when the pre-release branch moved
-# on from its last candidate. The comment is updated on each run, never repeated. It cannot see a
-# draft release, so it counts a tag whose release is still a draft as refused until it is
-# published. A fork's or Dependabot's pull request is a topic pull request, which gets no note, and
-# a scheduled run brings every open note up to date.
+# The shared jobs a caller runs on every pull request and the daily schedule: Size label sizes a
+# topic branch's pull request by the lines a person reads, Type and semver labels sets its 'type:'
+# and 'semver:' labels from its title and changes, and Release preview comments on each promotion
+# and hotfix with the version to tag. They share one file so the Actions list stays short, and each
+# keeps its own permissions and inputs. docs/distribution/Pull-Request-Triage.md sets out how each
+# one works.
 
 on:
   workflow_call:
@@ -108,8 +72,8 @@ on:
           .terraform.lock.hcl
       long-lived-branches:
         description: >-
-          Comma-separated branches whose pull requests are promotions, which are neither sized nor
-          labeled.
+          Comma-separated branches whose pull requests are promotions, which are not sized and take
+          only promotion-label.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -174,7 +138,8 @@ on:
         description: >-
           Newline-separated file patterns for what the repository ships, such as src/**. A pull
           request that changes a matching file takes at least 'semver: patch', whatever its title
-          type, so a docs, test or ci title cannot hold back a release. Empty for none.
+          type, so a docs, test or ci title cannot hold back a release. Release preview counts a
+          commit no pull request merged that changes one as at least a patch too. Empty for none.
         type: string
         required: false
         default: ''
@@ -200,6 +165,7 @@ jobs:
       size-label: ${{ steps.size.outputs.label }}
     steps:
       - name: Check out
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -225,22 +191,80 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, sys, urllib.parse
+          import json, os, re, secrets, subprocess, sys, urllib.parse
 
-          repo = os.environ["REPOSITORY"]
+          repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
           lockfiles = {l.strip() for l in os.environ["LOCKFILES"].splitlines() if l.strip()}
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           labels = [l.strip() for l in os.environ["LABELS"].split(",")]
+          rows = []  # each pull request a scheduled run sized, for the summary
+          why_left_out = {"lockfile": "lockfile", "generated": "marked `linguist-generated`", "deleted": "deleted whole"}
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def link(number):
+              return f"[#{number}]({server}/{repo}/pull/{number})"
+
+          def logged(*lines):
+              """Lines that hold outside text, such as a file's path, for the log. The runner reads a
+              line that starts with :: as a workflow command, and ##[ anywhere in a line too, so
+              commands stay stopped while they print, under a random token none can hold. Each
+              control character shows as its code, so each line stays one line."""
+              token = secrets.token_hex(16)
+              print(f"::stop-commands::{token}")
+              for line in lines:
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+              print(f"::{token}::")
+
+          def summary(icon, outcome, lead, facts=(), sections=()):
+              # Every outcome, failures included, shows what a scheduled run sized before it ended.
+              lines = [f"### {icon} Size label: {outcome}", "", lead]
+              if facts:
+                  lines += [""] + [f"- **{name}:** {value}" for name, value in facts]
+              for section in sections:
+                  lines += ["", section]
+              if rows:
+                  lines += ["", f"#### Pull requests ({len(rows)})", "",
+                            "| Pull request | Counted lines | Left out | Size label |", "| --- | ---: | ---: | --- |"]
+                  lines += [f"| {link(r['number'])} | {r['counted']} | {r['left']} | {cell(r['change'])} |" for r in rows[:50]]
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
           if len(labels) != 5:
               print("::error title=Pull request size::labels must name exactly five labels.")
+              summary("❌", "could not finish", f"The {code('labels')} input must name exactly five size labels, smallest to largest, "
+                      f"but it names {len(labels)}: {', '.join(code(l) for l in labels)}.")
               sys.exit(1)
           bounds = [int(float(os.environ[k])) for k in ("SMALL_AT", "MEDIUM_AT", "LARGE_AT", "EXTRA_LARGE_ABOVE")]
+          thresholds = (f"{code(labels[0])} below {bounds[0]} counted lines, {code(labels[1])} from {bounds[0]}, "
+                        f"{code(labels[2])} from {bounds[1]}, {code(labels[3])} from {bounds[2]}, {code(labels[4])} above {bounds[3]}"
+                        + (", which fails this check" if os.environ["FAIL_ON_EXTRA_LARGE"] == "true" else ""))
+          counting = "lines added plus lines removed, leaving out lockfiles, generated files and files deleted whole"
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
-                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed(call, error)
+                  sys.exit(f"gh api {call} failed: {error}")
               return r
+
+          def failed(call, error):
+              """The summary of a call that failed, written before the step exits."""
+              done = " It sized the pull requests below before that." if rows else ""
+              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}{done}")
 
           def pages(path):
               return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
@@ -249,9 +273,13 @@ jobs:
               return urllib.parse.quote(label, safe="")
 
           def measure(number, head=None):
+              """The lines a person reads in the pull request, how many files hold them, the files
+              left out, each with why and its lines, the index of the size label it takes, and
+              whether neither its merge nor its head could be fetched, so the checkout's attributes
+              stood in."""
               files = pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
               paths = [f["filename"] for f in files]
-              generated = set()
+              generated, unfetched = set(), False
               if paths:
                   source = []
                   if head:
@@ -270,25 +298,57 @@ jobs:
                               break
                       else:
                           print(f"::notice title=Pull request size::The head of #{number} could not be fetched, so the checkout's .gitattributes says which of its files are generated.")
+                          unfetched = True
                   # git check-attr -z prints path, attribute and value, each followed by NUL.
-                  out = subprocess.run(["git", "check-attr", "-z", *source, "--stdin", "linguist-generated"],
-                                       input="\0".join(paths) + "\0", capture_output=True, text=True,
-                                       check=True).stdout
-                  fields = out.split("\0")
+                  r = subprocess.run(["git", "check-attr", "-z", *source, "--stdin", "linguist-generated"],
+                                     input="\0".join(paths) + "\0", capture_output=True, text=True)
+                  if r.returncode:
+                      error = r.stderr.strip() or f"exit code {r.returncode}"
+                      done = " It sized the pull requests below before that." if rows else ""
+                      summary("❌", "could not finish", f"{code('git check-attr')} failed: {code(error)}{done}")
+                      # git may name a path in what it says.
+                      logged(f"git check-attr failed: {error}")
+                      sys.exit(1)
+                  fields = r.stdout.split("\0")
                   generated = {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] in ("set", "true")}
-              counted = left_out = 0
+              counted, left_out = 0, []
               for f in files:
                   lines = f["additions"] + f["deletions"]
                   name = f["filename"].rsplit("/", 1)[-1]
                   if f["status"] == "removed" or name in lockfiles or f["filename"] in generated:
-                      left_out += lines
+                      why = "deleted" if f["status"] == "removed" else "lockfile" if name in lockfiles else "generated"
+                      left_out.append((f["filename"], why, lines))
                   else:
                       counted += lines
               if counted > bounds[3]:
                   index = 4
               else:
                   index = sum(counted >= b for b in bounds[:3])
-              return counted, left_out, index
+              return counted, len(files) - len(left_out), left_out, index, unfetched
+
+          def left_out_words(left_out):
+              """The lines left out of the count, by why."""
+              if not left_out:
+                  return "nothing: no lockfile, generated file or file deleted whole"
+              parts = []
+              for why, one, many in (("lockfile", "lockfile", "lockfiles"), ("generated", "generated file", "generated files"),
+                                     ("deleted", "file deleted whole", "files deleted whole")):
+                  found = [lines for _, w, lines in left_out if w == why]
+                  if found:
+                      parts.append(f"{sum(found)} in {len(found)} {one if len(found) == 1 else many}")
+              return f"{sum(lines for *_, lines in left_out)} lines: " + ", ".join(parts)
+
+          def details(left_out):
+              """The files left out of the count, each with why, folded away."""
+              if not left_out:
+                  return []
+              lines = [f"<details><summary>{len(left_out)} {'file' if len(left_out) == 1 else 'files'} left out</summary>", "",
+                       "| File | Why | Lines |", "| --- | --- | ---: |"]
+              lines += [f"| {cell(code(path))} | {why_left_out[why]} | {count} |" for path, why, count in left_out[:50]]
+              if len(left_out) > 50:
+                  lines += ["", f"…and {len(left_out) - 50} more, listed in the log."]
+                  logged("Left out of the count:", *(f"- {path} ({why}, {count} lines)" for path, why, count in left_out))
+              return ["\n".join(lines + ["", "</details>"])]
 
           existing = {}
           def exists(label):
@@ -297,53 +357,121 @@ jobs:
               return existing[label]
 
           def apply(number, current, wanted):
+              """Swaps any other size label for the wanted one. Returns the labels it removed, those
+              already gone, whether it added the wanted one, and whether that one is missing here."""
+              removed, gone = [], []
               for label in labels:
                   if label != wanted and label in current:
                       # A label already gone, as when two runs race, needs no removing.
                       path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
                       r = gh("-X", "DELETE", path, check=False)
                       if r.returncode and "HTTP 404" not in r.stderr:
+                          failed(f"DELETE {path}", r.stderr.strip() or f"exit code {r.returncode}")
                           sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
+                      (gone if r.returncode else removed).append(label)
+              added = missing = False
               if wanted not in current:
                   if exists(wanted):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
+                      added = True
                   else:
                       print(f"::warning title=Pull request size::The label '{wanted}' does not exist here, so none was added.")
+                      missing = True
+              return removed, gone, added, missing
 
-          summary = []
+          def change(wanted, removed, gone, added, missing):
+              """What apply() did, in the summary's words."""
+              if missing:
+                  done = f"{code(wanted)} does not exist here, so none was added"
+              else:
+                  done = f"added {code(wanted)}" if added else f"{code(wanted)}, already set"
+              done += f"; removed {', '.join(code(l) for l in removed)}" if removed else ""
+              return done + (f"; {', '.join(code(l) for l in gone)} {'was' if len(gone) == 1 else 'were'} already gone" if gone else "")
+
           if os.environ["EVENT"] == "pull_request":
+              number = int(os.environ["NUMBER"])
               if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries changes already reviewed, so it is not sized.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                       o.write("label=\n")
+                  summary("➖", "promotion, not sized", f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a long-lived branch "
+                          "of this repository, so it is a promotion, which carries changes already reviewed: it is not sized.")
                   sys.exit(0)
-              number = int(os.environ["NUMBER"])
-              counted, left_out, index = measure(number)
+              counted, files, left_out, index, _ = measure(number)
+              facts = [("Pull request", link(number)),
+                       ("Counted", f"{counted} lines in {files} {'file' if files == 1 else 'files'}"),
+                       ("Left out", left_out_words(left_out)), ("Thresholds", thresholds)]
+              if os.environ["HEAD_REF"] in long_lived:
+                  where = code(os.environ["HEAD_REPOSITORY"]) if os.environ["HEAD_REPOSITORY"] else "a deleted fork"
+                  facts.insert(1, ("Promotion", f"no: its branch {code(os.environ['HEAD_REF'])} has a long-lived branch's name, "
+                                                f"but it is in {where}, not this repository"))
               if os.environ["READ_ONLY"] == "true":
                   print(f"::notice title=Pull request size::This run's token is read-only, so the scheduled run sets the label; it is {labels[index]}.")
+                  facts.append(("Label", f"{code(labels[index])}, not set: this run treats its token as read-only, since the pull request "
+                                         "comes from a fork. The scheduled run sets it."))
+                  icon, outcome = "⚠️", f"{code(labels[index])} left to the scheduled run"
               else:
                   current = {l["name"] for l in json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)["labels"]}
-                  apply(number, current, labels[index])
+                  removed, gone, added, missing = apply(number, current, labels[index])
+                  facts.append(("Label", change(labels[index], removed, gone, added, missing)))
+                  icon, outcome = ("⚠️", f"{code(labels[index])} does not exist here") if missing else ("✅", f"{code(labels[index])} for {counted} lines")
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                   o.write(f"label={labels[index]}\n")
-              summary.append(f"#{number}: {counted} counted lines, {labels[index]}; {left_out} lines in lockfiles, generated files and deleted files left out")
+              lead = f"Sized {link(number)} by the lines a person reads: {counting}."
               if index == 4 and os.environ["FAIL_ON_EXTRA_LARGE"] == "true":
                   print(f"::error title=Pull request size::{counted} counted lines is more than one pull request may hold. Split it.")
-                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                      out.write("### Pull request size\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
+                  summary("❌", f"{counted} lines, more than {bounds[3]}", f"{lead} That is more than one pull request may hold, "
+                          "so the check fails: split it.", facts, details(left_out))
                   sys.exit(1)
+              summary(icon, outcome, lead, facts, details(left_out))
           elif json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
               print("This repository has pull requests turned off, so there are none to size.")
+              summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to size.")
           else:
+              promotions, unfetched = [], []
               for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
                   if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                      logged(f"#{pr['number']}: a promotion from {pr['head']['ref']}, not sized.")
+                      promotions.append(pr["number"])
                       continue
-                  counted, _, index = measure(pr["number"], pr["head"]["sha"])
-                  apply(pr["number"], {l["name"] for l in pr["labels"]}, labels[index])
-                  summary.append(f"#{pr['number']}: {counted} counted lines, {labels[index]}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("### Pull request size\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
+                  counted, _, left_out, index, fell_back = measure(pr["number"], pr["head"]["sha"])
+                  if fell_back:
+                      unfetched.append(pr["number"])
+                  removed, gone, added, missing = apply(pr["number"], {l["name"] for l in pr["labels"]}, labels[index])
+                  left = sum(lines for *_, lines in left_out)
+                  rows.append({"number": pr["number"], "counted": counted, "left": left, "changed": added or bool(removed),
+                               "missing": missing, "change": change(labels[index], removed, gone, added, missing)})
+                  logged(f"#{pr['number']}: {counted} counted lines, {left} left out, {labels[index]}"
+                         f"{' (missing here)' if missing else ' (added)' if added else ''}; removed {', '.join(removed) or 'none'}"
+                         f"{'; already gone: ' + ', '.join(gone) if gone else ''}.")
+              skipped = ("; promotions, not sized: " + ", ".join(link(n) for n in promotions[:50])
+                         + (f" and {len(promotions) - 50} more" if len(promotions) > 50 else "")) if promotions else ""
+              changed = sum(1 for r in rows if r["changed"])
+              missing = any(r["missing"] for r in rows)
+              facts = [("Open pull requests", f"{len(rows)} sized, {changed} relabeled{skipped}"), ("Thresholds", thresholds)]
+              if unfetched:
+                  # Each one has a notice in the log, so the list here can stop at 50.
+                  shown = ", ".join(link(n) for n in unfetched[:50]) + (f" and {len(unfetched) - 50} more" if len(unfetched) > 50 else "")
+                  its, plural = ("its", "") if len(unfetched) == 1 else ("their", "s")
+                  facts.append(("Not fetched", f"{shown}: neither {its} merge{plural} nor {its} head{plural} could be fetched, so the "
+                                               f"checkout's {code('.gitattributes')} said which of {its} files are generated"))
+              if not rows:
+                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not promotions
+                          else "Every open pull request is a promotion, which carries changes already reviewed, so none is sized.", facts)
+              else:
+                  summary("⚠️" if missing else "✅", f"sized {len(rows)} open {'pull request' if len(rows) == 1 else 'pull requests'}, "
+                          f"{changed} relabeled{', a label missing' if missing else ''}",
+                          f"Sized every open pull request but promotions by the lines a person reads: {counting}.", facts)
           PY
+
+      - name: Summarize a failed checkout
+        # A failed checkout skips the count, which writes the job's summary, so this step writes it.
+        if: ${{ failure() && steps.checkout.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "### ❌ Size label: could not finish" "" \
+            "Checking out the repository failed, so no pull request was sized; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
 
   pr-labels:
     name: Type and semver labels
@@ -380,10 +508,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import datetime, fnmatch, json, os, re, subprocess, sys, urllib.parse
+          import datetime, fnmatch, json, os, re, secrets, subprocess, sys, urllib.parse
 
-          repo = os.environ["REPOSITORY"]
-          header = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: \S")
+          repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: \S")
           type_labels = {}
           for line in os.environ["TYPE_LABELS"].splitlines():
               if "=" in line:
@@ -398,12 +526,82 @@ jobs:
           # A closing keyword and an issue, so a merged pull request with none skips the query.
           closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+\S*#\d+", re.I)
           semver_labels = ["semver: major", "semver: minor", "semver: patch", "semver: none"]
+          warnings = []  # each warning the run printed, as the summary says it
+          rows = {"open": [], "merged": []}  # each pull request a scheduled run labeled, for the summary
+          unread_issues = set()  # the pull requests whose closing issues could not be read
+          unread_files = set()  # the pull requests whose changed files could not be read
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def link(number):
+              return f"[#{number}]({server}/{repo}/pull/{number})"
+
+          def logged(*lines):
+              """Lines that hold outside text, such as a label, for the log. The runner reads a line
+              that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
+              stay stopped while they print, under a random token none can hold. Each control
+              character shows as its code, so each line stays one line."""
+              token = secrets.token_hex(16)
+              print(f"::stop-commands::{token}")
+              for line in lines:
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+              print(f"::{token}::")
+
+          def names(labels):
+              return ", ".join(code(l) for l in sorted(labels)) or "none"
+
+          def summary(icon, outcome, lead, facts=(), sections=()):
+              # Every outcome, failures included, shows what a scheduled run labeled before it ended,
+              # and each warning, so a reader sees what the labels rest on.
+              lines = [f"### {icon} Type and semver labels: {outcome}", "", lead]
+              if facts:
+                  lines += [""] + [f"- **{fact}:** {value}" for fact, value in facts]
+              for section in sections:
+                  lines += ["", section]
+              for kind, title in (("open", "Open pull requests"), ("merged", "Merged since the latest release")):
+                  if rows[kind]:
+                      lines += ["", f"#### {title} ({len(rows[kind])})", "", "| Pull request | Change | Labels now |", "| --- | --- | --- |"]
+                      lines += [f"| {link(r['number'])} | {cell(r['change'])} | {cell(names(r['now']))} |" for r in rows[kind][:50]]
+                      if len(rows[kind]) > 50:
+                          lines += ["", f"…and {len(rows[kind]) - 50} more, listed in the log."]
+              if warnings:
+                  lines += ["", f"#### Warnings ({len(warnings)})", ""] + [f"- {w}" for w in warnings[:50]]
+                  if len(warnings) > 50:
+                      lines += ["", f"…and {len(warnings) - 50} more, listed in the log."]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def warn(message, shown):
+              """Prints a warning for the log, and keeps it for the summary as shown says it."""
+              print(f"::warning title=Pull request labels::{message}")
+              warnings.append(shown)
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
-                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed(call, error)
+                  sys.exit(f"gh api {call} failed: {error}")
               return r
+
+          def failed(call, error):
+              """The summary of a call that failed, written before the step exits."""
+              done = " It labeled the pull requests below before that." if rows["open"] or rows["merged"] else ""
+              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}{done}")
 
           def quote(label):
               return urllib.parse.quote(label, safe="")
@@ -420,28 +618,37 @@ jobs:
               r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100", check=False)
               if r.returncode:
                   # One unreadable list must not end a sweep over every open pull request.
-                  print(f"::warning title=Pull request labels::The files #{number} changes could not be read, so it is taken to ship one.")
+                  warn(f"The files #{number} changes could not be read, so it is taken to ship one.",
+                       f"The files {link(number)} changes could not be read, so it is taken to ship one.")
+                  unread_files.add(str(number))
                   return True
               pages = json.loads(r.stdout)
               paths = {f[key] for page in pages for f in page for key in ("filename", "previous_filename") if f.get(key)}
               return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in shipped)
 
           def plan(title, body, current, old_title="", extra=frozenset(), number=None):
-              """The labels a pull request's title and closed issues call for, and the ones to add
-              and remove."""
+              """The labels a pull request's title and closed issues call for, the ones to add and
+              remove, and the facts behind them for the summary."""
               m = header.match(title)
               if not m:
                   return None
               kind = m.group("type")
               body = (body or "").replace("\r\n", "\n")
-              if m.group("bang") or re.search(r"^BREAKING CHANGE: \S", body, re.M):
-                  semver = "semver: major"
+              footer = re.search(r"^(BREAKING[ -]CHANGE): \S", body, re.M)
+              if m.group("bang") or footer:
+                  semver, why = "semver: major", "a breaking change"
               elif kind == "feat" or "type: deprecation" in current | extra:
-                  semver = "semver: minor"
+                  semver, why = "semver: minor", "a feat title" if kind == "feat" else f"a deprecation, labeled {code('type: deprecation')}"
               elif kind in no_release and not (shipped and number and ships(number)):
                   semver = "semver: none"
+                  why = f"a {code(kind)} title, which changes nothing that ships" + (
+                      f", and no file it changes is in {code('shipped-paths')}" if shipped and number else "")
+              elif kind in no_release:
+                  semver, why = "semver: patch", f"a {code(kind)} title, but " + (
+                      "the files it changes could not be read, so it is taken to ship one" if str(number) in unread_files
+                      else f"it changes a file {code('shipped-paths')} names")
               else:
-                  semver = "semver: patch"
+                  semver, why = "semver: patch", f"a {code(kind)} title"
               wanted = {semver} | ({type_labels[kind]} if kind in type_labels else set()) | extra
               unwanted = {l for l in semver_labels if l != semver}
               # Any type label another title sets goes, so a title changed in a run that could not
@@ -451,7 +658,12 @@ jobs:
               old = header.match(old_title or "")
               if old and old.group("type") != kind and old.group("type") in type_labels:
                   unwanted.add(type_labels[old.group("type")])
-              return wanted, sorted(wanted - current), sorted((unwanted - wanted) & current)
+              breaking = "yes, by the `!` in the title" if m.group("bang") else f"yes, by a `{footer.group(1)}:` footer" if footer else "no"
+              scope = f", scope {code(m.group('scope'))}" if m.group("scope") else ""
+              facts = [("Parsed", f"type {code(kind)}{scope}, breaking: {breaking}"),
+                       ("Semver", f"{code(semver)}, for {why}"),
+                       ("Type label", code(type_labels[kind]) if kind in type_labels else f"none: the type {code(kind)} adds none")]
+              return wanted, sorted(wanted - current), sorted((unwanted - wanted) & current), facts
 
           def takes(label):
               return any(label.startswith(i) if i.endswith(":") else label == i for i in inherited)
@@ -467,7 +679,9 @@ jobs:
                   return frozenset()
               r = gh("graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}", check=False)
               if r.returncode:
-                  print(f"::warning title=Pull request labels::The issues #{number} closes could not be read, so it takes no label from them.")
+                  warn(f"The issues #{number} closes could not be read, so it takes no label from them.",
+                       f"The issues {link(number)} closes could not be read, so it takes no label from them.")
+                  unread_issues.add(str(number))
                   return frozenset()
               issues = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
               return frozenset(
@@ -484,11 +698,13 @@ jobs:
               if not alerts_cache:
                   r = gh("--paginate", "--slurp", f"repos/{repo}/dependabot/alerts?state=open,fixed&per_page=100", check=False)
                   if r.returncode:
-                      print("::warning title=Pull request labels::The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. Check that Dependabot alerts are on and the caller grants vulnerability-alerts: read.")
-                      alerts_cache.append([])
+                      warn("The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. Check that Dependabot alerts are on and the caller grants vulnerability-alerts: read.",
+                           "The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. "
+                           f"Check that Dependabot alerts are on and the caller grants {code('vulnerability-alerts: read')}.")
+                      alerts_cache.append(None)  # none to read, and the summary says they could not be read
                   else:
                       alerts_cache.append([a for page in json.loads(r.stdout) for a in page])
-              return alerts_cache[0]
+              return alerts_cache[0] or []
 
           def updates(number, title):
               """{package: new version} for what a Dependabot pull request updates, from the
@@ -544,44 +760,105 @@ jobs:
           def promotion(current):
               """A promotion's pull requests are labeled already, so it takes only the promotion label."""
               wanted = {promotion_label} if promotion_label else set()
-              return wanted, sorted(wanted - current), []
+              return wanted, sorted(wanted - current), [], []
 
           def apply(number, add, remove):
+              """Removes and adds the labels. Returns those added, removed, already gone and
+              missing here."""
+              removed, gone = [], []
               for label in remove:
                   # A label already gone, as when two runs race, needs no removing.
                   path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
                   r = gh("-X", "DELETE", path, check=False)
                   if r.returncode and "HTTP 404" not in r.stderr:
+                      failed(f"DELETE {path}", r.stderr.strip() or f"exit code {r.returncode}")
                       sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
+                  (gone if r.returncode else removed).append(label)
+              added, missing = [], []
               for label in add:
                   if exists(label):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
+                      added.append(label)
                   else:
                       print(f"::warning title=Pull request labels::The label '{label}' does not exist here, so it was not added.")
+                      missing.append(label)
+              return added, removed, gone, missing
 
-          summary = []
+          def changes(added, removed, missing, gone=(), done=("Added", "Removed")):
+              """Each label added, removed, already gone and missing, in the summary's words."""
+              return ([f"{done[0]} {code(l)}" for l in added] + [f"{done[1]} {code(l)}" for l in removed]
+                      + [f"{code(l)} was already gone" for l in gone]
+                      + [f"{code(l)} does not exist here, so it was not added" for l in missing])
+
           if os.environ["EVENT"] == "pull_request":
-              number = os.environ["NUMBER"]
+              number, title = os.environ["NUMBER"], os.environ["TITLE"]
               current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
+              facts = [("Pull request", link(number)), ("Title", text(title[:200]))]
               if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
                   result = promotion(current)
+                  lead = (f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a long-lived branch of this repository, "
+                          "so it is a promotion: "
+                          "the pull requests it carries are labeled already, so it takes "
+                          + (f"only {code(promotion_label)}, which keeps it out of the release notes." if promotion_label
+                             else f"no label, since {code('promotion-label')} is empty."))
               else:
-                  extra = from_issues(number) | security(os.environ.get("AUTHOR", ""), number, os.environ["TITLE"])
-                  result = plan(os.environ["TITLE"], os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), extra, number)
+                  author = os.environ.get("AUTHOR", "")
+                  issues = from_issues(number)
+                  fix = security(author, number, title)
+                  result = plan(title, os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), issues | fix, number)
+                  lead = f"Labeled {link(number)} by its title, the issues it closes and, for Dependabot, the alerts it fixes."
+                  if os.environ["HEAD_REF"] in long_lived:
+                      where = code(os.environ["HEAD_REPOSITORY"]) if os.environ["HEAD_REPOSITORY"] else "a deleted fork"
+                      facts.append(("Promotion", f"no: its branch {code(os.environ['HEAD_REF'])} has a long-lived branch's name, "
+                                                 f"but it is in {where}, not this repository"))
+                  facts += result[3] if result else []
+                  facts.append(("From closing issues", "unknown: they could not be read" if number in unread_issues
+                                else names(issues) if inherited else f"none read: {code('inherited-labels')} is empty"))
+                  if author == dependabot:
+                      facts.append(("Security fix", f"{code(security_label)}: it fixes a Dependabot alert" if fix
+                                    else "unknown: the Dependabot alerts could not be read" if alerts_cache == [None]
+                                    else "none: it fixes no open Dependabot alert"))
+                  if os.environ.get("OLD_TITLE"):
+                      facts.append(("Retitled from", text(os.environ["OLD_TITLE"][:200])))
               if result is None:
-                  print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. Commit Lint says why.")
+                  print("::notice title=Pull request labels::The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.")
+                  summary("⚠️", "title not a Conventional Commit", f"The title of {link(number)} is not a Conventional Commit, "
+                          "so no label was added or removed. The Conventional commits check says why.", facts + [("Labels now", names(current))])
                   sys.exit(0)
-              wanted, add, remove = result
+              wanted, add, remove, _ = result
               print(f"Wants {sorted(wanted)}; adds {add}; removes {remove}.")
               if os.environ["READ_ONLY"] == "true":
                   if add or remove:
                       print(f"::notice title=Pull request labels::This run's token is read-only, so the scheduled run sets the labels: {', '.join(sorted(wanted))}.")
+                  facts.append(("Labels now", names(current)))
+                  steps = changes(add, remove, [], done=("Add", "Remove"))
+                  if steps:
+                      summary("⚠️", f"{len(steps)} {'change' if len(steps) == 1 else 'changes'} left to the scheduled run",
+                              f"{lead} This run treats its token as read-only, since the pull request comes from a fork, so it "
+                              "changed no label: the scheduled run makes these changes.",
+                              facts, [f"#### Changes it would make ({len(steps)})\n\n" + "\n".join(f"- {s}" for s in steps)])
+                  else:
+                      summary("⚠️" if warnings else "✅", "labels already right", f"{lead} Its labels were right already.", facts)
               else:
-                  apply(number, add, remove)
-              summary.append(f"#{number}: {', '.join(sorted(wanted))}")
+                  added, removed, gone, missing = apply(number, add, remove)
+                  facts.append(("Labels now", names((current - set(removed) - set(gone)) | set(added))))
+                  steps = changes(added, removed, missing, gone)
+                  # The first count names what it counts: "added 2 labels, removed 1", or "1 label missing".
+                  outcome = []
+                  for n, before, after in ((len(added), "added ", ""), (len(removed), "removed ", ""),
+                                           (len(gone), "", " already gone"), (len(missing), "", " missing")):
+                      if n:
+                          outcome.append(f"{before}{n}{'' if outcome else ' label' if n == 1 else ' labels'}{after}")
+                  outcome = ", ".join(outcome)
+                  if steps:
+                      summary("⚠️" if missing or warnings else "✅", outcome, lead, facts,
+                              [f"#### Changes ({len(steps)})\n\n" + "\n".join(f"- {s}" for s in steps)])
+                  else:
+                      summary("⚠️" if warnings else "✅", "labels already right", f"{lead} Its labels were right already.", facts)
           elif json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
               print("This repository has pull requests turned off, so there are none to label.")
+              summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to label.")
           else:
               def label(pr, merged=False):
                   current = {l["name"] for l in pr["labels"]}
@@ -594,11 +871,19 @@ jobs:
                       extra = from_issues(pr["number"]) if ask else frozenset()
                       extra |= security((pr.get("user") or {}).get("login", ""), pr["number"], pr["title"], pr.get("merged_at") if merged else None)
                       result = plan(pr["title"], pr.get("body"), current, extra=extra, number=pr["number"])
+                  shown = f"#{pr['number']}{' (merged)' if merged else ''}"
                   if result is None:
+                      print(f"{shown}: the title is not a Conventional Commit, so it is not labeled.")
+                      rows["merged" if merged else "open"].append({"number": pr["number"], "now": current, "changed": False, "missing": False,
+                                                                   "change": "none: its title is not a Conventional Commit"})
                       return
-                  wanted, add, remove = result
-                  apply(pr["number"], add, remove)
-                  summary.append(f"#{pr['number']}{' (merged)' if merged else ''}: {', '.join(sorted(wanted)) or 'none'}")
+                  wanted, add, remove, _ = result
+                  added, removed, gone, missing = apply(pr["number"], add, remove)
+                  logged(f"{shown}: {', '.join(sorted(wanted)) or 'none'}; added {', '.join(added) or 'none'}; removed {', '.join(removed) or 'none'}"
+                         f"{'; already gone: ' + ', '.join(gone) if gone else ''}.")
+                  rows["merged" if merged else "open"].append({"number": pr["number"], "now": (current - set(removed) - set(gone)) | set(added),
+                                                               "changed": bool(added or removed), "missing": bool(missing),
+                                                               "change": "; ".join(changes(added, removed, missing, gone)) or "none"})
 
               pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
               for pr in (pr for page in pages for pr in page):
@@ -608,12 +893,17 @@ jobs:
               # label those too, catching any merged before a run could write its labels.
               latest = gh(f"repos/{repo}/releases/latest", check=False)
               if latest.returncode == 0:
-                  since = json.loads(latest.stdout)["published_at"]
+                  release = json.loads(latest.stdout)
+                  since = release["published_at"]
+                  counted_from = f"{code(release.get('tag_name') or 'untitled')}, published {code(since)}"
               elif "404" in latest.stderr:
                   since = ""  # no release yet: every merged pull request goes in the first one
+                  counted_from = "none yet, so every merged pull request counts"
               else:
                   since = None
-                  print("::warning title=Pull request labels::The latest release could not be read, so merged pull requests were not labeled.")
+                  warn("The latest release could not be read, so merged pull requests were not labeled.",
+                       "The latest release could not be read, so merged pull requests were not labeled.")
+                  counted_from = "unknown: it could not be read, so no merged pull request was labeled"
               page = 1
               while since is not None:
                   batch = json.loads(gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}").stdout)
@@ -627,8 +917,26 @@ jobs:
                   if len(batch) < 100:
                       break
                   page += 1
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("### Pull request labels\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
+              checked = rows["open"] + rows["merged"]
+              changed = sum(1 for r in checked if r["changed"])
+              missing = any(r["missing"] for r in checked)
+              facts = [(f"{kind.capitalize()}", f"{len(rows[key])}, {sum(1 for r in rows[key] if r['changed'])} changed")
+                       for key, kind in (("open", "open pull requests"), ("merged", "merged since the latest release"))]
+              if since is None:
+                  facts[1] = ("Merged since the latest release", "not checked, since the latest release could not be read")
+              facts.append(("Latest release", counted_from))
+              if not checked:
+                  summary("⚠️" if warnings else "➖", "no pull request to label",
+                          "No pull request is open, and none merged since the latest release, so there is none to label."
+                          if since is not None else "No pull request is open, and the merged ones were not checked, since the "
+                          "latest release could not be read.", facts)
+              else:
+                  summary("⚠️" if missing or warnings else "✅", f"checked {len(checked)} {'pull request' if len(checked) == 1 else 'pull requests'}, "
+                          f"{changed} changed{', a label missing' if missing else ''}",
+                          "Labeled each open pull request, and each merged since the latest release, by its title, the issues it closes "
+                          "and, for Dependabot, the alerts it fixes, so the next release's notes sort them all." if since is not None
+                          else "Labeled each open pull request by its title, the issues it closes and, for Dependabot, the alerts it "
+                          "fixes. It labeled no merged pull request, since the latest release could not be read.", facts)
           PY
 
   release-preview:
@@ -644,6 +952,7 @@ jobs:
       pull-requests: write # read each change's semver label, and write the version note
     steps:
       - name: Check out the full history and tags
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -658,19 +967,44 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          # The script step never runs after this one fails, so a failure writes the job's summary.
+          summarize() {
+            python3 -I - "$1" <<'PY'
+          import os, re, sys
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("### ❌ Release preview: could not finish\n\nIt could not find the release script to work a "
+                        f"version out with, so no version note was written: {code(sys.argv[1][:1000])}\n")
+          PY
+          }
           # The run lists each reusable workflow it calls with the commit it resolved to, so the
           # script below runs from the same commit as this file, and checks a version the same way
           # the release workflow of that commit will.
+          status=0
           sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
             [.referenced_workflows[]
               | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/pull-request-triage\\.yml@"))
               | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]')"
+            | unique | .[]' 2> "${RUNNER_TEMP}/source.err")" || status=$?
+          cat "${RUNNER_TEMP}/source.err" >&2
+          if [ "$status" -ne 0 ]; then
+            summarize "The run could not be read: $(cat "${RUNNER_TEMP}/source.err")"
+            exit "$status"
+          fi
+          passed=""
           if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
             # A caller that also calls a file of its own by this name lists that one too: take the
             # one from the other repository.
             others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
             if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
+              passed="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) == tolower(own)')"
               sources="$others"
             fi
           fi
@@ -679,13 +1013,19 @@ jobs:
             # Every entry, on the one line a workflow command takes.
             listed="${sources//$'\n'/, }"
             echo "::error title=Release preview::${message}: ${listed:-none}."
+            summarize "${message}: ${listed:-none}."
             exit 1
+          fi
+          if [ -n "$passed" ]; then
+            # The script's summary names the entry taken and those passed over, a line each.
+            printf '%s\n' "$sources" "$passed" > "${RUNNER_TEMP}/release-script-source"
           fi
           read -r repository sha <<< "$sources"
           echo "repository=${repository}" >> "$GITHUB_OUTPUT"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
+        id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.source.outputs.repository }}
@@ -703,4 +1043,21 @@ jobs:
           DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
           RELEASE_BRANCH: ${{ inputs.release-branch }}
+          SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
+
+      - name: Summarize a failed checkout
+        # A failed checkout skips the steps that write the job's summary, so this one writes it.
+        if: ${{ failure() && (steps.checkout.outcome == 'failure' || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          else
+            failed="Checking out the release script"
+          fi
+          printf '%s\n' "### ❌ Release preview: could not finish" "" \
+            "${failed} failed, so no version was worked out and no note written; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"

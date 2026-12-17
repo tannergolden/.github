@@ -1,14 +1,9 @@
 name: Branch Cleanup
 
-# Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets. A
-# merged branch is the repository setting's to delete. GitHub can restore the branch from the pull
-# request if the work returns. A branch any open pull request uses, as its head or as the base
-# it stacks on, stays, and so do the default branch, long-lived branches and branches in forks. So
-# does a branch that GitHub will not delete, with a warning that says why. Any other failed lookup
-# or deletion fails the job, unless it shows the branch is already gone. Dependabot deletes the
-# branches of the pull requests it closes itself. Reads only the pull request event, the
-# repository's open pull requests and the commit the branch points to. Runs only when a pull
-# request closes.
+# Deletes the topic branch of a pull request closed without merging, as Repository Hygiene sets,
+# and keeps any branch an open pull request uses, the default branch, long-lived branches and
+# branches in forks. Runs only when a pull request closes. docs/operations/Branch-Cleanup.md sets
+# out how it works.
 
 on:
   workflow_call:
@@ -37,6 +32,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -47,66 +44,109 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, sys, urllib.parse
+          import json, os, re, subprocess, sys, urllib.parse
 
-          repo, branch = os.environ["REPOSITORY"], os.environ["HEAD_REF"]
+          repo, branch, server = os.environ["REPOSITORY"], os.environ["HEAD_REF"], os.environ["SERVER"]
+          number, head_sha = int(os.environ["NUMBER"]), os.environ["HEAD_SHA"]
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def person(login):
+              """A link to an account, built only from a name GitHub could have given it."""
+              m = re.fullmatch(r"([A-Za-z0-9-]+)(\[bot\])?", login)
+              if not m:
+                  return code(login)
+              if m[2]:
+                  return f"[{m[1]}\\[bot\\]]({server}/apps/{m[1]})"
+              return f"[@{m[1]}]({server}/{m[1]})"
+
+          def summary(icon, outcome, lead):
+              # Every outcome shows what the run looked at, so a reader can trust the decision.
+              fork = os.environ["HEAD_REPOSITORY"]
+              where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
+              state = "merged" if os.environ["MERGED"] == "true" else "closed without merging"
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write(f"### {icon} Branch cleanup: {outcome}\n\n{lead}\n\n"
+                            f"- **Pull request:** [#{number}]({server}/{repo}/pull/{number}), {state}\n"
+                            f"- **Branch:** {code(branch)}{where} at `{head_sha[:12]}`\n"
+                            f"- **Closed by:** {person(os.environ['ACTOR'])}\n")
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
                   method = args[args.index("-X") + 1] if "-X" in args else "GET"
                   path = next((a for a in args if a.startswith("repos/")), "")
-                  sys.exit(f"gh api {method} {path} failed: {r.stderr.strip()}")
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed = f"gh api {method} {path} failed: {error}"
+                  failed = failed.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title=Branch cleanup::{failed}")
+                  summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
+                  sys.exit(1)
               return r
 
-          def done(message):
-              print(message)
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                  out.write(f"### Branch cleanup: {message}\n")
+          def done(icon, outcome, message, users=()):
+              """Ends the job, passing. The message names the branch as {branch} and the pull
+              requests that use it as {users}: plain in the log, as code and links in the summary."""
+              print(message.format(branch=branch, users=", ".join(f"#{n}" for n in users)))
+              links = ", ".join(f"[#{n}]({server}/{repo}/pull/{n})" for n in users)
+              summary(icon, outcome, message.format(branch=code(branch), users=links))
               sys.exit(0)
 
-          def stays(reason, call):
+          def stays(reason, outcome, call):
               """Leaves the branch after a call that failed, and warns with GitHub's answer."""
               warning = f"{branch} stays: {reason}: {call.stderr.strip()}"
               warning = warning.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::warning title=Branch cleanup::{warning}")
-              done(f"{branch} stays: {reason}.")
+              print(f"{branch} stays: {reason}.")
+              error = call.stderr.strip() or f"exit code {call.returncode}"
+              summary("⚠️", outcome, f"{code(branch)} stays: {reason}: {code(error)}")
+              sys.exit(0)
 
-          def fails(reason, call):
+          def fails(reason, outcome, call):
               """Fails the job after a call that failed without showing what became of the branch,
               with GitHub's answer in an error."""
               error = f"{branch}: {reason}: {call.stderr.strip()}"
               error = error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print(f"::error title=Branch cleanup::{error}")
+              answer = call.stderr.strip() or f"exit code {call.returncode}"
+              summary("❌", outcome, f"{code(branch)}: {reason}: {code(answer)}")
               sys.exit(1)
 
-          if os.environ["MERGED"] == "true":
-              done(f"{branch} merged, so GitHub's automatic deletion removes it.")
+          # A fork's branch comes first: GitHub's automatic deletion never removes it, merged or not.
           if os.environ["HEAD_REPOSITORY"] != repo:
-              done(f"{branch} lives in a fork, which this run cannot change.")
-          if os.environ["ACTOR"] == "dependabot[bot]":
-              done(f"Dependabot closed it, and removes {branch} itself.")
+              done("➖", "a fork's branch, left alone", "{branch} lives in a fork, which this run cannot change.")
+          # A long-lived or default branch comes before a merge: the rulesets keep it, so a merged
+          # promotion's head stays rather than goes to GitHub's automatic deletion.
           if branch in long_lived:
-              done(f"{branch} is a long-lived branch, so it stays.")
+              done("➖", "long-lived branch, kept", "{branch} is a long-lived branch, so it stays.")
           if branch == os.environ["DEFAULT_BRANCH"]:
-              done(f"{branch} is the default branch, so it stays.")
+              done("➖", "default branch, kept", "{branch} is the default branch, so it stays.")
+          if os.environ["MERGED"] == "true":
+              done("➖", "merged, left to GitHub", "{branch} merged, so GitHub's automatic deletion removes it.")
+          if os.environ["ACTOR"] == "dependabot[bot]":
+              done("➖", "left to Dependabot", "Dependabot closed it, and removes {branch} itself.")
           pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100").stdout)
           # The pull request that closed counts too: reopened before this list, it uses the branch.
           users = [p["number"] for page in pages for p in page
                    if p["base"]["ref"] == branch
                    or (p["head"]["ref"] == branch and p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo)]
           if users:
-              done(f"{branch} stays: open pull requests {', '.join(f'#{n}' for n in users)} use it.")
+              done("➖", "in use, kept", "{branch} stays: open pull requests {users} use it.", users)
           ref = urllib.parse.quote(f"heads/{branch}", safe="/")
           current = gh(f"repos/{repo}/git/ref/{ref}", check=False)
           if current.returncode:
               # Only a 404 says the branch is gone; any other failure says nothing about it.
               if "(HTTP 404)" not in current.stderr:
-                  fails("looking it up failed", current)
-              done(f"{branch} is already gone.")
-          if json.loads(current.stdout)["object"]["sha"] != os.environ["HEAD_SHA"]:
-              done(f"{branch} has moved since the pull request closed, so it stays.")
+                  fails("looking it up failed", "lookup failed", current)
+              done("➖", "already gone", "{branch} is already gone.")
+          if json.loads(current.stdout)["object"]["sha"] != head_sha:
+              done("➖", "moved, kept", "{branch} has moved since the pull request closed, so it stays.")
           deleted = gh("-X", "DELETE", f"repos/{repo}/git/refs/{ref}", check=False)
           if deleted.returncode:
               # Deleting a branch already gone answers 422 Reference does not exist, or 404. Any
@@ -114,9 +154,9 @@ jobs:
               said = deleted.stderr
               gone = "Reference does not exist" in said and "(HTTP 422)" in said
               if gone or "(HTTP 404)" in said:
-                  done(f"{branch} is already gone.")
+                  done("➖", "already gone", "{branch} is already gone.")
               if "(HTTP 422)" not in said:
-                  fails("deleting it failed", deleted)
-              stays("deleting it failed", deleted)
-          done(f"deleted {branch}; restore it from the pull request if the work returns.")
+                  fails("deleting it failed", "deletion failed", deleted)
+              stays("deleting it failed", "deletion refused, kept", deleted)
+          done("✅", f"deleted {code(branch)}", "Deleted {branch}; restore it from the pull request if the work returns.")
           PY

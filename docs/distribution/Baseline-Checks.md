@@ -1,0 +1,338 @@
+<!--
+title: '🧱 BASELINE CHECKS'
+description: 'How the Baseline Checks workflow scans for credentials, lints the workflows and checks the hygiene of a repository: what each job reads, what fails it, what its summary shows, and how to fix a failure. Read it when a baseline-checks check fails, or before you call or change the workflow.'
+type: reference
+keywords: [gitleaks, secret scanning, gitleaksignore, actionlint, zizmor, workflow lint, repository hygiene, line endings]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🧱 BASELINE CHECKS
+
+<a name="top"></a>
+
+**Scans for credentials, lints the workflows and checks the repository's hygiene.**
+
+_Each check reads the repository, and never runs its code._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+Baseline Checks, [`baseline-checks.yml`](../../.github/workflows/baseline-checks.yml), holds the
+checks a caller runs on every pull request, every push to a long-lived branch and the daily
+schedule. They run on the same events, so they share one file and keep the Actions list short, as
+[Grouping Shared Jobs By Event][grouping] sets out. Every job runs each time a caller calls the
+workflow, so none lists as skipped, and each keeps its own permissions and inputs.
+
+- **Gitleaks** scans commits for credentials, as [Scanning For Secrets][scanning] requires of every
+  pull request.
+- **Workflow lint** checks the GitHub Actions files with actionlint and zizmor, as
+  [Runners, Caches & Provenance][runners] asks.
+- **Repository hygiene** checks the files Git tracks against [Repository Hygiene][hygiene].
+
+Each reports a check that a merge needs, as [Required Checks][required-checks] lists. None builds,
+installs or runs the repository's code, as [The Universal Rules][universal-rules] require.
+
+In this repository, the `🔀 Pull Request`, `📤 Push` and `⏰ Schedule` callers each call it from a
+calling job named `baseline-checks`.
+[Callers](../references/Callers.md) shows what each grants and passes. On a push, `ci-failure` runs
+after it, whatever its result, and tracks a failure in an issue.
+
+---
+
+## ✅ The Checks
+
+Each job writes its own part of the run summary: a heading with its outcome, then what it checked
+and the settings it ran with. A list or table there stops at 50 entries, then says
+`…and <n> more, listed in the log.`, and the log lists every one.
+
+### Gitleaks
+
+The `secret-scan` job checks out the full history and installs Gitleaks, pinned and checked against
+its SHA-256. It reads only Git history, and refuses a repository that is not SHA-256, as
+[The Universal Rules][universal-rules] set. Gitleaks reads the configuration file
+`config-path` chooses, and `.gitleaksignore`, which lists the fingerprints of findings that are not
+credentials. The scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
+
+Which commits it scans, and which copy of those files it reads, depend on the event:
+
+- **On a pull request**, it scans the commits the pull request adds, from its base commit to its
+  head. It reads both files from the base commit, so a pull request cannot weaken its own scan.
+- **On a promotion, or the back-merge**, it reads both files from the merge it checks out instead.
+  That copy came only through topic pull requests already judged. The base's copy changes only
+  through the promotion itself, so a fault in it could never be fixed. A pull request counts as a
+  promotion when its head branch is in the same repository and `long-lived-branches` names it.
+- **On a pull request from a fork or from Dependabot**, it scans as on any other pull request. A
+  fork's pull request never counts as a promotion, whatever its branch is called.
+- **On a push**, it scans the commits the push added, with the checked-out commit's files. A push
+  that creates a branch or tag, or moves one from a commit the clone lacks, scans the commits no
+  other branch holds. A push that deletes one has nothing to scan, and passes.
+- **On the schedule**, or with `scan-full-history`, it scans every commit on every branch and tag.
+- **On any other event**, such as `workflow_dispatch`, which names no range of commits, it scans the
+  full history, with a notice that says so.
+
+On a pull request, it also tries the configuration the pull request would merge, when that copy
+differs from the base's. Once merged, a copy Gitleaks cannot load, or the loss of the file
+`config-path` names, would stop the scan of every pull request after it, the fix included, so
+either fails the scan now. A base copy that does not load, such as one a newer Gitleaks rejects,
+gives way to Gitleaks' default rules with a warning, so the pull request that fixes it can merge.
+No pull request can loosen the default rules.
+
+Each merge's own changes are scanned too, such as a conflict resolution. The step counts the commits
+before Gitleaks runs, since Gitleaks reports no leaks when its own `git log` fails. So a range Git
+cannot list fails the scan. The job fails on:
+
+- A finding, with an error annotation at its file and line that names its rule, commit and
+  fingerprint.
+- A repository that is not SHA-256.
+- A `config-path` that names a missing file.
+- A pull request whose copy of the configuration does not load, or that removes the file
+  `config-path` names.
+- A range of commits that Git cannot list.
+- Gitleaks stopping on an error, or any step stopping before the scan ends.
+
+It writes nothing to the repository: its results go to annotations, its summary and the
+`leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
+It then gives the **Range**, **Commits in range**, **Commits scanned**, **Configuration** and
+**Ignore file**, each file with where it came from, and the Gitleaks version. When the base's
+configuration does not load, **Configuration** names the default rules and quotes why. **Commits scanned** is
+Gitleaks' own count, which leaves out commits that add no lines. On a leak, a **Findings** table
+gives each one's rule, file, line and commit. It never gives the author, email or secret, since the
+summary is as public as the repository.
+
+### Workflow Lint
+
+The `workflow-lint` job checks the repository's GitHub Actions files with actionlint and zizmor,
+each pinned and checked against its SHA-256 before it runs. It reads only YAML: the workflows under
+`.github/`, every `action.yml` or `action.yaml`, and the Dependabot, pre-commit and zizmor
+configuration files.
+
+- **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
+  under `.github/workflows/`, hidden and nested ones too. It lets the `vulnerability-alerts`
+  permission scope through, which its pinned release predates.
+- **zizmor** runs only once actionlint passes, and audits for security flaws: unpinned actions,
+  injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
+  `zizmor-min-severity` set how strict it is.
+
+Each finding becomes an annotation at its file and line. actionlint's are errors. zizmor's are
+errors at high severity, warnings at medium or low, and notices otherwise. A finding zizmor marks as
+ignored gets no annotation and no row. A workflow zizmor cannot read is skipped with a warning,
+which the summary flags with ⚠️, and which alone does not fail the job. The job fails on:
+
+- An actionlint error.
+- A zizmor finding at or above `zizmor-min-severity`.
+- A `zizmor-persona` or `zizmor-min-severity` value the input does not take, which stops the step
+  before zizmor runs.
+- A tool, or the install, stopping before it finishes.
+
+Only the schedule changes how it runs:
+
+- **On the schedule**, zizmor also runs its online audits, which the `⏰ Schedule` caller turns on.
+  They ask GitHub about each action a workflow uses, with the job's token. So a scheduled run can
+  fail on a tree that has not changed.
+- **On any other event**, zizmor runs offline and asks GitHub nothing, so a pull request's result
+  depends only on what it changes. A promotion, and a pull request from a fork or from Dependabot,
+  run it as any other pull request does.
+
+It writes nothing to the repository. Its summary gives the **Files checked**, the **actionlint**
+version, and the **zizmor** version, persona, minimum severity, and `online` or `offline`. A folded
+list names each file checked. A section for each tool then gives its outcome and a table of its
+findings: file, line, rule and message, with each zizmor rule's severity.
+
+### Repository Hygiene
+
+The `hygiene` job checks the commit it checks out against [Repository Hygiene][hygiene]. It reads
+only the files Git tracks, and writes nothing to the repository. It leaves `LICENSE` to License
+Check, in Content Checks, since a repository without a license holds none. Each problem gets an
+error annotation on its file, and on its line where the check knows it. The job fails on:
+
+- A file `required-files` lists that the root lacks.
+- A `CODEOWNERS` in `.github/` or `docs/`.
+- A `.gitattributes` whose first rule, past comments and blank lines, is not `* text=auto eol=lf`.
+- An `.editorconfig` without `root = true` before its first section, or whose `[*]` section lacks
+  `charset = utf-8`, `end_of_line = lf`, `insert_final_newline = true` or
+  `trim_trailing_whitespace = true`.
+- A tracked file an ignore rule matches.
+- A tracked file a `never-committed` glob matches, unless an `allowed-committed` glob also matches
+  it.
+- A tracked file larger than `max-file-bytes`, unless Git LFS holds it.
+- A file Git stores with CRLF or mixed line endings, unless its attributes set `eol=crlf`.
+
+Which commit it checks depends on the event:
+
+- **On a pull request**, it checks the merge commit GitHub tests, not the pull request's head. A
+  promotion, and a pull request from a fork or from Dependabot, are checked the same way.
+- **On a push or the schedule**, it checks the commit it checks out, which the summary names with
+  its branch.
+
+Its summary names the commit it checked. It then gives the **Files tracked**, the files **Required
+at the root**, the globs **Never committed** with their exceptions, and the **Size limit**. On a
+problem, a **Problems** table gives each one's file, line and problem.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+Every input is optional, and a caller passes one under `with:`. Where `config-path` is empty,
+Gitleaks reads the repository's own `.gitleaks.toml`, as [What A Repository May Change][may-change]
+allows. zizmor also reads the repository's own configuration file, such as the `.github/zizmor.yml`
+that [Pinning A Release][pinning] describes.
+
+<!-- generated by tests/doc_blocks.py from baseline-checks.yml: inputs -->
+
+| Input                 | Type    | Default                                                                     | Description                                                                                                                                                                                                                                                   |
+| :-------------------- | :------ | :-------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `config-path`         | string  | Empty                                                                       | Path, in the calling repository, to a Gitleaks configuration file. Empty uses .gitleaks.toml at the root when it exists, and Gitleaks' built-in rules otherwise.                                                                                              |
+| `scan-full-history`   | boolean | `false`                                                                     | Scan every commit on every branch and tag, instead of only the commits this event adds. Scheduled runs always scan the full history.                                                                                                                          |
+| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                               | Comma-separated branches whose pull requests are promotions, or the back-merge. Their secret scan reads the configuration the pull request carries, not the base's.                                                                                           |
+| `zizmor-persona`      | string  | `regular`                                                                   | How strict zizmor is: regular (few false positives), pedantic (also code smells) or auditor (everything).                                                                                                                                                     |
+| `zizmor-min-severity` | string  | `low`                                                                       | The lowest severity zizmor reports and fails on, from informational to high.                                                                                                                                                                                  |
+| `zizmor-online`       | boolean | `false`                                                                     | Also run zizmor's online audits, which ask GitHub about each action a workflow uses, such as whether a pinned commit is in its repository or a version has a known vulnerability. Off by default, so a pull request's result depends only on what it changes. |
+| `required-files`      | string  | `README.md`, `.gitignore`, `.gitattributes`, `.editorconfig`, `CODEOWNERS`  | Newline-separated files every repository holds at its root. LICENSE is left to License Check, since a repository without a license holds none.                                                                                                                |
+| `never-committed`     | string  | `**/node_modules/**`, `**/.venv/**`, `**/.env`, `**/.env.*`, `**/.DS_Store` | Newline-separated Git pathspec globs of files that are never committed, such as dependency folders, local environment files and personal OS files.                                                                                                            |
+| `allowed-committed`   | string  | `**/.env.example`                                                           | Newline-separated Git pathspec globs that never-committed leaves alone, such as the committed .env.example that names each variable.                                                                                                                          |
+| `max-file-bytes`      | number  | `1000000`                                                                   | The largest a tracked file may be, in bytes, unless Git LFS holds it. The default is GitHub's recommended 1 MB.                                                                                                                                               |
+
+<!-- end of generated block -->
+
+<!-- generated by tests/doc_blocks.py from baseline-checks.yml: outputs -->
+
+- `leaks-found`: The number of findings, 0 when the scan is clean.
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+Each job asks only for what the table below shows, and the calling job grants the same. The
+workflow grants nothing by default. Each checkout sets `persist-credentials: false`, so no later
+step reuses the token in Git, as [Tokens & Permissions][tokens] sets out.
+
+A pull request from a fork runs with a read-only token and no secrets, as
+[Pull Requests From Forks][forks] sets out. One from Dependabot holds what the calling job grants,
+and only Dependabot's own secrets, as GitHub's
+[Troubleshooting Dependabot on GitHub Actions][dependabot-actions] explains. Neither costs this
+workflow anything: every job only reads, and none uses a secret. The zizmor step is the only one
+that passes the token to a tool, and only when `zizmor-online` is on.
+
+<!-- generated by tests/doc_blocks.py from baseline-checks.yml: jobs -->
+
+| Job                | ID              | Asks for                                   |
+| :----------------- | :-------------- | :----------------------------------------- |
+| Gitleaks           | `secret-scan`   | `contents: read`: check out the repository |
+| Workflow lint      | `workflow-lint` | `contents: read`: check out the repository |
+| Repository hygiene | `hygiene`       | `contents: read`: check out the repository |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+A repository calls it from its callers for pull requests, pushes and the schedule, at a release's
+commit, as [Pinning A Release][pinning] sets out. It needs no input, though the `⏰ Schedule` caller
+passes `zizmor-online: true`. This is the calling job, and its name is the first half of each check,
+such as `baseline-checks / Gitleaks`:
+
+<!-- generated by tests/doc_blocks.py from baseline-checks.yml: calling-job -->
+
+```yaml
+jobs:
+  baseline-checks:
+    name: baseline-checks
+    permissions:
+      contents: read # check out the repository
+    uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+| The run says                                                                                                                       | Because                                                                                                                           | Do this                                                                                                                                                                              |
+| :--------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `❌ Gitleaks: <n> leaks in <m> commits`                                                                                            | Gitleaks found a credential in a scanned commit, and each finding has an annotation                                               | Revoke each credential first, then remove it, as [When A Secret Leaks][leaks] sets out                                                                                               |
+| `If it is not a credential, add <fingerprint> to .gitleaksignore.`                                                                 | The finding is a false positive or a test value                                                                                   | Add the fingerprint to `.gitleaksignore`. A topic pull request reads the base commit's copy, as the summary's **Ignore file** line shows, so merge that change first                 |
+| `This repository is not SHA-256, which this workflow requires.`                                                                    | The repository uses SHA-1 object IDs                                                                                              | Use a SHA-256 repository, as [The Universal Rules][universal-rules] expect                                                                                                           |
+| `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                   |
+| `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                  |
+| `This pull request removes <path>, which config-path names, so once merged it would stop the scan of every pull request after it.` | The pull request deletes or moves the file the caller's `config-path` names                                                       | Keep the file. To move it, merge the new copy first, then the `config-path` change, then the removal                                                                                 |
+| `The base commit's <path> does not load, so this pull request is scanned with Gitleaks' default rules.`                            | The base's configuration does not load, such as one a newer Gitleaks rejects, so the scan uses the default rules                  | Fix the configuration in a pull request of its own. Until it merges, each pull request is scanned with the default rules                                                             |
+| `Git cannot list the commits to scan (<range>), so none were scanned.`                                                             | Git could not list the range the event names, such as one with a commit the clone lacks                                           | Read Git's error in the step's log, beside the range the summary gives                                                                                                               |
+| `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                       |
+| `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow                                                                       | Fix each error at the file and line its annotation gives                                                                                                                             |
+| `actionlint found problems, so zizmor, which runs after it, did not run.`                                                          | zizmor runs only once actionlint passes                                                                                           | Fix actionlint's errors first; the next run shows zizmor's findings                                                                                                                  |
+| `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives. A `uses:` that pins `.github` passes once `.github/zizmor.yml` lets it through, as [Pinning A Release][pinning] sets out |
+| `zizmor-persona must be regular, pedantic or auditor.` or `zizmor-min-severity must be informational, low, medium or high.`        | The caller passes a value the input does not take                                                                                 | Pass a value the message lists, or leave the input out                                                                                                                               |
+| `zizmor could not read <file>, so it did not audit that workflow`                                                                  | zizmor skipped a workflow it could not read, which alone does not fail the job                                                    | Read zizmor's warning in the step's log, which says why                                                                                                                              |
+| `actionlint stopped: <error>` or `zizmor stopped: <error>`                                                                         | The tool stopped before it finished, and the summary quotes its error                                                             | Fix what the quoted line names                                                                                                                                                       |
+| `<file> is missing from the repository's root`                                                                                     | `required-files` lists a file the commit does not hold at its root                                                                | Add the file at the root, as [What Every Repository Holds][holds] lists                                                                                                              |
+| `CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it`                                             | A `CODEOWNERS` sits in `.github/` or `docs/`                                                                                      | Keep one `CODEOWNERS`, at the root, as [Code Owners][code-owners] sets out                                                                                                           |
+| `the first rule must be '* text=auto eol=lf'`                                                                                      | Another rule comes first in `.gitattributes`                                                                                      | Make `* text=auto eol=lf` the first rule, as [Line Endings & File Types][line-endings] sets out                                                                                      |
+| `it needs 'root = true' before its first section` or `its [*] section needs '<key> = <value>'`                                     | `.editorconfig` lacks a line that [Editor Settings][editor-settings] gives every repository                                       | Add the line the message quotes                                                                                                                                                      |
+| `is tracked although an ignore rule matches it`                                                                                    | Git tracks a file that an ignore rule matches                                                                                     | Untrack it with `git rm --cached <path>`, or re-include it with a `!` rule, as [When Something Slips Through][slips] sets out                                                        |
+| `is never committed: dependency folders, local environment and OS files stay out of Git`                                           | A `never-committed` glob matches the file, and no `allowed-committed` glob does                                                   | Take it out of Git, as [What Never Gets Committed][never] sets out                                                                                                                   |
+| `is <size> bytes, over <limit>: a release asset, Git LFS or storage outside Git holds it`                                          | The file is larger than `max-file-bytes`, and Git LFS does not hold it                                                            | Move it to one of those places, as [Large Files][large-files] sets out                                                                                                               |
+| `is stored with CRLF line endings; text files are stored with LF`                                                                  | Git stores the file with CRLF, or mixed, line endings, and no `eol=crlf` attribute covers it                                      | Run `git add --renormalize .` and commit, as [When Something Slips Through][slips] sets out                                                                                          |
+| `the command <command> failed with <error>.`                                                                                       | A Git command the hygiene check runs failed, and the summary quotes Git's error                                                   | Fix what Git's error names                                                                                                                                                           |
+| `it stopped with <error>.`                                                                                                         | The hygiene check hit an error it does not expect, such as a `.gitattributes` or `.editorconfig` that is not UTF-8                | Read the traceback in the step's log, and save any such file as UTF-8                                                                                                                |
+| `could not finish`, with `… log says why.`                                                                                         | A step stopped before the check ended: a checkout, an install or the check itself                                                 | Read the log of the step the summary names                                                                                                                                           |
+
+---
+
+## 🔗 See Also
+
+- [Security & Secrets][security]: scanning for secrets, and what to do when one leaks.
+- [Continuous Integration & Delivery][ci]: the required checks, and how a workflow is pinned and
+  secured.
+- [Repository Hygiene][hygiene]: the root files, what never gets committed, and line endings.
+- [Universal Workflows][universal]: the rules a universal workflow meets, and how a repository calls
+  and pins one.
+- [Callers](../references/Callers.md): which of this repository's callers run it, and what each
+  grants.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
+[scanning]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md#scanning-for-secrets
+[leaks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md#-when-a-secret-leaks
+[ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
+[required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
+[tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
+[forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
+[runners]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#runners-caches--provenance
+[hygiene]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md
+[holds]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[line-endings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#line-endings--file-types
+[editor-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#editor-settings
+[code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners
+[never]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-never-gets-committed
+[large-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#large-files
+[slips]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-when-something-slips-through
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[universal-rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[may-change]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-repository-may-change
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[dependabot-actions]: https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions
+
+---
+
+<div align="center">
+
+**The same baseline in every repository, on every change and every day.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>

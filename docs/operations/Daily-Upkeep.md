@@ -1,0 +1,377 @@
+<!--
+title: '🧹 DAILY UPKEEP'
+description: 'How the Daily Upkeep workflow hands answered items back to triage, warns about and closes items left waiting on their authors, and lays out each bot pull request in the template: what each job reads, writes and reports, and how to fix a failure. Read it when you meet a label, comment or description it wrote, or when one of its jobs fails.'
+type: reference
+keywords: [needs info, stale issues, triage, actions/stale, bot pull requests, dependabot, pull request template, scheduled workflows]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🧹 DAILY UPKEEP
+
+<a name="top"></a>
+
+**Hands answered items back to triage, closes silent ones, and lays out bots' pull requests.**
+
+_The daily sweep for what waits on an author, and for what a bot opens._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+Daily Upkeep, [`daily-upkeep.yml`](../../.github/workflows/daily-upkeep.yml), holds the jobs a
+caller runs on its daily schedule. They run on the same events, so they share one file and keep the
+Actions list short, as [Grouping Shared Jobs By Event][grouping] sets out. Each job keeps its own
+permissions and inputs, and none lists as skipped on a scheduled or manual run.
+
+- **Author answered** hands an item that waits on its author back to triage once its author
+  comments, as [Repository Labels][who-applies] sets.
+- **Stale** warns about, then closes, an item that waits on its author and sees no activity, as
+  [Repository Hygiene][hygiene-stale] and [Repository Labels][stale-labels] set.
+- **Bot pull requests** lays out each bot's pull request description in the template's sections,
+  as [Pull Requests & Code Reviews][title-body] asks of every pull request.
+
+In this repository, the ⏰ Schedule caller calls it from the calling job `daily-upkeep`, daily and
+when a person runs the caller by hand. It passes no input, as
+[Callers](../references/Callers.md) shows. This page says how each job works, and the standards say
+why.
+
+---
+
+## 🔧 The Jobs
+
+A caller runs these jobs on its schedule or by hand, never on a pull request's events. So a run
+holds what the calling job grants, even for a pull request from a fork or from Dependabot. Stale
+runs after Author answered, whatever its result, and Bot pull requests runs on its own, so a failed
+job stops no other.
+
+Each job writes its own section of the run summary, under a heading that gives its outcome after an
+icon. ✅ means it acted, ➖ that it changed nothing, ⚠️ that something is left for you, and ❌ that
+it failed. Text from a title, login or label shows as code or with its Markdown escaped, so it
+cannot add a link, tag or mention. A list stops at 50 entries, then says
+`…and <n> more, listed in the log.`, and the log holds every one.
+
+### Author Answered
+
+Author answered is the job [Repository Labels][who-applies] calls the Needs Info workflow. It lists
+every open issue and pull request that carries `waiting-label`, and reads each one's label events
+for the last time that label went on. Then it reads the item's comments for one its author wrote
+after that.
+
+- **An answer hands the item back.** The job takes off the labels `waiting-label` and `stale-label`
+  name, where the item carries them. An issue also takes `triage-label`, unless it has that label
+  already or the input is empty. A pull request takes no triage label, since its review state shows
+  where it stands.
+- **Only its author's comment is an answer.** A comment from anyone else, or one its author wrote
+  before the label went on, leaves the item waiting. The job reads only labels, label events and
+  comments, so a pushed commit is no answer.
+- **A missing triage label warns.** Where the repository lacks the label `triage-label` names, the
+  answered issue takes none. The job warns, with the title `Author answered`, and passes. A lookup
+  that fails any other way fails the job.
+- **An item it cannot date keeps waiting.** Where no label event records `waiting-label` going on
+  under that name, as after the label is renamed, no answer can be dated. The job leaves the item
+  as it is, and its summary warns.
+
+It runs on the schedule, not on each comment. A comment event hands a write token to a run anyone
+can start, as [Pull Requests From Forks][forks] warns. So an answer waits for the next run. On any
+event but `schedule` or `workflow_dispatch`, the job is skipped. In a repository with issues turned
+off, it stops with a note and passes. It finds waiting items through issues, so a waiting pull
+request there stays as it is too.
+
+A call that GitHub answers with an error stops the job, and fails it. The one exception is a 404
+from the lookup of the triage label, which means the label is missing. Each change is noted as its
+call goes through, so the summary still shows what the run changed before it stopped.
+
+Its summary's heading gives the outcome, such as how many items went back to triage. The summary
+names the waiting and triage labels it used, and counts the items it checked, answered and left
+waiting. A **Handed back** table gives each item, when it began to wait, who answered and when, and
+what changed. A folded list gives each item left waiting, and why.
+
+### Stale
+
+Stale runs the `actions/stale` action, pinned to a commit, which does the work. The job hands it the
+workflow's inputs, and the action touches only issues and pull requests:
+
+- **It handles only items waiting on their author**, those that carry `waiting-label`. It skips an
+  item that carries a label from `exempt-labels`, whose default follows
+  [When An Item Goes Stale][stale-labels].
+- **It marks an item stale** after `days-before-stale` days without activity, with `stale-label`
+  and a comment that says when it closes.
+- **It closes the item** after `days-before-close` more days without activity, with a comment that
+  says why. An issue closes as not planned, and a pull request's comment says its branch is kept.
+- **Any activity starts the count again.** An update takes `stale-label` off the item, which keeps
+  `waiting-label`.
+- **`-1` means never.** With `days-before-stale` at `-1`, it marks no item stale, and with
+  `days-before-close` at `-1`, it closes none. The summary then says `never`.
+
+It runs after Author answered, whatever its result, so an item its author has answered goes back
+to triage before Stale looks at it. Unlike the other jobs, it checks no event. So call the workflow
+only from a schedule, or a manual run of one, as the workflow's header asks.
+
+It asks for no `actions` permission, which `actions/stale` needs to keep its place between runs in
+the Actions cache. So a run that `operations-per-run` cuts short starts again from the newest item
+the next day. That matters only for a backlog larger than one run's operations.
+
+Its summary's heading gives the outcome, such as how many items it marked stale and closed. The
+summary lists the waiting label, the thresholds, the exempt labels and the operations limit it ran
+with. Then it lists each item the action reports it marked stale or closed, by number and title. A
+comment, label or close the action could not make shows as an error in its step's log, as the
+summary says. If the action fails, the job fails, and the summary says it could not finish.
+
+### Bot Pull Requests
+
+Bot pull requests lays out the description of each open pull request a bot opened, in the pull
+request template's sections. Every pull request follows its template, a bot's included, as
+[The Title & Body][title-body] sets out, but a bot has no setting for its description. With `bots`
+empty, the job takes every account GitHub marks as a bot; otherwise, only the logins `bots` names.
+It reads only pull requests, their checks and the template, and writes only the description.
+
+It reads `pull_request_template.md`, in lowercase or capitals, from the repository's `.github/`
+folder, its root, then `docs/`. Failing those, it reads the same places in the owner's `.github`
+repository, the order GitHub follows. It splits the template at each `##` heading, and fills each
+section by its heading's words:
+
+- **Summary** takes the shape [The Summary][summary] sets. Its opening paragraph says why the bot
+  opened it and what it does, from the bot's own first paragraph or else its title. It names up to
+  five of the files it changes, and ends with a count such as `One commit:`. A bullet follows for
+  each commit: any emoji right after its title's `type(scope):`, then that `type(scope)`, then what
+  it does. The first bullet adds `Start the review here.`, and a closing `Left out:` line names what
+  the bot or its configuration leaves out.
+- **Linked Work** points to Footers when a commit carries a `Refs:` or `Closes:` line, and
+  otherwise says `None:` and why.
+- **Validation** takes the shape [Validation][validation] sets, which Conventional commits checks
+  in [Pull Request Checks](../distribution/Pull-Request-Checks.md). A sentence says the checks run
+  on the pull request and its checks list shows each result. A table then gives a row to each check
+  on the head commit, all but its own: its name as code, with any `|` written `\|`, the result
+  `Pending: its checks list shows the result`, since results change after it writes, and Ran on the
+  head commit's first 12 characters. A sentence names the bot's release notes, changelog or commits
+  where its notes hold them, and a `Not verified:` line, kept on one line, ends it with what those
+  checks leave to the reviewer.
+- **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
+  takes effect on, and whether it changes a dependency, workflow, ownership or secret file. It names
+  each major version jump, or else each minor or patch one, that the title or the bot's first
+  paragraph gives, and any breaking change, and says how to undo it. Where the job cannot see
+  something, such as a step after the merge, it says so.
+- **Footers** holds the `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and
+  `Signed-off-by:` lines the commits carry, each once, in that order. With none, it is left out, as
+  the template asks.
+
+A section whose heading holds the word AI says `None:`, and that the bot's notes say how it made
+the change. Another section that holds a checklist keeps it, for the reviewer. Any other section
+the job has no facts for says `None:`, and that a reviewer can add it. The template's guidance
+comments are left out, and prose is wrapped at 72 characters, as a commit body is. The bot's own
+description follows the sections, folded under `<bot>'s notes`, and Footers comes last.
+
+A pull request counts as a dependency update when its title starts `<type>(deps)` or
+`<type>(deps-dev)`, or when Dependabot or Renovate opened it. So does one that changes dependency
+files alone. Its Summary then says the bot keeps a dependency current, as
+[Version Updates][updates] sets out. Risk & Rollback says how to stop the bot opening it again.
+
+The layout opens with a comment that names the head commit it was laid out from:
+`<!-- Laid out by the Bot Pull Requests workflow at <commit>. -->`. A comment that starts
+`<!-- End of the Bot Pull Requests layout.` closes it. What a person writes above the first comment
+or below the second stays each time the job lays it out again.
+
+> [!IMPORTANT]
+> Anything written between the two comments is written over when the job lays the description out
+> again, except the bot's notes in their fold. Without the closing comment, the layout runs to the
+> end of the description.
+
+For each bot's pull request, the first row below that holds decides what the job does:
+
+| When                                                                                        | The job                                               |
+| :------------------------------------------------------------------------------------------ | :---------------------------------------------------- |
+| Its opening comment names its head commit                                                   | Leaves it alone, laid out already                     |
+| It has no opening comment, and its description holds every `##` heading of the template     | Leaves it alone, since the bot filled in the template |
+| No check has started on its head commit, and it opened or got that commit under an hour ago | Waits for a later run                                 |
+| Its opening comment names another commit                                                    | Lays it out again, from the bot's notes in the fold   |
+| Anything else                                                                               | Lays it out                                           |
+
+A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
+from the later of its opening and its head commit's committer date, so a new commit on an older pull
+request waits for its checks too. After that hour, a pull request with no check is laid out all the
+same. Validation then says that no check ran on it. Its one row, `Checks`, reads
+`Not run: none started within an hour`, and the section ends
+`Not verified: all of it, since no check ran on it.`
+
+It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
+request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
+job is skipped. In a repository with pull requests turned off, it stops with a note and passes. With
+no template in either place, it leaves a notice, lays out nothing and passes. Only a 404 counts as
+no template in that place, so the job tries the next one. A read that fails any other way stops the
+job, and fails it.
+
+GitHub refuses a description over 65,536 characters, and a bot may write notes near that. Where the
+whole would pass that limit, the job cuts the bot's notes at a line. It closes any code fence or
+HTML block the cut leaves open. A line then says
+`Cut here to fit GitHub's limit on a description's length.`, and that the description's edit
+history keeps all of the notes. Nothing else is cut, so text a person wrote above or below the
+layout counts in full.
+
+GitHub may refuse a description the job writes. That holds back only that pull request: the job
+warns, goes on to the rest, then fails with an error that names each one refused. The next run
+tries them again. A failed read of the repository, its pull requests, or a pull request's commits,
+files or checks stops the job at once, and fails it.
+
+Its summary's heading gives the outcome, such as how many it laid out. The summary names the bots
+it looked for and the template it used. It counts the open pull requests, and the bots' among them
+by result. A table gives each bot's pull request, who opened it, and what the run did: laid out,
+left alone and why, waiting, or refused.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+Every input is optional, and a caller passes one under `with:`. The label inputs default to the
+labels [Repository Labels][labels] sets, and the day counts to those
+[Closing Stale Issues & Pull Requests][hygiene-stale] sets. Bot pull requests also reads the pull
+request template, the repository's own or its owner's, as [Bot Pull Requests](#bot-pull-requests)
+sets out.
+
+<!-- generated by tests/doc_blocks.py from daily-upkeep.yml: inputs -->
+
+| Input                | Type   | Default                                                                    | Description                                                                                                                                 |
+| :------------------- | :----- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `waiting-label`      | string | `status: needs info`                                                       | The label an item waiting on its author carries. Only items carrying it can go stale.                                                       |
+| `stale-label`        | string | `status: stale`                                                            | The label Stale sets on an item gone quiet, and takes off once its author answers.                                                          |
+| `triage-label`       | string | `status: needs triage`                                                     | The label an issue takes once its author answers. Empty sets none. A pull request takes none, since its review state shows where it stands. |
+| `days-before-stale`  | number | `30`                                                                       | Quiet days before an item waiting on its author is marked stale.                                                                            |
+| `days-before-close`  | number | `14`                                                                       | Days after the stale warning before the item closes.                                                                                        |
+| `exempt-labels`      | string | `pinned,status: blocked,status: on hold,priority: critical,priority: high` | Comma-separated labels that keep an item from going stale.                                                                                  |
+| `operations-per-run` | number | `100`                                                                      | The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.                                                |
+| `bots`               | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                   |
+
+<!-- end of generated block -->
+
+<!-- generated by tests/doc_blocks.py from daily-upkeep.yml: outputs -->
+
+It sets no outputs.
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+Each job asks only for what the table below shows. The calling job grants what its jobs ask for,
+as [The Universal Rules][rules] set out. No pull request starts this workflow: its caller runs
+on the schedule or by hand, and that run holds what the calling job grants. So each job labels,
+closes or lays out a pull request from a fork or from Dependabot as it does any other. A run that a
+fork's pull request started would hold a read-only token, as [Coping With Every Repository][coping]
+sets out.
+
+<!-- generated by tests/doc_blocks.py from daily-upkeep.yml: jobs -->
+
+| Job               | ID                  | Asks for                                                                                                                                                                                  |
+| :---------------- | :------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Author answered   | `needs-info`        | `issues: write`: swap an issue's labels<br />`pull-requests: write`: swap a pull request's labels                                                                                         |
+| Stale             | `stale`             | `issues: write`: label, comment on and close stale issues<br />`pull-requests: write`: label, comment on and close stale pull requests                                                    |
+| Bot pull requests | `bot-pull-requests` | `checks: read`: name the checks that run on each pull request<br />`contents: read`: read the pull request template<br />`pull-requests: write`: rewrite a bot's pull request description |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+A repository calls it from its ⏰ Schedule caller, at a release's commit, as
+[Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its name is
+the first half of each job's name in a run, such as `daily-upkeep / Stale`. The caller runs on its
+schedule and by `workflow_dispatch`, as [What A Caller Holds][caller-holds] allows. Author answered
+and Bot pull requests run on no other event.
+
+<!-- generated by tests/doc_blocks.py from daily-upkeep.yml: calling-job -->
+
+```yaml
+jobs:
+  daily-upkeep:
+    name: daily-upkeep
+    permissions:
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      issues: write # swap an issue's labels; label, comment on and close stale issues
+      pull-requests: write # swap a pull request's labels; label, comment on and close stale pull requests; rewrite a bot's pull request description
+    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<release-commit> # <version>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+| The run says                                                                                                                                              | Because                                                                                                                                                         | Do this                                                                                                                                                                                               |
+| :-------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The label '<label>' does not exist here, so none was added.`, and `<label> does not exist here, so no answered issue got it: …`                          | The repository lacks the label `triage-label` names, so an answered issue took none. Author answered still passes                                               | Create the label if it is missing, then put it on each issue the summary's table names. Where it is a shared label, the [settings workflow](Repository-Settings-Workflow.md) creates it               |
+| `No record shows when <label> went on <items> under that name, as after the label is renamed, …`                                                          | No label event records `waiting-label` going on under that name, so Author answered cannot tell an answer from an earlier comment. Each item keeps waiting      | Read each item it names. Where its author has answered, change its labels as the job would. Otherwise take `waiting-label` off and put it on again, so a later run can date it                        |
+| `This repository has issues turned off, so nothing is handed back to triage.`                                                                             | Author answered finds waiting items through issues, so it checks nothing, and passes                                                                            | Take the waiting and stale labels off a waiting pull request yourself, once its author answers                                                                                                        |
+| `This issue waits on its author and has had no activity for <n> days. It closes in <m> days unless someone answers the question above.`                   | The issue carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                       | Answer the question in a comment. Once its author has commented, the next run hands it back to triage                                                                                                 |
+| `This pull request waits on its author and has had no activity for <n> days. It closes in <m> days unless someone makes the change asked for or replies.` | The pull request carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                | Make the change, and say so in a comment, since a pushed commit alone hands nothing back. Once its author has commented, the next run takes both labels off                                           |
+| `Closed as not planned: it waited on its author with no answer. Reply with the details asked for and it can be reopened.`                                 | The issue saw no activity for `days-before-close` days after the warning                                                                                        | Reply with the details asked for, so it can be reopened                                                                                                                                               |
+| `Closed: it waited on its author with no change or reply. Its branch is kept, so it can be reopened when the work returns.`                               | The pull request saw no activity for `days-before-close` days after the warning                                                                                 | Reopen it when the work returns: its branch is kept                                                                                                                                                   |
+| `actions/stale stopped on an error before it reported what it marked or closed.`                                                                          | The action failed, which failed Stale                                                                                                                           | Read the log of the step Warn about and close stale items, which holds the error and each item the action reached first. Fix the cause, then run the caller again by hand                             |
+| `actions/stale did not run, so nothing was marked stale or closed.`                                                                                       | The step Warn about and close stale items did not run                                                                                                           | Read the job's log for why, then run the caller again by hand                                                                                                                                         |
+| `No more operations left`                                                                                                                                 | The action spent `operations-per-run` and stopped, and the next run starts again from the newest item                                                           | Wait for the next run. If it recurs each day, pass a larger `operations-per-run`, so a run reaches the oldest items                                                                                   |
+| `#<n> was not laid out: <error>`, and `GitHub refused the description the run wrote for <items>, so …`                                                    | GitHub refused the description Bot pull requests wrote, so that pull request keeps the one it had. The run goes on to the rest                                  | Read GitHub's error, which says why. A `403` means GitHub would not let the token edit that pull request. Where it says `body is too long`, shorten the text a person wrote above or below the layout |
+| `Not laid out, as GitHub refused the update: <numbers>. The warnings above say why.`                                                                      | GitHub refused at least one description, so the job failed once it had tried every pull request                                                                 | Fix the cause each warning gives. The next run tries again, or run the caller again by hand                                                                                                           |
+| `Neither this repository nor its owner has a pull request template, so nothing is laid out.`                                                              | Bot pull requests found no template in the repository or in the owner's `.github` repository, and passes                                                        | Add a pull request template, as [The Title & Body][title-body] sets out                                                                                                                               |
+| ``the template has no `## ` sections to lay out``                                                                                                         | The template holds no `##` heading, so the job has no section to fill, and leaves each pull request alone                                                       | Give the template a `##` heading for each section                                                                                                                                                     |
+| `Waiting: no check has started, and it opened or got its head commit under an hour ago, so it waits for a later run`                                      | It opened or got its head commit under an hour ago, and no check has started on that commit yet                                                                 | Wait for a later run, which lays it out with or without checks                                                                                                                                        |
+| `could not finish`, with `The call <call> failed: <error>`                                                                                                | GitHub answered one of the job's calls with an error, so Author answered or Bot pull requests stopped, and failed. The log ends `gh api <call> failed: <error>` | Read the error, and run the caller again by hand once its cause is gone. The summary lists what the run did before it stopped                                                                         |
+| `The step stopped on an error: <error>`                                                                                                                   | The step met a fault of its own, and the log holds the traceback                                                                                                | Read the traceback in the step's log                                                                                                                                                                  |
+
+---
+
+## 🔗 See Also
+
+- [Repository Labels][labels]: the waiting, stale and triage labels, and who applies each one.
+- [Repository Hygiene][hygiene-stale]: when an item that waits on its author goes stale, and when
+  it closes.
+- [Pull Requests & Code Reviews][pull-requests]: the description every pull request carries, and
+  the shape of its Summary, Validation and Risk & Rollback.
+- [Universal Workflows][universal]: why these jobs share one file, and how a repository calls and
+  pins it.
+- [Continuous Integration & Delivery][ci]: what a run started by a fork, by Dependabot or by a
+  comment holds.
+- [Repository Settings Workflow](Repository-Settings-Workflow.md): how the shared
+  labels reach every repository.
+- [Callers](../references/Callers.md): which of this repository's callers run it, and what each
+  grants.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
+[coping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#coping-with-every-repository
+[caller-holds]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-caller-holds
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[who-applies]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#-who-applies-which
+[stale-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#when-an-item-goes-stale
+[hygiene-stale]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-closing-stale-issues--pull-requests
+[pull-requests]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md
+[title-body]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-the-title--body
+[summary]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#the-summary
+[validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
+[risk]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#risk--rollback
+[updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
+[ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
+[forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
+
+---
+
+<div align="center">
+
+**Each day, what waits on an author moves on, and what a bot opens reads like the rest.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>

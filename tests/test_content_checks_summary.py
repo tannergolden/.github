@@ -1,0 +1,1122 @@
+"""Content Checks: the summary each job writes for each outcome. License check and Merge conflict
+run as the workflow runs them, with a fake gh. Prose lint runs its steps in a scratch repository:
+List the files, the configuration check and the phrase check run for real, markdownlint runs
+through a fake docker and the spelling step through a fake typos, and Prettier and lychee, which a
+runner downloads, are stood in for by what their steps leave, except where a test runs lychee's
+step with stand-ins for its download. Each tool's output is taken from what the pinned tool
+prints."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from fake_api import needs_yq
+from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+
+WORKFLOW = "content-checks.yml"
+
+# What the pinned tools print, captured from markdownlint-cli2 v0.24.2, Prettier 3.10.2, typos
+# 1.53.0 (with its locale set to en-us) and lychee 0.24.2.
+MARKDOWNLINT_PASS = (
+    "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n"
+    "Finding: :README.md :docs/guide.md\n"
+    "Linting: 2 files\n"
+    "Summary: 0 issues in 0 files\n"
+)
+MARKDOWNLINT_FINDINGS = (
+    "docs/guide.md:3 error MD032/blanks-around-lists Lists should be surrounded by blank lines"
+    ' [Context: "* list item"]\n'
+    "docs/guide.md:4:1 error MD004/ul-style Unordered list style"
+    " [Expected: asterisk; Actual: dash]\n"
+    "README.md:3:31 error MD009/no-trailing-spaces Trailing spaces [Expected: 0 or 2; Actual: 3]\n"
+)
+PRETTIER_PASS = "Checking formatting...\nAll matched files use Prettier code style!\n"
+PRETTIER_FINDINGS = (
+    "Checking formatting...\n"
+    "[error] docs/bad.yml: SyntaxError: Flow sequence in block collection must be sufficiently"
+    " indented and end with a ] (2:1)\n"
+    "[error]   1 | a: [\n"
+    "[error] > 2 | b: 1\n"
+    "[warn] README.md\n"
+    "Error occurred when checking code style in the above file.\n"
+)
+TYPOS_FINDINGS = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"colour",'
+    '"corrections":["color"]}\n'
+    '{"type":"typo","path":"docs/colour-name.md","byte_offset":0,"typo":"colour",'
+    '"corrections":["color"]}\n'
+)
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"zorp",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"docs/zorp-name.md","byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
+TYPOS_BROKEN = (
+    "TOML parse error at line 1, column 5\n  |\n1 | [bad\n  |     ^\n"
+    "unclosed table, expected `]`\n\n"
+)
+LYCHEE_COUNTS = """# Summary
+
+| Status         | Count |
+|----------------|-------|
+| 🔍 Total       | {total}     |
+| 🔗 Unique      | {total}     |
+| ✅ Successful  | {passed}     |
+| ⏳ Timeouts    | 0     |
+| 🔀 Redirected  | 0     |
+| 👻 Excluded    | 0     |
+| ❓ Unknown     | 0     |
+| 🚫 Errors      | {failed}     |
+| ⛔ Unsupported | 0     |
+"""
+LYCHEE_ERRORS = (
+    "\n## Errors per input\n\n### Errors in README.md\n\n"
+    "* [ERROR] <file://{root}/docs/missing.md> (at 5:24) | File not found. Check if file exists"
+    " and path is correct\n"
+    "* [404] <https://example.com/gone> (at 7:1) | Rejected status code: 404 Not Found\n"
+)
+LYCHEE_BROKEN = "[ERROR] Error while loading config: Cannot load configuration file: lychee.toml\n"
+
+FAKE_DOCKER = """
+import os, sys
+sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
+sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
+sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
+"""
+
+# The spelling step's tools: a python3 whose venv module does nothing, and the venv's pip and
+# typos, which print what the test gives and exit as it says.
+FAKE_PYTHON = f'[ "$1 $2" = "-m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
+FAKE_TYPOS = 'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
+
+# The links step's downloads, stood in for: curl and tar do nothing, sha256sum reads the sum it is
+# given and passes, and the lychee already in place copies the report the test gives to where
+# --output says, then exits as the test says.
+FAKE_DOWNLOADS = {"curl": "exit 0\n", "sha256sum": "cat > /dev/null\n", "tar": "exit 0\n"}
+FAKE_LYCHEE = (
+    'while [ $# -gt 0 ]; do [ "$1" = --output ] && cp "$FAKE_REPORT" "$2"; shift; done\n'
+    'exit "$LYCHEE_STATUS"\n'
+)
+
+# The configuration step's reason for refusing a package.yaml, after what it found, as the summary
+# escapes it.
+UNREAD = (
+    "\\. Without a YAML parser this check cannot read a package\\.yaml as Prettier does, so it"
+    " refuses any that mentions prettier or holds a backslash, even one that lists prettier only as"
+    " a dependency\\. Move Prettier's settings to \\.prettierrc\\.json, and a manifest that lists"
+    " prettier to package\\.json"
+)
+
+FILES = {
+    "README.md": "# Title\n\nText.\n",
+    "docs/guide.md": "# Guide\n\nText.\n",
+    "docs/notes.mdx": "# Notes\n\nText.\n",
+    "src/skip.txt": "Not Markdown.\n",
+}
+
+
+def commands(log):
+    """The workflow commands a runner would run from a step's log, by name: a line that starts with
+    :: once its leading space is trimmed, or one that holds ##[ anywhere. Once stop-commands runs,
+    only the token it names runs, which resumes them."""
+    ran, token = [], None
+    for line in re.split(r"\r\n|\r|\n", log):
+        line = line.lstrip()
+        if line.startswith("::") and "::" in line[2:]:
+            info, data = line[2:].split("::", 1)
+        elif "##[" in line and "]" in line.split("##[", 1)[1]:
+            info, data = line.split("##[", 1)[1].split("]", 1)
+        else:
+            continue
+        name = info.split(" ", 1)[0]
+        if token is None or name == token:
+            ran.append(name)
+            token = data if name == "stop-commands" else None
+    return ran
+
+
+def job_steps(job):
+    """A job's steps as data, read with the yq GitHub's runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["jobs"][job]["steps"]
+
+
+def done(outcome, **outputs):
+    return {"outputs": outputs, "outcome": outcome, "conclusion": outcome}
+
+
+class ProseLintJob:
+    """One run of the Prose lint job in a scratch repository, its steps in order: each is skipped
+    once a step before it failed, as on a runner."""
+
+    def __init__(self, files, **inputs):
+        self.folder = tempfile.TemporaryDirectory()
+        root = Path(self.folder.name)
+        self.repo, self.temp, self.bin = root / "repo", root / "temp", root / "bin"
+        self.typos = root / "typos"
+        for folder in (self.repo, self.temp, self.bin, self.typos):
+            folder.mkdir()
+        for name, body in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(body, encoding="utf-8")
+        subprocess.run(
+            ["git", "init", "-q", "--object-format=sha256", "."], cwd=self.repo, check=True
+        )
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        tools = {
+            self.bin / "docker": f"#!{sys.executable}\n{FAKE_DOCKER}",
+            self.bin / "python3": f"#!/bin/bash\n{FAKE_PYTHON}",
+            self.temp / "typos" / "bin" / "pip": "#!/bin/bash\nexit 0\n",
+            self.temp / "typos" / "bin" / "typos": f"#!/bin/bash\n{FAKE_TYPOS}",
+        }
+        for path, body in tools.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
+        self.inputs = {
+            "INCLUDE": "**/*.md\n**/*.mdx",
+            "EXCLUDE": "",
+            "CONFIG": "",
+            "CHECK_SPELLING": "true",
+            "CHECK_LINKS": "true",
+            "EXTERNAL": "false",
+            "SINGLE_QUOTE": "true",
+            "FORBIDDEN": "\u2014",
+            "BANNED": "delve\nrobust",
+            **inputs,
+        }
+        self.steps = {"checkout": done("success"), "node": done("success")}
+        self.results = {}
+        self.failed = False
+
+    def close(self):
+        self.folder.cleanup()
+
+    def real(self, step_id, name, when=True, **env):
+        """Runs a step's script, unless the runner would skip it."""
+        if self.failed or not when:
+            self.steps[step_id] = done("skipped")
+            return None
+        script, _ = step(WORKFLOW, "prose-lint", name)
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        result = run(script, {"RUNNER_TEMP": self.temp, "PATH": path, **env}, cwd=self.repo)
+        outputs = dict(line.split("=", 1) for line in result.outputs.splitlines() if "=" in line)
+        self.steps[step_id] = done("success" if result.code == 0 else "failure", **outputs)
+        self.failed = self.failed or result.code != 0
+        self.results[step_id] = result
+        return result
+
+    def left(self, step_id, version, parts, status, when=True):
+        """What a step that downloads its tool leaves: the tool's version, its output and its exit
+        code, which its step exits with. A status of None is a step that failed before the tool
+        ran."""
+        if self.failed or not when:
+            self.steps[step_id] = done("skipped")
+            return
+        (self.temp / "prose-lint" / f"{step_id}.version").write_text(version + "\n")
+        for name, body in parts.items():
+            (self.temp / name).write_text(body, encoding="utf-8")
+        if status is not None:
+            (self.temp / "prose-lint" / f"{step_id}.status").write_text(f"{status}\n")
+        # lychee's step fails on a broken link, which lychee exits 2 on.
+        self.steps[step_id] = done("success" if status == 0 else "failure")
+        self.failed = self.failed or status != 0
+
+    def run(
+        self,
+        markdownlint=(0, MARKDOWNLINT_PASS, ""),
+        prettier=(0, PRETTIER_PASS),
+        spelling=(0, "", ""),
+        links=(0, None, ""),
+    ):
+        """Runs the job; each tool's part is its exit code and what it printed. Returns the
+        summary step's run."""
+        self.real("files", "List the files", INCLUDE=self.inputs["INCLUDE"], **self.only("EXCLUDE"))
+        found = self.steps["files"]["outputs"].get("count", "0") != "0"
+        self.real("config", "Refuse configuration that runs code", found, **self.only("CONFIG"))
+        _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
+        status, out, err = markdownlint
+        self.real(
+            "markdownlint",
+            "Run markdownlint",
+            found,
+            CONFIG=self.inputs["CONFIG"],
+            IMAGE=env["IMAGE"],
+            DOCKER_STATUS=status,
+            DOCKER_OUT=out,
+            DOCKER_ERR=err,
+        )
+        status, log = prettier
+        self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, found)
+        status, out, err = spelling
+        (self.typos / "out").write_text(out, encoding="utf-8")
+        (self.typos / "err").write_text(err, encoding="utf-8")
+        _, env = step(WORKFLOW, "prose-lint", "Check spelling")
+        spell = found and self.inputs["CHECK_SPELLING"] == "true"
+        self.real(
+            "spelling", "Check spelling", spell, FAKE_TYPOS=self.typos, TYPOS_STATUS=status, **env
+        )
+        status, report, log = links
+        if report is None:
+            report = LYCHEE_COUNTS.format(total=1, passed=1, failed=0)
+        parts = {
+            "links.md": report.replace("{root}", str(self.repo.resolve())),
+            "prose-lint/links.log": log,
+        }
+        check = found and self.inputs["CHECK_LINKS"] == "true"
+        self.left("links", "lychee 0.24.2", parts, status, check)
+        self.real(
+            "phrases", "Check characters and phrases", found, **self.only("FORBIDDEN", "BANNED")
+        )
+        script, _ = step(WORKFLOW, "prose-lint", "Summarize")
+        env = {k: v for k, v in self.inputs.items() if k != "CONFIG"}
+        steps = json.dumps(self.steps)
+        return run(script, {"RUNNER_TEMP": self.temp, "STEPS": steps, **env}, cwd=self.repo)
+
+    def only(self, *names):
+        return {name: self.inputs[name] for name in names}
+
+
+@needs_yq
+class ProseLint(unittest.TestCase):
+    def job(self, files=None, **inputs):
+        job = ProseLintJob(FILES if files is None else files, **inputs)
+        self.addCleanup(job.close)
+        return job
+
+    def test_a_clean_run_shows_the_files_and_each_check(self):
+        result = self.job().run()
+        self.assertEqual(result.code, 0, result.log)
+        summary = result.summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+        self.assertIn("Checked 3 files against Document Styling & Formatting.", summary)
+        self.assertIn("- **Files:** 3 files: 2 `.md`, 1 `.mdx`", summary)
+        self.assertIn("- **Include:** `**/*.md`, `**/*.mdx`", summary)
+        self.assertIn("- **Exclude:** `**/node_modules/**`", summary)
+        self.assertIn(
+            "<details><summary>3 files</summary>\n\n- `README.md`\n- `docs/guide.md`\n"
+            "- `docs/notes.mdx`\n\n</details>",
+            summary,
+        )
+        for section in (
+            "#### ✅ Configuration: no problems\n\n"
+            "- **Read:** no markdownlint or Prettier configuration",
+            "#### ✅ markdownlint: no problems\n\n- **Version:** markdownlint-cli2 v0.24.2\n"
+            "- **Configuration:** markdownlint's rules, with MD013 and MD033 off, as Document "
+            "Styling sets, and MD041 off for every file",
+            "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
+            "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
+            "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",
+            "#### ✅ Links: no broken links\n\n- **Version:** lychee 0.24.2\n"
+            "- **Scope:** links within the repository only, since check-external-links is false\n"
+            "- **Configuration:** none at the root\n- **Links:** 1 checked, 1 passed, 0 failed",
+            "#### ✅ Characters and phrases: no problems\n\n"
+            "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2",
+        ):
+            self.assertIn(section, summary)
+        self.assertEqual(summary.count("\n### "), 0, "one heading for the job")
+
+    def test_the_repository_configuration_is_named(self):
+        files = {
+            **FILES,
+            ".markdownlint.yaml": "MD013: false\n",
+            ".prettierrc.yaml": "proseWrap: always\n",
+            "_typos.toml": "[default]\n",
+            "lychee.toml": "max_redirects = 3\n",
+            "package.json": '{"prettier": {"semi": false}}\n',
+        }
+        summary = self.job(files, EXTERNAL="true", SINGLE_QUOTE="false").run().summary
+        self.assertIn(
+            "- **Read:** `.markdownlint.yaml`, `.prettierrc.yaml`, `package.json`", summary
+        )
+        self.assertIn("- **Configuration:** `.markdownlint.yaml` at the root", summary)
+        self.assertIn("- **Options:** `--check`\n", summary)
+        self.assertIn(
+            "- **Configuration:** `.prettierrc.yaml`, `package.json` at the root", summary
+        )
+        self.assertIn("- **Configuration:** `_typos.toml` at the root", summary)
+        self.assertIn("- **Scope:** every link, fetching other sites too", summary)
+        self.assertIn("- **Configuration:** `lychee.toml` at the root", summary)
+
+    def test_the_markdownlint_config_input_is_named(self):
+        files = {**FILES, "lint/strict.markdownlint.yaml": "default: true\n"}
+        summary = self.job(files, CONFIG="lint/strict.markdownlint.yaml").run().summary
+        self.assertIn(
+            "- **Configuration:** `lint/strict.markdownlint.yaml`, from the markdownlint-config "
+            "input",
+            summary,
+        )
+
+    def test_markdownlint_problems_are_listed_and_stop_the_checks_after_it(self):
+        result = self.job().run(markdownlint=(1, MARKDOWNLINT_PASS, MARKDOWNLINT_FINDINGS))
+        self.assertEqual(result.code, 0, result.log)
+        summary = result.summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 3 problems in 2 files\n"), summary)
+        self.assertIn("markdownlint found problems, so the checks after it did not run.", summary)
+        self.assertIn(
+            "#### ❌ markdownlint: 3 problems in 2 files\n\n"
+            "- **Version:** markdownlint-cli2 v0.24.2",
+            summary,
+        )
+        self.assertIn("| File | Line | Rule | Message |\n| --- | --- | --- | --- |", summary)
+        self.assertIn(
+            "| `docs/guide.md` | 3 | `MD032/blanks-around-lists` | Lists should be surrounded by "
+            'blank lines \\[Context: "\\* list item"\\] |',
+            summary,
+        )
+        self.assertIn(
+            "| `README.md` | 3 | `MD009/no-trailing-spaces` | Trailing spaces \\[Expected: 0 or 2; "
+            "Actual: 3\\] |",
+            summary,
+        )
+        for title in ("Prettier", "Spelling", "Links", "Characters and phrases"):
+            self.assertIn(
+                f"#### ➖ {title}: not run\n\nA check before it failed, so it did not run.",
+                summary,
+            )
+
+    def test_the_markdownlint_step_keeps_its_exit_code_and_log(self):
+        job = self.job()
+        job.real("files", "List the files", INCLUDE="**/*.md", EXCLUDE="")
+        _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
+        result = job.real(
+            "markdownlint",
+            "Run markdownlint",
+            CONFIG="",
+            IMAGE=env["IMAGE"],
+            DOCKER_STATUS=1,
+            DOCKER_OUT=MARKDOWNLINT_PASS,
+            DOCKER_ERR=MARKDOWNLINT_FINDINGS,
+        )
+        self.assertEqual(result.code, 1)
+        self.assertIn(MARKDOWNLINT_FINDINGS, result.log)
+        self.assertEqual(result.summary, "")
+        part = job.temp / "prose-lint"
+        self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
+        self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
+        self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+
+    def test_markdownlint_warnings_alone_pass_with_a_warning(self):
+        warning = "README.md:3 warning MD009/no-trailing-spaces Trailing spaces\n"
+        summary = self.job().run(markdownlint=(0, MARKDOWNLINT_PASS, warning)).summary
+        self.assertTrue(summary.startswith("### ⚠️ Prose lint: 1 warning in 1 file\n"), summary)
+        self.assertIn("markdownlint found warnings, and no problems.", summary)
+        self.assertIn(
+            "| `README.md` | 3 | `MD009/no-trailing-spaces` | Warning: Trailing spaces |", summary
+        )
+
+    def test_prettier_lists_unformatted_files_and_files_it_cannot_parse(self):
+        files = {**FILES, "docs/bad.yml": "a: [\nb: 1\n"}
+        job = self.job(files, INCLUDE="**/*.md\n**/*.mdx\n**/*.yml")
+        summary = job.run(prettier=(123, PRETTIER_FINDINGS)).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Files:** 4 files: 2 `.md`, 1 `.mdx`, 1 `.yml`", summary)
+        self.assertIn("#### ❌ Prettier: 2 problems in 2 files", summary)
+        self.assertIn(
+            "| `docs/bad.yml` | SyntaxError: Flow sequence in block collection must be "
+            "sufficiently indented and end with a \\] \\(2:1\\) |",
+            summary,
+        )
+        self.assertIn("| `README.md` | Not formatted as Prettier formats it |", summary)
+
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        # A word the typos configuration marks as never valid comes with no corrections.
+        summary = self.job().run(spelling=(2, TYPOS_NO_SUGGESTION, "")).summary
+        self.assertIn(
+            "| `README.md` | 3 | `zorp` | Misspelled, and typos has no suggestion |", summary
+        )
+        self.assertIn(
+            "| `docs/zorp-name.md` |  | `zorp` | Misspelled in the file name, and typos has no "
+            "suggestion |",
+            summary,
+        )
+
+    def test_misspellings_list_a_misspelled_file_name_without_a_line(self):
+        files = {**FILES, "_typos.toml": '[default]\nlocale = "en-us"\n'}
+        job = self.job(files)
+        summary = job.run(spelling=(2, TYPOS_FINDINGS, "")).summary
+        spelling = job.results["spelling"]
+        self.assertEqual(spelling.code, 1, spelling.log)
+        self.assertIn(
+            "::error file=docs/colour-name.md,title=Spelling::'colour' in the file name should be "
+            "color.",
+            spelling.log,
+        )
+        self.assertEqual(spelling.summary, "")
+        self.assertTrue(
+            summary.startswith("### ❌ Prose lint: 2 misspellings in 2 files\n"), summary
+        )
+        self.assertIn(
+            "#### ❌ Spelling: 2 misspellings in 2 files\n\n- **Version:** typos 1.53.0\n"
+            "- **Configuration:** `_typos.toml` at the root",
+            summary,
+        )
+        self.assertIn("| File | Line | Word | Message |", summary)
+        self.assertIn("| `README.md` | 3 | `colour` | Should be color |", summary)
+        self.assertIn(
+            "| `docs/colour-name.md` |  | `colour` | Should be color, in the file name |", summary
+        )
+        self.assertIn("#### ➖ Links: not run", summary)
+
+    def test_broken_links_show_where_each_is(self):
+        report = LYCHEE_COUNTS.format(total=3, passed=1, failed=2) + LYCHEE_ERRORS
+        summary = self.job().run(links=(2, report, "")).summary
+        self.assertTrue(
+            summary.startswith("### ❌ Prose lint: 2 broken links in 1 file\n"), summary
+        )
+        self.assertIn("- **Links:** 3 checked, 1 passed, 2 failed", summary)
+        self.assertIn(
+            "| `README.md` | 5 | `docs/missing.md` | File not found\\. Check if file exists and "
+            "path is correct |",
+            summary,
+        )
+        self.assertIn(
+            "| `README.md` | 7 | `https://example.com/gone` | Rejected status code: 404 Not "
+            "Found |",
+            summary,
+        )
+
+    def test_forbidden_characters_and_banned_phrases_are_listed(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nWe delve in \u2014 a `robust` plan.\n"}
+        job = self.job(files)
+        summary = job.run().summary
+        log = job.results["phrases"].log
+        self.assertIn("::error file=docs/words.md,line=3,title=Forbidden character::", log)
+        self.assertIn("::error file=docs/words.md,line=3,title=Banned phrase::", log)
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 1 file\n"), summary)
+        self.assertIn(
+            "| `docs/words.md` | 3 | `U+2014` | Not allowed; use a comma, colon, parentheses or a "
+            "spaced hyphen |",
+            summary,
+        )
+        self.assertIn("| `docs/words.md` | 3 | `delve` | Banned phrase; say it plainly |", summary)
+        self.assertNotIn("`robust`", summary)
+
+    def test_configuration_that_runs_code_is_refused_and_listed(self):
+        files = {**FILES, ".markdownlint.cjs": "module.exports = {};\n", ".prettierrc": '"x"\n'}
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("Configuration found problems, so the checks after it did not run.", summary)
+        self.assertIn("- **Read:** `.markdownlint.cjs`, `.prettierrc`", summary)
+        self.assertIn(
+            "| `.markdownlint.cjs` | is a JavaScript or TypeScript configuration |", summary
+        )
+        self.assertIn("| `.prettierrc` | names a shared configuration package |", summary)
+        self.assertIn("#### ➖ markdownlint: not run", summary)
+
+    def test_a_prettier_configuration_naming_a_package_is_refused_in_any_format(self):
+        files = {
+            **FILES,
+            ".prettierrc.yaml": '"@acme/prettier-config"\n',
+            "package.yaml": "name: demo\nprettier: '@acme/prettier-config'\n",
+        }
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Read:** `.prettierrc.yaml`, `package.yaml`", summary)
+        self.assertIn("| `.prettierrc.yaml` | names a shared configuration package |", summary)
+        self.assertIn(f"| `package.yaml` | mentions prettier{UNREAD} |", summary)
+        self.assertIn("#### ➖ Prettier: not run", summary)
+
+    def test_a_package_yaml_that_could_set_prettier_is_refused_with_the_whole_reason(self):
+        # The step cannot read a package.yaml as Prettier does, so it refuses one that mentions
+        # prettier, here only as a dependency, or holds a backslash. Its reason runs past the 200
+        # characters a tool's message is cut at, and the summary shows it whole.
+        files = {
+            **FILES,
+            "package.yaml": "name: demo\ndevDependencies:\n  prettier: 3.10.2\n",
+            "docs/package.yaml": 'name: docs\nscripts:\n  lint: "markdownlint-cli2 \\"*.md\\""\n',
+        }
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Read:** `docs/package.yaml`, `package.yaml`", summary)
+        self.assertIn(f"| `package.yaml` | mentions prettier{UNREAD} |", summary)
+        self.assertIn(
+            "| `docs/package.yaml` | holds a backslash, which YAML can use to spell prettier"
+            f"{UNREAD} |",
+            summary,
+        )
+        self.assertIn("#### ➖ Prettier: not run", summary)
+
+    def test_a_tool_that_cannot_run_says_why(self):
+        job = self.job()
+        summary = job.run(spelling=(78, "", TYPOS_BROKEN)).summary
+        spelling = job.results["spelling"]
+        self.assertEqual(spelling.code, 78, spelling.log)
+        self.assertIn("::error title=Spelling::typos failed with exit code 78.", spelling.log)
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn("Spelling could not finish, so the checks after it did not run.", summary)
+        self.assertIn(
+            "#### ❌ Spelling: could not finish\n\nIts step, Check spelling, stopped with exit "
+            "code 78: `` TOML parse error at line 1, column 5 | 1 | [bad | ^ unclosed table, "
+            "expected `]` ``.",
+            summary,
+        )
+        summary = self.job().run(links=(3, "", LYCHEE_BROKEN)).summary
+        self.assertIn(
+            "Its step, Check links, stopped with exit code 3: `[ERROR] Error while loading config: "
+            "Cannot load configuration file: lychee.toml`.",
+            summary,
+        )
+        error = "docker: Error response from daemon: pull access denied.\n"
+        summary = self.job().run(markdownlint=(125, "", error)).summary
+        self.assertIn(
+            "Its step, Run markdownlint, stopped with exit code 125: `docker: Error response from "
+            "daemon: pull access denied.`.",
+            summary,
+        )
+
+    def test_a_step_that_fails_before_its_tool_runs_says_so(self):
+        summary = self.job().run(prettier=(None, "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "#### ❌ Prettier: could not finish\n\nIts step, Run Prettier, failed before it "
+            "finished; the step's log says why.\n\n- **Version:** Prettier 3.10.2",
+            summary,
+        )
+
+    def test_checks_turned_off_say_so(self):
+        summary = self.job(CHECK_SPELLING="false", CHECK_LINKS="false", BANNED="").run().summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+        self.assertIn("Spelling and Links are off by input.", summary)
+        self.assertIn("#### ➖ Spelling: off\n\nThe check-spelling input turns it off.", summary)
+        self.assertIn("#### ➖ Links: off\n\nThe check-links input turns it off.", summary)
+        self.assertIn(
+            "- **Banned phrases:** none, since the banned-phrases input is empty", summary
+        )
+
+    def test_no_files_is_nothing_to_do(self):
+        result = self.job(INCLUDE="docs/none/**/*.md", EXCLUDE="vendor/**").run()
+        self.assertEqual(
+            result.summary,
+            "### ➖ Prose lint: no files to check\n\n"
+            "No tracked file matches these globs, so there is nothing to check.\n\n"
+            "- **Include:** `docs/none/**/*.md`\n"
+            "- **Exclude:** `vendor/**`, `**/node_modules/**`\n",
+        )
+
+    def test_a_failed_setup_step_means_no_check_ran(self):
+        script, _ = step(WORKFLOW, "prose-lint", "Summarize")
+        steps = {"checkout": done("success"), "node": done("failure"), "files": done("skipped")}
+        job = self.job()
+        env = {k: v for k, v in job.inputs.items() if k != "CONFIG"}
+        result = run(script, {"STEPS": json.dumps(steps), **env}, cwd=job.repo)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Prose lint: could not finish\n\n"
+                "Set up Node.js failed, so no check ran; its log says why.\n"
+            ),
+            result.summary,
+        )
+
+    def test_long_lists_are_cut_and_the_log_lists_them_all(self):
+        files = {f"docs/page-{n:02}.md": "# Page\n\ndelve\n" for n in range(55)}
+        result = self.job(files).run()
+        summary = result.summary
+        self.assertIn("<details><summary>55 files</summary>", summary)
+        self.assertEqual(summary.count("…and 5 more, listed in the log."), 2)
+        self.assertNotIn("page-50.md", summary)
+        self.assertIn("- docs/page-54.md", result.log)
+        self.assertIn("- docs/page-54.md 3 delve Banned phrase; say it plainly", result.log)
+
+    def test_the_lists_in_the_log_cannot_run_a_workflow_command(self):
+        # A name can hold a line break, which the list escapes, and the runner also reads ##[
+        # anywhere in a line as a command, so commands stay stopped while each list prints.
+        files = {f"docs/page-{n:02}.md": "# Page\n\ndelve\n" for n in range(53)}
+        files["docs/##[warning]pwned.md"] = "# Page\n\ndelve\n"
+        files["docs/x\n::warning title=Injected::pwned.md"] = "# Page\n\ndelve\n"
+        result = self.job(files).run()
+        self.assertIn("…and 5 more, listed in the log.", result.summary)
+        self.assertIn("- docs/##[warning]pwned.md\n", result.log)
+        self.assertIn("- docs/x\\x0a::warning title=Injected::pwned.md\n", result.log)
+        # Each list runs only stop-commands, then the token that resumes them, a new one each time.
+        ran = commands(result.log)
+        self.assertEqual(len(ran), 4, ran)
+        self.assertEqual(ran[0::2], ["stop-commands", "stop-commands"], ran)
+        for token in ran[1::2]:
+            self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(ran[1], ran[3])
+
+    def test_the_link_report_in_the_log_cannot_run_a_workflow_command(self):
+        # lychee's report quotes a file's name as it is, line breaks and all, and the step prints
+        # it to the log, so commands stay stopped while it prints.
+        job = self.job()
+        job.real("files", "List the files", INCLUDE=job.inputs["INCLUDE"], EXCLUDE="")
+        for name, body in FAKE_DOWNLOADS.items():
+            (job.bin / name).write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+            (job.bin / name).chmod(0o755)
+        lychee = job.temp / "lychee" / "lychee"
+        lychee.parent.mkdir()
+        lychee.write_text(f"#!/bin/bash\n{FAKE_LYCHEE}", encoding="utf-8")
+        lychee.chmod(0o755)
+        report = job.temp / "report.md"
+        report.write_text(
+            LYCHEE_COUNTS.format(total=1, passed=0, failed=1)
+            + "\n## Errors per input\n\n### Errors in x\n::warning title=Injected::pwned.md\n\n"
+            "* [ERROR] <file:///repo/nope.md> (at 3:3) | File not found ##[warning]pwned\n",
+            encoding="utf-8",
+        )
+        script, env = step(WORKFLOW, "prose-lint", "Check links")
+        given = {
+            "RUNNER_TEMP": job.temp,
+            "PATH": f"{job.bin}{os.pathsep}{os.environ['PATH']}",
+            "EXTERNAL": "false",
+            "LYCHEE_VERSION": env["LYCHEE_VERSION"],
+            "LYCHEE_SHA256": env["LYCHEE_SHA256"],
+            "FAKE_REPORT": report,
+            "LYCHEE_STATUS": 2,
+        }
+        tokens = []
+        for _ in range(2):
+            result = run(script, given, cwd=job.repo)
+            self.assertEqual(result.code, 2, result.log)
+            self.assertIn("* [ERROR] <file:///repo/nope.md> (at 3:3) | File not found", result.log)
+            # Only stop-commands, the token that resumes them, and the step's own error run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 3, ran)
+            self.assertEqual([ran[0], ran[2]], ["stop-commands", "error"], ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_hostile_names_and_messages_are_escaped(self):
+        name = HOSTILE.replace("/", "") + ".md"
+        files = {**FILES, name: "# Words\n\nWe delve.\n"}
+        found = f'{name}:1 error MD041/first-line-heading Heading [Context: "{HOSTILE}"]\n'
+        result = self.job(files).run(markdownlint=(1, MARKDOWNLINT_PASS, found))
+        summary = result.summary
+        shown = "``x](https:evil.example)\\|<img src=x>@someone`.md``"
+        self.assertIn(f"| {shown} | 1 | `MD041/first-line-heading` |", summary)
+        self.assertIn(
+            '\\[Context: "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"\\] |',
+            summary,
+        )
+        self.assertIn("- ``x](https:evil.example)|<img src=x>@someone`.md``", summary)
+
+
+LICENSE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
+    "EXPECTED": "MIT",
+    "STATEMENT": "all rights reserved",
+    "REF": "refs/pull/12/merge",
+}
+NOT_FOUND = "gh: Not Found (HTTP 404)"
+# What gh prints when GitHub answers a label's removal with an error: the label is not on the pull
+# request any more, or GitHub failed.
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
+
+
+@needs_yq
+class LicenseCheck(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(WORKFLOW, "license-check", "Check the license")
+
+    def check(self, answer=None, files=(), error=NOT_FOUND, **env):
+        """Runs the step in a checkout holding these files, with GitHub answering this license
+        identifier and file, or failing with this error."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, body in files:
+            (Path(folder.name) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder.name) / name).write_text(body, encoding="utf-8")
+        if answer is None:
+            found = route(r"/license\?ref=", '{"message":"Not Found"}', status=1, stderr=error)
+        else:
+            found = route(r"/license\?ref=", "\n".join(answer) + "\n")
+        return run(self.script, {**LICENSE_ENV, **env}, [found], cwd=folder.name)
+
+    def test_the_expected_license_passes_and_says_where_it_is(self):
+        result = self.check(("MIT", "LICENSE"), [("LICENSE", "MIT License\n")])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ License check: `MIT`\n\n"
+            "GitHub detects `MIT`, the license this repository must have.\n\n"
+            "- **Expected:** `MIT`\n"
+            "- **GitHub detects:** `MIT` in `LICENSE`\n"
+            "- **License files at the root:** `LICENSE`\n"
+            "- **Checked:** the merge commit of [#12](https://github.com/owner/repo/pull/12)\n",
+        )
+
+    def test_another_license_fails(self):
+        result = self.check(("Apache-2.0", "LICENSE.md"), [("LICENSE.md", "Apache\n")])
+        self.assertEqual(result.code, 1)
+        self.assertIn("::error title=License check::GitHub detects the license as", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ License check: `Apache-2.0`, not `MIT`\n")
+        )
+        self.assertIn(
+            "GitHub detects `Apache-2.0`, but the repository's license is `MIT`.", result.summary
+        )
+
+    def test_no_license_fails_and_a_failed_call_is_named(self):
+        result = self.check()
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ License check: no license, not `MIT`\n"))
+        self.assertIn(
+            "GitHub detects no license file, but the repository's license is `MIT`.", result.summary
+        )
+        self.assertIn("- **GitHub detects:** no license file\n", result.summary)
+        result = self.check(error="gh: Server Error (HTTP 502)", REF="c" * 40)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "The license call failed with `gh: Server Error (HTTP 502)`, which this check counts "
+            "as no license, but the repository's license is `MIT`.",
+            result.summary,
+        )
+        self.assertIn(
+            f"- **Checked:** [`{'c' * 12}`](https://github.com/owner/repo/commit/{'c' * 40})",
+            result.summary,
+        )
+
+    def test_no_license_passes_when_the_readme_says_so(self):
+        files = [("README.md", "# Repo\n\nAll rights reserved.\n")]
+        result = self.check(files=files, EXPECTED="none")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ License check: no license, and the README says so\n\n"
+            "This repository grants no license: it holds no license file, and `README.md` says "
+            "`all rights reserved`.\n\n"
+            "- **Expected:** no license, with a README that says `all rights reserved`\n"
+            "- **GitHub detects:** no license file\n"
+            "- **License files at the root:** none\n"
+            "- **README:** `README.md`\n"
+            "- **Checked:** the merge commit of [#12](https://github.com/owner/repo/pull/12)\n",
+        )
+
+    def test_no_license_fails_on_a_license_file_or_a_silent_readme(self):
+        result = self.check(files=[("COPYING", "x\n"), ("README.md", "x\n")], EXPECTED="none")
+        self.assertEqual(result.code, 1)
+        self.assertTrue(
+            result.summary.startswith("### ❌ License check: a license, where none is granted\n")
+        )
+        self.assertIn("This repository grants no license, yet it holds `COPYING`.", result.summary)
+        result = self.check(files=[(".github/README.md", "# Repo\n")], EXPECTED="none")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "The README must say `all rights reserved`, so readers know no license is granted, "
+            "but `.github/README.md` does not.",
+            result.summary,
+        )
+        self.assertIn("- **README:** `.github/README.md`", result.summary)
+        result = self.check(EXPECTED="none")
+        self.assertIn("but there is none in .github, the root or docs.", result.summary)
+
+    def test_a_step_that_stops_early_still_writes_its_summary(self):
+        result = self.check(RUNNER_TEMP="/nonexistent/runner-temp")
+        self.assertNotEqual(result.code, 0)
+        self.assertTrue(result.summary.startswith("### ❌ License check: could not finish\n"))
+        self.assertIn(
+            "The check stopped with exit code 1 before it reached a result; its log says why.",
+            result.summary,
+        )
+        self.assertIn("No such file or directory", result.log)
+
+    def test_a_check_that_did_not_start_still_writes_the_heading(self):
+        # When Check out fails, the check step, which writes the summary on every exit, never runs.
+        steps = job_steps("license-check")
+        names = [s["name"] for s in steps]
+        self.assertEqual(steps[names.index("Check the license")].get("id"), "check")
+        found = steps[names.index("Summarize a check that did not start")]
+        self.assertEqual(found["if"], "${{ !cancelled() && steps.check.outcome == 'skipped' }}")
+        self.assertIs(found.get("continue-on-error"), True)
+        result = run(found["run"], {})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ License check: could not finish\n\n"
+            "Check out failed, so no license was checked; its log says why.\n",
+        )
+
+    def test_hostile_names_come_out_as_code(self):
+        name = HOSTILE.replace("/", "")
+        result = self.check((HOSTILE, name), [("LICENSE-" + name, "x\n")], EXPECTED="none")
+        shown = "`` x](https://evil.example)|<img src=x>@someone` ``"
+        self.assertIn(
+            "yet it holds `` LICENSE-x](https:evil.example)|<img src=x>@someone` ``.",
+            result.summary,
+        )
+        self.assertIn(f"- **GitHub detects:** {shown} in", result.summary)
+
+
+MERGE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
+    "EVENT": "push",
+    "DELETED": "false",
+    "BRANCH": "Development",
+    "NUMBER": "",
+    "FROM_FORK": "false",
+    "LABEL": "status: conflict",
+}
+
+
+def pull(number, mergeable=True, state="clean", labels=(), title=None, open_=True):
+    return {
+        "number": number,
+        "title": title or f"Change {number}",
+        "state": "open" if open_ else "closed",
+        "mergeable": mergeable,
+        "mergeable_state": state,
+        "labels": [{"name": name} for name in labels],
+        "base": {"ref": "Development"},
+    }
+
+
+def answers(pulls, label=True, has_pull_requests=True):
+    """The answers for a repository with these open pull requests into Development."""
+    found = [
+        route(r"^repos/owner/repo$", {"has_pull_requests": has_pull_requests}),
+        route(r"/pulls\?state=open", [[{"number": p["number"]} for p in pulls]]),
+        route(r"/issues/\d+/labels$", [], method="POST"),
+        route(r"/issues/\d+/labels/", [], method="DELETE"),
+    ]
+    found += [route(rf"/pulls/{p['number']}$", p) for p in pulls]
+    if label:
+        found.append(route(r"repos/owner/repo/labels/", {"name": "status: conflict"}))
+    return found
+
+
+@needs_yq
+class MergeConflict(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(WORKFLOW, "merge-conflict", "Label conflicting pull requests")
+
+    def label(self, found, **env):
+        return run(self.script, {**MERGE_ENV, **env}, found)
+
+    def test_a_push_labels_and_unlabels_each_pull_request_into_the_branch(self):
+        pulls = [
+            pull(3, False, "dirty"),
+            pull(4, True, "clean", ["status: conflict"]),
+            pull(5, True, "blocked"),
+            pull(6, False, "dirty", ["status: conflict"]),
+            pull(7, False, "draft"),
+        ]
+        result = self.label(answers(pulls))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/3/labels"))
+        self.assertTrue(result.called("DELETE", "issues/4/labels/"))
+        self.assertTrue(result.called("POST", "issues/7/labels"))
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Merge conflict: 3 of 5 pull requests conflict\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "Checked the open pull requests into `Development`, since a push to a base can put "
+            "them in conflict.\n\n"
+            "- **Event:** a push to `Development`\n"
+            "- **Label:** `status: conflict`\n"
+            "- **Added to:** [#3](https://github.com/owner/repo/pull/3), "
+            "[#7](https://github.com/owner/repo/pull/7)\n"
+            "- **Removed from:** [#4](https://github.com/owner/repo/pull/4)\n\n"
+            "#### Pull requests (5)\n\n"
+            "| Pull request | Title | Mergeable | Label |\n| --- | --- | --- | --- |\n"
+            "| [#3](https://github.com/owner/repo/pull/3) | Change 3 | no, `dirty` | added |\n"
+            "| [#4](https://github.com/owner/repo/pull/4) | Change 4 | yes, `clean` | removed |\n"
+            "| [#5](https://github.com/owner/repo/pull/5) | Change 5 | yes, `blocked` | none |\n"
+            "| [#6](https://github.com/owner/repo/pull/6) | Change 6 | no, `dirty` | kept |\n"
+            "| [#7](https://github.com/owner/repo/pull/7) | Change 7 | no, `draft` | added |\n",
+            result.summary,
+        )
+
+    def test_a_pull_request_event_checks_that_pull_request(self):
+        env = {"EVENT": "pull_request", "NUMBER": "12", "BRANCH": "12/merge"}
+        result = self.label(answers([pull(12)]), **env)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Merge conflict: #12 does not conflict\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "Checked [#12](https://github.com/owner/repo/pull/12) against its base.", result.summary
+        )
+        self.assertIn(
+            "- **Event:** pull request [#12](https://github.com/owner/repo/pull/12)", result.summary
+        )
+        result = self.label(answers([pull(12, False, "dirty")]), **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/12/labels"))
+        self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"))
+        result = self.label(answers([pull(12, open_=False)]), **env)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Merge conflict: #12 closed, label left as it is\n"),
+            result.summary,
+        )
+
+    def test_unknown_and_closed_pull_requests_keep_their_label(self):
+        # The step waits up to 53 s for GitHub to work out mergeability; time.sleep returns at once
+        # here, through a sitecustomize the step's python3 loads.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        Path(folder.name, "sitecustomize.py").write_text(
+            "import time\ntime.sleep = lambda s: None\n"
+        )
+        pulls = [pull(8, None, "unknown"), pull(9, True, "clean", open_=False), pull(10)]
+        result = self.label(answers(pulls), PYTHONPATH=folder.name)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(sum("pulls/8" in " ".join(call) for call in result.calls), 6)
+        self.assertIn("#8: mergeability unknown, so its label is left as it is.", result.log)
+        self.assertIn("#9: closed, so its label is left as it is.", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Merge conflict: no conflicts in 3 pull requests, 1 unknown\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "- **Mergeability unknown:** [#8](https://github.com/owner/repo/pull/8), so the label "
+            "is left as it is",
+            result.summary,
+        )
+        # In the order GitHub listed them, though #8 was worked out last.
+        self.assertIn(
+            "| [#8](https://github.com/owner/repo/pull/8) |  | unknown | left as it is |\n"
+            "| [#9](https://github.com/owner/repo/pull/9) | Change 9 | closed | left as it is |\n"
+            "| [#10](https://github.com/owner/repo/pull/10) | Change 10 | yes, `clean` | none |\n",
+            result.summary,
+        )
+
+    def test_each_early_exit_says_why(self):
+        cases = {
+            "branch deleted": (dict(DELETED="true"), answers([])),
+            "pull requests off": ({}, answers([], has_pull_requests=False)),
+            "no open pull requests": ({}, answers([])),
+        }
+        for outcome, (env, found) in cases.items():
+            with self.subTest(outcome):
+                result = self.label(found, **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "labels"))
+                self.assertTrue(
+                    result.summary.startswith(f"### ➖ Merge conflict: {outcome}\n"), result.summary
+                )
+
+    def test_a_fork_and_a_missing_label_say_so(self):
+        env = {"EVENT": "pull_request", "NUMBER": "12", "FROM_FORK": "true"}
+        result = self.label([], **env)
+        self.assertIn("::notice title=Merge conflict::", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Merge conflict: a fork's pull request, left to the next push\n"
+            )
+        )
+        result = self.label(answers([pull(3), pull(4)], label=False))
+        self.assertIn("::warning title=Merge conflict::", result.log)
+        self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: label missing\n"))
+        self.assertIn(
+            "The label `status: conflict` does not exist here, so this run checked no pull "
+            "request and set no label.",
+            result.summary,
+        )
+        self.assertIn(
+            "- **Not checked:** [#3](https://github.com/owner/repo/pull/3), "
+            "[#4](https://github.com/owner/repo/pull/4)",
+            result.summary,
+        )
+
+    def test_a_failed_call_fails_the_job_and_keeps_what_it_did(self):
+        pulls = [pull(3, False, "dirty"), pull(4, True, "clean", ["status: conflict"])]
+        found = answers(pulls)
+        found.insert(0, route(r"/issues/4/labels/", method="DELETE", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            "The call `DELETE repos/owner/repo/issues/4/labels/status%3A%20conflict` failed: "
+            "`gh: Server Error (HTTP 502)`.\n",
+            result.summary,
+        )
+        self.assertIn("- **Added to:** [#3](https://github.com/owner/repo/pull/3)", result.summary)
+        self.assertIn(
+            "gh api -X DELETE repos/owner/repo/issues/4/labels/status%3A%20conflict failed: "
+            + FAILED,
+            result.log,
+        )
+        found = answers(pulls)
+        found.insert(0, route(r"/pulls/4$", method="GET", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"The call `GET repos/owner/repo/pulls/4` failed: `{FAILED}`.", result.summary
+        )
+
+    def test_a_failed_label_lookup_fails_the_job_rather_than_calling_the_label_missing(self):
+        # Only a 404 means the label is missing: a brief outage must not pass the check unchecked.
+        found = answers([pull(3, False, "dirty")])
+        found.insert(0, route(r"repos/owner/repo/labels/", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertNotIn("::warning", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            f"The call `GET repos/owner/repo/labels/status%3A%20conflict` failed: `{FAILED}`.\n",
+            result.summary,
+        )
+
+    def test_a_label_already_gone_is_reported_as_gone(self):
+        found = answers([pull(4, True, "clean", ["status: conflict"])])
+        found.insert(0, route(r"/issues/4/labels/", method="DELETE", status=1, stderr=GONE))
+        result = self.label(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ✅ Merge conflict: no conflicts in 1 pull request"
+        )
+        self.assertNotIn("Removed from", result.summary)
+        self.assertIn(
+            "| [#4](https://github.com/owner/repo/pull/4) | Change 4 | yes, `clean` | already "
+            "gone |",
+            result.summary,
+        )
+        result = self.label(found, EVENT="pull_request", NUMBER="4")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ✅ Merge conflict: #4 no longer conflicts, label already gone",
+        )
+
+    def test_an_unexpected_fault_still_writes_the_summary(self):
+        found = answers([pull(3)])
+        found.insert(0, route(r"/pulls/3$", "<html>Bad gateway</html>"))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertIn("Traceback", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn("The step stopped on `JSONDecodeError: Expecting value:", result.summary)
+
+    def test_a_long_list_is_cut_and_the_log_lists_it(self):
+        result = self.label(answers([pull(n) for n in range(1, 56)]))
+        self.assertIn("#### Pull requests (55)", result.summary)
+        self.assertIn("…and 5 more, listed in the log.", result.summary)
+        self.assertNotIn("pull/51)", result.summary)
+        self.assertIn("#55: mergeable yes (clean); label none.", result.log)
+
+    def test_hostile_text_is_escaped(self):
+        found = answers([pull(3, False, "dirty", title=HOSTILE)])
+        result = self.label(found, LABEL=HOSTILE, BRANCH=HOSTILE)
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Merge conflict: 1 of 1 pull request conflicts\n")
+        )
+        shown = "`` x](https://evil.example)|<img src=x>@someone` ``"
+        self.assertIn(f"- **Label:** {shown}", result.summary)
+        self.assertIn(f"- **Event:** a push to {shown}", result.summary)
+        self.assertIn(
+            "| x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` | no, `dirty` |",
+            result.summary,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

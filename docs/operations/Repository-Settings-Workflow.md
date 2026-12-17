@@ -1,0 +1,209 @@
+<!--
+title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
+description: 'How the Settings workflow brings every repository the account owns in line with the settings standards: the token it reads, how to start it, what a run reads, reports and changes, and what to do when one fails. Read it before you run the workflow or change its script.'
+type: guide
+keywords: [repository settings, rulesets, required checks, labels, workflow_dispatch, fine-grained token, dry run]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# ⚙️ REPOSITORY SETTINGS WORKFLOW
+
+<a name="top"></a>
+
+**How one run brings the settings, labels and rulesets of every repository in line.**
+
+_Read what would change, then apply it._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+The **⚙️ Settings** workflow,
+[`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
+[`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
+the account owns. Three standards set every value it applies, and the reason for each:
+
+- [Repository Settings][repository-settings]: features, merging, Actions and security.
+- [Branch Protection][branch-protection]: the rulesets, and the checks they require.
+- [Repository Labels][repository-labels]: the labels every repository shares.
+
+It is the one workflow on the account a person starts by hand, as
+[Every Run Has A Cause][every-run] allows, and nothing calls it, so no other repository holds a
+caller for it. A run reports what differs, and changes it only when its mode says to apply. This
+page says how a run works, and the standards say what it sets.
+
+---
+
+## 🔐 The Token
+
+`GITHUB_TOKEN` reaches only the repository its run belongs to, and can never change a repository's
+settings. So the job reads a fine-grained personal access token instead,
+`REPOSITORY_SETTINGS_TOKEN`, from the `repository-settings` environment, which only the default
+branch may use.
+
+| Token setting     | Value                                                                      |
+| :---------------- | :------------------------------------------------------------------------- |
+| Resource owner    | The account                                                                |
+| Expiration        | A date, as [Security & Secrets][security] sets for every token             |
+| Repository access | All repositories, so a new repository needs no new token                   |
+| Administration    | Read and write: features, merging, Actions settings, security and rulesets |
+| Contents          | Read and write: GitHub returns a repository's merge settings only with it  |
+| Issues            | Read and write: the labels                                                 |
+| Metadata          | Read-only, which GitHub adds to every token                                |
+
+To set the token up, or to replace one that has expired:
+
+1. Create the token under **Settings > Developer settings > Personal access tokens > Fine-grained
+   tokens**, with the values above.
+2. In this repository, open **Settings > Environments**, and create `repository-settings` if it is
+   missing, with **Deployment branches and tags** limited to the default branch.
+3. Save the token in that environment as the secret `REPOSITORY_SETTINGS_TOKEN`.
+
+An environment secret reaches only the jobs that name its environment, and only on the branches the
+environment allows, so no pull request's run can read it.
+
+---
+
+## 🚀 Running It
+
+1. In this repository, open **Actions > ⚙️ Settings > Run workflow**.
+2. Leave **Use workflow from** on the default branch: from any other branch, the job is skipped.
+3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
+4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
+5. Do what the summary's **Set by hand** list leaves to you.
+
+| Mode                        | Reads             | Changes                                                              |
+| :-------------------------- | :---------------- | :------------------------------------------------------------------- |
+| Report what differs         | Every area below  | Nothing: the summary says what applying would change                 |
+| Apply the settings          | Every area below  | Whatever differs, and the summary says what it did                   |
+| List the rulesets to remove | Only the rulesets | Nothing: the summary lists which of its rulesets each repository has |
+| Remove the rulesets         | Only the rulesets | Deletes the rulesets it creates, found by name, and no other ruleset |
+
+**Repositories** takes names separated by commas, such as `standards, .github`. Name a private
+repository by the label a run gave it, such as `private repository 2`, so its name stays off the
+public run page. A name the run cannot find stops it before it reads or changes anything.
+
+- **Run it when you create a repository**, before its first pull request, and again whenever one of
+  the three standards changes.
+- **One run at a time.** A run started while another is going waits for it to finish.
+- **A removal lasts until the next apply.** The next run that applies the settings to that
+  repository creates its rulesets again.
+
+---
+
+## 🔧 What A Run Covers
+
+A run covers every repository the account owns, in name order. It skips each archived repository
+and each fork, as [Repository Settings][repository-settings] sets out, and says why in the summary.
+
+Within each repository, it works through five areas in this order. An area that fails is reported
+and the rest still run, and a repository that fails never stops the others.
+
+| Area                 | What the run reads                                                                | Values from                                |
+| :------------------- | :-------------------------------------------------------------------------------- | :----------------------------------------- |
+| Features and merging | The repository, whether its wiki has pages, and whether it has projects           | [Repository Settings][repository-settings] |
+| Actions              | Its Actions permissions, and the actions its default branch's workflows use       | [Repository Settings][repository-settings] |
+| Security             | Each security feature, and whether a workflow of its own runs CodeQL              | [Repository Settings][repository-settings] |
+| Labels               | Its labels                                                                        | [Repository Labels][repository-labels]     |
+| Rulesets             | Its rulesets, its default branch's workflows, its maintainers, and CodeQL's setup | [Branch Protection][branch-protection]     |
+
+### Read From The Repository
+
+Where a setting depends on the repository, the run reads it from the repository:
+
+- **Wiki and projects** stay on where the repository uses them: a wiki with pages, or any project.
+  Where the run cannot tell, it leaves the setting and says so.
+- **Who may open issues and pull requests.** The first run on a repository limits both to
+  collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
+  opening to everyone as the owner's, made by hand, and leaves it with a note.
+- **Outside actions** that the default branch's workflows already use are allowed by name, so
+  applying the settings never blocks a workflow the repository already runs.
+- **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
+  the two never run side by side, and the workflow is the choice someone made.
+
+### Required Checks
+
+The rulesets require each check the default branch's workflows report on a pull request:
+
+- **The jobs of the universal workflows that judge a change**, each named
+  `<calling job> / <job name>`, such as `baseline-checks / Gitleaks`: every job of Baseline Checks
+  and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency review
+  in a public repository, since a personal account's private repository cannot run it. The run
+  reads each job's name from `.github` at the commit or tag the call pins.
+- **The repository's own `lint`, `test` and `build` jobs**, with one check for each matrix entry.
+
+[Setting & Changing The Rulesets][setting-rulesets] says which workflows the run leaves out, and
+what it keeps, corrects and removes in each ruleset.
+
+---
+
+## ✅ Reading A Run
+
+Under its **Repository settings** heading, the summary says `Dry run: nothing was changed.` or
+`Applied.`, then gives each repository a section of its own, with lines of these kinds:
+
+| Line                            | Means                                                                  |
+| :------------------------------ | :--------------------------------------------------------------------- |
+| `Would …`                       | What applying would change                                             |
+| `Did …`                         | What the run changed                                                   |
+| `⚠️ …`                          | Something to read; the run still passes. The log shows it as a warning |
+| `❌ …`                          | What failed; the run fails once every repository is done               |
+| `Already in line.`              | Nothing differs                                                        |
+| `Holds none of these rulesets.` | In the two ruleset modes, nothing to list or remove                    |
+| `Skipped: …`                    | An archived repository or a fork, with the reason                      |
+
+In the two settings modes, the summary ends with **Set by hand**: what the run leaves to the owner,
+since GitHub offers no API for most of it, and the default branch moves only with the repository's
+phase.
+
+---
+
+## 🧯 Troubleshooting
+
+| What you see                                                                    | Why                                                                    | What to do                                                                      |
+| :------------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
+| The job shows as skipped                                                        | The run started from a branch other than the default branch            | Start it again from the default branch                                          |
+| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`        | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                            |
+| The run stops with `listing failed with 401`                                    | The token expired or was revoked                                       | Create a new token and replace the secret                                       |
+| A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                       |
+| `❌ could not read it (…)`                                                      | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again              |
+| `The repositories input names none of the account's repositories`               | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label |
+| `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
+| `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
+| `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
+
+---
+
+## 🔗 See Also
+
+- [Repository Settings][repository-settings]: every setting a run applies, and why.
+- [Branch Protection][branch-protection]: the rulesets, and what a run keeps and removes in each.
+- [Repository Labels][repository-labels]: the shared labels, and who applies each one.
+- [Security & Secrets][security]: how a token is held and how long it lives.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
+[branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
+[setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
+[repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
+[every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
+
+---
+
+<div align="center">
+
+**Every repository, one reviewed run from its standards.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>

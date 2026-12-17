@@ -154,6 +154,14 @@ TYPOS_CONFIGURED = (
     '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
     '"corrections":["The\\n::warning::forged 100%"]}\n'
 )
+# What typos 1.53.0 printed for words that its configuration marks as never valid, as
+# zorp = "" under [default.extend-words] does: they come with no corrections.
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"docs/rec\u0069eve, notes.md","byte_offset":0,"typo":"rec\u0069eve",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
 
 
 @needs_yq
@@ -201,7 +209,24 @@ class CheckSpelling(unittest.TestCase):
                 "::error file=guide.md,line=3,title=Spelling::'T\u0065h' should be The.",
             ],
         )
-        self.assertEqual(result.summary, "### Spelling: 2 misspellings\n")
+        self.assertEqual(result.summary, "")
+
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        result, commands = self.check(TYPOS_NO_SUGGESTION)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            commands,
+            [
+                (
+                    "::error file=docs/rec\u0069eve%2C notes.md,title=Spelling::'rec\u0069eve'"
+                    " in the file name is misspelled, and typos has no suggestion."
+                ),
+                (
+                    "::error file=guide.md,line=3,title=Spelling::'zorp' is misspelled, and typos"
+                    " has no suggestion."
+                ),
+            ],
+        )
 
     def test_a_configured_correction_cannot_start_a_workflow_command(self):
         result, commands = self.check(TYPOS_CONFIGURED)
@@ -287,8 +312,8 @@ class MergeConflict(unittest.TestCase):
             ]
             event = {
                 "REPOSITORY": "acme/demo",
+                "SERVER": "https://github.com",
                 "EVENT": "push",
-                "ACTOR": "octocat",
                 "DELETED": "false",
                 "BRANCH": "main",
                 "NUMBER": "",
@@ -315,7 +340,10 @@ class MergeConflict(unittest.TestCase):
             )
             asked = [c for c in result.calls if c[-1] == f"repos/acme/demo/pulls/{number}"]
             self.assertEqual(len(asked), 6)
-        self.assertEqual(result.summary, "### Merge conflict: 1 of 14 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: 1 of 14 pull requests conflicts, 12 unknown",
+        )
         # One set of waits, 53 seconds, for all twelve. Asked one at a time, they took 715 seconds,
         # past the job's 10-minute timeout.
         self.assertLess(seconds, 300)
@@ -339,7 +367,10 @@ class MergeConflict(unittest.TestCase):
             self.assertIn(
                 f"#{number}: mergeability unknown, so its label is left as it is.", result.log
             )
-        self.assertEqual(result.summary, "### Merge conflict: 0 of 8 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: no conflicts in 8 pull requests, 8 unknown",
+        )
         # The three calls before the asking, five minutes of it, and the call under way at the end.
         self.assertLessEqual(seconds, 3 * 10 + 300 + 10)
 
@@ -350,11 +381,24 @@ class MergeConflict(unittest.TestCase):
         self.assertIn("#1: conflicts with main; labeled.", result.log)
         self.assertTrue(result.called("POST", "repos/acme/demo/issues/1/labels"))
         self.assertFalse(result.called("DELETE", "repos/acme/demo/issues/2/labels/"))
-        self.assertEqual(result.summary, "### Merge conflict: 2 of 2 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ⚠️ Merge conflict: 2 of 2 pull requests conflict"
+        )
 
     def test_a_run_dependabot_starts_labels_its_pull_request_and_a_fork_s_run_does_not(self):
+        # Nothing in the job asks who started the run: Dependabot's pull requests come from a
+        # branch in this repository, and the token of a run it starts holds what the job's
+        # permissions grant, so its pull request is checked and labeled like any other.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.dumps(json.loads(out)["jobs"]["merge-conflict"])
+        self.assertNotRegex(job, r"github\.(triggering_)?actor")
         event = {"EVENT": "pull_request", "NUMBER": 5}
-        result, _ = self.label([pull(5, False, "dirty")], ACTOR="dependabot[bot]", **event)
+        result, _ = self.label([pull(5, False, "dirty")], **event)
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("#5: conflicts with main; labeled.", result.log)
         self.assertTrue(result.called("POST", "repos/acme/demo/issues/5/labels"))
@@ -370,7 +414,9 @@ class MergeConflict(unittest.TestCase):
         result, _ = self.label(pulls, first=[gone])
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("#2: no longer conflicts; label already gone.", result.log)
-        self.assertEqual(result.summary, "### Merge conflict: 0 of 1 pull requests conflict\n")
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ✅ Merge conflict: no conflicts in 1 pull request"
+        )
 
         failed = route("/issues/2/labels/", method="DELETE", status=1, stderr=FAILED)
         result, _ = self.label(pulls, first=[failed])

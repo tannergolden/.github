@@ -1,24 +1,10 @@
 name: Baseline Checks
 
-# The shared jobs a caller runs on every pull request, push and the daily schedule, held in one file
-# so the Actions list stays short. Each job runs every time a caller calls this, so none lists as
-# skipped, and each keeps its own permissions and inputs. What each one does:
-#
-# Secret Scan: Scans the commits an event adds for credentials with Gitleaks, as Security & Secrets
-# requires of every pull request. Runs on any repository: it reads only Git history, never builds or
-# runs the caller's code. SHA-256 repositories only.
-#
-# Workflow Lint: Checks the caller's GitHub Actions workflows for syntax and expression errors with
-# actionlint, and for security flaws with zizmor: unpinned actions, injectable expressions, excess
-# permissions and leaked credentials. Reads only YAML: the workflows under .github/, every
-# action.yml or action.yaml, and the Dependabot, pre-commit and zizmor configuration files. It
-# asks GitHub nothing unless the caller turns on zizmor's online audits, as the daily schedule does.
-#
-# Repository Hygiene: Checks the commit it checks out against Repository Hygiene: the files every
-# repository holds at its root, the first rule of .gitattributes and the [*] rules of .editorconfig,
-# one CODEOWNERS at the root, no tracked file an ignore rule matches, nothing that is never
-# committed, no file over 1 MB outside Git LFS, and LF line endings. The license is License Check's.
-# Reads only the files Git tracks.
+# The shared jobs a caller runs on every pull request, push and the daily schedule: Gitleaks scans
+# the commits for credentials, Workflow lint checks the workflows, and Repository hygiene checks
+# the files every repository holds. They share one file so the Actions list stays short, and each
+# keeps its own permissions and inputs. docs/distribution/Baseline-Checks.md sets out how each one
+# works.
 
 on:
   workflow_call:
@@ -121,6 +107,7 @@ jobs:
       leaks-found: ${{ steps.scan.outputs.leaks-found }}
     steps:
       - name: Check out the full history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -152,20 +139,198 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
         run: |
           set -euo pipefail
           report="${RUNNER_TEMP}/gitleaks.json"
+          log="${RUNNER_TEMP}/gitleaks.log"
+          checked="${RUNNER_TEMP}/gitleaks-config.log"
           rules="${RUNNER_TEMP}/rules"
           clean="${RUNNER_TEMP}/clean"
           mkdir -p "$rules" "$clean"
+
+          # Each planned exit goes through finish with its outcome and exit code, and any other exit
+          # is a crash, so every exit writes the summary from what the step got to. Writing it never
+          # changes how the step ends.
+          config="" source_ref="" config_from="" ignore_from="" range="" scope="" count="" version="" status=""
+          finish() {
+            trap - EXIT
+            set +e
+            OUTCOME="$1" CODE="$2" CONFIG="$config" SOURCE_REF="$source_ref" \
+              CONFIG_FROM="$config_from" IGNORE_FROM="$ignore_from" RANGE="$range" SCOPE="$scope" \
+              COUNT="$count" VERSION="$version" STATUS="$status" CHECKED="$checked" \
+              python3 -I - "$report" "$log" <<'PY'
+          import json, os, re, secrets, sys
+
+          report, log = sys.argv[1:3]
+          env = os.environ.get
+          repo, server, ref, outcome = env("REPOSITORY", ""), env("SERVER", ""), env("REF_NAME", ""), env("OUTCOME")
+          count = int(env("COUNT")) if env("COUNT", "").isdigit() else None
+          sha = r"[0-9a-f]{40}|[0-9a-f]{64}"
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
+
+          def commit(value):
+              """A commit the event or the report names, linked when it is a full SHA."""
+              return f"[`{value[:12]}`]({server}/{repo}/commit/{value})" if re.fullmatch(sha, value) else code(value)
+
+          def compare(base, head):
+              if re.fullmatch(sha, base) and re.fullmatch(sha, head):
+                  return f"[`{base[:12]}...{head[:12]}`]({server}/{repo}/compare/{base}...{head})"
+              return code(f"{base}..{head}")
+
+          def read(path):
+              """A log's lines without the colors Gitleaks writes even into a file."""
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      return [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in f]
+              except OSError:
+                  return []
+
+          def stopped(path=log):
+              """What a Gitleaks log says stopped it: its fatal line, else the panic a regex that does
+              not compile causes, else its first error, else its last line."""
+              lines = read(path)
+              fatal = [m[1] for line in lines if (m := re.match(r"\S+ FTL (.+)", line))]
+              panics = [line for line in lines if line.startswith("panic: ")]
+              errors = [m[1] for line in lines if (m := re.match(r"\S+ ERR (.+)", line))]
+              return (fatal[-1:] + panics[:1] + errors[:1] + [line for line in lines if line][-1:] + ["its log is empty"])[0][:300]
+
+          def scanned():
+              """The number of commits Gitleaks' log says it scanned, if it says."""
+              said = [m[1] for line in read(log) if (m := re.match(r"\S+ INF (\d+) commits? scanned\.", line))]
+              return said[-1] if said else None
+
+          # The scope, in a sentence and as the range it reads.
+          before, after, kind = env("BEFORE", ""), env("AFTER", ""), env("RANGE", "")
+          if kind == "pull":
+              number = env("NUMBER", "")
+              lead = f"Scanned the commits pull request [#{number}]({server}/{repo}/pull/{number}) adds, for credentials."
+              where = compare(env("BASE_SHA", ""), env("HEAD_SHA", ""))
+          elif kind == "push":
+              lead = f"Scanned the commits this push added to {code(ref)}, for credentials."
+              where = compare(before, after)
+          elif kind == "new":
+              start = (f"This push created the {env('REF_TYPE', 'ref')} {code(ref)}" if re.fullmatch(r"0+", before)
+                       else f"This push moved {code(ref)} from {code(before[:12])}, a commit the clone does not hold")
+              held = "on it that no other branch holds" if env("REF_TYPE") == "branch" else "in its history that no branch holds"
+              lead = f"{start}, so no earlier commit marks where its new commits start. Scanned the commits {held}, for credentials."
+              where = code(env("SCOPE", ""))
+          else:
+              why = ("as scan-full-history asks" if env("FULL_HISTORY") == "true"
+                     else "as every scheduled run does" if env("EVENT") == "schedule"
+                     else f"since a {code(env('EVENT', ''))} event names no range of new commits")
+              lead = f"Scanned every commit on every branch and tag for credentials, {why}."
+              where = "the full history, `--all`"
+
+          # The configuration and ignore file came from the base commit, or else the checked-out tree.
+          promotion = env("EVENT") == "pull_request" and not env("SOURCE_REF")
+          place = ("the base commit" if env("SOURCE_REF")
+                   else "the checked-out merge, which this promotion carries" if promotion else "the checked-out commit")
+          config = (f"Gitleaks' default rules, as {code(env('CONFIG'))} from {place} does not load: {code(stopped(env('CHECKED')))}"
+                    if env("CONFIG_FROM") == "unloadable"
+                    else f"{code(env('CONFIG'))} from {place}" if env("CONFIG_FROM")
+                    else f"Gitleaks' default rules, as {place} holds no {code(env('CONFIG'))}")
+          ignore = f"`.gitleaksignore` from {place}" if env("IGNORE_FROM") else "none"
+
+          rows = []
+          if outcome == "sha1":
+              icon, words, lead = "❌", "not a SHA-256 repository", "This workflow scans SHA-256 repositories only, so it scanned nothing here."
+          elif outcome == "no-config":
+              missing = f"the base commit {commit(env('SOURCE_REF'))}" if env("SOURCE_REF") else "the checked-out commit"
+              icon, words = "❌", "configuration not found"
+              lead = f"{code(env('CONFIG_PATH', ''))}, which config-path names, is not in {missing}, so nothing was scanned."
+          elif outcome == "unloadable":
+              icon, words = "❌", "configuration does not load"
+              lead = (f"This pull request's {code(env('CONFIG'))} does not load, so nothing was scanned: {code(stopped(env('CHECKED')))}."
+                      " Once merged, it would stop the scan of every pull request after it.")
+          elif outcome == "removed":
+              icon, words = "❌", "configuration removed"
+              lead = (f"This pull request removes {code(env('CONFIG'))}, which config-path names, so nothing was scanned."
+                      " Once merged, it would stop the scan of every pull request after it, the one that brings it back included.")
+          elif outcome == "deleted":
+              icon, words, lead = "➖", "nothing to scan", f"This push deleted {code(ref)}, so it added no commits to scan."
+          elif outcome == "unlisted":
+              icon, words = "❌", "could not list the commits"
+              lead = "Git cannot list the commits in the range below, so none were scanned. The log of this step says why."
+          elif outcome == "clean" and count == 0:
+              icon, words = "➖", "nothing to scan"
+              lead += " The range below holds no commits, so there was nothing to scan."
+          elif outcome == "clean":
+              icon, words = "✅", f"no leaks in {plural(count, 'commit')}"
+          elif outcome == "leaks":
+              with open(report, encoding="utf-8") as f:
+                  findings = json.load(f)
+              icon = "❌"
+              words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
+              lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
+                       " add the fingerprint its annotation gives to `.gitleaksignore`.")
+              rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
+              # Each finding's email, author and secret stay out: the summary is as public as the repository.
+              rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
+                       for f in findings[:50]]
+              if len(findings) > 50:
+                  rows += ["", f"…and {len(findings) - 50} more, listed in the log."]
+                  logged("Findings:", (f"{f['RuleID']} in {f['File']}, line {f['StartLine']}, commit {f['Commit'][:12]}" for f in findings))
+          elif outcome == "failed":
+              icon, words = "❌", "could not finish"
+              lead = f"Gitleaks stopped with exit code {env('STATUS')}, so the scan did not finish: {code(stopped())}"
+          else:
+              icon, words = "❌", "could not finish"
+              lead = f"The step stopped with exit code {env('CODE')} before the scan finished; its log says why."
+
+          facts = []
+          if kind and outcome not in ("sha1", "no-config", "deleted"):
+              facts.append(f"- **Range:** {where}")
+              if count is not None:
+                  facts.append(f"- **Commits in range:** {count}")
+              if scanned() is not None:
+                  facts.append(f"- **Commits scanned:** {scanned()} by Gitleaks' count, which leaves out commits that add no lines,"
+                               " such as a merge that makes no change of its own")
+              facts += [f"- **Configuration:** {config}", f"- **Ignore file:** {ignore}"]
+          version = env("VERSION", "").strip()
+          if version:
+              facts.append(f"- **Gitleaks:** {version if re.fullmatch(r'[0-9.]+', version) else code(version)}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join([f"### {icon} Gitleaks: {words}", "", lead, *([""] + facts if facts else []), *rows]) + "\n")
+          PY
+            exit "$2"
+          }
+          trap 'finish crashed "$?"' EXIT
+
           # SHA-256 only: Git names the format, and the null ID of a created or deleted ref is all zeros.
           if [ "$(git rev-parse --show-object-format)" != sha256 ]; then
             echo "::error title=Secret scan::This repository is not SHA-256, which this workflow requires."
-            exit 1
+            finish sha1 1
           fi
 
           # Gitleaks reads a .gitleaks.toml and a .gitleaksignore it finds in the directory it scans
@@ -177,6 +342,23 @@ jobs:
           # the base's changes only through this pull request, so a fault in it could never be
           # fixed. Branch names hold no spaces, so the list is matched with its spaces removed.
           config="${CONFIG_PATH:-.gitleaks.toml}"
+          # Text going into a workflow command, escaped as the runner reads it: % and line breaks
+          # anywhere, and : and , in a property's value too.
+          message() { local text=${1//%/%25}; text=${text//$'\r'/%0D}; printf '%s' "${text//$'\n'/%0A}"; }
+          property() { local text; text=$(message "$1"); text=${text//:/%3A}; printf '%s' "${text//,/%2C}"; }
+          # Whether Gitleaks loads a configuration, tried on the empty directory. When it does not,
+          # its log is kept for the summary and shown with commands stopped, as the scan's is below.
+          loads() {
+            local token
+            if (cd "$clean" && gitleaks dir --no-banner --config "$1" .) > "$checked" 2>&1; then
+              return 0
+            fi
+            printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+            printf '\n::stop-commands::%s\n' "$token"
+            cat -- "$checked"
+            printf '\n::%s::\n' "$token"
+            return 1
+          }
           source_ref=""
           if [ "$EVENT" = pull_request ]; then
             source_ref="$BASE_SHA"
@@ -188,22 +370,47 @@ jobs:
           if [ -n "$source_ref" ]; then
             if git cat-file -e "${source_ref}:${config}" 2>/dev/null; then
               git show "${source_ref}:${config}" > "${rules}/config.toml"
+              config_from=base
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} is not in the base commit."
-              exit 1
+              finish no-config 1
             fi
             if git cat-file -e "${source_ref}:.gitleaksignore" 2>/dev/null; then
               git show "${source_ref}:.gitleaksignore" > "${rules}/.gitleaksignore"
+              ignore_from=base
+            fi
+            # The scan reads the base's copy, so the copy this pull request would merge is tried
+            # here. Once merged, a copy that does not load, or the loss of the file config-path
+            # names, would stop the scan of every pull request after it, the fix included, so
+            # either fails now. A base copy that does not load, such as one a newer Gitleaks rejects,
+            # gives way to the default rules, which no pull request can loosen, so the fix can merge.
+            if [ -f "$config" ]; then
+              if [ "$config_from" != base ] || ! cmp -s -- "$config" "${rules}/config.toml"; then
+                if ! loads "$(realpath -- "$config")"; then
+                  echo "::error file=$(property "$config"),title=Secret scan::This pull request's $(message "$config") does not load, so once merged it would stop the scan of every pull request after it. Gitleaks' log above says why."
+                  finish unloadable 1
+                fi
+              fi
+            elif [ -n "$CONFIG_PATH" ]; then
+              echo "::error title=Secret scan::This pull request removes $(message "$config"), which config-path names, so once merged it would stop the scan of every pull request after it."
+              finish removed 1
+            fi
+            if [ "$config_from" = base ] && ! loads "${rules}/config.toml"; then
+              echo "::warning title=Secret scan::The base commit's $(message "$config") does not load, so this pull request is scanned with Gitleaks' default rules. Gitleaks' log above says why."
+              rm -- "${rules}/config.toml"
+              config_from=unloadable
             fi
           else
             if [ -f "$config" ]; then
               cp -- "$config" "${rules}/config.toml"
+              config_from=tree
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} does not exist."
-              exit 1
+              finish no-config 1
             fi
             if [ -f .gitleaksignore ]; then
               cp .gitleaksignore "${rules}/.gitleaksignore"
+              ignore_from=tree
             fi
           fi
           if [ ! -f "${rules}/config.toml" ]; then
@@ -217,24 +424,29 @@ jobs:
           # merge with no changes, so --remerge-diff shows Gitleaks each merge's own changes, such
           # as a conflict resolution.
           scope="--full-history --all"
+          range=full
           if [ "$FULL_HISTORY" != true ]; then
             case "$EVENT" in
               pull_request)
                 scope="${BASE_SHA}..${HEAD_SHA}"
+                range=pull
                 ;;
               push)
                 if [[ "$AFTER" =~ ^0+$ ]]; then
                   echo "This push deleted a ref, so there is nothing to scan."
                   echo "leaks-found=0" >> "$GITHUB_OUTPUT"
-                  exit 0
+                  finish deleted 0
                 fi
                 if [[ ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
                   scope="${BEFORE}..${AFTER}"
+                  range=push
                 elif [ "$REF_TYPE" = branch ]; then
                   # An --exclude pattern for --remotes leaves out refs/remotes/, or Git ignores it.
                   scope="${AFTER} --not --exclude=origin/${REF_NAME} --remotes=origin"
+                  range=new
                 else
                   scope="${AFTER} --not --remotes=origin"
+                  range=new
                 fi
                 ;;
               schedule) ;;
@@ -249,19 +461,27 @@ jobs:
           read -r -a revisions <<< "$scope"
           if ! count="$(git rev-list --count "${revisions[@]}")"; then
             echo "::error title=Secret scan::Git cannot list the commits to scan (${revisions[*]//%/%25}), so none were scanned."
-            exit 1
+            finish unlisted 1
           fi
 
+          # The log is kept as well as shown, so the summary can quote why Gitleaks stopped. Once
+          # Gitleaks has run, it is asked its version for the summary too. The runner reads a line
+          # that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
+          # stay stopped while Gitleaks runs, under a token its log cannot hold: SRANDOM draws from
+          # the kernel's random source. Each command starts its own line, whatever came before it.
           status=0
-          (cd "$clean" && gitleaks "${args[@]}" "${GITHUB_WORKSPACE}/.git") || status=$?
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          (cd "$clean" && gitleaks "${args[@]}" "${GITHUB_WORKSPACE}/.git") 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          version=$(gitleaks version 2> /dev/null) || version=""
           if [ "$status" -eq 0 ]; then
             echo "leaks-found=0" >> "$GITHUB_OUTPUT"
-            echo "### Secret scan: no leaks found in ${count} commits" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            finish clean 0
           fi
           if [ "$status" -ne 2 ] || [ ! -s "$report" ]; then
             echo "::error title=Secret scan::Gitleaks failed with exit code ${status}."
-            exit "$status"
+            finish failed "$status"
           fi
 
           python3 - "$report" <<'PY'
@@ -277,17 +497,37 @@ jobs:
           for f in findings:
               if f["File"].startswith("b/") and not exists(f["Commit"], f["File"]) and exists(f["Commit"], f["File"][2:]):
                   f["File"] = f["File"][2:]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("### Secret scan: leaks found\n\n| Rule | File | Line | Commit |\n| :--- | :--- | ---: | :--- |\n")
-              for f in findings:
-                  summary.write(f"| `{f['RuleID']}` | `{f['File']}` | {f['StartLine']} | `{f['Commit'][:12]}` |\n")
-                  # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
-                  fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-                  print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
+          # The summary reads the report after this, so it names the same files.
+          with open(sys.argv[1], "w", encoding="utf-8") as report:
+              json.dump(findings, report)
+          for f in findings:
+              # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
+              fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
-          exit 1
+          finish leaks 1
+
+      # The scan step writes the summary. When a step before it fails, the scan does not run, so
+      # this one says which step stopped it.
+      - name: Summarize a scan that did not run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SCAN: ${{ steps.scan.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$SCAN" = skipped ]; then
+            if [ "$CHECKOUT" != success ]; then
+              failed="Check out the full history"
+            else
+              failed="Install Gitleaks"
+            fi
+            printf '### ❌ Gitleaks: could not finish\n\n%s failed, so no commit was scanned; its log says why.\n' \
+              "$failed" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   workflow-lint:
     name: Workflow lint
@@ -302,6 +542,7 @@ jobs:
           persist-credentials: false
 
       - name: Install actionlint and zizmor
+        id: install
         env:
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
@@ -324,23 +565,78 @@ jobs:
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
       - name: Run actionlint
+        id: actionlint
         run: |
           set -euo pipefail
-          # dotglob: a workflow file may start with a dot, such as .github-push.yml.
-          shopt -s nullglob dotglob
-          files=(.github/workflows/*.yml .github/workflows/*.yaml)
+          # Each tool step leaves its results here for the summary step.
+          part="${RUNNER_TEMP}/workflow-lint"
+          mkdir -p "$part"
+          # Given no files, actionlint lints every .yml and .yaml under .github/workflows, so the
+          # check looks as far: globstar for subfolders, dotglob for names that start with a dot,
+          # such as .github-push.yml.
+          shopt -s nullglob dotglob globstar
+          files=(.github/workflows/**/*.yml .github/workflows/**/*.yaml)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No workflow files, so there is nothing to lint."
+            echo '{"files": [], "findings": []}' > "$part/actionlint.json"
             exit 0
           fi
-          # actionlint turns \n into a newline before it parses the template. actionlint 1.7.12
-          # predates the vulnerability-alerts permission GitHub added on 2026-09-03, so that one
-          # scope is let through; drop the -ignore once a release lists it.
-          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
-            -format '{{range .}}::error file={{.Filepath}},line={{.Line}},col={{.Column}},title=actionlint ({{.Kind}})::{{.Message}}\n{{end}}' \
-            || { echo "actionlint found errors; see the annotations."; exit 1; }
+          # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
+          # 2026-09-03, so that one scope is let through; drop the -ignore once a release lists it.
+          # Its errors come as JSON, for the summary, and become annotations below. As in the secret
+          # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
+          # its log can start one.
+          status=0
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' -format '{{json .}}' \
+            2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          # Reading the errors never changes how the step ends.
+          set +e
+          python3 -I - "$part" "$status" <<'PY'
+          import json, pathlib, subprocess, sys
+
+          part, status = sys.argv[1], int(sys.argv[2])
+
+          def esc(value):
+              """A workflow command property: its separators and line breaks escaped."""
+              return data(value).replace(":", "%3A").replace(",", "%2C")
+
+          def data(value):
+              """A workflow command message: its line breaks escaped, so it stays one command."""
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          found = {
+              "version": subprocess.run(["actionlint", "-version"], capture_output=True, text=True).stdout.partition("\n")[0],
+              "status": status,
+              # Given no files, actionlint lints every .yml and .yaml under .github/workflows, hidden and nested ones too.
+              "files": sorted(str(p) for p in pathlib.Path(".github/workflows").rglob("*") if p.suffix in (".yml", ".yaml") and p.is_file()),
+              "findings": [],
+          }
+          try:
+              errors = json.loads(pathlib.Path(part, "actionlint.out").read_text(encoding="utf-8") or "[]")
+          except ValueError:
+              errors = None
+          for e in errors or []:
+              title = esc(f"actionlint ({e['kind']})")
+              print(f"::error file={esc(e['filepath'])},line={e['line']},col={e['column']},title={title}::{data(e['message'])}")
+              found["findings"].append({"file": e["filepath"], "line": e["line"], "rule": e["kind"], "message": e["message"]})
+          if errors is None or status not in (0, 1):
+              said = [line.strip() for line in pathlib.Path(part, "actionlint.log").read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+              found["error"] = (said[-1:] or [f"exit code {status}"])[0]
+          pathlib.Path(part, "actionlint.json").write_text(json.dumps(found), encoding="utf-8")
+          PY
+          if [ "$status" -eq 1 ]; then
+            echo "actionlint found errors; see the annotations."
+            exit 1
+          elif [ "$status" -ne 0 ]; then
+            echo "actionlint failed with exit code ${status}."
+            exit 1
+          fi
 
       - name: Run zizmor
+        id: zizmor
         env:
           GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
           ONLINE: ${{ inputs.zizmor-online }}
@@ -348,14 +644,20 @@ jobs:
           MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
         run: |
           set -euo pipefail
-          case "$PERSONA" in regular | pedantic | auditor) ;; *)
-            echo "::error title=Workflow lint::zizmor-persona must be regular, pedantic or auditor."
+          part="${RUNNER_TEMP}/workflow-lint"
+          mkdir -p "$part"
+          # A bad input stops the step before zizmor runs, and the summary step says which.
+          invalid() {
+            echo "::error title=Workflow lint::$1"
+            printf '{"error": "%s", "findings": []}\n' "$1" > "$part/zizmor.json"
             exit 1
+          }
+          case "$PERSONA" in regular | pedantic | auditor) ;; *)
+            invalid "zizmor-persona must be regular, pedantic or auditor."
             ;;
           esac
           case "$MIN_SEVERITY" in informational | low | medium | high) ;; *)
-            echo "::error title=Workflow lint::zizmor-min-severity must be informational, low, medium or high."
-            exit 1
+            invalid "zizmor-min-severity must be informational, low, medium or high."
             ;;
           esac
           mode=()
@@ -364,7 +666,217 @@ jobs:
             unset GH_TOKEN
             mode=(--offline)
           fi
-          zizmor --format github "${mode[@]}" --persona "$PERSONA" --min-severity "$MIN_SEVERITY" .
+          # zizmor runs once, since online audits ask GitHub. Its findings come as JSON, for the
+          # summary, and the lines below print them as the annotations its github format prints.
+          # The step still ends with zizmor's own exit code, 11 to 14 for findings. Its log names
+          # each file it audits, so, as in the secret scan, workflow commands stay stopped while it
+          # runs, under a random token.
+          status=0
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          zizmor --format json "${mode[@]}" --persona "$PERSONA" --min-severity "$MIN_SEVERITY" . \
+            2>&1 > "$part/zizmor.out" | tee "$part/zizmor.log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          set +e
+          python3 -I - "$part" "$status" <<'PY'
+          import json, os, pathlib, re, subprocess, sys
+
+          part, status = sys.argv[1], int(sys.argv[2])
+
+          def esc(value):
+              """A workflow command property: its separators and line breaks escaped."""
+              return data(value).replace(":", "%3A").replace(",", "%2C")
+
+          def data(value):
+              """A workflow command message: its line breaks escaped, so it stays one command."""
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          version = subprocess.run(["zizmor", "--version"], capture_output=True, text=True).stdout.strip()
+          log = re.sub(r"\x1b\[[0-9;]*m", "", pathlib.Path(part, "zizmor.log").read_text(encoding="utf-8", errors="replace"))
+          found = {
+              "version": version.removeprefix("zizmor "),
+              "status": status,
+              # zizmor logs each input it audits as "completed <path>"; one it cannot read, it skips.
+              "audited": sorted({path.removeprefix("./") for path in re.findall(r" completed (.+)$", log, re.M)}),
+              "findings": [],
+          }
+          try:
+              findings = json.loads(pathlib.Path(part, "zizmor.out").read_text(encoding="utf-8") or "[]")
+          except ValueError:
+              findings = None
+          # As zizmor 1.33.1's github format: the level its severity maps to, the primary location's
+          # file and line, the audit as the title, and "{file name}:{line}: {description}: {annotation}".
+          levels = {"High": "error", "Medium": "warning", "Low": "warning"}
+          for f in findings or []:
+              if f.get("ignored"):
+                  continue
+              primary = next((loc for loc in f["locations"] if loc["symbolic"]["kind"] == "Primary"), f["locations"][0])
+              path = primary["symbolic"]["key"].get("Local", {}).get("verbatim_path", "").removeprefix("./")
+              line = primary["concrete"]["location"]["start_point"]["row"] + 1
+              severity = f["determinations"]["severity"]
+              message = f"{f['desc']}: {primary['symbolic']['annotation']}"
+              where = f"file={esc(path)},line={line}," if path else ""
+              shown = f"{os.path.basename(path)}:{line}: {message}"
+              print(f"::{levels.get(severity, 'notice')} {where}title={esc(f['ident'])}::{data(shown)}")
+              found["findings"].append({"file": path, "line": line, "rule": f["ident"], "severity": severity.lower(), "message": message})
+          if findings is None or status not in (0, 11, 12, 13, 14):
+              said = [line.strip() for line in log.splitlines() if line.strip()]
+              found["error"] = next((line for line in said if line.startswith("error:")), (said[-1:] or [f"exit code {status}"])[0])
+          pathlib.Path(part, "zizmor.json").write_text(json.dumps(found), encoding="utf-8")
+          PY
+          exit "$status"
+
+      - name: Summarize the lint
+        if: ${{ !cancelled() }}
+        # The summary reports the result; it never changes it.
+        continue-on-error: true
+        env:
+          INSTALL: ${{ steps.install.outcome }}
+          ACTIONLINT: ${{ steps.actionlint.outcome }}
+          ZIZMOR: ${{ steps.zizmor.outcome }}
+          ONLINE: ${{ inputs.zizmor-online }}
+          PERSONA: ${{ inputs.zizmor-persona }}
+          MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, secrets
+
+          env = os.environ
+          folder = os.path.join(env["RUNNER_TEMP"], "workflow-lint")
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
+
+          def part(tool):
+              """What a tool's step saved, or None when it stopped before saving anything."""
+              try:
+                  with open(os.path.join(folder, f"{tool}.json"), encoding="utf-8") as f:
+                      return json.load(f)
+              except (OSError, ValueError):
+                  return None
+
+          def table(tool, findings):
+              """The findings, cut at 50 rows; the log then lists every one."""
+              rows = ["| File | Line | Rule | Message |", "| --- | ---: | --- | --- |"]
+              for f in findings[:50]:
+                  severity = f" ({f['severity']})" if f.get("severity") in ("informational", "low", "medium", "high") else ""
+                  rows.append(f"| {cell(code(f['file']))} | {int(f['line'])} | {cell(code(f['rule']))}{severity} | {text(f['message'][:200])} |")
+              if len(findings) > 50:
+                  rows += ["", f"…and {len(findings) - 50} more, listed in the log."]
+                  logged(f"{tool} found:", (f"{f['file']}:{f['line']}: {f['rule']}: {f['message']}" for f in findings))
+              return rows
+
+          def stopped(name, found, outcome):
+              """A tool's part when it did not run or did not finish, else None."""
+              if outcome == "skipped":
+                  return "➖", "not run", []
+              if found is None:
+                  return "❌", "could not finish", [f"Its step stopped before it saved what {name} found; the step's log says why."]
+              if "error" in found:
+                  return "❌", "could not finish", [f"{name} stopped: {code(found['error'][:300])}"]
+              return None
+
+          actionlint, zizmor = part("actionlint"), part("zizmor")
+          linted = (actionlint or {}).get("files", [])
+          audited = (zizmor or {}).get("audited", [])
+          found = []
+
+          a = stopped("actionlint", actionlint, env["ACTIONLINT"])
+          if a is None and not linted:
+              a = "➖", "no workflow files", ["There are no workflow files, so there was nothing to lint."]
+          elif a is None and actionlint["findings"]:
+              found += actionlint["findings"]
+              files = len({f["file"] for f in actionlint["findings"]})
+              a = "❌", f"{plural(len(actionlint['findings']), 'problem')} in {plural(files, 'file')}", table("actionlint", actionlint["findings"])
+          elif a is None:
+              a = "✅", f"no problems in {plural(len(linted), 'workflow')}", []
+
+          z = stopped("zizmor", zizmor, env["ZIZMOR"])
+          if z is None:
+              # zizmor skips, with only a warning, a file it cannot read: a top-level workflow actionlint
+              # linted that zizmor's log never completed is one of those.
+              missed = sorted(f for f in linted if os.path.dirname(f) == ".github/workflows" and f not in audited) if audited else []
+              note = ([f"zizmor could not read {', '.join(code(f) for f in missed)}, so it did not audit "
+                       f"{'that workflow' if len(missed) == 1 else 'those workflows'}; its log says why."] if missed else [])
+              if zizmor["findings"]:
+                  found += zizmor["findings"]
+                  files = len({f["file"] for f in zizmor["findings"]})
+                  body = note + ([""] if note else []) + table("zizmor", zizmor["findings"])
+                  z = "❌", f"{plural(len(zizmor['findings']), 'finding')} in {plural(files, 'file')}", body
+              elif missed:
+                  z = "⚠️", f"no findings, {plural(len(missed), 'workflow')} not audited", note
+              else:
+                  z = "✅", f"no findings in {plural(len(audited), 'file')}" if audited else "no findings", []
+
+          lead = "Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+          if env["INSTALL"] != "success":
+              icon, words = "❌", "could not finish"
+              lead += (" Installing them failed, so neither ran; the log of that step says why." if env["INSTALL"] == "failure"
+                       else " A step before them failed, so neither ran.")
+          elif "could not finish" in (a[1], z[1]):
+              icon, words = "❌", "could not finish"
+              failed = [name for name, part_ in (("actionlint", a), ("zizmor", z)) if part_[1] == "could not finish"]
+              lead += f" {' and '.join(failed)} could not finish, so the check is not complete."
+          elif found:
+              icon, words = "❌", f"{plural(len(found), 'problem')} in {plural(len({f['file'] for f in found}), 'file')}"
+              if z[1] == "not run":
+                  lead += " actionlint found problems, so zizmor, which runs after it, did not run."
+          elif z[0] == "⚠️":
+              icon, words = "⚠️", f"no problems, {z[1].partition(', ')[2]}"
+          else:
+              checked = len(set(linted) | set(audited))
+              icon, words = "✅", f"no problems in {plural(checked, 'file')}"
+
+          def version(found):
+              value = (found or {}).get("version", "")
+              return [value if re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", value) else code(value)] if value else []
+
+          files = sorted(set(linted) | set(audited))
+          mode = "online" if env["ONLINE"] == "true" else "offline"
+          zizmor_facts = version(zizmor) + [f"persona {code(env['PERSONA'])}", f"minimum severity {code(env['MIN_SEVERITY'])}", mode]
+          out = [f"### {icon} Workflow lint: {words}", "", lead, "",
+                 f"- **Files checked:** {len(files)}",
+                 f"- **actionlint:** {(version(actionlint) or ['not run'])[0]}",
+                 f"- **zizmor:** {', '.join(zizmor_facts)}"]
+          if files:
+              out += ["", f"<details><summary>{plural(len(files), 'file')}</summary>", "", *(f"- {code(f)}" for f in files[:50])]
+              if len(files) > 50:
+                  out += ["", f"…and {len(files) - 50} more, listed in the log."]
+                  logged("Files checked:", files)
+              out += ["", "</details>"]
+          for name, (mark, said, body) in (("actionlint", a), ("zizmor", z)):
+              out += ["", f"#### {mark} {name}: {said}"] + ([""] + body if body else [])
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(out) + "\n")
+          PY
 
   hygiene:
     name: Repository hygiene
@@ -379,22 +891,108 @@ jobs:
           persist-credentials: false
 
       - name: Check the repository
+        id: check
         env:
           REQUIRED: ${{ inputs.required-files }}
           NEVER: ${{ inputs.never-committed }}
           ALLOWED: ${{ inputs.allowed-committed }}
           MAX_BYTES: ${{ inputs.max-file-bytes }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, subprocess, sys
+          import os, re, secrets, subprocess, sys
 
-          def git(*args):
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+          server, repo = os.environ["SERVER"], os.environ["REPOSITORY"]
+          tracked = None
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
 
           def lines(name):
               return [l.strip() for l in os.environ[name].splitlines() if l.strip()]
 
+          def summary(icon, outcome, stopped="", problems=()):
+              # Every outcome names the commit checked and the limits the rules ran with. On a pull
+              # request the checkout holds the merge GitHub tests, not the pull request's head.
+              head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+              sha = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head)
+              if os.environ["EVENT"] == "pull_request":
+                  number = os.environ["NUMBER"]
+                  commit = f"the merge commit `{head[:12]}`" if sha else "the merge commit"
+                  commit += f" of pull request [#{number}]({server}/{repo}/pull/{number}) into {code(os.environ['BASE_REF'])}"
+              else:
+                  commit = f"commit [`{head[:12]}`]({server}/{repo}/commit/{head})" if sha else "the checked-out commit"
+                  commit += f" on {code(os.environ['REF_NAME'])}"
+              never = ", ".join(code(g) for g in lines("NEVER")) or "nothing"
+              if lines("ALLOWED"):
+                  never += f", except {', '.join(code(g) for g in lines('ALLOWED'))}"
+              scope = f"the files Git tracks in {commit} against the Repository Hygiene rules"
+              lead = f"Could not finish checking {scope}: {stopped}" if stopped else f"Checked {scope}."
+              out = [f"### {icon} Repository hygiene: {outcome}", "", lead, ""]
+              if tracked is not None:
+                  out.append(f"- **Files tracked:** {len(tracked):,}")
+              out += [f"- **Required at the root:** {', '.join(code(name) for name in lines('REQUIRED')) or 'nothing'}",
+                      f"- **Never committed:** {never}",
+                      f"- **Size limit:** {int(float(os.environ['MAX_BYTES'])):,} bytes a file, unless Git LFS holds it"]
+              if problems:
+                  out += ["", f"#### Problems ({len(problems)})", "", "| File | Line | Problem |", "| --- | ---: | --- |"]
+                  out += [f"| {cell(code(path))} | {line or ''} | {text(message[:200])} |" for path, line, message in problems[:50]]
+                  if len(problems) > 50:
+                      # The annotations' log lines leave the path out, so the log lists them all here.
+                      out += ["", f"…and {len(problems) - 50} more, listed in the log."]
+                      logged("Problems:", (f"{path}: {message}" for path, _, message in problems))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write("\n".join(out) + "\n")
+
+          def git(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              if r.returncode:
+                  command, error = " ".join(("git",) + args), r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"the command {code(command)} failed with {code(error[:300])}.")
+                  # Git's error can quote a path from the repository.
+                  logged("Could not finish:", [f"{command} failed: {error}"])
+                  sys.exit(1)
+              return r.stdout
+
+          def crashed(kind, error, trace):
+              # An error no check expects still leaves a summary; the traceback follows in the log.
+              summary("❌", "could not finish", f"it stopped with {code(f'{kind.__name__}: {error}'[:300])}.")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
           problems = []  # (path, line, message)
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 
@@ -414,25 +1012,32 @@ jobs:
                   problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
 
           if ".editorconfig" in tracked:
-              section, root, star = None, False, {}
-              for raw in open(".editorconfig", encoding="utf-8"):
+              # Each problem points at the line to change: a wrong value's own line, else the first
+              # section, which a missing root goes before, or the first [*] section, which a missing
+              # key goes in. With no such line, the problem is the file's (line 0).
+              section, first, star_at, root, star = None, 0, 0, None, {}
+              for number, raw in enumerate(open(".editorconfig", encoding="utf-8"), 1):
                   line = raw.strip()
                   if not line or line[0] in "#;":
                       continue
                   if line.startswith("[") and line.endswith("]"):
                       section = line[1:-1]
+                      first = first or number
+                      if section == "*":
+                          star_at = star_at or number
                       continue
                   key, _, value = (part.strip().lower() for part in line.partition("="))
                   if section is None and key == "root":
-                      root = value == "true"
+                      root = value, number
                   elif section == "*":
-                      star[key] = value
-              if not root:
-                  problems.append((".editorconfig", 1, "it needs 'root = true' before its first section"))
+                      star[key] = value, number
+              if not root or root[0] != "true":
+                  problems.append((".editorconfig", root[1] if root else first, "it needs 'root = true' before its first section"))
               for key, value in (("charset", "utf-8"), ("end_of_line", "lf"),
                                  ("insert_final_newline", "true"), ("trim_trailing_whitespace", "true")):
-                  if star.get(key) != value:
-                      problems.append((".editorconfig", 1, f"its [*] section needs '{key} = {value}'"))
+                  found, at = star.get(key, (None, star_at))
+                  if found != value:
+                      problems.append((".editorconfig", at, f"its [*] section needs '{key} = {value}'"))
 
           for path in filter(None, git("ls-files", "-z", "--cached", "--ignored", "--exclude-standard").split("\0")):
               problems.append((path, 0, "is tracked although an ignore rule matches it"))
@@ -461,9 +1066,24 @@ jobs:
           for path, line, message in problems:
               where = f"file={esc(path)}" + (f",line={line}" if line else "")
               print(f"::error {where},title=Repository hygiene::{message}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Repository hygiene: {len(problems)} problems in {len(tracked)} files\n\n")
-              for path, _, message in problems:
-                  out.write(f"- `{path}`: {message}\n")
+          if problems:
+              files = len({path for path, _, _ in problems})
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(files, 'file')}", problems=problems)
+          else:
+              summary("✅", f"no problems in {plural(len(tracked), 'file')}")
           sys.exit(1 if problems else 0)
           PY
+
+      # The check step writes the summary. When the checkout fails, the check does not run, so
+      # this one says so.
+      - name: Summarize a check that did not run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECK" = skipped ]; then
+            printf '### ❌ Repository hygiene: could not finish\n\nCheck out failed, so nothing was checked; its log says why.\n' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi

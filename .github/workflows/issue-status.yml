@@ -1,23 +1,9 @@
 name: Issue Status
 
-# Keeps each issue's status label true as its pull request moves, as Repository Labels sets:
-# 'status: needs review' while a pull request that closes it is open for review, 'status: in
-# progress' while those pull requests are drafts or after they close unmerged, 'status: awaiting
-# release' once a merged change closes it, and no status label once a published release holds that
-# change. Reads issues, pull requests and, on a release, the Git history. Acts on pull request,
-# issue and release events, and on a schedule catches up every open pull request's
-# issues, since a pull request from a fork runs with a read-only token.
-# The catch-up also moves an issue in review that no open pull request closes any more to
-# 'status: in progress', as after its pull request closes unmerged.
-# An issue a person marked 'status: blocked' or 'status: on hold' keeps its status labels as they
-# are while either is on. When a merged change closes it, the work is done, so it takes 'status:
-# awaiting release' in place of every other status label, those two included.
-# An issue closed as not planned or as a duplicate loses 'status: needs review' and 'status: in
-# progress', since no pull request will finish it. One closed by a change from another repository
-# takes no 'status: awaiting release', since no release here ships that change.
-# A version tag pushed does what a published release does once the release workflow has published
-# its release at once, since that publishing starts no run. Call it on both events from the caller
-# of that workflow, after it, and on neither from any other caller, so each release runs it once.
+# Keeps each issue's status label true as its pull request moves from review to release, on pull
+# request, issue and release events and on the daily schedule. Call it on a published release and
+# a pushed version tag from the caller of the release workflow, after it, and on neither from any
+# other caller. docs/operations/Issue-Status.md sets out how it works.
 
 on:
   workflow_call:
@@ -64,6 +50,7 @@ jobs:
       pull-requests: read # read the issues a pull request closes
     steps:
       - name: Check out the history
+        id: checkout
         if: (github.event_name == 'release' && !github.event.release.prerelease) || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -91,27 +79,115 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, sys, urllib.parse
+          import json, os, re, subprocess, sys, urllib.parse
 
-          repo = os.environ["REPOSITORY"]
+          repo, server = os.environ["REPOSITORY"], os.environ["SERVER"]
           owner, name = repo.split("/", 1)
+          # What the run did, for the summary: what it read, each issue whose labels really changed, the
+          # issues a wanted label that does not exist here left without it, each issue a person's hold
+          # kept, what closed each issue it looked up, and the open pull requests behind each status.
+          facts, changed, unlabeled, kept, closers, seen_pulls, pulls_of = [], [], {}, [], {}, set(), {}
+          unfinished = set()  # the issue whose labels a failed call left half changed
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def issue_link(number):
+              return f"[#{int(number)}]({server}/{repo}/issues/{int(number)})"
+
+          def pull_link(number):
+              return f"[#{int(number)}]({server}/{repo}/pull/{int(number)})"
+
+          def commit_link(home, oid):
+              """A commit, linked where it lives when its repository and ID are ones GitHub could give."""
+              if home and re.fullmatch(r"[0-9a-f]{40,64}", oid):
+                  return f"[`{oid[:12]}`]({home}/commit/{oid})"
+              return code(oid[:12])
+
+          def summary(icon, outcome, lead):
+              # Every outcome names the event and what the run read, then each issue whose status
+              # changed, from what to what, and the pull request, commit or release behind it.
+              lines = [f"### {icon} Issue status: {outcome}", "", lead, "",
+                       f"- **Event:** {code(os.environ['EVENT'])}" + (f", {code(os.environ['ACTION'])}" if os.environ["ACTION"] else ""),
+                       *facts]
+              if kept:
+                  more = f" and {len(kept) - 50} more, listed in the log" if len(kept) > 50 else ""
+                  marks = ", ".join(f"{issue_link(n)} ({code(label)})" for n, label in kept[:50])
+                  lines.append(f"- **Kept by hand:** {marks}{more}: a person marked each one, so its status labels stay")
+              for wanted, numbers in unlabeled.items():
+                  more = f" and {len(numbers) - 50} more, listed in the log" if len(numbers) > 50 else ""
+                  lines.append(f"- **Missing label:** {code(wanted)} does not exist here, so "
+                               f"{', '.join(issue_link(n) for n in numbers[:50])}{more} did not get it")
+              if changed:
+                  lines += ["", f"#### Changes ({len(changed)})", "",
+                            "| Issue | From | To | Why |", "| --- | --- | --- | --- |"]
+                  lines += [f"| {issue_link(n)} | {before} | {after} | {why}"
+                            f"{'; stopped at the failed call' if n in unfinished else ''} |"
+                            for n, before, after, why in changed[:50]]
+                  if len(changed) > 50:
+                      lines += ["", f"…and {len(changed) - 50} more, listed in the log."]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def finish(lead, quiet):
+              """The summary once the work is done: the lead says what the event asks for, and quiet
+              says why nothing changed when nothing did and no hold explains it."""
+              held_back = f", {len(kept)} kept by hand" if kept else ""
+              missing = f", {', '.join(code(w) for w in unlabeled)} missing" if unlabeled else ""
+              if changed:
+                  count = f"{len(changed)} {'issue' if len(changed) == 1 else 'issues'} updated"
+                  summary("⚠️" if unlabeled else "✅", count + held_back + missing, lead)
+              elif unlabeled:
+                  summary("⚠️", "no change" + held_back + missing, lead)
+              else:
+                  summary("➖", "no change" + held_back, lead if kept else f"{lead} {quiet}")
+
           prefix = os.environ["PREFIX"]
           if not prefix:
               print("::error title=Issue status::status-prefix must not be empty: every label starts with it, so each would count as a status label.")
+              summary("❌", "no status prefix",
+                      "The `status-prefix` input is empty, and every label starts with an empty prefix, so each "
+                      "would count as a status label. No label changes until it holds the start every status "
+                      "label shares, `status: ` by default.")
               sys.exit(1)
           event, action = os.environ["EVENT"], os.environ["ACTION"]
-          summary = []
 
           # The job ends here, passing, rather than being skipped, which would list as a skipped check.
           if event == "release" and os.environ["PRERELEASE"] == "true":
               print("A prerelease ships nothing, so no status label changes.")
+              facts.append(f"- **Release:** {code(os.environ['TAG'])}")
+              summary("➖", "a prerelease, labels kept",
+                      f"{code(os.environ['TAG'])} is a prerelease, which ships nothing, so no status label changes.")
               sys.exit(0)
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
               if check and r.returncode:
-                  sys.exit(f"gh api {args[0]} failed: {r.stderr.strip()}")
+                  path = next(a for a in args if a.startswith("repos/") or a == "graphql")
+                  method = args[args.index("-X") + 1] if "-X" in args else "POST" if path == "graphql" else "GET"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"The call {code(f'{method} {path}')} failed: {code(error)}")
+                  sys.exit(f"gh api {method} {path} failed: {error}")
               return r
+
+          def crashed(kind, error, trace):
+              # An error the step did not expect still leaves a summary, then the usual traceback.
+              summary("❌", "could not finish", f"The step stopped on an error: {code(f'{kind.__name__}: {error}')}")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
 
           def graphql(query, **variables):
               args = ["graphql", "-f", f"query={query}"]
@@ -122,8 +198,15 @@ jobs:
 
           existing = {}
           def exists(label):
+              """Whether the label exists here. Only a 404 means it does not: any other failure, such as a
+              brief GitHub outage, fails the step, rather than leaving an issue without a label it has."""
               if label not in existing:
-                  existing[label] = gh(f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", check=False).returncode == 0
+                  path = f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}"
+                  r = gh(path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      summary("❌", "could not finish", f"The call {code(f'GET {path}')} failed: {code(r.stderr.strip())}")
+                      sys.exit(f"gh api GET {path} failed: {r.stderr.strip()}")
+                  existing[label] = r.returncode == 0
               return existing[label]
 
           def remove(number, label):
@@ -132,6 +215,7 @@ jobs:
               path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
               r = gh("-X", "DELETE", path, check=False)
               if r.returncode and "(HTTP 404)" not in r.stderr:
+                  summary("❌", "could not finish", f"The call {code(f'DELETE {path}')} failed: {code(r.stderr.strip())}")
                   sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
 
           def held(number, labels):
@@ -140,23 +224,45 @@ jobs:
               marked = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
               if marked:
                   print(f"#{number} is marked '{marked[0]}' by hand, so its status labels stay.")
+                  kept.append((int(number), marked[0]))
               return bool(marked)
 
-          def set_status(number, labels, wanted, done=False):
+          def record(number, labels, removed, added, why):
+              """Note an issue's labels for the summary and the log as each call that changes them goes
+              through, so a run that stops on a failed call still shows what it changed. Only a label taken
+              off or put on counts: a label it had already, or one that does not exist, changes nothing."""
+              print(f"#{number}: put on {added!r}." if added else f"#{number}: took off {removed[-1]!r}.")
+              before = [label for label in labels if label.startswith(prefix) or label in removed]
+              after = [label for label in before if label not in removed] + ([added] if added else [])
+              shown = [", ".join(cell(code(label)) for label in found) or "none" for found in (before, after)]
+              if changed and changed[-1][0] == int(number):
+                  changed[-1] = (int(number), *shown, why)  # the same issue's next call
+              else:
+                  changed.append((int(number), *shown, why))
+
+          def set_status(number, labels, wanted, why, done=False):
               """Give one issue the status label wanted, or none, removing every other status label.
               An issue a person marked blocked or on hold keeps its labels, so its status stays theirs,
               unless it is done: a merged change closed it, so neither mark holds it back any more."""
+              # Why says what asks for the change, for the summary.
               if not done and held(number, labels):
                   return
+              unfinished.add(int(number))
+              removed = []
               for label in labels:
                   if label.startswith(prefix) and label != wanted:
                       remove(number, label)
+                      removed.append(label)
+                      record(number, labels, removed, None, why)
               if wanted and wanted not in labels:
                   if exists(wanted):
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
+                      record(number, labels, removed, wanted, why)
                   else:
                       print(f"::warning title=Issue status::The label '{wanted}' does not exist here, so none was added.")
-              summary.append(f"#{number}: {wanted or 'no status label'}")
+                      print(f"#{number}: '{wanted}' does not exist here, so it was not added.")
+                      unlabeled.setdefault(wanted, []).append(int(number))
+              unfinished.discard(int(number))
 
           def closer_commit(number):
               """The commit that closed an issue: a merged pull request's merge commit, or a commit. Only one made
@@ -164,16 +270,44 @@ jobs:
               data = graphql("""query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) { issue(number: $number) {
                   timelineItems(last: 20, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent {
-                    closer { __typename ... on PullRequest { merged mergeCommit { oid } repository { nameWithOwner } }
+                    closer { __typename ... on PullRequest { merged mergeCommit { oid } number repository { nameWithOwner } }
                       ... on Commit { oid repository { nameWithOwner } } }
                   } } } } } }""", owner=owner, name=name, number=int(number))
               events = data["repository"]["issue"]["timelineItems"]["nodes"]
               closer = events[-1].get("closer") if events else None
+              closers[int(number)] = closer
               if not closer or (closer.get("repository") or {}).get("nameWithOwner") != repo:
                   return None
               if closer["__typename"] == "PullRequest":
                   return closer["mergeCommit"]["oid"] if closer.get("merged") and closer.get("mergeCommit") else None
               return closer.get("oid")
+
+          def closed_by(number):
+              """What closed an issue, as closer_commit read it, linked where it lives, for the summary."""
+              closer = closers.get(int(number))
+              if not closer:
+                  return "closed by hand"
+              if closer.get("__typename") == "ProjectV2":
+                  return "closed by a project's workflow"
+              where = (closer.get("repository") or {}).get("nameWithOwner") or ""
+              home = f"{server}/{where}" if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", where) else None
+              elsewhere = "" if where == repo else f" in {text(where)}" if where else " in another repository"
+              if closer.get("__typename") == "PullRequest":
+                  pr = closer.get("number")
+                  shown = (f"[#{int(pr)}]({home}/pull/{int(pr)})" if home else f"#{int(pr)}") if pr else "a pull request"
+                  merge = (closer.get("mergeCommit") or {}).get("oid") if closer.get("merged") else None
+                  return f"closed by {shown}{elsewhere}" + (f", merged as {commit_link(home, merge)}" if merge else ", which did not merge")
+              if closer.get("oid"):
+                  return f"closed by commit {commit_link(home, closer['oid'])}{elsewhere}"
+              return "closed by hand"
+
+          def because(number):
+              # The open pull requests behind an issue's status: those open for review, or else the drafts.
+              ready = [p["number"] for p in pulls_of.get(number, []) if not p["isDraft"]]
+              if ready:
+                  return f"{', '.join(pull_link(n) for n in ready)} {'is' if len(ready) == 1 else 'are'} open for review"
+              drafts = [p["number"] for p in pulls_of.get(number, [])]
+              return f"{', '.join(pull_link(n) for n in drafts)} {'is a draft' if len(drafts) == 1 else 'are drafts'}"
 
           def open_closers(skip=None):
               """The status each open issue here takes from the open pull requests that close it, all but the
@@ -188,6 +322,7 @@ jobs:
                                  owner=owner, name=name, **({"cursor": cursor} if cursor else {}))
                   pulls = data["repository"]["pullRequests"]
                   for pull in pulls["nodes"]:
+                      seen_pulls.add(pull["number"])
                       if pull["number"] == skip:
                           continue
                       for issue in pull["closingIssuesReferences"]["nodes"]:
@@ -195,6 +330,7 @@ jobs:
                               continue
                           number = issue["number"]
                           labels_of[number] = [l["name"] for l in issue["labels"]["nodes"]]
+                          pulls_of.setdefault(number, []).append(pull)
                           # One pull request open for review is enough to put its issue in review.
                           if not pull["isDraft"] or wanted_for.get(number) == os.environ["REVIEW"]:
                               wanted_for[number] = os.environ["REVIEW"]
@@ -206,10 +342,17 @@ jobs:
               return wanted_for, labels_of
 
           if event == "pull_request":
+              pr = os.environ["PR_NUMBER"]
               if os.environ["READ_ONLY"] == "true":
                   print("::notice title=Issue status::This run's token is read-only, as for a fork, so the issues' labels stay.")
+                  summary("➖", "read-only token, labels kept",
+                          "This run's token is read-only, as for a pull request from a fork, so the labels of the "
+                          f"issues {pull_link(pr)} closes stay as they are. The scheduled catch-up sets them while it "
+                          "is open.")
                   sys.exit(0)
               if action == "closed" and os.environ["PR_MERGED"] == "true":
+                  summary("➖", "merged, left to the issues",
+                          f"{pull_link(pr)} merged, so the issues it closes close too, and their own closed event labels them.")
                   sys.exit(0)  # the merge closes the issues, and their own event labels them
               data = graphql("""query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -225,73 +368,145 @@ jobs:
               # Every other open pull request that closes the issue counts too, as in the catch-up, so one open
               # for review keeps the issue in review while this one turns draft or closes.
               others, _ = open_closers(skip=int(os.environ["PR_NUMBER"])) if issues else ({}, {})
+              state = ("closed without merging" if action == "closed"
+                       else "is a draft" if os.environ["PR_DRAFT"] == "true" else "is open for review")
+              facts.append(f"- **Pull request:** {pull_link(pr)}, which closes {len(issues)} open "
+                           f"{'issue' if len(issues) == 1 else 'issues'} here")
               for issue in issues:
                   status = os.environ["REVIEW"] if others.get(issue["number"]) == os.environ["REVIEW"] else wanted
-                  set_status(issue["number"], [l["name"] for l in issue["labels"]["nodes"]], status)
+                  why = f"{pull_link(pr)} {state}" if status == wanted else because(issue["number"])
+                  set_status(issue["number"], [l["name"] for l in issue["labels"]["nodes"]], status, why)
+              unless = "" if wanted == os.environ["REVIEW"] else ", unless another pull request open for review closes it too"
+              finish(f"{pull_link(pr)} {state}, so each open issue here that it closes takes {code(wanted)}{unless}.",
+                     "Each one has it already." if issues else "It closes no open issue here.")
 
           elif event == "issues":
-              number = os.environ["ISSUE_NUMBER"]
-              if os.environ["STATE_REASON"] != "completed":
-                  # Closed as not planned or as a duplicate: no pull request will finish it, so the status
-                  # its pull requests gave it no longer holds. Any other status label stays, and an issue
-                  # a person marked blocked or on hold keeps them all.
+              number, reason = os.environ["ISSUE_NUMBER"], os.environ["STATE_REASON"]
+              # Only an issue closed as completed can wait for a release here, so only its closer is read.
+              commit = closer_commit(number) if reason == "completed" else None
+              by_hand = reason == "completed" and closers[int(number)] is None
+              if reason != "completed" or by_hand:
+                  # Closed as not planned or as a duplicate, or as completed by hand with no commit or pull
+                  # request behind it: no pull request will finish it, so the status its pull requests gave
+                  # it no longer holds. Any other status label stays, and an issue a person marked blocked
+                  # or on hold keeps them all.
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
                   gone = [l for l in (os.environ["REVIEW"], os.environ["PROGRESS"]) if l in labels]
+                  how = ("as completed by hand" if by_hand
+                         else {"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
+                         or (f"with {code(reason)}" if reason else "with no reason"))
+                  facts.append(f"- **Issue:** {issue_link(number)}, closed {how}")
                   if gone and not held(number, labels):
+                      unfinished.add(int(number))
                       for label in gone:
                           remove(number, label)
-                      summary.append(f"#{number}: no status label")
-              elif closer_commit(number):
+                          record(number, labels, gone[:gone.index(label) + 1], None, cell(f"closed {how}"))
+                      unfinished.discard(int(number))
+                  so = (", with no commit or pull request behind it, so the work is done and no release here "
+                        "ships it" if by_hand else ", so no pull request will finish it")
+                  finish(f"{issue_link(number)} closed {how}{so}: it loses {code(os.environ['REVIEW'])} and "
+                         f"{code(os.environ['PROGRESS'])}, and any other status label stays.", "It carries neither.")
+              elif commit:
+                  why = closed_by(number)
+                  facts.append(f"- **Issue:** {issue_link(number)}, {why}")
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
-                  set_status(number, labels, os.environ["RELEASE"], done=True)
+                  # The work is done, so a mark a person set goes too, and the table says why.
+                  marks = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
+                  if marks:
+                      why += (f"; the work is done, so {' and '.join(cell(code(m)) for m in marks)} "
+                              f"{'goes' if len(marks) == 1 else 'go'} too")
+                  set_status(number, labels, os.environ["RELEASE"], why, done=True)
+                  finish(f"{issue_link(number)} was closed by a change merged here, so the work is done: it takes "
+                         f"{code(os.environ['RELEASE'])} in place of every other status label, "
+                         f"{code(prefix + 'blocked')} and {code(prefix + 'on hold')} included, until a release ships it.",
+                         "It has it already.")
               else:
                   print(f"#{number} was not closed by a change merged here, so its labels stay.")
+                  facts.append(f"- **Issue:** {issue_link(number)}, {closed_by(number)}")
+                  summary("➖", "not closed by a change here, labels kept",
+                          f"{issue_link(number)} was not closed by a change merged here, so no release here ships it, "
+                          "and its labels stay.")
 
           elif event in ("release", "push"):
               tag, label = os.environ["TAG"], os.environ["RELEASE"]
+              facts.append(f"- **{'Release' if event == 'release' else 'Tag'}:** {code(tag)}")
               if event == "push":
                   # A version tag pushed: the release workflow may have published its release at once, which
                   # starts no release run, so this run does what one would.
                   path = f"repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
                   found = gh(path, check=False)
                   if found.returncode and "(HTTP 404)" not in found.stderr:
-                      sys.exit(f"gh api {path} failed: {found.stderr.strip()}")
+                      summary("❌", "could not finish", f"The call {code(f'GET {path}')} failed: {code(found.stderr.strip())}")
+                      sys.exit(f"gh api GET {path} failed: {found.stderr.strip()}")
                   release = json.loads(found.stdout) if found.returncode == 0 else {}
                   if not release or release.get("draft"):
                       print(f"{tag} has no published release yet, so no status label changes until it is published.")
+                      summary("➖", "no published release yet, labels kept",
+                              f"Tag {code(tag)} was pushed, and it has no published release yet, so no status label "
+                              "changes. Publishing its release runs this again.")
                       sys.exit(0)
                   if release.get("prerelease"):
                       print("A prerelease ships nothing, so no status label changes.")
+                      summary("➖", "a prerelease, labels kept",
+                              f"{code(tag)} is a prerelease, which ships nothing, so no status label changes.")
                       sys.exit(0)
               pages = json.loads(gh("--paginate", "--slurp",
                                     f"repos/{repo}/issues?state=closed&labels={urllib.parse.quote(label, safe='')}&per_page=100").stdout)
+              closed = [i for page in pages for i in page if "pull_request" not in i]
+              facts.append(f"- **Checked:** {len(closed)} closed {'issue' if len(closed) == 1 else 'issues'} "
+                           f"carrying {code(label)}")
+              shipped_count = 0
               for issue in (i for page in pages for i in page if "pull_request" not in i):
                   commit = closer_commit(issue["number"])
                   shipped = commit and subprocess.run(["git", "merge-base", "--is-ancestor", commit, f"refs/tags/{tag}"],
                                                       capture_output=True).returncode == 0
                   if shipped:
-                      set_status(issue["number"], [l["name"] for l in issue["labels"]], None)
+                      shipped_count += 1
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]], None,
+                                 f"{cell(code(tag))} holds {commit_link(f'{server}/{repo}', commit)}")
+              facts.append(f"- **Shipped in it:** {shipped_count} of them, by their closing commit")
+              published = f"Release {code(tag)} was published" if event == "release" else f"Tag {code(tag)} was pushed, and its release is published"
+              finish(f"{published}, so each closed issue carrying {code(label)} whose closing commit it holds loses "
+                     "its status label.",
+                     "It holds the closing commit of none of them." if closed else f"No closed issue carries {code(label)}.")
 
           else:
               # The catch-up: each open pull request's issues, as its own events would have set them.
               if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
                   print("This repository has pull requests turned off, so no issue waits on one.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so no issue waits on one.")
                   sys.exit(0)
               wanted_for, labels_of = open_closers()
+              facts.append(f"- **Open pull requests:** {len(seen_pulls)}, closing {len(wanted_for)} open "
+                           f"{'issue' if len(wanted_for) == 1 else 'issues'} here")
               for number, wanted in sorted(wanted_for.items()):
                   labels = labels_of[number]
                   if wanted not in labels or any(l.startswith(prefix) and l != wanted for l in labels):
-                      set_status(number, labels, wanted)
+                      set_status(number, labels, wanted, because(number))
               # An issue in review that no open pull request closes any more, as when its pull request closed in a
               # run that could not write or dropped its closing keyword, goes back in progress.
               review = urllib.parse.quote(os.environ["REVIEW"], safe='')
               pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&labels={review}&per_page=100").stdout)
               for issue in (i for page in pages for i in page if "pull_request" not in i):
                   if issue["number"] not in wanted_for:
-                      set_status(issue["number"], [l["name"] for l in issue["labels"]], os.environ["PROGRESS"])
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Issue status: {len(summary)} issues updated\n\n")
-              for line in summary:
-                  out.write(f"- {line}\n")
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]], os.environ["PROGRESS"],
+                                 "no open pull request closes it")
+              stray = [i for page in pages for i in page if "pull_request" not in i and i["number"] not in wanted_for]
+              facts.append(f"- **In review, closed by none:** {len(stray)} open {'issue' if len(stray) == 1 else 'issues'} "
+                           f"carrying {code(os.environ['REVIEW'])} that no open pull request closes")
+              finish(f"The catch-up gives each open issue here that an open pull request closes the status those pull "
+                     f"requests would set: {code(os.environ['REVIEW'])} while one is open for review, else "
+                     f"{code(os.environ['PROGRESS'])}. An issue in review that none closes goes back to "
+                     f"{code(os.environ['PROGRESS'])}.",
+                     "Each one has its status already." if wanted_for or stray
+                     else "No open pull request closes an open issue here, and none is in review without one.")
           PY
+
+      - name: Summarize a failed checkout
+        # A failed checkout skips the step that writes the job's summary, so this one writes it.
+        if: ${{ failure() && steps.checkout.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "### ❌ Issue status: could not finish" "" \
+            "Checking out the history failed, so no issue's status was changed; that step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"

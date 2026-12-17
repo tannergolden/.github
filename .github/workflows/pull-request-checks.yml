@@ -1,35 +1,9 @@
 name: Pull Request Checks
 
-# The shared jobs a caller runs on every pull request, held in one file so the Actions list stays
-# short. Each job runs every time a caller calls this, so none lists as skipped, and each keeps its
-# own permissions and inputs. What each one does:
-#
-# Sign-off: Checks that every commit a pull request adds, other than a merge commit, ends with its
-# author's 'Signed-off-by:', which certifies the Developer Certificate of Origin, as Conventional
-# Commits and Continuous Integration & Delivery set: the sign-off ends the message, beside any
-# 'Co-Authored-By:' lines, and it names the commit's author email, or for a bot the address it signs
-# off with. Bots are held to it like people. Reads only commit messages, through the API. Runs only
-# on pull requests.
-#
-# Commit Lint: Checks a pull request's title and description, and every commit it adds, against
-# Conventional Commits as the account's standard narrows the specification: a known type, a
-# kebab-case scope, one emoji before a lowercase subject with no full stop, a body, and a breaking
-# change marked by both a '!' and a 'BREAKING CHANGE:' first footer. A commit title is at most 72
-# characters; a pull request title at most 65, so the squash merge's '(#123)' still fits. The squash
-# merge makes the title the whole commit on the base branch, linked to the description, so both are
-# held to the same rules. A merge commit is held to the same rules, so a branch is brought up to
-# date by a rebase or by a merge whose message follows them, never by the Update branch button's
-# 'Merge branch ...' message. A commit already on another long-lived branch, such as one of
-# Development's squash commits on a branch cut from it into Experimental, was checked when it
-# merged there, so it is left out. Sign-off is Sign-off's job. Reads only commit messages, through
-# the API. Runs only on pull requests.
-#
-# Branch Flow: Checks that a pull request moves work along a path Branching Strategy & Workflow
-# allows, and that a topic branch is named '<type>/<topic>': a topic branch into the default branch,
-# Experimental or the branch it stacks on, never Preview or Release; a hotfix into Release, the one
-# exception; and each promotion one tier up. It follows the long-lived branches that standard
-# names, whatever the long-lived-branches input lists, since a list gives neither their order nor
-# their roles. Reads only the pull request's head and base branch names. Runs only on pull requests.
+# The shared jobs a caller runs on every pull request: Sign-off checks each commit's sign-off,
+# Conventional commits checks the title, description and commits, and Branch flow checks the path
+# the branch takes. They share one file so the Actions list stays short, and each asks for its own
+# permissions. docs/distribution/Pull-Request-Checks.md sets out how each one works.
 
 on:
   workflow_call:
@@ -98,6 +72,14 @@ on:
         type: boolean
         required: false
         default: true
+      require-validation:
+        description: >-
+          A description with a Validation section lays it out as Pull Requests & Code Reviews sets:
+          a table with the columns Check, Result and Ran on, and a closing 'Not verified:' line. A
+          description without one is not checked.
+        type: boolean
+        required: false
+        default: true
       commit-lint-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
@@ -141,37 +123,117 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
+          : > "${RUNNER_TEMP}/commits.jsonl"
+          # Why no commit is read, if none is, for the summary to say: a promotion, more commits
+          # than the API lists, or a listing that failed.
+          export UNREAD=""
+          # Lists the pull request's commits through the jq filter in $1. A 4xx would answer the
+          # same again, so it ends the listing. Any other failure, such as a 5xx in a brief
+          # outage, an error page that is not JSON or a dropped connection, is tried again after
+          # 10 and then 30 seconds.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion.
           if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
-            echo "### Sign-off: a promotion, so nothing to check" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+            UNREAD=promotion
           # The API lists at most 250 commits of a pull request.
-          if [ "$COMMITS" -gt 250 ]; then
+          elif [ "$COMMITS" -gt 250 ]; then
             echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
-            exit 1
+            UNREAD=too-many
+          elif ! list_commits '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}'; then
+            # gh's message can quote what the API sent, a commit's text included, so workflow
+            # commands stay stopped while it prints, under a token the message cannot hold:
+            # SRANDOM draws from the kernel's random source. Each command starts its own line,
+            # whatever came before it.
+            printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+            printf '\n::stop-commands::%s\n' "$token"
+            cat "${RUNNER_TEMP}/listing.err"
+            printf '\n::%s::\n' "$token"
+            UNREAD=failed
           fi
-          gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-            --jq '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}' \
-            > "${RUNNER_TEMP}/commits.jsonl"
           python3 - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
           import json, os, re, sys
 
+          repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
+          # Every runner sets the server's address; a step run outside one links to github.com.
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          pull = f"[#{number}]({server}/{repo}/pull/{number})"
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
           bot_emails = {}
           for pair in os.environ["BOT_SIGN_OFFS"].splitlines():
               if "=" in pair:
                   login, email = pair.split("=", 1)
                   bot_emails[login.strip()] = email.strip().lower()
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def plural(count, word):
+              return f"{count} {word if count == 1 else word + 's'}"
+
+          def summary(icon, outcome, lead, facts=(), rows=()):
+              # The pull request and its branch on every outcome, then what was checked and found.
+              fork = os.environ["HEAD_REPOSITORY"]
+              where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
+              lines = [f"### {icon} Sign-off: {outcome}", "", lead, "",
+                       f"- **Pull request:** {pull}, from {code(head)}{where}", *facts]
+              if rows:
+                  lines += ["", f"#### Problems ({len(rows)})", "", "| Commit | Problem |", "| --- | --- |"]
+                  lines += [f"| [`{sha[:12]}`]({server}/{repo}/pull/{number}/commits/{sha}) | {cell(problem)} |"
+                            for sha, problem in rows[:50]]
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          unread = os.environ["UNREAD"]
+          if unread == "promotion":
+              long_lived = [b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()]
+              summary("➖", "a promotion, nothing to check",
+                      f"{code(head)} is a long-lived branch, so {pull} is a promotion: its commits were checked when they merged into it.",
+                      [f"- **Long-lived branches:** {', '.join(code(b) for b in long_lived)}"])
+              sys.exit(0)
+          if unread == "too-many":
+              count = int(os.environ["COMMITS"])
+              summary("❌", f"{count} commits, more than can be checked",
+                      f"{pull} has {count} commits, and the API lists at most 250 of a pull request's commits, so none was checked. Split it into smaller pull requests.")
+              sys.exit(1)
+          if unread == "failed":
+              error = open(os.path.join(os.environ["RUNNER_TEMP"], "listing.err"), encoding="utf-8").read().strip()
+              summary("❌", "could not finish", f"Listing the commits of {pull} failed, so none was checked: {code(error or 'gh gave no message')}")
+              sys.exit(1)
+
           sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
           co_author = re.compile(r"^Co-authored-by: ", re.IGNORECASE)
           problems = []
-          checked = 0
+          # The summary's rows: each problem's commit, and the problem with its text escaped.
+          rows = []
+          checked = listed = exempted = 0
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
-              if c["parents"] > 1 or c["login"] in exempt:
+              listed += 1
+              if c["login"] in exempt:
+                  exempted += 1
                   continue
               checked += 1
               where = f"Commit {c['sha'][:12]}"
@@ -181,27 +243,52 @@ jobs:
               end = len(lines)
               while end > 1 and co_author.match(lines[end - 1]):
                   end -= 1
-              m = sign_off.match(lines[end - 1]) if end > 1 else None
+              last = lines[end - 1] if end > 1 else ""
+              m = sign_off.match(last)
               if not m:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
-                  if anywhere:
+                  # A sign-off where it belongs but in the wrong form, such as one without its <email>.
+                  if last.startswith("Signed-off-by:"):
+                      problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
+                  elif anywhere:
                       problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors")
+                      rows.append((c["sha"], "its `Signed-off-by:` is not at the end, beside the co-authors"))
+                  # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
+                  elif c["parents"] > 1:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; merge with --signoff")
+                      rows.append((c["sha"], "has no `Signed-off-by:`; merge with `--signoff`"))
                   else:
                       problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
+                      rows.append((c["sha"], "has no `Signed-off-by:`; commit with `-s`"))
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
                   problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
+                  bot = c["login"] in bot_emails
+                  also = f" or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
+                  rows.append((c["sha"], f"the sign-off names {code(m.group(1)[:200])}, not the author's email {code(c['email'][:200])}{also}"))
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
               # back into characters, so commit text goes into one escaped.
               return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Sign-off: {len(problems)} problems in {checked} commits\n\n")
-              for p in problems:
-                  out.write(f"- {p}\n")
           for p in problems:
               print(f"::error title=Sign-off::{escaped(p)}")
+          bots = "".join(f", or for {code(login)}, {code(email)}" for login, email in sorted(bot_emails.items()))
+          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {exempted} by exempt accounts" if exempted else ""),
+                   f"- **Sign-off must name:** the commit's author email{bots}",
+                   f"- **Exempt accounts:** {', '.join(code(a) for a in sorted(exempt)) or 'none'}"]
+          lead = (f"Checked that each commit {pull} adds ends with a `Signed-off-by:` naming its author, beside any "
+                  "`Co-Authored-By:` lines, which certifies the Developer Certificate of Origin. A merge commit is held "
+                  "to it too, and commits by exempt accounts are left out.")
+          if problems:
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(checked, 'commit')}", lead, facts, rows)
+          elif checked:
+              summary("✅", f"{plural(checked, 'commit')} signed off", lead, facts)
+          elif exempted:
+              summary("➖", "every commit exempt", f"Every commit {pull} adds is by an exempt account, so none was checked.", facts)
+          else:
+              summary("⚠️", "no commits checked", f"The API listed no commits for {pull}, so none was checked.", facts)
           sys.exit(1 if problems else 0)
           PY
 
@@ -234,28 +321,52 @@ jobs:
           MAX_LENGTH: ${{ inputs.max-title-length }}
           MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
           REQUIRE_BODY: ${{ inputs.require-body }}
+          REQUIRE_VALIDATION: ${{ inputs.require-validation }}
           EXEMPT: ${{ inputs.commit-lint-exempt-authors }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
           : > "${RUNNER_TEMP}/commits.jsonl"
           : > "${RUNNER_TEMP}/merged.txt"
+          : > "${RUNNER_TEMP}/uncompared.txt"
+          # Why no commit is read, if none is, for the summary to say: a promotion, more commits
+          # than the API lists, or a listing that failed.
+          export UNREAD=""
+          # As in Sign-off: lists the commits through the jq filter in $1, and tries a failure
+          # again after 10 and then 30 seconds, unless it is a 4xx.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
           # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
           # branch of the same name is not a promotion, so its commits are checked.
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED// /}," != *",${HEAD_REF},"* ]]; then
             # The API lists at most 250 commits of a pull request.
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
-              exit 1
+              UNREAD=too-many
+            elif ! list_commits '.[] | {sha, message: .commit.message, login: (.author.login // "")}'; then
+              # As in Sign-off: gh's message prints with workflow commands stopped, under a
+              # random token it cannot hold, each command on its own line.
+              printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+              printf '\n::stop-commands::%s\n' "$token"
+              cat "${RUNNER_TEMP}/listing.err"
+              printf '\n::%s::\n' "$token"
+              UNREAD=failed
             fi
-            gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
-              --jq '.[] | {sha, message: .commit.message, login: (.author.login // "")}' \
-              > "${RUNNER_TEMP}/commits.jsonl"
             # The commits on each other long-lived branch that the base lacks, so the ones this
             # pull request carries from it are left out below. A branch the repository lacks
             # holds none. One that cannot be compared leaves its commits to be checked.
             for branch in ${LONG_LIVED//,/ }; do
-              if [ "$branch" = "$BASE_REF" ]; then
+              if [ -n "$UNREAD" ] || [ "$branch" = "$BASE_REF" ]; then
                 continue
               fi
               if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
@@ -264,12 +375,20 @@ jobs:
               elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
                 cat "${RUNNER_TEMP}/branch.err" >&2
                 echo "::warning title=Commit lint::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+                echo "$branch" >> "${RUNNER_TEMP}/uncompared.txt"
               fi
             done
+          else
+            UNREAD=promotion
           fi
           python3 - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
           import json, os, re, sys, unicodedata
+          import secrets
 
+          repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
+          # Every runner sets the server's address; a step run outside one links to github.com.
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          pull = f"[#{number}]({server}/{repo}/pull/{number})"
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
           require_scope = os.environ["REQUIRE_SCOPE"] == "true"
           require_emoji = os.environ["REQUIRE_EMOJI"] == "true"
@@ -277,30 +396,110 @@ jobs:
           max_length = int(float(os.environ["MAX_LENGTH"]))
           max_pr_length = int(float(os.environ["MAX_PR_LENGTH"]))
           require_body = os.environ["REQUIRE_BODY"] == "true"
+          require_validation = os.environ["REQUIRE_VALIDATION"] == "true"
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
           header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
           scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
           # Conventional Commits (the standard): 'BREAKING CHANGE' is the one key with a space.
           trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
           problems = []
+          # The summary's rows: where each problem is (Title, Description or a commit) and the
+          # problem with its text escaped.
+          rows = []
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def plural(count, word):
+              return f"{count} {word if count == 1 else word + 's'}"
+
+          def commit(sha):
+              return f"[`{sha[:12]}`]({server}/{repo}/pull/{number}/commits/{sha})"
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its whitespace collapsed. The
+              runner reads a CR or LF as the start of a new line, a line that starts with :: as a
+              workflow command, and ##[ anywhere in a line too, so commands stay stopped while the
+              entries print, under a random token no entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print(" ".join(str(entry).split()))
+              print(f"::{token}::")
+
+          def summary(icon, outcome, lead, facts=(), checked=(), warnings=()):
+              # The pull request and its branches on every outcome, then what was checked and
+              # found, then each commit checked, by its title.
+              fork = os.environ["HEAD_REPOSITORY"]
+              where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
+              lines = [f"### {icon} Conventional commits: {outcome}", "", lead, "",
+                       f"- **Pull request:** {pull}, from {code(head)}{where} into {code(os.environ['BASE_REF'])}", *facts]
+              for heading, found in (("Problems", rows), ("Warnings", warnings)):
+                  if found:
+                      lines += ["", f"#### {heading} ({len(found)})", ""]
+                      if heading == "Problems":
+                          lines += ["| Where | Problem |", "| --- | --- |"] + [f"| {place} | {problem} |" for place, problem in found[:50]]
+                      else:
+                          lines += [f"- {warning}" for warning in found[:50]]
+                      if len(found) > 50:
+                          lines += ["", f"…and {len(found) - 50} more, listed in the log."]
+              if checked:
+                  lines += ["", f"<details><summary>{plural(len(checked), 'commit')} checked</summary>", ""]
+                  lines += [f"- {commit(sha)} {text(ctitle[:200])}" for sha, ctitle in checked[:50]]
+                  if len(checked) > 50:
+                      lines += ["", f"…and {len(checked) - 50} more, listed in the log."]
+                      logged("Commits checked:", (f"{sha[:12]} {ctitle}" for sha, ctitle in checked))
+                  lines += ["", "</details>"]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def problem(where, place, item, shown=None):
+              """A problem: plain in the log as WHERE: ITEM, and in the summary's row at PLACE as
+              SHOWN, or else ITEM, escaped."""
+              problems.append(f"{where}: {item}")
+              rows.append((place, text((shown or item)[:200])))
 
           # Emoji whose first code point Unicode files as other than a symbol (emoji-data.txt):
           # a keycap's base needs U+20E3 after it, since alone it is a digit, "#" or "*".
           KEYCAP_BASES = set("#*0123456789")
           OTHER_BASES = set("‼⁉〽ℹ↔◻◼◽◾⤴⤵〰🏻🏼🏽🏾🏿")
 
-          def is_emoji(word):
-              # Any one emoji, which may be several code points: symbols joined by U+200D, a
-              # U+FE0F variation selector, skin tones, tag characters or a keycap.
-              if not word:
-                  return False
-              first, rest = word[0], word[1:]
-              joined = {unicodedata.category(c) for c in rest if c not in OTHER_BASES}
-              if joined - {"So", "Sk", "Mn", "Me", "Cf"}:
-                  return False
-              if first in KEYCAP_BASES:
-                  return "\u20e3" in rest
-              return unicodedata.category(first) == "So" or first in OTHER_BASES
+          def is_flag_letter(c):
+              return "\U0001f1e6" <= c <= "\U0001f1ff"
+
+          def emoji_count(word):
+              """How many emoji WORD is, or 0 when it holds anything else. One emoji may be several
+              code points: a keycap, a flag's two letters, or symbols joined by U+200D, each with
+              any U+FE0F variation selector, skin tone or tag characters after it."""
+              count, i = 0, 0
+              while i < len(word):
+                  count += 1
+                  while True:
+                      c, start = word[i], i
+                      if c not in KEYCAP_BASES and c not in OTHER_BASES:
+                          if unicodedata.category(c) != "So":
+                              return 0
+                      i += 2 if is_flag_letter(c) and is_flag_letter(word[i + 1 : i + 2]) else 1
+                      while i < len(word) and word[i] != "\u200d":
+                          if unicodedata.category(word[i]) not in ("Sk", "Mn", "Me", "Cf"):
+                              break
+                          i += 1
+                      if c in KEYCAP_BASES and "\u20e3" not in word[start:i]:
+                          return 0
+                      # U+200D joins the next symbol on; any other symbol starts another emoji.
+                      if word[i : i + 1] != "\u200d" or i + 1 == len(word):
+                          break
+                      i += 1
+              return count
 
           def check_title(title, limit, emoji=True):
               found = []
@@ -318,9 +517,12 @@ jobs:
                   found.append(f"scope '{scope}' is not a kebab-case noun")
               subject = m.group("subject")
               words = subject.split(" ", 1)
-              if len(words) == 2 and is_emoji(words[0]):
+              count = emoji_count(words[0]) if len(words) == 2 else 0
+              if count:
                   subject = words[1]
-              elif require_emoji and emoji:
+              if require_emoji and emoji and count > 1:
+                  found.append(f"has {count} emoji between the colon and the subject, not one")
+              elif require_emoji and emoji and not count:
                   found.append("has no emoji between the colon and the subject")
               if not subject.strip():
                   found.append("has no subject")
@@ -338,9 +540,10 @@ jobs:
                   return paragraphs[:-1], paragraphs[-1].splitlines()
               return paragraphs, []
 
-          def check_breaking(where, m, body, strict):
+          def check_breaking(m, body, strict):
+              found = []
               if not m:
-                  return
+                  return found
               _, footers = footer_block(body)
               if strict:
                   marked = [i for i, line in enumerate(footers) if line.startswith("BREAKING CHANGE: ")]
@@ -348,57 +551,224 @@ jobs:
                   # A description is free-form until the squash merge, so its footer is matched loosely.
                   marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
               if m.group("bang") and not marked:
-                  problems.append(f"{where}: marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer")
+                  found.append("marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer")
               if marked and not m.group("bang"):
-                  problems.append(f"{where}: has a 'BREAKING CHANGE:' footer but no '!' before the colon")
+                  found.append("has a 'BREAKING CHANGE:' footer but no '!' before the colon")
               if strict and marked and marked[0] != 0:
-                  problems.append(f"{where}: the 'BREAKING CHANGE:' footer is not the first footer")
+                  found.append("the 'BREAKING CHANGE:' footer is not the first footer")
               if re.search(r"^BREAKING-CHANGE: ", body, re.M):
-                  problems.append(f"{where}: writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
+                  found.append("writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
+              return found
+
+          # Validation as Pull Requests & Code Reviews lays it out, so a person, a bot or a script
+          # can write it and a script can read it back: a table of Check, Result and Ran on, then
+          # a closing 'Not verified:' line. Its heading may carry an emoji, as the template's does.
+          validation_heading = re.compile(r"^#{1,6}\s+(?:\S+\s+)?Validation\s*$", re.I)
+          any_heading = re.compile(r"^(#{1,6})\s")
+          fence_line = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+          result_form = re.compile(r"^(Pass|Fail|Fixed|Pending|Skipped|Not run)(?:: *(.*))?$")
+          ran_on_form = re.compile(r"^(`?)[0-9a-f]{7,64}\1$", re.I)
+          listed_not_breaking = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not breaking\b[*_]*:")
+          columns = ["Check", "Result", "Ran on"]
+
+          def cells(row):
+              """A table row's cells, split at each | no backslash escapes, without the pipes that
+              open and close the row."""
+              row = row.strip()
+              row = row[1:] if row.startswith("|") else row
+              row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+              return [cell.strip() for cell in re.split(r"(?<!\\)\|", row)]
+
+          def quoted(line):
+              # A row or line a problem names, on one line, cut to leave room for the problem.
+              line = " ".join(line.split())
+              return f"'{line[:80]}…'" if len(line) > 80 else f"'{line}'"
+
+          def check_rows(rows):
+              # The table's rows, header and delimiter first, as Validation sets them.
+              if [c.lower() for c in cells(rows[0])] != [c.lower() for c in columns]:
+                  return ["the Validation table's header is not 'Check | Result | Ran on'; name its three columns so: "
+                          + quoted(rows[0])]
+              if len(rows) < 2 or len(cells(rows[1])) != 3 or not all(re.match(r"^:?-+:?$", c) for c in cells(rows[1])):
+                  return ["the Validation table has no delimiter row; put '| --- | --- | --- |' under its header"]
+              if len(rows) < 3:
+                  return ["the Validation table has no row; add one for each test file and check you ran"]
+              found = []
+              for row in rows[2:]:
+                  values, shown = cells(row), quoted(row)
+                  if len(values) != 3:
+                      found.append(f"a Validation row has {len(values)} cells, not 3; give it a Check, Result and Ran on, "
+                                   f"and write a '|' inside a cell as '\\|': {shown}")
+                      continue
+                  empty = [name for name, value in zip(columns, values) if not value]
+                  if empty:
+                      named = ", ".join(empty[:-1]) + " and " + empty[-1] if len(empty) > 1 else empty[0]
+                      found.append(f"a Validation row leaves {named} empty; fill in every cell: {shown}")
+                      continue
+                  m = result_form.match(values[1])
+                  if not m:
+                      found.append("a Validation row's Result does not start with Pass, Fail, Fixed, Pending, Skipped or "
+                                   f"Not run, with any detail after ': ': {shown}")
+                  elif m.group(1) in ("Skipped", "Not run") and not (m.group(2) or "").strip():
+                      found.append(f"a Validation row says {m.group(1)} with no reason; give it after ': ': {shown}")
+                  if values[2] != "Head" and not ran_on_form.match(values[2]):
+                      found.append(f"a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran on: {shown}")
+              return found
+
+          def check_validation(body):
+              """The problems in the layout of each Validation section of BODY, once its HTML comments,
+              such as the template's guidance, are taken out. A section runs to the next heading of its
+              level or higher. A line inside a code fence is never a heading, a table row or a closing
+              line, but it is the last line when a fence ends the section."""
+              lines, fence = [], ""
+              for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
+                  m = fence_line.match(line)
+                  fenced = bool(fence or m)
+                  if m and not fence:
+                      fence = m.group(1)
+                  elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip(" `~"):
+                      fence = ""
+                  lines.append((line, fenced))
+              found = []
+              for start, (line, fenced) in enumerate(lines):
+                  if fenced or not validation_heading.match(line):
+                      continue
+                  level, end = len(any_heading.match(line).group(1)), len(lines)
+                  for i in range(start + 1, len(lines)):
+                      m = any_heading.match(lines[i][0])
+                      if m and not lines[i][1] and len(m.group(1)) <= level:
+                          end = i
+                          break
+                  section = lines[start + 1 : end]
+                  at = next((i for i, (l, f) in enumerate(section) if not f and l.lstrip().startswith("|")), None)
+                  if at is None:
+                      found.append("the Validation section has no table; add one with the columns Check, Result and Ran on")
+                  else:
+                      rows = []
+                      for l, f in section[at:]:
+                          if f or not l.lstrip().startswith("|"):
+                              break
+                          rows.append(l)
+                      found += check_rows(rows)
+                  for l, f in section:
+                      if not f and listed_not_breaking.match(l):
+                          found.append("'Not breaking:' is a list item in Validation; write it as a plain line, the only kind "
+                                       f"the breaking-change check reads: {quoted(l)}")
+                  filled = [l for l, _ in section if l.strip()]
+                  # A rule that a template puts under the section, before its next heading, is no line.
+                  while filled and re.match(r"^ {0,3}([-*_])(?: *\1){2,} *$", filled[-1]):
+                      filled.pop()
+                  if not filled or not re.match(r"^Not verified: *\S", filled[-1]):
+                      found.append("the Validation section does not end with a plain 'Not verified:' line; end it with one "
+                                   "naming what nobody checked, or 'Not verified: nothing.'"
+                                   + (f": {quoted(filled[-1])}" if filled else ""))
+              return found
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
               # back into characters, so commit text goes into one escaped.
               return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
+          unread = os.environ["UNREAD"]
+          if unread == "too-many":
+              count = int(os.environ["COMMITS"])
+              summary("❌", f"{count} commits, more than can be checked",
+                      f"{pull} has {count} commits, and the API lists at most 250 of a pull request's commits, so none was "
+                      "checked, and neither were its title and description. Split it into smaller pull requests.")
+              sys.exit(1)
+          if unread == "failed":
+              error = open(os.path.join(os.environ["RUNNER_TEMP"], "listing.err"), encoding="utf-8").read().strip()
+              summary("❌", "could not finish",
+                      f"Listing the commits of {pull} failed, so nothing was checked, its title and description included: "
+                      f"{code(error or 'gh gave no message')}")
+              sys.exit(1)
+
           title = os.environ["TITLE"]
           body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
           pr_exempt = os.environ["PR_AUTHOR"] in exempt
           found, m = check_title(title, None if pr_exempt else max_pr_length)
-          problems.extend(f"Pull request: title {item}" for item in found)
-          check_breaking("Pull request", m, body, strict=False)
+          for item in found:
+              problem("Pull request", "Title", f"title {item}", item)
+          for item in check_breaking(m, body, strict=False):
+              problem("Pull request", "Description", item)
           if require_body and not body.strip():
-              problems.append("Pull request: the description is empty, and it is the record the squash commit links to")
+              problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
+          if require_validation:
+              for item in check_validation(body):
+                  problem("Pull request", "Description", item)
+          title_problems, description_problems = len(found), len(problems) - len(found)
 
           # A commit already on another long-lived branch was checked when it merged there, as a
           # promotion's commits were, and changes only if that branch is rewritten.
           merged = set(open(sys.argv[2], encoding="utf-8").read().split())
-          carried = 0
+          carried = listed = exempted = 0
+          checked = []
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
+              listed += 1
               if c["sha"] in merged:
                   carried += 1
                   continue
               if c["login"] in exempt:
+                  exempted += 1
                   continue
               where = f"Commit {c['sha'][:12]}"
               message = c["message"].replace("\r\n", "\n")
               ctitle, _, cbody = message.partition("\n")
+              checked.append((c["sha"], ctitle))
               found, m = check_title(ctitle, max_length, emoji=c["login"] not in emoji_exempt)
-              problems.extend(f"{where}: title {item}" for item in found)
-              check_breaking(where, m, cbody, strict=True)
-              text, _ = footer_block(cbody)
-              if require_body and not text:
-                  problems.append(f"{where}: has no body saying why")
+              for item in found:
+                  problem(where, commit(c["sha"]), f"title {item}")
+              for item in check_breaking(m, cbody, strict=True):
+                  problem(where, commit(c["sha"]), item)
+              paragraphs, _ = footer_block(cbody)
+              if require_body and not paragraphs:
+                  problem(where, commit(c["sha"]), "has no body saying why")
           if carried:
               print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Commit lint: {len(problems)} problems\n\n")
-              for p in problems:
-                  out.write(f"- {p}\n")
           for p in problems:
               print(f"::error title=Commit lint::{escaped(p)}")
+          if unread == "promotion":
+              scope = "none: a promotion's commits were checked when they merged"
+          else:
+              left = ([f"{carried} already on another long-lived branch"] if carried else []) + (
+                  [f"{exempted} by exempt accounts"] if exempted else [])
+              scope = f"{len(checked)} of {listed}" + (f"; left out: {' and '.join(left)}" if left else "")
+          emoji = "required" if require_emoji else "optional"
+          if require_emoji and emoji_exempt:
+              emoji += f", not in commits by {', '.join(code(a) for a in sorted(emoji_exempt))}"
+          rules = ["types " + ", ".join(code(t) for t in sorted(types)),
+                   f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
+                   f"body {'required' if require_body else 'optional'}",
+                   f"validation table {'required' if require_validation else 'off'}",
+                   f"titles at most {max_length} characters, a pull request's at most {max_pr_length}"]
+          exempt_shown = ", ".join(code(a) for a in sorted(exempt))
+          facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
+                   f"- **Description:** {plural(description_problems, 'problem') if description_problems else 'passes'}",
+                   f"- **Commits checked:** {scope}",
+                   f"- **Rules:** {'; '.join(rules)}",
+                   f"- **Exempt accounts:** {exempt_shown}: their commits are left out and their pull request titles have no length limit"
+                   if exempt else "- **Exempt accounts:** none"]
+          # A branch that could not be compared with the base leaves the commits it carries checked.
+          uncompared = open(os.path.join(os.environ["RUNNER_TEMP"], "uncompared.txt"), encoding="utf-8").read().split()
+          warnings = [f"Could not compare the base with {code(b)}, so the commits this pull request carries from it were checked too."
+                      for b in uncompared]
+          if unread == "promotion":
+              lead = (f"{code(head)} is a long-lived branch, so {pull} is a promotion: its commits were checked when they "
+                      "merged, and only its title and description were checked here.")
+          else:
+              lead = f"Checked the title, description and commits of {pull} against Conventional Commits, as the account's standard narrows it."
+              if carried:
+                  lead += " A commit already on another long-lived branch was checked when it merged there, so it is left out."
+          passed = f"title, description and {plural(len(checked), 'commit')} pass" if checked else "title and description pass"
+          if problems:
+              summary("❌", plural(len(problems), "problem"), lead, facts, checked, warnings)
+          elif warnings:
+              branches = f"{len(warnings)} {'branch' if len(warnings) == 1 else 'branches'}"
+              summary("⚠️", f"{passed}, {branches} not compared", lead, facts, checked, warnings)
+          else:
+              summary("✅", passed, lead, facts, checked)
           sys.exit(1 if problems else 0)
           PY
 
@@ -425,6 +795,7 @@ jobs:
 
           head, base = os.environ["HEAD_REF"], os.environ["BASE_REF"]
           default = os.environ["DEFAULT_BRANCH"]
+          same = os.environ["SAME_REPOSITORY"] == "true"
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
           tools = {a.strip() for a in os.environ["TOOLS"].split(",") if a.strip()}
           long_lived = ["Experimental", "Development", "Preview", "Release", "Archived"]
@@ -434,6 +805,24 @@ jobs:
           topic = re.compile(r"^(?P<type>[a-z]+)/[a-z0-9]+(?:-[a-z0-9]+)*$")
           problems = []
 
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+          def into(name):
+              """Where a topic branch goes, each named once, with the default branch's name shown by
+              name(): the default branch, unless only promotions and hotfixes reach it, and
+              Experimental, for a spike, when it is not the default."""
+              places = [f"the default branch, {name(default)}"] if default not in ("Preview", "Release") else []
+              return ", into ".join(places + (["Experimental for a spike"] if default != "Experimental" else []))
+
           def look_alike(name):
               # No other branch takes a long-lived name in any letter case.
               return any(name.lower() == n.lower() and name != n for n in long_lived)
@@ -442,9 +831,12 @@ jobs:
               if look_alike(name):
                   problems.append(f"'{name}' differs from a long-lived branch's name only in letter case")
 
+          # The rule the path is judged by, which the summary names.
           if base == "Archived":
+              rule = "Archived"
               problems.append("Archived takes no pull requests")
-          elif head in long_lived and os.environ["SAME_REPOSITORY"] == "true":
+          elif head in long_lived and same:
+              rule = "back-merge" if (head, base) == ("Release", "Development") else "promotion"
               if (head, base) not in promotions:
                   problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and only Release merges back, into Development")
           else:
@@ -461,6 +853,7 @@ jobs:
                   elif m.group("type") not in types and m.group("type") != "hotfix":
                       problems.append(f"'{head}' starts with '{m.group('type')}', which is not one of: hotfix, {', '.join(sorted(types))}")
               is_hotfix = head.startswith("hotfix/")
+              rule = "hotfix" if is_hotfix else "topic branch"
               if is_hotfix and base != "Release":
                   problems.append(f"a hotfix branch merges into Release, not {base}")
               # Experimental takes spikes by pull request once it is no longer the default. Only a
@@ -468,13 +861,42 @@ jobs:
               elif not is_hotfix and base in long_lived and (
                   base not in (default, "Experimental") or base in ("Preview", "Release")
               ):
-                  problems.append(f"a topic branch merges into the default branch, {default}, into Experimental for a spike, or stacks on another topic branch, never into {base}: only a hotfix goes into Release")
+                  why = {"Preview": "only the promotion from Development goes into Preview",
+                         "Release": "only a hotfix goes into Release"}.get(base)
+                  problems.append(f"a topic branch merges into {into(str)}, or stacks on another topic branch, "
+                                  f"never into {base}{', though it is the default branch' if base == default else ''}"
+                                  f"{f': {why}' if why else ''}")
 
+          rules = {
+              "Archived": "Archived takes no pull requests.",
+              "promotion": "A promotion goes one tier up: Experimental into Development, Development into Preview, "
+                           "Preview into Release.",
+              "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
+              "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
+              "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
+                              "branch it stacks on; never into Preview or Release"
+                              + (", even as the default branch." if default in ("Preview", "Release") else "."),
+          }
+          lead = rules[rule]
+          facts = [f"- **Head:** {code(head)}" + ("" if same else ", from a fork"),
+                   f"- **Base:** {code(base)}" + (", the default branch" if base == default else ""),
+                   f"- **Rule:** {rule}"]
+          if rule in ("hotfix", "topic branch") and os.environ["PR_AUTHOR"] in tools:
+              # A tool's branch name holds the dependency's name and version, so only its start is held to the form.
+              lead += f" {code(os.environ['PR_AUTHOR'])} names its own branches, so its branch needs only to start with `<type>/` and be in lowercase."
+              facts.append(f"- **Named by:** {code(os.environ['PR_AUTHOR'])}, a tool")
+          if problems:
+              outcome = f"{len(problems)} {'problem' if len(problems) == 1 else 'problems'}, {code(head)} into {code(base)}"
+          else:
+              outcome = f"{code(head)} into {code(base)}, a {rule}"
+          lines = [f"### {'❌' if problems else '✅'} Branch flow: {outcome}", "", lead, "", *facts]
+          if problems:
+              # At most four: two look-alike names, then the name and the path.
+              lines += ["", f"#### Problems ({len(problems)})", ""] + [f"- {text(p[:200])}" for p in problems]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write(f"### Branch flow: {head} into {base}, {len(problems)} problems\n\n")
-              for p in problems:
-                  out.write(f"- {p}\n")
+              out.write("\n".join(lines) + "\n")
+          # A branch name may hold %, which the runner decodes in a command's message.
           for p in problems:
-              print(f"::error title=Branch flow::{p}")
+              print("::error title=Branch flow::" + p.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           sys.exit(1 if problems else 0)
           PY

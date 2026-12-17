@@ -12,11 +12,14 @@ or its release was deleted: it sets no version to follow, but its number stays t
 exists, so the next tag moves past it, as a wrong tag is answered with the next version.
 """
 
+import fnmatch
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 SEMVER = re.compile(
@@ -39,11 +42,13 @@ class Refused(Exception):
 
 class Change(NamedTuple):
     """One commit since the previous release, and the labels of the pull request that merged it,
-    or None when no pull request did."""
+    or None when no pull request did. ships says whether a commit no pull request merged changes
+    a file 'shipped-paths' names."""
 
     message: str
     labels: tuple | None = None
     number: int | None = None
+    ships: bool = False
 
 
 class Version(NamedTuple):
@@ -106,7 +111,9 @@ def change(old, new):
 def bump_of(change):
     """The step one change calls for: its pull request's 'semver:' label, which Pull Request
     Triage sets by the bump table in Releases & Versioning and which also counts a deprecation, or
-    without one, its title by the same table. Returns the step and what it was read from."""
+    without one, its title by the same table. A commit no pull request merged that changes a
+    shipped file takes at least a patch, as Pull Request Triage labels a pull request that does.
+    Returns the step and what it was read from, in words that follow 'by its'."""
     labelled = [
         label.removeprefix("semver: ")
         for label in change.labels or ()
@@ -122,6 +129,8 @@ def bump_of(change):
         return "major", "title"
     if match.group("type") == "feat":
         return "minor", "title"
+    if match.group("type") in NO_RELEASE and change.ships:
+        return "patch", f"title, but it changes a file {code('shipped-paths')} names"
     if match.group("type") in NO_RELEASE:
         return "none", "title"
     return "patch", "title"
@@ -271,7 +280,7 @@ def verify(
             f"The commits since {base} call for a {required} release, but {tag} is a {actual} one."
         )
     outputs["bump"] = actual
-    unlabelled = sum(1 for c in changes if bump_of(c)[1] == "title")
+    unlabelled = sum(1 for c in changes if bump_of(c)[1] != "label")
     read = f", {unlabelled} of them read from the title for want of a label" if unlabelled else ""
     outputs["notice"] = (
         f"{tag} is a {actual} release after {base}; its {len(changes)} commit(s) call for at "
@@ -339,6 +348,9 @@ def propose(
     if anchor is None:
         # No stable tag yet: the smallest of them.
         core = next(iter(proposal["first"]), FIRST[-1])
+        if core != FIRST[0]:
+            lifted = [n for n in released if n in tags and tags[n].core == floor]
+            proposal["above"] = max(lifted, key=lambda n: tags[n].candidate or 0)
     elif kind == "hotfix":
         core = step_from(stable[anchor].core, "patch")
     else:
@@ -391,6 +403,32 @@ WHAT = {
 
 def cell(value):
     return value.replace("|", "\\|").replace("\n", " ")
+
+
+def code(value):
+    """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+    value = " ".join(str(value).split()) or " "
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+    pad = " " if value[0] == "`" or value[-1] == "`" else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def plain(value):
+    """Untrusted text as plain words: one line, every Markdown and HTML character escaped. The
+    run summaries call this text(), a name this script already gives to a version's numbers."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+
+def logged(*lines):
+    """Lines that hold outside text, such as a commit's subject, for the log. The runner reads a
+    line that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
+    stay stopped while they print, under a random token none can hold. Each control character
+    shows as its code, so each line stays one line."""
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}")
+    for line in lines:
+        print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+    print(f"::{token}::")
 
 
 def note(proposal, branches):
@@ -460,8 +498,7 @@ def note(proposal, branches):
             size, source = bump_of(item)
             title = item.message.strip().split("\n", 1)[0]
             number = f"#{item.number} " if item.number else ""
-            by = "its label" if source == "label" else "its title"
-            lines.append(f"| {number}{cell(title)} | {size}, by {by} |")
+            lines.append(f"| {number}{cell(title)} | {size}, by its {source} |")
     return "\n".join(lines) + "\n"
 
 
@@ -490,32 +527,49 @@ def git(*args):
 
 
 def api(path):
-    """One GET from the REST API through gh, every page of a list joined into one."""
-    out = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", path], check=True, capture_output=True, text=True
-    ).stdout
-    pages = json.loads(out)
+    """One GET from the REST API through gh, every page of a list joined into one. A 4xx would
+    answer the same again, so it fails at once. Any other failure, such as a 5xx in a brief
+    outage or a dropped connection, is tried again after 10 and then 30 seconds. What gh says
+    about a failure that lasts goes to the log."""
+    command = ["gh", "api", "--paginate", "--slurp", path]
+    for wait in (10, 30, None):
+        done = subprocess.run(command, capture_output=True, text=True)
+        if not done.returncode:
+            break
+        if wait is None or re.search(r"HTTP 4\d\d", done.stderr):
+            said = done.stderr.strip().splitlines() or [f"exit code {done.returncode}"]
+            logged(f"gh api {path} failed: {said[0]}", *said[1:])
+            raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
+        time.sleep(wait)
+    pages = json.loads(done.stdout)
     if all(isinstance(page, list) for page in pages):
         return [item for page in pages for item in page]
     return pages[0]
 
 
 def api_write(method, path, fields):
-    subprocess.run(
+    """One write to the REST API through gh. Returns GitHub's answer, such as the comment made."""
+    out = subprocess.run(
         ["gh", "api", "-X", method, path, "--input", "-"],
         input=json.dumps(fields),
         check=True,
         capture_output=True,
         text=True,
-    )
+    ).stdout
+    try:
+        return json.loads(out)
+    except ValueError:
+        # The write needs no answer, so one that is not JSON, or none, is no failure.
+        return {}
 
 
 class History:
     """The repository's version tags, releases and commits, from the checkout and the API."""
 
-    def __init__(self, repo, release_branch):
+    def __init__(self, repo, release_branch, shipped=()):
         self.repo = repo
         self.release_branch = release_branch
+        self.shipped = shipped
 
     def tags(self, leave_out=None):
         found = {}
@@ -553,20 +607,51 @@ class History:
             ]
             labels = tuple(label["name"] for label in merged[0]["labels"]) if merged else None
             number = merged[0]["number"] if merged else None
-            changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number))
+            ships = not merged and self.ships(sha)
+            changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number, ships))
         return changes
+
+    def ships(self, sha):
+        """Whether the commit changes a file the repository ships, as Pull Request Triage reads a
+        pull request's files: a pattern's * also matches across folders, and a renamed file counts
+        by its old path too."""
+        if not self.shipped:
+            return False
+        listed = git(
+            "diff-tree", "--no-commit-id", "--root", "-r", "-z", "--name-only", "--no-renames", sha
+        )
+        paths = {path for path in listed.split("\0") if path}
+        return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in self.shipped)
+
+
+def shipped_paths():
+    """The patterns of the shipped-paths input, one a line."""
+    return [line.strip() for line in os.environ.get("SHIPPED", "").splitlines() if line.strip()]
 
 
 def check_tag():
-    """Release Tag: check the pushed tag, and write its outputs."""
+    """Release Tag: check the pushed tag, write its outputs, and on every outcome leave the check's
+    part of the run summary for the job's summary step."""
+    seen = {"tag": os.environ["TAG"]}
+    try:
+        verify_tag(seen)
+    except Exception as error:
+        record_check(seen, "failed", failure(error))
+        raise
+
+
+def verify_tag(seen):
+    """The checks of check_tag(), keeping in seen what each found, for the summary."""
     tag = os.environ["TAG"]
     repo = os.environ["REPOSITORY"]
     release_branch = os.environ["RELEASE_BRANCH"]
     prerelease_branch = os.environ["PRERELEASE_BRANCH"]
-    history = History(repo, release_branch)
+    history = History(repo, release_branch, shipped_paths())
+    seen["release_branch"] = release_branch
 
     def fail(message):
         print(f"::error title=Release::{message}")
+        record_check(seen, "refused", plain(message[:1000]))
         sys.exit(1)
 
     # The name first, so a tag pushed again on the right branch, or signed, has the right name too.
@@ -575,52 +660,222 @@ def check_tag():
         current = check_name(tag, allow_prerelease)
     except Refused as refusal:
         fail(str(refusal))
+    seen["prerelease"] = current.pre is not None
     if os.environ.get("REQUIRE_SIGNED") == "true":
         ref = api(f"repos/{repo}/git/ref/tags/{tag}")
         if ref["object"]["type"] != "tag":
+            seen["signed"] = "no: it is a lightweight tag"
             fail(f"{tag} is a lightweight tag. Release tags are annotated and signed: git tag -s.")
         verification = api(f"repos/{repo}/git/tags/{ref['object']['sha']}").get("verification")
         if not (verification or {}).get("verified"):
             reason = (verification or {}).get("reason", "unknown")
+            seen["signed"] = f"no: GitHub does not show it as Verified ({code(reason)})"
             fail(f"GitHub does not show {tag} as Verified ({reason}).")
+        seen["signed"] = "yes, and Verified by GitHub"
+    else:
+        seen["signed"] = f"not checked, since {code('require-signed-tag')} is off"
 
     commit = git("rev-parse", f"{tag}^{{commit}}").strip()
     branch = prerelease_branch if current.pre else release_branch
+    seen.update(commit=commit, branch=branch)
     on_branch = subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit, f"refs/remotes/origin/{branch}"]
     )
+    seen["on_branch"] = not on_branch.returncode
     if on_branch.returncode:
         fail(f"{tag} is not on {branch}, the branch a tag like it must sit on.")
 
     parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+    # A single parent marks a hotfix only where promotions merge a separate pre-release branch in;
+    # on one branch every squash commit has a single parent.
+    hotfix = len(parents) == 1 and release_branch != prerelease_branch
+    tags, released = history.tags(leave_out=tag), history.released()
+    missing = history.missing_hotfixes(commit) if current.pre else ()
+    seen.update(hotfix=hotfix, missing=list(missing))
+
+    def changes_since(name):
+        # verify() reads the changes once; the summary lists the same ones.
+        seen["base"], seen["changes"] = name, history.changes(name, commit)
+        return seen["changes"]
+
     try:
         outputs = verify(
             tag,
-            history.tags(leave_out=tag),
-            history.released(),
+            tags,
+            released,
             allow_prerelease=allow_prerelease,
-            # A single parent marks a hotfix only where promotions merge a separate pre-release
-            # branch in; on one branch every squash commit has a single parent.
-            hotfix=len(parents) == 1 and release_branch != prerelease_branch,
-            missing_hotfixes=history.missing_hotfixes(commit) if current.pre else (),
+            hotfix=hotfix,
+            missing_hotfixes=missing,
             same_tree=lambda name: history.same_tree(tag, name),
-            changes_since=lambda name: history.changes(name, commit),
+            changes_since=changes_since,
         )
     except Refused as refusal:
         fail(str(refusal))
-    print(outputs.pop("notice"))
+    notice = outputs.pop("notice")
+    print(notice)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         for name, value in outputs.items():
             out.write(f"{name}={value}\n")
+    seen["outputs"] = outputs
+    record_check(seen, "passed", plain(notice))
+
+
+def failure(error):
+    """What stopped a run, as its summary says it: the command that failed and what it said."""
+    if isinstance(error, subprocess.CalledProcessError):
+        command = " ".join(map(str, error.cmd)) if isinstance(error.cmd, list) else str(error.cmd)
+        said = error.stderr.decode() if isinstance(error.stderr, bytes) else error.stderr or ""
+        said = said.strip() or f"exit code {error.returncode}"
+        return f"The command {code(command[:1000])} failed: {code(said[:1000])}"
+    return f"It stopped on an error: {code(f'{type(error).__name__}: {error}'[:1000])}"
+
+
+def count(number, noun):
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def pull_link(repo, number):
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    return f"[#{number}]({server}/{repo}/pull/{number})"
+
+
+def changes_table(repo, changes, heading, columns):
+    """The changes as table rows, 50 at most and the rest in the log. columns is 'labels' to show
+    each change's pull request labels."""
+    lines = [
+        "",
+        heading,
+        "",
+        "| Change | Pull request |" + (" Labels |" if columns == "labels" else "") + " Counts as |",
+        "| --- | --- |" + (" --- |" if columns == "labels" else "") + " --- |",
+    ]
+    for item in changes[:50]:
+        size, source = bump_of(item)
+        subject = item.message.strip().split("\n", 1)[0]
+        number = pull_link(repo, item.number) if item.number else "none"
+        labels = f" {', '.join(cell(code(label)) for label in item.labels or ()) or 'none'} |"
+        lines.append(
+            f"| {plain(subject[:200])} | {number} |{labels if columns == 'labels' else ''}"
+            f" {size}, by its {source} |"
+        )
+    if len(changes) > 50:
+        lines += ["", f"…and {len(changes) - 50} more, listed in the log."]
+        listed = []
+        for item in changes:
+            subject = item.message.strip().split("\n", 1)[0]
+            number = f"#{item.number}" if item.number else "no pull request"
+            listed.append(f"Change: {subject} ({number})")
+        logged(*listed)
+    return lines
+
+
+def shifted(base):
+    """The note on a smaller step before 1.0.0, for a previous release base."""
+    if base and base.startswith("v0."):
+        return " (before 1.0.0, a breaking change counts as a minor and a feature as a patch)"
+    return ""
+
+
+def check_part(seen, outcome):
+    """The version check's part of the release run's summary, in Markdown lines."""
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repo = os.environ.get("REPOSITORY", "")
+    tag, base = seen["tag"], seen.get("base")
+    if outcome == "passed":
+        previous = seen["outputs"]["previous-tag"]
+        words = (
+            f"a {seen['outputs']['bump']} release after {code(previous)}"
+            if previous
+            else "the first release"
+        )
+        lines = [f"#### ✅ Version check: {words}", ""]
+    else:
+        lines = [
+            f"#### ❌ Version check: {'refused' if outcome == 'refused' else 'could not finish'}",
+            "",
+        ]
+    kind = "a release candidate" if seen.get("prerelease") else "a release"
+    shown = code(tag) + (f", {kind}" if "prerelease" in seen else "")
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", seen.get("commit", "")):
+        shown += f", at [`{seen['commit'][:12]}`]({server}/{repo}/commit/{seen['commit']})"
+    facts = [("Tag", shown)]
+    if "signed" in seen:
+        facts.append(("Signed", seen["signed"]))
+    if "on_branch" in seen:
+        where = "" if seen["on_branch"] else "not "
+        facts.append(("Branch", f"{where}on {code(seen['branch'])}, where {kind} must sit"))
+    if "hotfix" in seen and not seen.get("prerelease"):
+        facts.append(
+            (
+                "Hotfix",
+                "yes: its commit has a single parent, so it must be a patch"
+                if seen["hotfix"]
+                else "no",
+            )
+        )
+    if "missing" in seen and seen.get("prerelease"):
+        missing, branch = seen["missing"], code(seen["release_branch"])
+        facts.append(
+            (
+                "Hotfixes",
+                f"it holds every commit on {branch}"
+                if not missing
+                else f"it lacks {count(len(missing), 'commit')} on {branch}, such as "
+                f"{plain(missing[0][:200])}",
+            )
+        )
+    if base is not None or outcome == "passed":
+        facts.append(
+            ("Previous release", code(base) if base else "none: this is the first release")
+        )
+    if "changes" in seen:
+        changes = seen["changes"]
+        required = required_bump(changes, parse(base))
+        read, smaller = f"{count(len(changes), 'change')} since {code(base)}", shifted(base)
+        if outcome == "passed":
+            bump, verb = seen["outputs"]["bump"], "calls" if len(changes) == 1 else "call"
+            facts.append(
+                (
+                    "Step",
+                    f"{bump}, where its {read} {verb} for at least a {required} release{smaller}",
+                )
+            )
+        else:
+            facts.append(("Required step", f"{required}{smaller}, from its {read}"))
+    lines += [f"- **{name}:** {value}" for name, value in facts]
+    if seen.get("changes"):
+        lines += changes_table(
+            repo, seen["changes"], f"The changes it read since {code(base)}:", "labels"
+        )
+    return lines
+
+
+def record_check(seen, outcome, lead):
+    """Leaves the version check's part of the summary under RUNNER_TEMP, for the summary step
+    that writes the job's one heading: passed, refused or failed, a lead in Markdown, and the
+    part itself."""
+    temp = os.environ.get("RUNNER_TEMP")
+    if not temp:
+        return
+    part = {"outcome": outcome, "lead": lead, "markdown": "\n".join(check_part(seen, outcome))}
+    with open(os.path.join(temp, "release-check.json"), "w", encoding="utf-8") as out:
+        json.dump(part, out)
+
+
+# The note each post_note() call left or found, by pull request number: its comment's id, and the
+# error of a write that failed, so the run summary can link the note and say what went wrong.
+NOTED = {}
 
 
 def post_note(repo, number, body):
     """Add the note to the pull request, or bring the one already there up to date."""
     comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100")
     ours = [c for c in comments if MARKER in (c.get("body") or "") and c["user"]["type"] == "Bot"]
+    NOTED[number] = {"id": ours[0]["id"]} if ours else {}
     try:
         if not ours:
-            api_write("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})
+            made = api_write("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})
+            NOTED[number] = {"id": (made or {}).get("id")}
             return "added"
         if ours[0]["body"] == body:
             return "already up to date"
@@ -628,6 +883,7 @@ def post_note(repo, number, body):
         return "updated"
     except subprocess.CalledProcessError as error:
         reason = error.stderr.strip() or str(error)
+        NOTED[number]["error"] = reason
         # A workflow command ends at a line break and decodes %, so those are escaped.
         shown = reason.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         if "HTTP 403" in reason and "rate limit" not in reason.lower():
@@ -640,18 +896,34 @@ def post_note(repo, number, body):
 
 
 def preview():
-    """Release Preview: put the version note on each promotion and hotfix pull request."""
-    repo = os.environ["REPOSITORY"]
+    """Release Preview: put the version note on each promotion and hotfix pull request, and say in
+    the run summary, on every outcome, what each note proposes and what became of it."""
+    NOTED.clear()
+    report = {"repo": os.environ["REPOSITORY"], "branches": None, "notes": [], "others": []}
+    try:
+        put_notes(report)
+    except Exception as error:
+        write_summary(with_source(preview_summary(report, error)))
+        raise
+    write_summary(with_source(preview_summary(report)))
+
+
+def put_notes(report):
+    """Puts the notes, keeping in report what the summary needs: the branches, each promotion and
+    hotfix pull request with its proposal and what became of its note, and the other pull
+    requests."""
+    repo = report["repo"]
     development = os.environ.get("DEVELOPMENT_BRANCH") or api(f"repos/{repo}")["default_branch"]
     branches = {
         "development": development,
         "prerelease": os.environ.get("PRERELEASE_BRANCH", ""),
         "release": os.environ.get("RELEASE_BRANCH", ""),
     }
+    report["branches"] = branches
     if not (branches["prerelease"] and branches["release"]):
         print("No pre-release or release branch is set, so no pull request gets a version note.")
         return
-    history = History(repo, branches["release"])
+    history = History(repo, branches["release"], shipped_paths())
     if os.environ.get("NUMBER"):
         pulls = [api(f"repos/{repo}/pulls/{os.environ['NUMBER']}")]
     else:
@@ -666,7 +938,10 @@ def preview():
         kind = kind_of(pull, repo, branches)
         if kind is None or pull["state"] != "open":
             print(f"#{number} is no open promotion or hotfix, so it gets no version note.")
+            report["others"].append(pull)
             continue
+        entry = {"pull": pull, "kind": kind}
+        report["notes"].append(entry)
         if tags is None:
             tags, released = history.tags(), history.released()
         head = pull["head"]["sha"]
@@ -675,6 +950,7 @@ def preview():
             fetch = ["git", "fetch", "--quiet", "origin", head]
             if subprocess.run(fetch, capture_output=True).returncode:
                 print(f"::notice title=Release preview::#{number}: its head could not be fetched.")
+                entry["unfetched"] = True
                 continue
         if kind == "hotfix":
             # The hotfix is one change, counted by its own title and labels.
@@ -700,9 +976,237 @@ def preview():
             same_tree=same_tree,
             missing_hotfixes=history.missing_hotfixes(head),
         )
+        entry["proposal"] = proposal
         outcome = post_note(repo, number, note(proposal, branches))
+        entry.update(outcome=outcome, noted=NOTED.get(number, {}))
         found = proposal["tag"] or ("a hold" if proposal["hold"] else "no version")
         print(f"#{number}: {found}; the note is {outcome}.")
+
+
+def write_summary(lines):
+    """Adds the lines to the step's run summary, where the step has one."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write("\n".join(lines) + "\n")
+
+
+LEADS_TO = {"candidate": "a release candidate", "release": "a release", "hotfix": "a patch release"}
+
+
+def outcome_of(entry):
+    """A note's outcome in a few words: the version it proposes, or why there is none."""
+    proposal = entry.get("proposal")
+    if entry.get("unfetched"):
+        return "head not fetched"
+    if proposal is None:
+        return "not worked out"
+    if proposal["tag"]:
+        return code(proposal["tag"])
+    if proposal["hold"]:
+        return "on hold"
+    return "nothing to release" if proposal["required"] == "none" else "no version yet"
+
+
+def needs_look(entry):
+    """Whether a person must act on the pull request or its note."""
+    proposal = entry.get("proposal")
+    if entry.get("unfetched") or proposal is None or proposal["hold"] or proposal["problem"]:
+        return True
+    return entry.get("outcome") not in ("added", "updated", "already up to date")
+
+
+def note_words(entry, repo):
+    """What became of the note, linked where it is."""
+    noted, outcome = entry.get("noted") or {}, entry.get("outcome")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    number = entry["pull"]["number"]
+    url = ""
+    if isinstance(noted.get("id"), int):
+        url = f"{server}/{repo}/pull/{number}#issuecomment-{noted['id']}"
+    if noted.get("error") or (outcome or "").startswith("not written"):
+        # Why it was not written, as the step decided: a token that may not comment, or another
+        # failure. Its error says more.
+        words = outcome if (outcome or "").startswith("not written") else "not written"
+        stays = f"; the [note there]({url}) stays as it was" if url else ""
+        error = noted.get("error") or "no error given"
+        return f"{words}: {code(error[:1000])}{stays}"
+    words = {"already up to date": "up to date"}.get(outcome, outcome or "not written")
+    return f"[{words}]({url})" if url else words
+
+
+def entry_facts(entry, repo, branches):
+    """The facts of one promotion or hotfix pull request's note, as summary lines."""
+    pull, kind, proposal = entry["pull"], entry["kind"], entry.get("proposal")
+    via = "it is a hotfix from" if kind == "hotfix" else "it promotes"
+    head, base_branch = code(pull["head"]["ref"]), code(pull["base"]["ref"])
+    facts = [("Leads to", f"{LEADS_TO[kind]}, since {via} {head} into {base_branch}")]
+    if entry.get("unfetched"):
+        sha = code(pull["head"]["sha"][:12])
+        facts.append(
+            ("Proposes", f"nothing: its head {sha} could not be fetched, so it got no note")
+        )
+    elif proposal is None:
+        facts.append(("Proposes", "nothing: the run stopped before it was worked out"))
+    else:
+        base, hold = proposal["base"], proposal["hold"]
+        if proposal["tag"]:
+            proposes = code(proposal["tag"])
+        elif hold:
+            release = code(branches["release"])
+            proposes = (
+                f"nothing yet, on hold: {release} has {count(len(hold), 'commit')} this pull "
+                f"request lacks, such as {plain(hold[0][:200])}. Merge {release} back into "
+                f"{code(branches['development'])} first"
+            )
+        elif proposal["required"] == "none":
+            proposes = "nothing: no change in it changes what ships"
+        else:
+            proposes = f"nothing yet: {plain(proposal['problem'][:1000])}"
+        facts += [
+            ("Proposes", proposes),
+            ("Base release", code(base) if base else first_release(proposal)),
+        ]
+        if proposal["required"] is not None:
+            read = f"{count(len(proposal['changes']), 'change')} since {code(base)}"
+            facts.append(("Required step", f"{proposal['required']}{shifted(base)}, from {read}"))
+        facts.append(("Note", note_words(entry, repo)))
+    lines = [f"- **{name}:** {value}" for name, value in facts]
+    if proposal and proposal["changes"]:
+        # The changes whose own step is the largest set the step the release needs.
+        top = max((bump_of(change)[0] for change in proposal["changes"]), key=RANK.get)
+        if top != "none":
+            setters = [change for change in proposal["changes"] if bump_of(change)[0] == top]
+            lines += changes_table(
+                repo, setters, f"Changes that set the step ({len(setters)}):", "plain"
+            )
+    return lines
+
+
+def why_no_note(pull, repo):
+    head = pull.get("head") or {}
+    if (head.get("repo") or {}).get("full_name") != repo:
+        return "it comes from a fork, so it is a topic pull request"
+    if pull.get("state") != "open":
+        return "it is not open"
+    base = (pull.get("base") or {}).get("ref", "")
+    return (
+        f"it merges {code(head.get('ref', ''))} into {code(base)}, which is no promotion or hotfix"
+    )
+
+
+def first_release(proposal):
+    """The base release fact of a first release: none, and any released candidate it rises
+    above."""
+    above = proposal.get("above")
+    if above:
+        return (
+            f"none yet: this is the first release, and it rises above {code(above)}, a candidate "
+            "already released"
+        )
+    return "none yet: this is the first release"
+
+
+def script_source():
+    """The fact naming where the release script came from, where the step that found it passed
+    the caller's own workflow of the same name over: it leaves the entry it took, then each one
+    it passed over, under RUNNER_TEMP."""
+    temp = os.environ.get("RUNNER_TEMP")
+    if not temp:
+        return None
+    try:
+        with open(os.path.join(temp, "release-script-source"), encoding="utf-8") as found:
+            entries = [line.partition(" ") for line in found.read().splitlines() if line.strip()]
+    except FileNotFoundError:
+        return None
+    if len(entries) < 2:
+        return None
+    shown = [f"{code(repo)} at {code(sha[:12] or 'unknown')}" for repo, _, sha in entries]
+    return (
+        f"- **Release script:** from {shown[0]}, not from the caller's own workflow of the same "
+        f"name, {', '.join(shown[1:])}"
+    )
+
+
+def with_source(lines):
+    """The summary lines with the release script's source as the first fact under the lead,
+    where the step that found it passed one over."""
+    source = script_source()
+    if source is None:
+        return lines
+    rest = lines[3:]
+    if len(rest) > 1 and rest[0] == "" and rest[1].startswith("- **"):
+        rest = rest[1:]
+    return lines[:3] + ["", source] + rest
+
+
+def preview_summary(report, error=None):
+    """The Release preview job's run summary, in Markdown lines: each promotion and hotfix pull
+    request's version or why it has none, the release and changes behind it, and its note."""
+    repo, branches, entries = report["repo"], report["branches"], report["notes"]
+    single = bool(os.environ.get("NUMBER"))
+
+    def heading(icon, outcome, lead):
+        return [f"### {icon} Release preview: {outcome}", "", lead]
+
+    if error is None and not entries:
+        if branches and not (branches["prerelease"] and branches["release"]):
+            return heading(
+                "➖",
+                "version notes off",
+                "No pre-release or release branch is set, so no pull request gets a version note.",
+            )
+        if single and report["others"]:
+            pull = report["others"][0]
+            number = pull["number"]
+            return heading(
+                "➖",
+                f"no note for #{number}",
+                f"{pull_link(repo, number)} gets no version note: {why_no_note(pull, repo)}.",
+            )
+        lines = heading(
+            "➖",
+            "no open promotion or hotfix",
+            f"No open pull request into {code(branches['prerelease'])} or "
+            f"{code(branches['release'])} is a promotion or a hotfix, so none gets a version note.",
+        )
+    elif error is not None:
+        lines = heading("❌", "could not finish", failure(error))
+    elif single and len(entries) == 1:
+        entry = entries[0]
+        number = entry["pull"]["number"]
+        lines = heading(
+            "⚠️" if needs_look(entry) else "✅",
+            f"{outcome_of(entry)} for #{number}",
+            f"Worked out the version {pull_link(repo, number)} leads to once it merges, with the "
+            "release workflow's own checks, and put it in a note on the pull request.",
+        )
+        return (
+            lines
+            + ["", f"- **Pull request:** {pull_link(repo, number)}"]
+            + entry_facts(entry, repo, branches)
+        )
+    else:
+        look = sum(1 for entry in entries if needs_look(entry))
+        lines = heading(
+            "⚠️" if look else "✅",
+            count(len(entries), "version note") + (f", {look} to look at" if look else ""),
+            "Worked out the version each open promotion and hotfix leads to once it merges, with "
+            "the release workflow's own checks, and brought its note up to date.",
+        )
+    if report["others"]:
+        others = report["others"]
+        shown = ", ".join(pull_link(repo, pull["number"]) for pull in others[:50])
+        more = f" and {len(others) - 50} more" if len(others) > 50 else ""
+        lines += ["", f"- **No note:** {shown}{more}, since none is an open promotion or hotfix"]
+    for entry in entries[:50]:
+        icon = "⚠️" if needs_look(entry) else "✅"
+        link = pull_link(repo, entry["pull"]["number"])
+        lines += ["", f"#### {icon} {link}: {outcome_of(entry)}", ""]
+        lines += entry_facts(entry, repo, branches)
+    if len(entries) > 50:
+        lines += ["", f"…and {len(entries) - 50} more, listed in the log."]
+    return lines
 
 
 if __name__ == "__main__":

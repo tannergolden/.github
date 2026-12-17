@@ -37,11 +37,11 @@ carries out the ones every repository shares.
 
 ---
 
-## 🔢 Versions
+## 📚 Documentation
 
-Each release is tagged on the `Release` branch and numbered by
-[Semantic Versioning](https://semver.org/). Before the first major version, a change that breaks a
-caller raises the minor number and any other change the patch number.
+The [documentation](docs/README.md) says how each part of this repository works, and links to the
+standard behind it. [Versioning & Rollout](docs/distribution/Versioning-&-Rollout.md) says what a
+release holds and how each repository moves to one.
 
 ---
 

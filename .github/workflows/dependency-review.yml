@@ -1,11 +1,8 @@
 name: Dependency Review
 
-# Blocks a pull request that adds a dependency with a known vulnerability, or one whose license is
-# outside the allowlist, as Dependency Management's license policy sets. GitHub reads the
-# manifests and lockfiles itself, so nothing here knows the caller's language. Runs only on
-# pull requests. On a promotion it reports without failing: each dependency it carries passed review
-# on its own pull request, and an advisory published since is fixed there, not on the promotion.
-# A review that could not finish still fails, since it reviewed nothing.
+# Fails a pull request that adds a dependency with a known vulnerability, or a license outside the
+# allowlist. Runs only on pull requests. docs/distribution/Dependency-Review.md sets out how it
+# works.
 
 on:
   workflow_call:
@@ -47,8 +44,9 @@ on:
         default: Experimental, Development, Preview, Release
       run-on-private:
         description: >-
-          Run on a private repository. Leave false unless the repository has a GitHub Code Security
-          license, without which dependency review refuses to run.
+          Run on a private repository. Leave false unless the repository has GitHub Code Security or
+          GitHub Advanced Security, without which dependency review refuses to run. Only a GitHub
+          Team or Enterprise plan can buy them, so no private repository of a personal account can.
         type: boolean
         required: false
         default: false
@@ -110,3 +108,119 @@ jobs:
         run: |
           echo "::error title=Dependency review::The dependency review could not finish, so nothing was reviewed. The review step's log says why."
           exit 1
+
+      # The action writes its own summary of each change. This one gives the outcome, the range and
+      # whether the review only reports, and counts what the action found.
+      - name: Summarize the review
+        if: ${{ !cancelled() }}
+        continue-on-error: true # the summary reports the result; it never changes it
+        env:
+          OUTCOME: ${{ steps.review.outcome }}
+          WARN_ONLY: ${{ steps.promotion.outputs.warn-only }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
+          FAIL_ON_SCOPES: ${{ inputs.fail-on-scopes }}
+          # An output holds up to 1 MB, more than one variable can, so only the type of each change
+          # comes through, comma-separated, for the summary to count.
+          REPORTED: ${{ steps.review.outputs.dependency-changes != '' }}
+          CHANGES: ${{ join(fromJSON(steps.review.outputs.dependency-changes || '[]').*.change_type, ',') }}
+          VULNERABLE: ${{ join(fromJSON(steps.review.outputs.vulnerable-changes || '[]').*.change_type, ',') }}
+          FORBIDDEN: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"forbidden":[]}').forbidden.*.change_type, ',') }}
+          UNRESOLVED: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"unresolved":[]}').unresolved.*.change_type, ',') }}
+          UNKNOWN: ${{ join(fromJSON(steps.review.outputs.invalid-license-changes || '{"unlicensed":[]}').unlicensed.*.change_type, ',') }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import os, re
+
+          env = os.environ.get
+          server, repo, number = env("SERVER", ""), env("REPOSITORY", ""), env("NUMBER", "")
+          outcome, reported, warn_only = env("OUTCOME", ""), env("REPORTED") == "true", env("WARN_ONLY") == "true"
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def plural(count, word):
+              return f"{count} {word}{'' if count == 1 else 's'}"
+
+          def types(name):
+              """The type of each change an output listed, which is all the summary gets of it."""
+              return env(name, "").split(",") if env(name) else []
+
+          changes = types("CHANGES")
+          vulnerable, forbidden, unresolved, unknown = (
+              len(types(name)) for name in ("VULNERABLE", "FORBIDDEN", "UNRESOLVED", "UNKNOWN"))
+          problems = vulnerable + forbidden + unresolved
+
+          base, head, sha = env("BASE_SHA", ""), env("HEAD_SHA", ""), r"[0-9a-f]{40}|[0-9a-f]{64}"
+          compared = (f"[`{base[:12]}...{head[:12]}`]({server}/{repo}/compare/{base}...{head})"
+                      if re.fullmatch(sha, base) and re.fullmatch(sha, head) else code(f"{base}...{head}"))
+          pull = f"pull request [#{number}]({server}/{repo}/pull/{number}), {compared}"
+          scope = f"the dependency changes of {pull}"
+          reviewed = f"Reviewed {scope}, for known vulnerabilities and licenses outside the allowlist."
+
+          if outcome not in ("success", "failure"):
+              icon, words = "❌", "could not finish"
+              lead = f"The review of {scope} did not run, since a step before it failed; the job's log says why."
+          elif not reported and outcome == "success":
+              icon, words, lead = "➖", "nothing to review", f"The action reported no dependency changes for {pull}, so it reviewed nothing."
+          elif not reported:
+              # The review could not finish, so it reviewed nothing, and the step after it fails the
+              # job even for a promotion.
+              icon, words = "❌", "could not finish"
+              lead = f"The review of {scope} failed before the action reported the changes; the action's log and its own summary say why."
+              if warn_only:
+                  lead += " Even a promotion's review fails then, since nothing was reviewed."
+          elif outcome == "failure" and warn_only:
+              # A promotion's review step continues on error, and the step after it fails the job
+              # only when the review could not finish, so the check passes although the review
+              # failed.
+              icon, words = "⚠️", "failed, reported only"
+              if unresolved:
+                  lead = f"{reviewed} The action failed on {plural(unresolved, 'license')} it could not resolve, which it fails on even for a promotion."
+              else:
+                  lead = f"{reviewed} The action failed for a reason other than a problem it found."
+              lead += (" Once the action has reported the changes, a promotion's review reports a failure without failing, so"
+                       " this check passes. The action's log and its own summary say why.")
+          elif outcome == "failure" and problems:
+              icon, words = "❌", f"{plural(problems, 'problem')} in {plural(len(changes), 'change')}"
+              lead = f"{reviewed} The action's own summary lists each one."
+          elif outcome == "failure":
+              icon, words = "❌", "could not finish"
+              lead = f"{reviewed} The action failed although it found no problem; its log says why."
+          elif problems:
+              icon, words = "⚠️", f"{plural(problems, 'problem')}, reported only"
+              lead = f"{reviewed} A promotion's review reports problems without failing; the action's own summary lists each one."
+          elif unknown:
+              icon, words = "⚠️", plural(unknown, "unknown license")
+              added = "1 added dependency, so the allowlist could not judge it" if unknown == 1 else (
+                  f"{unknown} added dependencies, so the allowlist could not judge them")
+              lead = f"{reviewed} The action found no license for {added}; its own summary lists each one."
+          elif changes:
+              icon, words, lead = "✅", f"no problems in {plural(len(changes), 'change')}", reviewed
+          else:
+              icon, words, lead = "✅", "no dependency changes", reviewed
+
+          facts = []
+          if env("WARN_ONLY") == "true":
+              facts.append(f"- **Promotion:** yes, from {code(env('HEAD_REF', ''))}, so problems and failures are reported, not failed, unless the review could not finish")
+          elif env("WARN_ONLY") == "false":
+              facts += ["- **Promotion:** no, so a problem fails the review",
+                        f"- **Fails on:** an advisory of {code(env('FAIL_ON_SEVERITY', ''))} severity or higher, or a license "
+                        f"outside the allowlist, in {code(env('FAIL_ON_SCOPES', ''))} dependencies"]
+          if reported:
+              facts += [f"- **Dependency changes:** {changes.count('added')} added, {changes.count('removed')} removed",
+                        f"- **Vulnerable changes:** {vulnerable}",
+                        f"- **License problems:** {forbidden} outside the allowlist, {unresolved} unresolved, {unknown} unknown"]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join([f"### {icon} Dependency review: {words}", "", lead, *([""] + facts if facts else [])]) + "\n")
+          PY

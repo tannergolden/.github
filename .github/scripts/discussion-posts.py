@@ -82,8 +82,16 @@ MAINTAINERS = re.compile(
     r"(?:reaches\b|blast radius\b|no step\b|steps? after\b|after (?:it )?merges?\b|merge order\b)",
     re.IGNORECASE,
 )
-# The posts a run may make, as the workflow's posts input names them.
+# The posts a run may make, as the workflow's posts input names them. The summary is always made.
 POSTS = ("release", "question", "summary", "close")
+# How the run's summary counts each kind of change it made, in the order it lists them.
+DONE = (
+    ("posted", "posted", ("post", "posts")),
+    ("edited", "filled in", ("post", "posts")),
+    ("replied", "replied on", ("discussion", "discussions")),
+    ("pointed", "pointed", ("question to discussions", "questions to discussions")),
+    ("closed", "closed", ("post", "posts")),
+)
 # The groups a change falls in, in the order posts list them: by its "type:" label, or else by the
 # type its Conventional Commits title gives.
 GROUPS = (
@@ -158,12 +166,61 @@ TIMED = ("release", "summary")
 
 
 def warn(message):
-    print(f"::warning title=Discussion posts::{message}")
+    """Warn in the log. MESSAGE can hold text from GitHub, such as a label, so it is escaped as
+    the ::error line is: a line break in it can't end the warning or start a workflow command."""
+    print(f"::warning title=Discussion posts::{escaped(message)}")
 
 
 def escaped(message):
     """MESSAGE as a workflow command takes it: GitHub reads %, CR and LF in one as escapes."""
     return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def code(value):
+    """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+    value = " ".join(str(value).split()) or " "
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+    pad = " " if value[0] == "`" or value[-1] == "`" else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def text(value):
+    """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+
+def call_of(error):
+    """The command that failed, as the summary names it: a gh api call by its method and path,
+    such as "gh api GET repos/o/r/releases", and any other by its first words."""
+    args = list(error.cmd)
+    if args[:2] != ["gh", "api"] or len(args) < 3:
+        return " ".join(args[:3])
+    if "graphql" in args:
+        return "gh api POST graphql"
+    if "-X" in args:
+        at = args.index("-X")
+        return "gh api " + " ".join(args[at + 1 : at + 3])
+    return f"gh api GET {args[-1]}"
+
+
+def stopped_by(error):
+    """What stopped the run, as its summary says it: the call that failed, or the exception."""
+    if isinstance(error, subprocess.CalledProcessError):
+        said = (error.stderr or "").strip() or f"exit code {error.returncode}"
+        return f"The call {code(call_of(error))} failed: {code(said[:200])}."
+    detail = str(error).strip()
+    if type(error) is RuntimeError:
+        return f"A GraphQL call failed: {code(detail[:200])}."
+    shown = f": {code(detail[:200])}" if detail else ""
+    return f"It stopped on {code(type(error).__name__)}{shown}. The log has the traceback."
+
+
+def summarize(markdown):
+    """Add MARKDOWN to the job's summary, when the run has one."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(markdown)
 
 
 class GitHub:
@@ -250,6 +307,9 @@ class Form:
         labels = data.get("labels") or []
         self.labels = [labels] if isinstance(labels, str) else list(labels)
         self.fields = [item for item in data.get("body") or [] if item.get("type") != "markdown"]
+        # Each dropdown value a post wanted that the form has no option for, as (label, value),
+        # for the run's summary.
+        self.fallbacks = []
 
     def ids(self):
         return {field.get("id") for field in self.fields}
@@ -303,6 +363,7 @@ class Form:
                 picked = [w for w in wanted if w in options]
                 if wanted and not picked and FALLBACK in options:
                     warn(f"No {label!r} option matches {wanted[0]!r}; using {FALLBACK!r}.")
+                    self.fallbacks.append((label, wanted[0]))
                     picked = [FALLBACK]
                 default = attributes.get("default")
                 if not picked and isinstance(default, int) and 0 <= default < len(options):
@@ -528,6 +589,9 @@ class Run:
             raise SystemExit(
                 f"Unknown posts: {', '.join(sorted(unknown))}. Known: {', '.join(POSTS)}."
             )
+        # Every repository gets its monthly summary: the posts input can't leave it out. It may
+        # still name it, so a caller that lists it keeps working.
+        self.posts.add("summary")
         self.close_after = int(env.get("CLOSE_AFTER_DAYS") or 30)
         self.help_order = [
             x.strip()
@@ -536,10 +600,20 @@ class Run:
         ]
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.made = []
+        # What the run's summary shows, in Markdown with all outside text escaped: each change as
+        # (kind, line) with its link, each post skipped and why, each warning, and why a part of
+        # the run had nothing to do.
+        self.changes = []
+        self.skipped = []
+        self.warnings = []
+        self.notes = []
         self._me = None
         self._info = None
         self._categories = None
         self._forms = {}
+        # Where each form came from, as (repository, ref), for the run's summary: ref None is the
+        # repository's default branch.
+        self._form_sources = {}
 
     # The repository.
 
@@ -581,6 +655,11 @@ class Run:
         """A link to a person's profile. A link, not an @mention, so nobody is notified."""
         return f"[{user['login']}]({self.server}/{user['login']})"
 
+    def link(self, discussion):
+        """A discussion as a link for the run's summary, built from the number GitHub gave it."""
+        number = int(discussion["number"])
+        return f"[#{number}]({self.server}/{self.repo}/discussions/{number})"
+
     def is_person(self, user):
         return bool(user) and user.get("type") != "Bot" and not user["login"].endswith("[bot]")
 
@@ -620,12 +699,16 @@ class Run:
             path = f".github/DISCUSSION_TEMPLATE/{slug}.yml"
             ref = self.script_commit(self.repo) or self.default_branch
             text = self.api.raw(f"repos/{self.repo}/contents/{path}?ref={ref}")
+            source = (self.repo, ref)
             if text is None and self.repo.split("/")[1] != ".github":
                 ref = self.script_commit(f"{self.owner}/.github")
                 text = self.api.raw(
                     f"repos/{self.owner}/.github/contents/{path}" + (f"?ref={ref}" if ref else "")
                 )
+                source = (f"{self.owner}/.github", ref)
             self._forms[slug] = Form(slug, parse_yaml(text)) if text else None
+            if text is not None:
+                self._form_sources[slug] = source
             if text is None:
                 warn(f"No form for the {slug!r} category, so nothing is posted to it.")
         return self._forms[slug]
@@ -669,27 +752,34 @@ class Run:
         return bool(login) and login in (self.me, self.me.removesuffix("[bot]"))
 
     def find(self, category, kind, key):
-        """Of the 100 newest discussions in CATEGORY, open or closed, the one the workflow's own
-        account wrote that carries the marker, if any."""
+        """Of the discussions in CATEGORY, open or closed, the one the workflow's own account
+        wrote that carries the marker, if any. It reads them 100 at a time, newest first, until it
+        finds the marker or the list ends, so a busy category's older post is still found."""
         owner, name = self.repo.split("/")
-        data = self.api.graphql(
-            """query($owner: String!, $name: String!, $category: ID!) {
-              repository(owner: $owner, name: $name) {
-                discussions(first: 100, categoryId: $category,
-                            orderBy: {field: CREATED_AT, direction: DESC}) {
-                  nodes { id number url body author { login } }
-                }
-              }
-            }""",
-            owner=owner,
-            name=name,
-            category=category["id"],
-        )
         marker = MARKER.format(kind=kind, key=key)
-        for node in data["repository"]["discussions"]["nodes"]:
-            if marker in node["body"] and self.wrote(node.get("author")):
-                return node
-        return None
+        cursor = None
+        while True:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!, $category: ID!, $after: String) {
+                  repository(owner: $owner, name: $name) {
+                    discussions(first: 100, after: $after, categoryId: $category,
+                                orderBy: {field: CREATED_AT, direction: DESC}) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { id number url body author { login } }
+                    }
+                  }
+                }""",
+                owner=owner,
+                name=name,
+                category=category["id"],
+                after=cursor,
+            )["repository"]["discussions"]
+            for node in data["nodes"]:
+                if marker in node["body"] and self.wrote(node.get("author")):
+                    return node
+            if not data["pageInfo"]["hasNextPage"]:
+                return None
+            cursor = data["pageInfo"]["endCursor"]
 
     def compose(self, post, key, title, values, fitted=False, promises=True):
         """The category, title and body of a post, or None when the form cannot take it. A FITTED
@@ -699,6 +789,7 @@ class Run:
         category = self.category(slug)
         form = self.form(slug) if category else None
         if not form:
+            self.skip(post, key, slug, category)
             return None
         try:
             title, body = form.render(
@@ -706,8 +797,22 @@ class Run:
             )
         except Missing as error:
             warn(f"Skipped the {post} post {key}: the {slug!r} form requires {error}.")
+            self.skipped.append(
+                f"The {post} post {code(key)}: the {code(slug)} form requires fields the workflow "
+                f"has nothing for: {text(str(error)[:200])}."
+            )
             return None
         return category, form, title, body + "\n\n" + MARKER.format(kind=post, key=key)
+
+    def skip(self, post, key, slug, category):
+        """Say in the run's summary why the post goes nowhere: the CATEGORY for SLUG is missing,
+        or else its form is, as a warning says in the log."""
+        why = (
+            f"there is no form for the {code(slug)} category"
+            if category
+            else f"the repository has no discussion category {code(slug)}"
+        )
+        self.skipped.append(f"The {post} post {code(key)}: {why}.")
 
     def create(self, post, key, title, values, fitted=False):
         """Start the post unless it exists. Returns its discussion and whether this run made it,
@@ -723,6 +828,7 @@ class Run:
         existing = self.find(category, post, key)
         if existing:
             print(f"The {post} post {key} exists: {existing['url']}")
+            self.notes.append(f"The {post} post {code(key)} exists already: {self.link(existing)}.")
             return existing, False
         made = self.api.graphql(
             """mutation($repository: ID!, $category: ID!, $title: String!, $body: String!) {
@@ -736,6 +842,8 @@ class Run:
             title=title,
             body=body,
         )["createDiscussion"]["discussion"]
+        # Recorded before the labels, so a summary written after a failed label still shows it.
+        self.changes.append(("posted", f"Posted the {post} post {code(key)}: {self.link(made)}."))
         self.label(made["id"], form.labels)
         self.made.append(f"Posted {post} {key}: {made['url']}")
         print(self.made[-1])
@@ -748,8 +856,16 @@ class Run:
                 ids.append(
                     self.api.get(f"repos/{self.repo}/labels/{urllib.parse.quote(name)}")["node_id"]
                 )
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as error:
+                # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+                # outage, fails the run, rather than post without a label the repository has.
+                if "HTTP 404" not in (error.stderr or ""):
+                    raise
                 warn(f"The form's label {name!r} does not exist, so the post goes without it.")
+                self.warnings.append(
+                    f"The form's label {code(name)} does not exist here, so the post went "
+                    "without it."
+                )
         if ids:
             self.api.graphql(
                 """mutation($id: ID!, $labels: [ID!]!) {
@@ -772,8 +888,20 @@ class Run:
             body=body,
         )
 
-    def close(self, discussion, reason, note):
+    def close(self, discussion, reason, note, why):
+        """Close DISCUSSION for REASON after a NOTE that says why. WHY says it in the run's
+        summary, in Markdown."""
         self.comment(discussion["id"], note)
+        # Each write is recorded once it is done, so a summary written after a failed close says
+        # the note is up and the post still open. The close makes the two one line.
+        at = len(self.changes)
+        self.changes.append(
+            (
+                "commented",
+                f"Commented on {self.link(discussion)} that it closes as {reason.lower()}, but it "
+                f"is still open: {why}.",
+            )
+        )
         self.api.graphql(
             """mutation($id: ID!, $reason: DiscussionCloseReason!) {
               closeDiscussion(input: {discussionId: $id, reason: $reason}) {
@@ -785,6 +913,7 @@ class Run:
         )
         self.made.append(f"Closed {discussion['url']} as {reason.lower()}")
         print(self.made[-1])
+        self.changes[at] = ("closed", f"Closed {self.link(discussion)} as {reason.lower()}: {why}.")
 
     # Pull requests.
 
@@ -818,8 +947,14 @@ class Run:
 
     def release(self, event):
         release = event["release"]
-        if release.get("prerelease") or release.get("draft"):
+        if release.get("prerelease"):
             print("A pre-release gets no announcement.")
+            self.notes.append("It is a pre-release, which gets no announcement.")
+            return
+        if release.get("draft"):
+            # Publishing it starts the run that announces it.
+            print("A draft gets no announcement until it is published.")
+            self.notes.append("It is a draft, which gets no announcement until it is published.")
             return
         release = self.api.get(f"repos/{self.repo}/releases/{release['id']}")
         tag = release["tag_name"]
@@ -887,6 +1022,9 @@ class Run:
             )
             self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
             print(self.made[-1])
+            self.changes.append(
+                ("edited", f"Filled in the release post {code(tag)}: {self.link(discussion)}.")
+            )
         else:
             # The post as composed above, which the form's title prefix and warnings went into
             # once already.
@@ -922,6 +1060,7 @@ class Run:
             release = None
         if not release or release.get("draft"):
             print(f"{tag} has no published release yet; its post waits for it to be published.")
+            self.notes.append("No published release was found for it, so its post waits for one.")
             return
         self.release({"release": release})
 
@@ -933,10 +1072,20 @@ class Run:
         mine = [reply for reply in replies if self.wrote(reply.get("author"))]
         if any(marker in (reply.get("body") or "") for reply in mine):
             print(f"The release post {key} is a reply on {discussion['url']} already.")
+            self.notes.append(
+                f"The release post {code(key)} is a reply on {self.link(discussion)} already."
+            )
             return
         self.comment(discussion["id"], body)
         self.made.append(f"Replied with the release post {key}: {discussion['url']}")
         print(self.made[-1])
+        self.changes.append(
+            (
+                "replied",
+                f"Replied with the release post {code(key)} on {self.link(discussion)}, which "
+                "the workflow can't edit.",
+            )
+        )
 
     def history(self, ref, pages=5):
         """The commits up to REF, newest first, a page of 100 at a time up to PAGES pages: the
@@ -1181,9 +1330,19 @@ class Run:
     def issue(self, event):
         issue, label = event["issue"], event["label"]["name"]
         if "pull_request" in issue or issue.get("state") != "open":
+            what = "It is a pull request" if "pull_request" in issue else "The issue is closed"
+            self.notes.append(f"{what}, so the label calls for nothing.")
             return
-        if label == self.env.get("QUESTION_LABEL", "question") and "question" in self.posts:
+        question_label = self.env.get("QUESTION_LABEL", "question")
+        if label == question_label and "question" in self.posts:
             self.question(issue)
+        elif label != question_label:
+            self.notes.append(
+                f"Only the question label, {code(question_label)}, calls for a post, so there is "
+                "nothing to post."
+            )
+        else:
+            self.notes.append("The posts input leaves out questions, so the issue stays as it is.")
 
     def wanting_help(self, skip=()):
         """Up to five other open issues that ask for a hand."""
@@ -1202,19 +1361,41 @@ class Run:
         the event is left as it is, and the comment carries a marker, so a run that repeats
         doesn't make it twice."""
         found = self.category(self.slug_for("question"))
+        # The issue as the run's summary links it, built from the number GitHub gave it.
+        url = f"{self.server}/{self.repo}/issues/{int(issue['number'])}"
+        shown = f"[#{int(issue['number'])}]({url})"
         if not found:
+            self.skipped.append(
+                f"Pointing {shown} to discussions: the repository has no discussion category "
+                f"{code(self.slug_for('question'))}, so the issue stays open."
+            )
             return
         number = issue["number"]
         label = self.env.get("QUESTION_LABEL", "question")
         now = self.api.get(f"repos/{self.repo}/issues/{number}")
         if now.get("state") != "open" or label not in labels_of(now):
             print(f"#{number} is no longer an open issue labeled {label!r}, so it is left alone.")
+            self.notes.append(
+                f"{shown} is no longer an open issue labeled {code(label)}, so it is left alone."
+            )
             return
         where = f"{self.server}/{self.repo}/discussions/categories/{found['slug']}"
+        category = urllib.parse.quote(found["slug"])
+        place = (
+            f"[{text(found['name'][:200])}]({self.server}/{self.repo}/discussions/categories/"
+            f"{category})"
+        )
         marker = MARKER.format(kind="question", key=number)
         comments = self.api.get(f"repos/{self.repo}/issues/{number}/comments?per_page=100")
+        # Each write is recorded once it is done, so a summary written after a failed close says
+        # the comment is up and the issue still open. The close makes the two one line.
+        at = len(self.changes)
         if any(marker in (c.get("body") or "") and self.wrote(c.get("user")) for c in comments):
             print(f"#{number} was pointed to {found['name']} already.")
+            line = (
+                f"Closed {shown} as not planned: a comment from an earlier run points it to "
+                f"{place} already."
+            )
         else:
             self.api.write(
                 "POST",
@@ -1227,6 +1408,10 @@ class Run:
                     f"report and link this issue.\n\n{marker}"
                 },
             )
+            self.changes.append(
+                ("commented", f"Commented on {shown} to point it to {place}, but it is still open.")
+            )
+            line = f"Pointed {shown} to {place} in a comment, and closed it as not planned."
         self.api.write(
             "PATCH",
             f"repos/{self.repo}/issues/{number}",
@@ -1234,16 +1419,24 @@ class Run:
         )
         self.made.append(f"Pointed #{number} to {found['name']} and closed it: {where}")
         print(self.made[-1])
+        self.changes[at:] = [("pointed", line)]
 
     # Schedule.
 
     def schedule(self):
         # The summary posts on the first run of a month that finds it missing, up to the
         # CATCH_UP_DAYS-th, so a run GitHub drops or that fails on the 1st is made up for.
-        if "summary" in self.posts and self.now.day <= CATCH_UP_DAYS:
+        if self.now.day <= CATCH_UP_DAYS:
             self.summary()
+        else:
+            self.notes.append(
+                f"No monthly summary is due: one posts only in the first {CATCH_UP_DAYS} days of a "
+                "month."
+            )
         if "close" in self.posts:
             self.sweep()
+        else:
+            self.notes.append("The posts input leaves out closing the posts that are done.")
 
     def month_counts(self, start, end):
         """How much happened from START up to END: releases, changes merged, issues opened and
@@ -1294,14 +1487,17 @@ class Run:
         category = self.category(self.slug_for("summary"))
         if not category:
             # Nowhere to post it, as the warning says, so the month is not read for nothing.
+            self.skip("summary", key, self.slug_for("summary"), None)
             return
         posted = self.find(category, "summary", key)
         if posted:
             # A later run in the catch-up days: the month is summed up already.
             print(f"The {month} summary is posted already: {posted['url']}")
+            self.notes.append(f"The {month} summary is posted already: {self.link(posted)}.")
             return
         if not self.form(self.slug_for("summary")):
             # Nor without a form to post it with, as that warning says.
+            self.skip("summary", key, self.slug_for("summary"), category)
             return
         q = f"search/issues?q=repo:{self.repo}"
         merged = self.api.get(
@@ -1317,6 +1513,7 @@ class Run:
         merged = [p for p in merged if "type: release" not in labels_of(p)]
         if not (merged or releases or opened or closed):
             print(f"Nothing happened in {month}, so there is no summary.")
+            self.notes.append(f"Nothing happened in {month}, so there is no summary.")
             return
         news = [p for p in merged if group_of(p) in NEWS]
         others = [
@@ -1326,13 +1523,16 @@ class Run:
         ]
         if not (releases or news or others):
             kinds = [f"{name} {len(group)}" for name, group in grouped(merged)]
-            print(
+            # Counts, the month and the groups' own names: nothing in it to escape.
+            quiet = (
                 f"{month} had {plural(len(merged), 'change')} merged"
                 + (f" ({', '.join(kinds)})" if kinds else "")
                 + f", {plural(len(opened), 'issue')} opened and {len(closed)} closed, with no "
                 "release, no change readers would notice and nobody else taking part, so there is "
                 "no summary."
             )
+            print(quiet)
+            self.notes.append(quiet)
             return
         counts = []
         if releases:
@@ -1555,9 +1755,7 @@ class Run:
         }
         # The summary fills only the General form's fields that fit a report: not the event's
         # date and place, and not the promises the form asks of a person posting.
-        made, new = self.create(
-            "summary", key, f"📅 {month}: {listed(counts)}", values, fitted=True
-        )
+        made, new = self.create("summary", key, f"🗓️ {month}: {listed(counts)}", values, fitted=True)
         if new:
             # One summary stays open at a time: the new one takes over from any before it.
             for node, kind, earlier in self.automated():
@@ -1567,6 +1765,8 @@ class Run:
                         "OUTDATED",
                         f"The summary for {month} is up, so this one is closing: {made['url']}. "
                         "Everything in it still stands.",
+                        f"the summary post {code(earlier)}, which the {month} summary, "
+                        f"{self.link(made)}, takes over from",
                     )
 
     def automated(self):
@@ -1619,8 +1819,21 @@ class Run:
 
     def sweep(self):
         """Close each automated post that has served its purpose."""
-        for node, kind, key in self.automated():
-            self.close_if_done(node, kind, key)
+        found = self.automated()
+        closed = [self.close_if_done(node, kind, key) for node, kind, key in found]
+        if any(closed):
+            return
+        timed = len([kind for _, kind, _ in found if kind in TIMED])
+        quiet = f"gone {plural(self.close_after, 'day')} without a new comment or reply"
+        if timed > 1:
+            note = (
+                f"None of the {timed} open release posts and summaries has {quiet}, so none closed."
+            )
+        elif timed:
+            note = f"The one open release post or summary has not {quiet}, so it stays open."
+        else:
+            note = "No release post or summary is open, so there is nothing to close."
+        self.notes.append(note)
 
     def quiet_days(self, node):
         """Days since anyone last took part in a post: since it was made, its answer chosen, or
@@ -1635,8 +1848,10 @@ class Run:
         return (self.now - last).days
 
     def close_if_done(self, node, kind, key):
+        """Close NODE if it is done, and say whether it closed."""
         days = self.close_after
-        if kind in TIMED and self.quiet_days(node) >= days:
+        quiet = self.quiet_days(node) if kind in TIMED else 0
+        if kind in TIMED and quiet >= days:
             what = {"release": "release announcement", "summary": "monthly summary"}[kind]
             self.close(
                 node,
@@ -1644,40 +1859,178 @@ class Run:
                 f"This {what} has had no new comments or replies for {plural(days, 'day')}, so "
                 "it's closing to keep these discussions current. Everything in it still stands. "
                 "If you have a question about it, start a new discussion and link this one.",
+                f"the {kind} post {code(key)}, with no new comment or reply for "
+                f"{plural(quiet, 'day')}",
             )
+            return True
+        return False
 
     # Entry.
 
     def main(self, event_name, event):
-        if event_name == "release" and "release" in self.posts:
-            self.release(event)
-        elif event_name == "push" and event.get("ref", "").startswith("refs/tags/"):
-            if "release" in self.posts:
-                self.release_for_tag(event["ref"].removeprefix("refs/tags/"))
-        elif event_name == "issues" and event.get("action") == "labeled":
-            self.issue(event)
-        elif event_name in ("schedule", "workflow_dispatch"):
-            self.schedule()
-        else:
-            print(f"Nothing to post for a {event_name} event.")
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            with open(summary, "a", encoding="utf-8") as out:
-                lines = (
-                    "\n".join(f"- {line}" for line in self.made) or "- Nothing to post or close."
+        try:
+            if event_name == "release" and "release" in self.posts:
+                self.release(event)
+            elif event_name == "push" and event.get("ref", "").startswith("refs/tags/"):
+                if "release" in self.posts:
+                    self.release_for_tag(event["ref"].removeprefix("refs/tags/"))
+                else:
+                    self.notes.append("The posts input leaves out release posts.")
+            elif event_name == "issues" and event.get("action") == "labeled":
+                self.issue(event)
+            elif event_name in ("schedule", "workflow_dispatch"):
+                self.schedule()
+            else:
+                print(f"Nothing to post for a {event_name} event.")
+                self.notes.append(
+                    "The posts input leaves out release posts."
+                    if event_name == "release"
+                    else "This event calls for no post."
                 )
-                out.write(f"### Discussion posts\n\n{lines}\n")
+        except Exception as error:
+            # The summary says what the run finished before the error stopped it.
+            self.report(event_name, event, error)
+            raise
+        self.report(event_name, event)
+
+    # Summary.
+
+    def ran_for(self, event_name, event):
+        """What started the run, as a sentence that leads its summary, and as the event fact."""
+        fact = code(event_name)
+        if event.get("action"):
+            fact += f", action {code(event['action'])}"
+        ref = event.get("ref") or ""
+        if event_name == "push":
+            fact += f", ref {code(ref or 'none')}"
+        tag = (event.get("release") or {}).get("tag_name")
+        number = (event.get("issue") or {}).get("number")
+        label = (event.get("label") or {}).get("name")
+        if event_name == "release":
+            return (f"Ran for the release {code(tag)}." if tag else "Ran for a release."), fact
+        if event_name == "push" and ref.startswith("refs/tags/"):
+            return f"Ran for the push of the tag {code(ref.removeprefix('refs/tags/'))}.", fact
+        if event_name == "issues" and isinstance(number, int):
+            shown = f"[#{number}]({self.server}/{self.repo}/issues/{number})"
+            return f"Ran for {shown}" + (f", labeled {code(label)}." if label else "."), fact
+        if event_name == "schedule":
+            return "Ran on the daily schedule.", fact
+        if event_name == "workflow_dispatch":
+            return "Ran by hand, to do what the daily schedule does.", fact
+        return "", fact
+
+    def forms_read(self):
+        """Where each form the run read came from, as its summary says it: the repository, and
+        the workflow's commit, the branch, or the repository's default branch it was read at."""
+        sha = self.env.get("SCRIPT_SHA") or ""
+        read = []
+        for slug, (repository, ref) in self._form_sources.items():
+            if ref and ref == sha:
+                at = f"at the workflow's commit {code(ref[:12])}"
+            elif ref:
+                at = f"on {code(ref)}"
+            else:
+                at = "on its default branch"
+            read.append(f"{code(slug)} from {code(repository)} {at}")
+        return "; ".join(read)
+
+    def report(self, event_name, event, error=None):
+        """Write the run's summary: what started it, what it posted, filled in, replied to and
+        closed, each linked, and what it skipped and why. ERROR is what stopped it, if anything
+        did."""
+        warnings = self.warnings + [
+            f'The field "{text(label[:200])}" of the {code(form.slug)} form has no option '
+            f'"{text(value[:200])}", so the post chose "{FALLBACK}".'
+            for form in self._forms.values()
+            if form
+            for label, value in form.fallbacks
+        ]
+        kinds = [kind for kind, _ in self.changes]
+        done = [
+            f"{verb} {plural(kinds.count(kind), *noun)}"
+            for kind, verb, noun in DONE
+            if kind in kinds
+        ]
+        if error:
+            icon, outcome = "❌", "could not finish"
+        elif self.skipped or warnings:
+            icon = "⚠️"
+            outcome = listed(
+                done
+                + ([f"skipped {plural(len(self.skipped), 'post')}"] if self.skipped else [])
+                + ([plural(len(warnings), "warning")] if warnings else [])
+            )
+        elif done:
+            icon, outcome = "✅", listed(done)
+        else:
+            icon, outcome = "➖", "nothing to post or close"
+        opening, fact = self.ran_for(event_name, event)
+        lead = ([opening] if opening else []) + self.notes
+        if error:
+            lead.append(stopped_by(error))
+            lead.append(
+                "It finished the changes below before it stopped."
+                if self.changes
+                else "It stopped before it finished any change."
+            )
+        posts = [post for post in POSTS if post in self.posts]
+        lines = [
+            f"### {icon} Discussion posts: {outcome}",
+            "",
+            " ".join(lead),
+            "",
+            f"- **Event:** {fact}",
+            f"- **Posts:** {listed(posts) if posts else 'none'}",
+        ]
+        if event_name in ("schedule", "workflow_dispatch") and "close" in self.posts:
+            days = plural(self.close_after, "day")
+            lines.append(f"- **Close after:** {days} with no new comment or reply")
+        if self._form_sources:
+            lines.append(f"- **Forms:** {self.forms_read()}")
+        sections = (
+            ("Changes", [line for _, line in self.changes]),
+            ("Skipped", self.skipped),
+            ("Warnings", warnings),
+        )
+        for heading, items in sections:
+            if not items:
+                continue
+            lines += ["", f"#### {heading} ({len(items)})", ""]
+            lines += [f"- {item}" for item in items[:50]]
+            if len(items) > 50:
+                # Each is in the log too: a change as it is made, a skip or warning as a warning.
+                lines += ["", f"…and {len(items) - 50} more, listed in the log."]
+        summarize("\n".join(lines) + "\n")
 
 
 def main():
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
-        event = json.load(file)
     try:
-        Run(GitHub(), os.environ).main(os.environ["GITHUB_EVENT_NAME"], event)
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+            event = json.load(file)
+        event_name = os.environ["GITHUB_EVENT_NAME"]
+        run = Run(GitHub(), os.environ)
+    except (Exception, SystemExit) as error:
+        # Nothing ran, so the summary says only what stopped it.
+        summarize(
+            "### ❌ Discussion posts: could not finish\n\n"
+            f"It could not start: {code(str(error)[:200])}. Nothing was posted or closed.\n"
+        )
+        raise
+    try:
+        run.main(event_name, event)
     except subprocess.CalledProcessError as error:
         message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
         print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
+    except Exception as error:
+        # A GraphQL error, or one the script does not expect, is annotated as a failed call is,
+        # with the words its summary uses. Any other keeps its traceback in the log.
+        if type(error) is RuntimeError:
+            print(f"::error title=Discussion posts::{escaped(f'A GraphQL call failed: {error}')}")
+            sys.exit(1)
+        message = f"It stopped on {type(error).__name__}: {error}"
+        print(f"::error title=Discussion posts::{escaped(message)}")
+        raise
 
 
 if __name__ == "__main__":

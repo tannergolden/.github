@@ -36,7 +36,7 @@ def job(check_run, name, conclusion, status="completed"):
 
 # This job's own entry: it is still running when it reads the run's jobs.
 ITSELF = job(7, "ci-failure / CI failure", None, "in_progress")
-PASSED = job(9, "push-content-checks / License check", "success")
+PASSED = job(9, "content-checks / License check", "success")
 
 
 def issue(number, body=""):
@@ -75,9 +75,9 @@ class CIFailure(unittest.TestCase):
 
     def test_another_job_cancelled_or_unfinished_leaves_the_issue_as_it_is(self):
         cases = {
-            "cancelled": job(8, "push-baseline-checks / Gitleaks", "cancelled"),
+            "cancelled": job(8, "baseline-checks / Gitleaks", "cancelled"),
             # Its check run ID starts with this job's, which must not pass for it.
-            "still running": job(70, "push-content-checks / Prose lint", None, "in_progress"),
+            "still running": job(70, "content-checks / Prose lint", None, "in_progress"),
         }
         for case, other in cases.items():
             with self.subTest(case):
@@ -91,9 +91,13 @@ class CIFailure(unittest.TestCase):
                     "cannot tell whether Development passes."
                 )
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    f"Left the tracking issue as it is: `{other['name']}` did not finish, so this "
+                    "run cannot tell whether `Development` passes.",
+                    result.summary,
+                )
         with self.subTest("only this job still running"):
-            failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+            failed = job(8, "baseline-checks / Gitleaks", "failure")
             result = self.track([failed, PASSED], issues=[issue(3)])
             self.assertEqual(result.code, 0, result.log)
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
@@ -101,8 +105,8 @@ class CIFailure(unittest.TestCase):
 
     def test_a_failed_job_is_tracked_even_when_another_was_cancelled(self):
         """A fail-fast matrix cancels the jobs beside one that fails, and the run still fails."""
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
-        cancelled = job(10, "push-content-checks / Prose lint", "cancelled")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        cancelled = job(10, "content-checks / Prose lint", "cancelled")
         with self.subTest("no issue open"):
             result = self.track([failed, cancelled, PASSED])
             self.assertEqual(result.code, 0, result.log)
@@ -143,7 +147,7 @@ class CIFailure(unittest.TestCase):
         )
         cases = {
             # Overlapping failed runs would each open an issue.
-            "failed": ([job(8, "push-baseline-checks / Gitleaks", "failure")], []),
+            "failed": ([job(8, "baseline-checks / Gitleaks", "failure")], []),
             # An older run that passes and finishes late would close it while the tip fails.
             "passed": ([PASSED], [issue(3)]),
         }
@@ -161,10 +165,14 @@ class CIFailure(unittest.TestCase):
                     "so it decides whether the branch passes."
                 )
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    f"Left the tracking issue as it is: [a newer run]({NEWER}) on `Development` "
+                    "decides whether the branch passes.",
+                    result.summary,
+                )
 
     def test_a_rerun_adds_no_second_comment_for_its_run(self):
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
         cases = {
             "a comment links it": (issue(3), [{"body": f"It failed again, in [this run]({RUN})."}]),
             "the issue links it": (issue(3, body=f"Push failed, in [this run]({RUN})."), []),
@@ -177,7 +185,11 @@ class CIFailure(unittest.TestCase):
                 self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
                 note = "#3: already names this run, so it gets no second comment."
                 self.assertIn(note, result.log)
-                self.assertIn(note, result.summary)
+                self.assertIn(
+                    "[#3](https://github.com/owner/repo/issues/3) already names this run, so it "
+                    "gets no second comment.",
+                    result.summary,
+                )
         with self.subTest("another run's link only starts with this one's"):
             listed = route(r"/issues/3/comments\?", [[{"body": f"In [this run]({RUN}0)."}]])
             result = self.track([failed], issues=[issue(3)], routes=[listed])
@@ -185,7 +197,7 @@ class CIFailure(unittest.TestCase):
 
     def test_a_failed_call_fails_the_job_and_names_its_method_and_path(self):
         error = "gh: Server Error (HTTP 502)"
-        failed = job(8, "push-baseline-checks / Gitleaks", "failure")
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
         cases = {
             "GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100": (
                 route(r"/attempts/1/jobs", status=1, stderr=error)
@@ -199,6 +211,60 @@ class CIFailure(unittest.TestCase):
                 result = self.track([failed], issues=[issue(3)], routes=[broken])
                 self.assertEqual(result.code, 1, result.log)
                 self.assertIn(f"gh api {call} failed: {error}", result.log)
+        with self.subTest("a call that writes no error"):
+            silent = route(r"/attempts/1/jobs", status=4)
+            result = self.track([failed], issues=[issue(3)], routes=[silent])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(
+                "gh api GET repos/owner/repo/actions/runs/100/attempts/1/jobs?per_page=100 "
+                "failed: exit code 4\n",
+                result.log,
+            )
+
+    def test_job_and_branch_names_with_a_backtick_stay_whole_code_spans(self):
+        """The issue body and comments name jobs and the branch as code spans fenced by more
+        backticks than they hold, so a backtick in a name cannot end the span early."""
+        failed = job(8, "lint `x` / y", "failure")
+        env = {"BRANCH": "dev`x", "LONG_LIVED": "dev`x"}
+        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": ""}
+
+        def body(result, path):
+            sent = next(c for c in result.calls if any(a.endswith(path) for a in c))
+            return next(a for a in sent if a.startswith("body="))
+
+        with self.subTest("opened"):
+            result = self.track([failed], **env)
+            self.assertEqual(result.code, 0, result.log)
+            sent = body(result, "repos/owner/repo/issues")
+            self.assertIn("body=Push failed on ``dev`x`` at ", sent)
+            self.assertIn("\n- ``lint `x` / y``\n", sent)
+        with self.subTest("commented"):
+            result = self.track([failed], issues=[tracked], **env)
+            self.assertIn("\n- ``lint `x` / y``\n", body(result, "issues/3/comments"))
+        with self.subTest("closed"):
+            result = self.track([PASSED], issues=[tracked], **env)
+            sent = body(result, "issues/3/comments")
+            self.assertTrue(sent.startswith("body=Push passes again on ``dev`x`` at "), sent)
+
+    def test_only_a_404_reads_the_label_as_missing(self):
+        """Any other failed lookup fails the job, rather than opening the issue with no label."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        with self.subTest("missing"):
+            missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
+            result = self.track([failed], routes=[missing])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
+            self.assertIn("The label 'ci: failure' does not exist here", result.log)
+        with self.subTest("lookup failed"):
+            error = "gh: Forbidden (HTTP 403)"
+            broken = route(r"/labels/", status=1, stderr=error)
+            result = self.track([failed], routes=[broken])
+            self.assertEqual(result.code, 1, result.log)
+            self.assertFalse(result.called("POST", "repos/owner/repo/issues"))
+            self.assertNotIn("does not exist here", result.log)
+            self.assertIn(
+                f"gh api GET repos/owner/repo/labels/ci%3A%20failure failed: {error}", result.log
+            )
 
 
 if __name__ == "__main__":

@@ -277,6 +277,7 @@ class PassedAsAPromotion(unittest.TestCase):
             "MAX_LENGTH": "72",
             "MAX_PR_LENGTH": "65",
             "REQUIRE_BODY": "true",
+            "REQUIRE_VALIDATION": "true",
             "EXEMPT": "",
         }
         for case, env in CASES.items():

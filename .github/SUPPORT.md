@@ -23,8 +23,8 @@ _Ask once. Ask in the right place._
 
 > [!NOTE]
 > This is the **default support guide** for repositories owned by
-> [@tannergolden](https://github.com/tannergolden). It applies to any repository that does not
-> publish its own `SUPPORT.md`. Where a repository ships its own, ask for help where that one says.
+> [@tannergolden](https://github.com/tannergolden). It applies to any repository without its own
+> `SUPPORT.md`. Where a repository ships its own, ask for help where that one says.
 
 ---
 

@@ -11,6 +11,7 @@ SHA = "a" * 64
 # The event: pull request 12, from feat/x, closes without merging.
 ENV = {
     "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
     "NUMBER": "12",
     "HEAD_REF": "feat/x",
     "HEAD_SHA": SHA,
@@ -99,7 +100,11 @@ class BranchCleanup(unittest.TestCase):
             result.log,
         )
         self.assertIsNone(re.search(r"^::error::", result.log, re.M), result.log)
-        self.assertIn("### Branch cleanup: feat/x stays: deleting it failed.", result.summary)
+        self.assertIn(
+            "### ⚠️ Branch cleanup: deletion refused, kept\n\n`feat/x` stays: deleting it failed: "
+            "`gh: Validation Failed (HTTP 422) ::error::forged 100%`\n",
+            result.summary,
+        )
 
     def test_a_deletion_that_finds_the_branch_gone_reads_as_gone(self):
         for error in ("gh: Reference does not exist (HTTP 422)", "gh: Not Found (HTTP 404)"):
@@ -138,6 +143,27 @@ class BranchCleanup(unittest.TestCase):
             f"gh api GET repos/owner/repo/pulls?state=open&per_page=100 failed: {error}",
             result.log,
         )
+
+    def test_a_failed_listing_of_open_pull_requests_prints_an_error(self):
+        cases = {
+            "gh: Server Error (HTTP 502)": "gh: Server Error (HTTP 502)",
+            # A line break in GitHub's answer cannot start another workflow command.
+            "gh: Server Error (HTTP 502)\n::warning::forged 100%": (
+                "gh: Server Error (HTTP 502)%0A::warning::forged 100%25"
+            ),
+        }
+        for error, escaped in cases.items():
+            with self.subTest(error):
+                listing = route(r"/pulls\?state=open", status=1, stderr=error)
+                result = self.cleanup(routes=[listing])
+                self.assertEqual(result.code, 1, result.log)
+                self.assertFalse(result.called("DELETE", "git/refs"))
+                self.assertIn(
+                    "::error title=Branch cleanup::gh api GET "
+                    f"repos/owner/repo/pulls?state=open&per_page=100 failed: {escaped}\n",
+                    result.log,
+                )
+                self.assertIsNone(re.search(r"^::warning::", result.log, re.M), result.log)
 
 
 if __name__ == "__main__":

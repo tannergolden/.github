@@ -4,15 +4,17 @@ others."""
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import route, run, step
+from fake_gh import HOSTILE, route, run, step
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -231,6 +233,18 @@ class Bump(unittest.TestCase):
         outputs = check("v2.0.0", ["v1.2.0"], changes_since=lambda name: changes)
         self.assertIn("1 of them read from the title", outputs["notice"])
 
+    def test_a_commit_with_no_pull_request_that_changes_a_shipped_file_is_a_patch(self):
+        # As Pull Request Triage labels a pull request that changes one 'semver: patch'.
+        shipped = [rv.Change("docs(x): 📚 a", ships=True)]
+        self.assertEqual(
+            rv.bump_of(shipped[0]),
+            ("patch", "title, but it changes a file `shipped-paths` names"),
+        )
+        outputs = check("v1.2.1", ["v1.2.0"], changes_since=lambda name: shipped)
+        self.assertIn("1 of them read from the title", outputs["notice"])
+        # Breaking changes and features still count by their title.
+        self.assertEqual(rv.bump_of(rv.Change("feat(x): ✨ a", ships=True)), ("minor", "title"))
+
     def test_nothing_that_ships_is_nothing_to_release(self):
         for tag in ("v1.2.1", "v1.3.0-rc.1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "nothing to release"):
@@ -420,6 +434,11 @@ class Repository(unittest.TestCase):
         self.pulls = {}
         self.pulls_open = {}
         self.comments = {}
+        # A RUNNER_TEMP and step summary of the test's own, so the check and the preview write
+        # nothing into the summary of a CI run that runs these tests.
+        runner = tempfile.TemporaryDirectory()
+        self.addCleanup(runner.cleanup)
+        self.runner = Path(runner.name)
 
     def git(self, *args):
         env = {
@@ -455,7 +474,7 @@ class Repository(unittest.TestCase):
             sha = self.git("rev-parse", branch).strip()
             self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
 
-    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview"):
+    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview", shipped=""):
         self.push()
         out = Path(self.dir.name + "-output")
         out.write_text("")
@@ -467,8 +486,13 @@ class Repository(unittest.TestCase):
             "PRERELEASE_BRANCH": prerelease_branch,
             "REQUIRE_SIGNED": "false",
             "ALLOW_PRERELEASE": "true",
+            "SHIPPED": shipped,
             "GITHUB_OUTPUT": str(out),
+            "GITHUB_SERVER_URL": "https://github.com",
+            "RUNNER_TEMP": str(self.runner),
         }
+        check = self.runner / "release-check.json"
+        check.unlink(missing_ok=True)
 
         def api(path):
             if path.startswith("repos/owner/repo/releases"):
@@ -493,6 +517,8 @@ class Repository(unittest.TestCase):
         finally:
             os.chdir(cwd)
         outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+        # What the check leaves for the release job's summary step.
+        self.check = json.loads(check.read_text()) if check.exists() else None
         return code, stdout.getvalue(), outputs
 
     def pull(self, number, head, base, title="chore(release): 🔖 promote"):
@@ -510,7 +536,7 @@ class Repository(unittest.TestCase):
             "base": {"ref": base},
         }
 
-    def run_preview(self, number=None):
+    def run_preview(self, number=None, shipped=""):
         """preview() for pull request number, or for every open one as on a schedule. Returns
         its log and the note each pull request now carries."""
         self.push()
@@ -521,7 +547,11 @@ class Repository(unittest.TestCase):
             "PRERELEASE_BRANCH": "Preview",
             "RELEASE_BRANCH": "Release",
             "NUMBER": "" if number is None else str(number),
+            "SHIPPED": shipped,
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_STEP_SUMMARY": str(self.runner / "summary.md"),
         }
+        Path(env["GITHUB_STEP_SUMMARY"]).write_text("")
 
         def api(path):
             path = path.removeprefix("repos/owner/repo/").split("?", 1)[0]
@@ -557,6 +587,7 @@ class Repository(unittest.TestCase):
                 rv.preview()
         finally:
             os.chdir(cwd)
+        self.summary = Path(env["GITHUB_STEP_SUMMARY"]).read_text()
         return stdout.getvalue(), notes
 
     def proposed(self, number):
@@ -670,6 +701,37 @@ class Repository(unittest.TestCase):
         self.assertEqual(outputs["bump"], "minor")
         self.assertIn("its 1 commit(s) call for at least a minor release.", log)
 
+    def test_a_commit_with_no_pull_request_counts_by_the_files_it_changes(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        # Each commit writes a file of its own, change-3 here, and no pull request merged it.
+        self.commit("ci(a): 👷 move the script")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("so there is nothing to release", log)
+        for shipped in ("change-3", "other/*\nchange-*"):
+            with self.subTest(shipped=shipped):
+                code, log, outputs = self.run_main("v1.0.1", shipped=shipped)
+                self.assertEqual(code, 0, log)
+                self.assertEqual(outputs["bump"], "patch")
+                self.assertIn(
+                    "| ci\\(a\\): 👷 move the script | none | none | patch, by its title, but it "
+                    "changes a file `shipped-paths` names |",
+                    self.check["markdown"],
+                )
+        self.pull(2, "Development", "Preview")
+        _, notes = self.run_preview(2, shipped="change-*")
+        self.assertIn(
+            "| ci(a): 👷 move the script | patch, by its title, but it changes a file "
+            "`shipped-paths` names |",
+            notes[2],
+        )
+
     def test_a_tag_off_its_branch_is_refused(self):
         self.commit("feat(a): ✨ one")
         self.tag("v0.1.0", "Development")
@@ -736,6 +798,44 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs, {"version": "1.0.0", "previous-tag": "", "bump": "first"})
 
+    def test_a_first_release_below_a_released_candidate_is_refused_in_the_summary(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        self.run_main("v0.1.0")
+        self.assertEqual(self.check["outcome"], "refused")
+        self.assertEqual(
+            self.check["lead"],
+            "v0\\.1\\.0 is not above v1\\.0\\.0\\-rc\\.1, which is released already\\. A "
+            "version only grows, and is never reused\\.",
+        )
+        self.tag("v1.0.0", "Release")
+        code, log, _ = self.run_main("v1.0.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(self.check["outcome"], "passed")
+        self.assertIn("#### ✅ Version check: the first release\n", self.check["markdown"])
+        self.assertIn(
+            "- **Previous release:** none: this is the first release", self.check["markdown"]
+        )
+
+    def test_after_a_released_1_0_0_candidate_the_summary_refuses_another_first_version(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.1.0", "Release")
+        code, log, _ = self.run_main("v1.1.0")
+        self.assertEqual(code, 1, log)
+        self.assertEqual(self.check["outcome"], "refused")
+        self.assertEqual(
+            self.check["lead"],
+            "v1\\.1\\.0 would be the first release, which is v1\\.0\\.0, since a candidate of "
+            "it is released already\\.",
+        )
+        self.assertTrue(self.check["markdown"].startswith("#### ❌ Version check: refused\n"))
+
     def test_a_release_whose_branch_moved_on_needs_another_candidate_first(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -755,6 +855,139 @@ class Repository(unittest.TestCase):
         log, notes = self.run_preview()
         self.assertEqual(list(notes), [1])
         self.assertIn("#1: v0.1.0-rc.1; the note is added.", log)
+
+    def test_a_passed_check_leaves_its_step_and_the_changes_it_read_for_the_summary(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit(f"fix(a): 🐛 retire the flag {HOSTILE}")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.pulls[sha] = [
+            {"number": 7, "merge_commit_sha": sha, "labels": [{"name": "semver: minor"}]}
+        ]
+        self.commit("docs: 📚 say so")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.1.0", "Release")
+        code, log, _ = self.run_main("v1.1.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(self.check["outcome"], "passed")
+        self.assertEqual(
+            self.check["lead"],
+            "v1\\.1\\.0 is a minor release after v1\\.0\\.0; its 2 commit\\(s\\) call for at "
+            "least a minor release, 1 of them read from the title for want of a label\\.",
+        )
+        commit = self.git("rev-parse", "v1.1.0^{commit}").strip()
+        self.assertEqual(
+            self.check["markdown"],
+            "#### ✅ Version check: a minor release after `v1.0.0`\n\n"
+            f"- **Tag:** `v1.1.0`, a release, at [`{commit[:12]}`]"
+            f"(https://github.com/owner/repo/commit/{commit})\n"
+            "- **Signed:** not checked, since `require-signed-tag` is off\n"
+            "- **Branch:** on `Release`, where a release must sit\n"
+            "- **Hotfix:** no\n"
+            "- **Previous release:** `v1.0.0`\n"
+            "- **Step:** minor, where its 2 changes since `v1.0.0` call for at least a minor "
+            "release\n\n"
+            "The changes it read since `v1.0.0`:\n\n"
+            "| Change | Pull request | Labels | Counts as |\n"
+            "| --- | --- | --- | --- |\n"
+            "| docs: 📚 say so | none | none | none, by its title |\n"
+            "| fix\\(a\\): 🐛 retire the flag x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>"
+            "\\@someone\\` | [#7](https://github.com/owner/repo/pull/7) | `semver: minor` | "
+            "minor, by its label |",
+        )
+
+    def test_a_refused_check_leaves_the_reason_and_the_step_the_changes_call_for(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("feat(b): ✨ two")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.check["outcome"], "refused")
+        self.assertEqual(
+            self.check["lead"],
+            "The commits since v1\\.0\\.0 call for a minor release, but v1\\.0\\.1 is a patch "
+            "one\\.",
+        )
+        markdown = self.check["markdown"]
+        self.assertTrue(
+            markdown.startswith("#### ❌ Version check: refused\n\n- **Tag:** `v1.0.1`")
+        )
+        self.assertIn("- **Previous release:** `v1.0.0`\n", markdown)
+        self.assertIn("- **Required step:** minor, from its 1 change since `v1.0.0`\n", markdown)
+        self.assertIn("| feat\\(b\\): ✨ two | none | none | minor, by its title |", markdown)
+
+    def test_a_tag_off_its_branch_or_lacking_a_hotfix_says_so_in_the_summary(self):
+        self.commit("feat(a): ✨ one")
+        self.tag("v0.1.0", "Development")
+        self.run_main("v0.1.0")
+        self.assertEqual(
+            self.check["lead"],
+            "v0\\.1\\.0 is not on Release, the branch a tag like it must sit on\\.",
+        )
+        self.assertIn(
+            "- **Branch:** not on `Release`, where a release must sit", self.check["markdown"]
+        )
+        self.git("tag", "-d", "v0.1.0")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v0.1.0", "Release")
+        self.commit("fix(a): 🐛 urgent", branch="Release")
+        self.commit("feat(a): ✨ two")
+        self.promote("Development", "Preview")
+        self.tag("v0.2.0-rc.1", "Preview")
+        code, _, _ = self.run_main("v0.2.0-rc.1")
+        self.assertEqual(code, 1)
+        self.assertIn("- **Tag:** `v0.2.0-rc.1`, a release candidate, at ", self.check["markdown"])
+        self.assertIn(
+            "- **Hotfixes:** it lacks 1 commit on `Release`, such as fix\\(a\\): 🐛 urgent",
+            self.check["markdown"],
+        )
+
+    def test_the_preview_summary_gives_the_version_and_the_changes_that_set_its_step(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v0.1.0", "Release")
+        self.commit("feat(a)!: ✨ two")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.pulls[sha] = [
+            {"number": 7, "merge_commit_sha": sha, "labels": [{"name": "semver: major"}]}
+        ]
+        self.commit("fix(a): 🐛 three")
+        self.pull(2, "Development", "Preview")
+        self.run_preview(2)
+        self.assertEqual(
+            self.summary,
+            "### ✅ Release preview: `v0.2.0-rc.1` for #2\n\n"
+            "Worked out the version [#2](https://github.com/owner/repo/pull/2) leads to once it "
+            "merges, with the release workflow's own checks, and put it in a note on the pull "
+            "request.\n\n"
+            "- **Pull request:** [#2](https://github.com/owner/repo/pull/2)\n"
+            "- **Leads to:** a release candidate, since it promotes `Development` into `Preview`\n"
+            "- **Proposes:** `v0.2.0-rc.1`\n"
+            "- **Base release:** `v0.1.0`\n"
+            "- **Required step:** minor (before 1.0.0, a breaking change counts as a minor and a "
+            "feature as a patch), from 2 changes since `v0.1.0`\n"
+            "- **Note:** added\n\n"
+            "Changes that set the step (1):\n\n"
+            "| Change | Pull request | Counts as |\n"
+            "| --- | --- | --- |\n"
+            "| feat\\(a\\)\\!: ✨ two | [#7](https://github.com/owner/repo/pull/7) | major, by its "
+            "label |\n",
+        )
+        self.run_preview()
+        self.assertTrue(self.summary.startswith("### ✅ Release preview: 1 version note\n"))
+        self.assertIn(
+            "#### ✅ [#2](https://github.com/owner/repo/pull/2): `v0.2.0-rc.1`", self.summary
+        )
 
 
 class PreviewSettings(unittest.TestCase):
@@ -853,6 +1086,13 @@ class DraftNotes(unittest.TestCase):
         "The notes are not sorted into groups and list the promotions too, since this repository "
         "has no .github/release.yml."
     )
+    DRAFTED = (
+        "### ✅ Release: drafted `v1.0.0`\n\n`v1.0.0` passed its check.\n\n"
+        "#### ✅ GitHub release: drafted\n\n"
+        f"- **Release:** [`v1.0.0`]({URL}), a draft for a person to read and publish\n"
+        "- **Notes:** generated with no start tag, since the version check named no previous "
+        "release, so GitHub chose where they start\n"
+    )
 
     def setUp(self):
         self.script, _ = step("release.yml", "release", "Draft the release")
@@ -862,9 +1102,20 @@ class DraftNotes(unittest.TestCase):
         self.git("init", "-q", "--object-format=sha256", "-b", "Release")
         self.git("commit", "-q", "--allow-empty", "-m", "chore: 🎉 start")
         self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
+        # Where the step records what it did, for the summary step that writes the job's summary.
+        runner = tempfile.TemporaryDirectory()
+        self.addCleanup(runner.cleanup)
+        self.runner = runner.name
 
     def git(self, *args):
         return fixture_git(self.path, *args)
+
+    def summarize(self):
+        """The job's summary, as the summary step writes it from what the draft step recorded."""
+        script, _ = step("release.yml", "release", "Summarize")
+        passed = dict.fromkeys(("CHECKOUT", "SOURCE", "SCRIPT", "VERIFY", "PUBLISH"), "success")
+        env = {"EVENT": "push", "REPOSITORY": "owner/repo", "TAG": "v1.0.0", "PREVIOUS": ""}
+        return run(script, {**env, **passed, "RUNNER_TEMP": self.runner}).summary
 
     def add(self, name):
         Path(self.path, ".github").mkdir(exist_ok=True)
@@ -887,6 +1138,7 @@ class DraftNotes(unittest.TestCase):
             "PREVIOUS": "",
             "DRAFT": "true",
             "DEFAULT_BRANCH": "Development",
+            "RUNNER_TEMP": self.runner,
         }
         return run(self.script, env, routes, cwd=self.path)
 
@@ -895,7 +1147,12 @@ class DraftNotes(unittest.TestCase):
         result = self.draft()
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
-        self.assertTrue(result.summary.startswith(f"### Release: {self.URL}\n\n{self.UNGROUPED}"))
+        self.assertIn(
+            f"[`v1.0.0`]({self.URL}), a draft for a person to read and publish\n"
+            "- **Notes:** generated with no start tag, since the version check named no previous "
+            f"release, so GitHub chose where they start\n- **Groups:** none. {self.UNGROUPED}",
+            self.summarize(),
+        )
 
     def test_filling_in_a_draft_s_notes_warns_too(self):
         self.git("tag", "v1.0.0")
@@ -903,17 +1160,18 @@ class DraftNotes(unittest.TestCase):
         result = self.draft(existing=f"7\ttrue\t0\t{draft}\n")
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
-        self.assertTrue(
-            result.summary.startswith(
-                f"### Release: notes filled in on the draft {draft}\n\n{self.UNGROUPED}"
-            )
+        self.assertIn(
+            f"[`v1.0.0`]({draft}), a draft made before the tag existed, which had no notes\n"
+            "- **Notes:** generated with no start tag, since the version check named no previous "
+            f"release, so GitHub chose where they start\n- **Groups:** none. {self.UNGROUPED}",
+            self.summarize(),
         )
 
     def test_a_release_config_on_the_tag_or_the_default_branch_is_enough(self):
         self.add("release.yml")
         self.git("tag", "v1.0.0")
         result = self.draft()
-        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertEqual((result.code, self.summarize()), (0, self.DRAFTED))
         self.assertNotIn("::warning", result.log)
         # Only the default branch holds one, and as release.yaml.
         self.git("tag", "-d", "v1.0.0")
@@ -923,7 +1181,7 @@ class DraftNotes(unittest.TestCase):
         self.add("release.yaml")
         self.git("update-ref", "refs/remotes/origin/Development", "HEAD")
         result = self.draft()
-        self.assertEqual((result.code, result.summary), (0, f"### Release: {self.URL}\n"))
+        self.assertEqual((result.code, self.summarize()), (0, self.DRAFTED))
         self.assertNotIn("::warning", result.log)
 
 
@@ -1008,6 +1266,436 @@ class PostNote(unittest.TestCase):
         outcome, calls, log = self.post([], fail=True)
         self.assertEqual(outcome, "not written, since the token cannot comment")
         self.assertIn("::notice title=Release preview::#3: HTTP 403: Resource not accessible", log)
+
+    def test_the_note_s_comment_is_kept_so_the_summary_can_link_it(self):
+        def api_write(method, path, fields):
+            return {"id": 55} if method == "POST" else {}
+
+        for comments, noted in (
+            ([], {"id": 55}),
+            ([self.comment(2, f"{rv.MARKER}\nold")], {"id": 2}),
+        ):
+            with (
+                self.subTest(comments=comments),
+                mock.patch.object(rv, "api", return_value=comments),
+                mock.patch.object(rv, "api_write", side_effect=api_write),
+            ):
+                rv.post_note("owner/repo", 3, "new")
+                self.assertEqual(rv.NOTED[3], noted)
+        self.post([self.comment(2, f"{rv.MARKER}\nold")], fail=True)
+        self.assertEqual(rv.NOTED[3], {"id": 2, "error": "HTTP 403: Resource not accessible"})
+
+    def test_any_other_failed_write_keeps_its_error_for_the_summary(self):
+        def api_write(method, path, fields):
+            raise subprocess.CalledProcessError(1, "gh", stderr="gh: Server Error (HTTP 502)")
+
+        with (
+            mock.patch.object(rv, "api", return_value=[]),
+            mock.patch.object(rv, "api_write", side_effect=api_write),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            outcome = rv.post_note("owner/repo", 3, "new")
+        self.assertEqual(outcome, "not written, since the write failed")
+        self.assertEqual(rv.NOTED[3], {"error": "gh: Server Error (HTTP 502)"})
+
+    def test_a_write_returns_github_s_answer(self):
+        for out, answer in (('{"id": 55}', {"id": 55}), ("", {})):
+            done = subprocess.CompletedProcess([], 0, stdout=out)
+            with self.subTest(out=out), mock.patch.object(rv.subprocess, "run", return_value=done):
+                self.assertEqual(
+                    rv.api_write("POST", "repos/owner/repo/issues/3/comments", {}), answer
+                )
+
+
+# HOSTILE as code: a code span renders no link, tag or mention.
+SHOWN = "`` x](https://evil.example)|<img src=x>@someone` ``"
+
+
+class CheckSummary(unittest.TestCase):
+    """What check_tag() leaves for the release job's summary step when it refuses a tag before
+    reading the history, or cannot finish."""
+
+    def check(self, api, tag="v1.0.0"):
+        """check_tag() for tag with signed tags required. Returns how it ended (an exit code or
+        the error it raised) and what it left for the summary."""
+        runner = tempfile.TemporaryDirectory()
+        self.addCleanup(runner.cleanup)
+        env = {
+            "TAG": tag,
+            "REPOSITORY": "owner/repo",
+            "RELEASE_BRANCH": "Release",
+            "PRERELEASE_BRANCH": "Preview",
+            "REQUIRE_SIGNED": "true",
+            "ALLOW_PRERELEASE": "true",
+            "GITHUB_OUTPUT": str(Path(runner.name, "outputs")),
+            "GITHUB_SERVER_URL": "https://github.com",
+            "RUNNER_TEMP": runner.name,
+        }
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(rv, "api", side_effect=api),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            try:
+                rv.check_tag()
+                ended = 0
+            except SystemExit as exit:
+                ended = exit.code
+            except subprocess.CalledProcessError as error:
+                ended = error
+        return ended, json.loads(Path(runner.name, "release-check.json").read_text())
+
+    def test_a_lightweight_tag_is_refused_as_unsigned(self):
+        ended, check = self.check(lambda path: {"object": {"type": "commit", "sha": "a" * 40}})
+        self.assertEqual(ended, 1)
+        self.assertEqual(check["outcome"], "refused")
+        self.assertEqual(
+            check["lead"],
+            "v1\\.0\\.0 is a lightweight tag\\. Release tags are annotated and signed: git tag "
+            "\\-s\\.",
+        )
+        self.assertEqual(
+            check["markdown"],
+            "#### ❌ Version check: refused\n\n- **Tag:** `v1.0.0`, a release\n"
+            "- **Signed:** no: it is a lightweight tag",
+        )
+
+    def test_a_tag_github_does_not_verify_is_refused(self):
+        def api(path):
+            if "/git/ref/" in path:
+                return {"object": {"type": "tag", "sha": "b" * 40}}
+            return {"verification": {"verified": False, "reason": "unsigned"}}
+
+        ended, check = self.check(api)
+        self.assertEqual(ended, 1)
+        self.assertIn(
+            "- **Signed:** no: GitHub does not show it as Verified (`unsigned`)", check["markdown"]
+        )
+
+    def test_a_failed_call_leaves_could_not_finish(self):
+        def api(path):
+            raise subprocess.CalledProcessError(
+                1,
+                ["gh", "api", "--paginate", "--slurp", path],
+                stderr="gh: Server Error (HTTP 502)",
+            )
+
+        ended, check = self.check(api)
+        self.assertIsInstance(ended, subprocess.CalledProcessError)
+        self.assertEqual(check["outcome"], "failed")
+        self.assertEqual(
+            check["lead"],
+            "The command `gh api --paginate --slurp repos/owner/repo/git/ref/tags/v1.0.0` failed: "
+            "`gh: Server Error (HTTP 502)`",
+        )
+        self.assertEqual(
+            check["markdown"],
+            "#### ❌ Version check: could not finish\n\n- **Tag:** `v1.0.0`, a release",
+        )
+
+    def test_a_hostile_tag_name_is_escaped(self):
+        ended, check = self.check(lambda path: {}, tag=HOSTILE)
+        self.assertEqual(ended, 1)
+        self.assertTrue(check["lead"].startswith("x\\]\\(https://evil\\.example\\)\\|\\<img"))
+        self.assertNotIn("evil.example", check["lead"])
+        self.assertEqual(check["markdown"], f"#### ❌ Version check: refused\n\n- **Tag:** {SHOWN}")
+
+
+def entry(number, proposal=None, kind="candidate", head="Development", base="Preview", **fields):
+    """One promotion or hotfix pull request as preview() leaves it for the summary: its proposal
+    and, by default, a note added."""
+    pull = {
+        "number": number,
+        "state": "open",
+        "title": "chore(release): 🔖 promote",
+        "body": "",
+        "labels": [],
+        "head": {"ref": head, "sha": "c" * 64, "repo": {"full_name": "owner/repo"}},
+        "base": {"ref": base},
+    }
+    found = {"pull": pull, "kind": kind}
+    if proposal is not None:
+        found.update(proposal=proposal, outcome="added", noted={})
+    return {**found, **fields}
+
+
+FEATURE = [
+    rv.Change("feat(x): ✨ a", ("semver: minor",), 5),
+    rv.Change("fix(x): 🐛 b", ("semver: patch",), 6),
+]
+
+
+class PreviewSummary(unittest.TestCase):
+    """The run summary preview() writes: each promotion and hotfix pull request's version or why
+    it has none, the release and changes behind it, and what became of its note."""
+
+    def summary(self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source=""):
+        """The summary as preview() writes it, with the source step's entries, if any."""
+        report = {"repo": "owner/repo", "branches": branches, "notes": notes, "others": others}
+        with tempfile.TemporaryDirectory() as temp:
+            if source:
+                Path(temp, "release-script-source").write_text(source)
+            env = {"NUMBER": number, "GITHUB_SERVER_URL": "https://github.com", "RUNNER_TEMP": temp}
+            with mock.patch.dict(os.environ, env):
+                return "\n".join(rv.with_source(rv.preview_summary(report, error))) + "\n"
+
+    def test_the_caller_s_own_workflow_passed_over_is_named(self):
+        source = f"owner/.github {'b' * 64}\nowner/repo {'a' * 64}\n"
+        fact = (
+            f"- **Release script:** from `owner/.github` at `{'b' * 12}`, not from the caller's "
+            f"own workflow of the same name, `owner/repo` at `{'a' * 12}`\n"
+        )
+        one = self.summary([entry(4, propose("candidate", ["v1.0.0"]))], source=source)
+        self.assertIn(f"on the pull request.\n\n{fact}- **Pull request:** [#4]", one)
+        # With no fact under the lead, it starts the list, above any section.
+        off = self.summary(branches={**BRANCHES, "release": ""}, source=source)
+        self.assertTrue(off.endswith(f"gets a version note.\n\n{fact}"), off)
+        notes = [entry(n, propose("candidate", ["v1.0.0"])) for n in (4, 5)]
+        many = self.summary(notes, number="", source=source)
+        self.assertIn(f"brought its note up to date.\n\n{fact}\n#### ✅ [#4]", many)
+        self.assertNotIn("Release script", self.summary(notes, number=""))
+
+    def test_a_proposed_version_links_its_note_and_the_changes_that_set_its_step(self):
+        proposal = propose("candidate", ["v1.0.0"], changes=FEATURE)
+        note = entry(4, proposal, outcome="updated", noted={"id": 99})
+        self.assertEqual(
+            self.summary([note]),
+            "### ✅ Release preview: `v1.1.0-rc.1` for #4\n\n"
+            "Worked out the version [#4](https://github.com/owner/repo/pull/4) leads to once it "
+            "merges, with the release workflow's own checks, and put it in a note on the pull "
+            "request.\n\n"
+            "- **Pull request:** [#4](https://github.com/owner/repo/pull/4)\n"
+            "- **Leads to:** a release candidate, since it promotes `Development` into `Preview`\n"
+            "- **Proposes:** `v1.1.0-rc.1`\n"
+            "- **Base release:** `v1.0.0`\n"
+            "- **Required step:** minor, from 2 changes since `v1.0.0`\n"
+            "- **Note:** [updated](https://github.com/owner/repo/pull/4#issuecomment-99)\n\n"
+            "Changes that set the step (1):\n\n"
+            "| Change | Pull request | Counts as |\n| --- | --- | --- |\n"
+            "| feat\\(x\\): ✨ a | [#5](https://github.com/owner/repo/pull/5) | "
+            "minor, by its label |\n",
+        )
+
+    def test_a_hold_a_problem_and_nothing_to_release_each_say_why(self):
+        cases = [
+            (
+                entry(4, propose("candidate", ["v1.0.0"], missing_hotfixes=["fix(a): 🐛 urgent"])),
+                "### ⚠️ Release preview: on hold for #4\n",
+                "- **Proposes:** nothing yet, on hold: `Release` has 1 commit this pull request "
+                "lacks, such as fix\\(a\\): 🐛 urgent. Merge `Release` back into `Development` "
+                "first\n",
+            ),
+            (
+                entry(
+                    4, propose("hotfix", ["v1.0.0"], changes=FEATURE), "hotfix", "fix/x", "Release"
+                ),
+                "### ⚠️ Release preview: no version yet for #4\n",
+                "- **Leads to:** a patch release, since it is a hotfix from `fix/x` into "
+                "`Release`\n"
+                "- **Proposes:** nothing yet: A hotfix is a patch release, but this change calls "
+                "for a minor one\\. Make it on the development branch, and release it with the "
+                "next promotion\\.\n",
+            ),
+            (
+                entry(4, propose("candidate", ["v1.0.0"], changes=[rv.Change("docs: 📚 a")])),
+                "### ✅ Release preview: nothing to release for #4\n",
+                "- **Proposes:** nothing: no change in it changes what ships\n"
+                "- **Base release:** `v1.0.0`\n"
+                "- **Required step:** none, from 1 change since `v1.0.0`\n",
+            ),
+            (
+                entry(4, propose("candidate")),
+                "### ✅ Release preview: `v0.1.0-rc.1` for #4\n",
+                "- **Base release:** none yet: this is the first release\n- **Note:** added\n",
+            ),
+        ]
+        for note, heading, facts in cases:
+            with self.subTest(heading=heading):
+                summary = self.summary([note])
+                self.assertTrue(summary.startswith(heading), summary)
+                self.assertIn(facts, summary)
+        self.assertNotIn("Changes that set the step", self.summary([cases[2][0]]))
+
+    def test_a_note_the_run_could_not_write_says_why(self):
+        # A token that may not comment, and any other failure, as post_note() tells them apart.
+        for why, error, noted in (
+            ("the token cannot comment", "HTTP 403: Resource not accessible by integration", 99),
+            ("the write failed", "gh: Server Error (HTTP 502)", None),
+        ):
+            with self.subTest(why=why):
+                note = entry(
+                    4,
+                    propose("candidate", ["v1.0.0"]),
+                    outcome=f"not written, since {why}",
+                    noted={"id": noted, "error": error},
+                )
+                summary = self.summary([note])
+                self.assertTrue(summary.startswith("### ⚠️ Release preview: `v1.0.1-rc.1` for #4\n"))
+                stays = (
+                    "; the [note there](https://github.com/owner/repo/pull/4#issuecomment-99) "
+                    "stays as it was"
+                    if noted
+                    else ""
+                )
+                self.assertIn(f"- **Note:** not written, since {why}: `{error}`{stays}\n", summary)
+
+    def test_a_first_release_above_a_released_candidate_says_so(self):
+        above = (
+            "- **Base release:** none yet: this is the first release, and it rises above "
+            "`v1.0.0-rc.1`, a candidate already released\n"
+        )
+        release = entry(4, propose("release", ["v1.0.0-rc.1"]), "release", "Preview", "Release")
+        summary = self.summary([release])
+        self.assertTrue(summary.startswith("### ✅ Release preview: `v1.0.0` for #4\n"), summary)
+        self.assertIn(above, summary)
+        candidate = self.summary([entry(4, propose("candidate", ["v1.0.0-rc.1"]))])
+        self.assertTrue(candidate.startswith("### ✅ Release preview: `v1.0.0-rc.2` for #4\n"))
+        self.assertIn(above, candidate)
+        # A released 0.1.0 candidate lifts nothing: 0.1.0 is the first release anyway.
+        first = self.summary([entry(4, propose("release", ["v0.1.0-rc.1"]), "release")])
+        self.assertIn("- **Base release:** none yet: this is the first release\n", first)
+
+    def test_a_head_that_could_not_be_fetched_gets_no_note(self):
+        summary = self.summary([entry(4, unfetched=True)])
+        self.assertTrue(summary.startswith("### ⚠️ Release preview: head not fetched for #4\n"))
+        self.assertIn(
+            "- **Proposes:** nothing: its head `cccccccccccc` could not be fetched, so it got no "
+            "note\n",
+            summary,
+        )
+
+    def test_a_pull_request_that_gets_no_note_says_why(self):
+        def other(head, base, repo="owner/repo", state="open"):
+            return {
+                "number": 4,
+                "state": state,
+                "head": {"ref": head, "repo": {"full_name": repo}},
+                "base": {"ref": base},
+            }
+
+        lead = "[#4](https://github.com/owner/repo/pull/4) gets no version note:"
+        for pull, why in (
+            (
+                other("Preview", "Release", "someone/repo"),
+                "it comes from a fork, so it is a topic pull request",
+            ),
+            (other("Development", "Preview", state="closed"), "it is not open"),
+            (
+                other("feat/x", "Preview"),
+                "it merges `feat/x` into `Preview`, which is no promotion or hotfix",
+            ),
+        ):
+            with self.subTest(why=why):
+                self.assertEqual(
+                    self.summary(others=[pull]),
+                    f"### ➖ Release preview: no note for #4\n\n{lead} {why}.\n",
+                )
+
+    def test_notes_turned_off_or_nothing_open_need_nothing(self):
+        off = {**BRANCHES, "prerelease": ""}
+        self.assertEqual(
+            self.summary(branches=off),
+            "### ➖ Release preview: version notes off\n\n"
+            "No pre-release or release branch is set, so no pull request gets a version note.\n",
+        )
+        self.assertEqual(
+            self.summary(number=""),
+            "### ➖ Release preview: no open promotion or hotfix\n\nNo open pull request into "
+            "`Preview` or `Release` is a promotion or a hotfix, so none gets a version note.\n",
+        )
+
+    def test_a_schedule_gives_each_note_a_section_up_to_fifty(self):
+        hold = propose("candidate", ["v1.0.0"], missing_hotfixes=["fix(a): 🐛 urgent"])
+        notes = [entry(1, hold)] + [
+            entry(n, propose("candidate", ["v1.0.0"])) for n in range(2, 53)
+        ]
+        other = {"number": 99, "head": {"ref": "feat/x"}, "base": {"ref": "Preview"}}
+        summary = self.summary(notes, [other], number="")
+        self.assertTrue(
+            summary.startswith(
+                "### ⚠️ Release preview: 52 version notes, 1 to look at\n\nWorked out the version "
+                "each open promotion and hotfix leads to once it merges, with the release "
+                "workflow's own checks, and brought its note up to date.\n\n"
+                "- **No note:** [#99](https://github.com/owner/repo/pull/99), since none is an "
+                "open promotion or hotfix\n"
+            )
+        )
+        self.assertIn("#### ⚠️ [#1](https://github.com/owner/repo/pull/1): on hold\n", summary)
+        self.assertIn(
+            "#### ✅ [#2](https://github.com/owner/repo/pull/2): `v1.0.1-rc.1`\n", summary
+        )
+        self.assertEqual(summary.count("\n#### "), 50)
+        self.assertTrue(summary.endswith("\n\n…and 2 more, listed in the log.\n"))
+
+    def test_a_run_that_stops_says_so_with_the_notes_so_far(self):
+        error = subprocess.CalledProcessError(
+            1,
+            ["gh", "api", "--paginate", "--slurp", "repos/owner/repo/pulls/5"],
+            stderr="gh: HTTP 502",
+        )
+        notes = [entry(4, propose("candidate", ["v1.0.0"])), entry(5)]
+        summary = self.summary(notes, number="", error=error)
+        self.assertTrue(
+            summary.startswith(
+                "### ❌ Release preview: could not finish\n\nThe command "
+                "`gh api --paginate --slurp repos/owner/repo/pulls/5` failed: `gh: HTTP 502`\n"
+            )
+        )
+        self.assertIn("#### ✅ [#4](https://github.com/owner/repo/pull/4): `v1.0.1-rc.1`", summary)
+        self.assertIn("#### ⚠️ [#5](https://github.com/owner/repo/pull/5): not worked out", summary)
+        self.assertIn("- **Proposes:** nothing: the run stopped before it was worked out", summary)
+
+    def test_hostile_branches_and_subjects_are_escaped(self):
+        changes = [rv.Change(f"feat(x): ✨ {HOSTILE}", (), 5)]
+        note = entry(4, propose("candidate", ["v1.0.0"], changes=changes), head=HOSTILE)
+        summary = self.summary([note])
+        self.assertIn(f"since it promotes {SHOWN} into `Preview`", summary)
+        self.assertIn(
+            "| feat\\(x\\): ✨ x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` |",
+            summary,
+        )
+        self.assertEqual(summary.count("evil.example"), summary.count(SHOWN))
+
+    def test_preview_writes_the_summary_on_every_outcome(self):
+        def preview(api, **env):
+            runner = tempfile.TemporaryDirectory()
+            self.addCleanup(runner.cleanup)
+            summary = Path(runner.name, "summary.md")
+            base = {
+                "MODE": "preview",
+                "REPOSITORY": "owner/repo",
+                "NUMBER": "1",
+                "DEVELOPMENT_BRANCH": "Development",
+                "PRERELEASE_BRANCH": "Preview",
+                "RELEASE_BRANCH": "Release",
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+            with (
+                mock.patch.dict(os.environ, {**base, **env}, clear=True),
+                mock.patch.object(rv, "api", side_effect=api),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                try:
+                    rv.preview()
+                except subprocess.CalledProcessError:
+                    pass
+            return summary.read_text()
+
+        def failing(path):
+            raise subprocess.CalledProcessError(
+                1, ["gh", "api", "--paginate", "--slurp", path], stderr="gh: HTTP 502"
+            )
+
+        self.assertEqual(
+            preview(failing),
+            "### ❌ Release preview: could not finish\n\nThe command "
+            "`gh api --paginate --slurp repos/owner/repo/pulls/1` failed: `gh: HTTP 502`\n",
+        )
+        self.assertTrue(
+            preview(failing, RELEASE_BRANCH="").startswith(
+                "### ➖ Release preview: version notes off\n"
+            )
+        )
 
 
 @needs_yq
@@ -1095,6 +1783,114 @@ class NoteWriteFailure(unittest.TestCase):
                     "#3: v0.1.0-rc.1; the note is not written, since the write failed.", log
                 )
                 self.assertNotIn("cannot comment", log)
+
+
+# What gh said when GitHub had no server free to answer.
+OUTAGE = (
+    "gh: No server is currently available to service your request. Sorry about that. Please "
+    "try resubmitting your request and contact us if the problem persists. (HTTP 503)"
+)
+
+# A gh that fails its first FAILS calls with STDERR, then answers each with STDOUT, counting its
+# calls in FAKE_DIR.
+FAILS_THEN_ANSWERS = """
+import os, sys
+
+count = os.path.join(os.environ["FAKE_DIR"], "calls")
+calls = int(open(count).read()) + 1 if os.path.exists(count) else 1
+open(count, "w").write(str(calls))
+if calls <= int(os.environ["FAILS"]):
+    sys.stderr.write(os.environ["STDERR"])
+    sys.exit(1)
+sys.stdout.write(os.environ["STDOUT"])
+"""
+
+
+class Api(unittest.TestCase):
+    """api() through gh: a 4xx fails at once, any other failure is tried again twice, and what gh
+    said about a failure that lasts goes to the log."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        gh = self.folder / "gh"
+        gh.write_text(f"#!{sys.executable}\n{FAILS_THEN_ANSWERS}", encoding="utf-8")
+        gh.chmod(0o755)
+
+    def call(self, fails, stderr):
+        """api() on a gh that fails FAILS times with STDERR first. Returns its answer or error,
+        the waits between tries, how many calls gh took and what went to the log."""
+        env = {
+            "PATH": f"{self.folder}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DIR": str(self.folder),
+            "FAILS": str(fails),
+            "STDERR": stderr,
+            # --slurp gives every page in a list, so one object comes as a list of one.
+            "STDOUT": '[{"default_branch": "Development"}]',
+        }
+        log = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(rv.time, "sleep") as sleep,
+            contextlib.redirect_stdout(log),
+        ):
+            try:
+                found = rv.api("repos/owner/repo")
+            except subprocess.CalledProcessError as error:
+                found = error
+        waits = [c.args[0] for c in sleep.call_args_list]
+        calls = int((self.folder / "calls").read_text())
+        return found, waits, calls, log.getvalue()
+
+    def test_a_brief_outage_is_tried_again(self):
+        # A 5xx with a JSON message, one with an error page, and a dropped connection.
+        failures = [OUTAGE, "gh: HTTP 502", 'Get "https://api.github.com/repos/owner/repo": EOF']
+        for stderr in failures:
+            with self.subTest(stderr=stderr):
+                (self.folder / "calls").unlink(missing_ok=True)
+                found, waits, calls, log = self.call(1, stderr)
+                self.assertEqual(found, {"default_branch": "Development"})
+                self.assertEqual((waits, calls, log), ([10], 2, ""))
+
+    def test_a_failure_that_lasts_ends_with_gh_s_message_in_the_log(self):
+        # A 4xx would answer the same again, so it is not tried again.
+        for stderr, waits in (("gh: Not Found (HTTP 404)", []), (OUTAGE, [10, 30])):
+            with self.subTest(stderr=stderr):
+                (self.folder / "calls").unlink(missing_ok=True)
+                found, found_waits, calls, log = self.call(3, stderr)
+                self.assertIsInstance(found, subprocess.CalledProcessError)
+                self.assertEqual((found_waits, calls), (waits, len(waits) + 1))
+                self.assertIn(f"gh api repos/owner/repo failed: {stderr}\n", log)
+
+    def test_gh_s_message_cannot_run_a_workflow_command(self):
+        forged = "gh: x\n::warning title=Forged::Injected\ny ##[warning]Forged (HTTP 404)"
+        found, _, _, log = self.call(3, forged)
+        self.assertIsInstance(found, subprocess.CalledProcessError)
+        lines = log.splitlines()
+        token = lines[0].removeprefix("::stop-commands::")
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(lines[-1], f"::{token}::")
+        self.assertEqual(
+            lines[1:-1],
+            [
+                "gh api repos/owner/repo failed: gh: x",
+                "::warning title=Forged::Injected",
+                "y ##[warning]Forged (HTTP 404)",
+            ],
+        )
+
+
+@needs_yq
+class ShippedPaths(unittest.TestCase):
+    def test_the_check_and_the_preview_pass_the_shipped_paths_input(self):
+        for workflow, job, name in (
+            ("release.yml", "release", "Verify the tag"),
+            ("pull-request-triage.yml", "release-preview", "Write the version note"),
+        ):
+            with self.subTest(workflow=workflow):
+                _, env = step(workflow, job, name)
+                self.assertEqual(env["SHIPPED"], "${{ inputs.shipped-paths }}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,314 @@
+<!--
+title: '📝 CONTENT CHECKS'
+description: 'How the Content Checks workflow runs Prose lint, License check and Merge conflict on each pull request and push: what each job reads, writes and fails on, what its run summary shows, and how to fix each failure. Read it when one of its checks fails, or before you call the workflow or change it.'
+type: reference
+keywords: [prose lint, license check, merge conflict, markdownlint, prettier, typos, lychee, spdx]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 📝 CONTENT CHECKS
+
+<a name="top"></a>
+
+**Checks a repository's Markdown and license, and labels each pull request that conflicts.**
+
+_Plain words, the license the owner chose, and a conflict label that stays true._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+The **Content Checks** workflow, [`content-checks.yml`](../../.github/workflows/content-checks.yml),
+holds the jobs a repository runs on each pull request and push. They share one file because they
+run on the same events, as [Grouping Shared Jobs By Event][grouping] sets out, so the Actions list
+stays short. Each job runs on every pull request and every push to a branch, so none lists as
+skipped, and each keeps its own permissions and inputs.
+
+- **Prose lint** checks the Markdown against [Document Styling & Formatting][styling]: its
+  structure, layout, spelling and links, and the writing rules no linter knows.
+- **License check** checks that the repository's license is the one its owner chose, as
+  [The License][license] sets out.
+- **Merge conflict** keeps the conflict label true on each open pull request, as
+  [Repository Labels][labels] sets.
+
+In this repository, the 🔀 Pull Request and 📤 Push callers call it, as
+[Callers](../references/Callers.md) shows. This page says how each job works, and the standards say
+why.
+
+---
+
+## ✅ The Checks
+
+### Prose Lint
+
+Prose lint checks the files that `include` matches, every Markdown file the repository tracks
+unless the caller names others. It leaves out what `exclude` matches, and every `node_modules`
+folder. It runs these checks in order, and once one fails, the checks after it do not run:
+
+| Check                  | Tool                                              | Fails on                                                      |
+| :--------------------- | :------------------------------------------------ | :------------------------------------------------------------ |
+| Configuration          | The job's own scan                                | A markdownlint or Prettier configuration that would load code |
+| markdownlint           | markdownlint-cli2, in a container with no network | An error. Warnings alone pass, marked ⚠️ in the summary       |
+| Prettier               | Prettier, with `--check`                          | A file Prettier would format another way, or cannot parse     |
+| Spelling               | typos                                             | A misspelled word, in a file or in its name                   |
+| Links                  | lychee, resolving `/` from the repository root    | A broken link or anchor                                       |
+| Characters and phrases | The job's own scan                                | A forbidden character, or a banned phrase outside code        |
+
+The repository's own files and the inputs change each check:
+
+- **Configuration** reads each markdownlint and Prettier configuration the repository tracks, in
+  any folder, each `package.json` and `package.yaml`, and the file `markdownlint-config` names. It
+  refuses a configuration written in JavaScript or TypeScript. It also refuses one that loads
+  plugins, custom rules or formatters, extends anything but a JSON or YAML file, or names a shared
+  configuration package. A `package.yaml` that mentions prettier or holds a backslash is
+  refused too, since the job cannot read one as Prettier does. The job runs none of the
+  repository's code, as [What A Repository May Change][may-change] sets out.
+- **markdownlint** reads the file `markdownlint-config` names. Without one, it reads the
+  repository's own `.markdownlint-cli2.*` or `.markdownlint.*` at the root. Without those, it uses
+  the job's default: markdownlint's rules, with line length (MD013), inline HTML (MD033) and
+  first-line heading (MD041) off.
+- **Prettier** reads the repository's own Prettier configuration, and checks with `--single-quote`
+  unless `prettier-single-quote` is `false`.
+- **Spelling** runs unless `check-spelling` is `false`. A `_typos.toml`, `typos.toml` or
+  `.typos.toml` adds words and paths to leave alone.
+- **Links** runs unless `check-links` is `false`, and fetches links to other sites unless
+  `check-external-links` is `false`. A `lychee.toml` or `.lycheeignore` at the root narrows it. The
+  job hands lychee the run's token, so checking links to GitHub does not hit GitHub's rate limit.
+- **Characters and phrases** fails on a character from `forbidden-characters` anywhere in a file,
+  code included: by default, the em dash (U+2014). It fails on a phrase from `banned-phrases`,
+  matched whole and in any case, outside fenced and inline code, link targets, HTML tags and bare
+  URLs. The default list is Document Styling's [Plain Words][plain-words] and
+  [Inclusive Words][inclusive-words], less the words that need a reader's judgment, which review
+  checks. An empty `banned-phrases` turns the phrase check off.
+
+Each tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos
+and lychee downloads by SHA-256. The job reads text files, fetches the links they hold, and changes
+nothing in the repository. It runs the same way on a push, on a promotion, and on a pull request
+from a fork or from Dependabot.
+
+Its run summary opens with the result, such as `Prose lint: 3 problems in 2 files`. It then counts
+the files by extension, gives the `include` and `exclude` globs, and lists the files in a collapsed
+section. Each check then has a section with its tool's version, the configuration it read, and a
+table of what it found. A check shows as off when its input turns it off, and as not run when a
+check before it failed. A long list is cut short, and the log holds all of it.
+
+### License Check
+
+License check asks GitHub, through the API, which license it detects: at a pull request's merge
+commit, or at the pushed commit on a push. It compares the answer with `expected-license`:
+
+- **An SPDX identifier, such as `MIT`,** passes when GitHub detects exactly that identifier, case
+  included. It fails when GitHub detects another license, or none. A call to GitHub that fails
+  counts as no license, and the summary quotes its error.
+- **`none`, in any case,** passes when GitHub detects no license and no license file sits at the
+  root: no file whose name starts with `LICENSE`, `LICENCE` or `COPYING`, in any case. The README
+  must also hold the words in `rights-statement`, in any case. The job reads the first README it
+  finds in `.github`, the root, then `docs`, the order GitHub follows to show one.
+
+It reads the README from the checkout, and checks the repository's own license alone: a dependency's
+license is for Dependency Review to check. No configuration file changes it, only
+`expected-license` and `rights-statement`. It changes nothing, and runs the same way on a promotion
+and on a pull request from a fork or from Dependabot.
+
+Its run summary gives the result, such as `License check: MIT`. It then names the license expected,
+what GitHub detects and in which file, the license files at the root, and the commit checked. Where
+`none` is expected, it also names the README it read. The summary is written however the check
+ends, and says so when Check out fails before the check starts.
+
+### Merge Conflict
+
+Merge conflict keeps the label `conflict-label` names, `status: conflict` by default, true on each
+open pull request. A pull request whose branch conflicts with its base carries it, and loses it once
+the conflict is resolved. The job reads only what GitHub reports about each pull request, and writes
+only that label. No configuration file changes it, only `conflict-label`.
+
+- **On a push to a branch**, it checks every open pull request into that branch, since moving the
+  base is what makes most conflicts. On a push that deletes the branch, it checks nothing.
+- **On a pull request**, a promotion included, it checks that pull request alone.
+- **On a pull request from a fork**, it checks nothing. The run's token is read-only, so it leaves a
+  notice and passes, and the next push to the base labels the pull request.
+- **On a pull request from Dependabot**, it checks and labels the pull request as any other.
+
+A pull request conflicts when GitHub reports that it cannot merge, whatever its merge state, a draft
+included. The job adds the label to each one that conflicts, and removes it from each one that no
+longer does. GitHub works out in the background whether a pull request can merge. The job asks
+again about each one it does not know yet, all together, for up to five minutes. One still unknown,
+or one that has closed, keeps its label as it is.
+
+A conflict never fails the job: it passes, marked ⚠️, with the label set. It also passes, and
+labels nothing, when the repository has pull requests turned off or no open pull request targets
+the branch. It warns, and labels nothing, when the repository lacks the label, which must already
+exist. Only a `404` for the label means it is missing. Any other error there fails the job, as an
+error from another of its calls does, or a fault in the step. The summary then keeps what it did
+before.
+
+Its run summary names the event and the label, and the pull requests it added the label to or
+removed it from. A table lists each pull request checked, in the order GitHub listed them. Each row
+gives its title, whether it can merge, with GitHub's merge state such as `dirty`, and what the run
+did to its label.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+Every input is optional unless the table says Required, and a caller passes one under `with:`. The
+one Required, `expected-license`, takes the SPDX identifier of the repository's license, such as
+`MIT` or `Apache-2.0`, or `none` where the repository grants no license. With `markdownlint-config`
+empty, markdownlint reads the repository's own file at the root, and the other tools read theirs as
+[Prose Lint](#prose-lint) sets out.
+
+<!-- generated by tests/doc_blocks.py from content-checks.yml: inputs -->
+
+| Input                   | Type    | Default                                                                        | Description                                                                                                                                                                                                                                                                                                                                                   |
+| :---------------------- | :------ | :----------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `include`               | string  | `**/*.md`                                                                      | Newline-separated globs of the Markdown files to check.                                                                                                                                                                                                                                                                                                       |
+| `exclude`               | string  | Empty                                                                          | Newline-separated globs to leave out, such as vendored or generated files. node_modules is always left out.                                                                                                                                                                                                                                                   |
+| `markdownlint-config`   | string  | Empty                                                                          | Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own when it has one at its root, and otherwise markdownlint's rules with line length (MD013) and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off for every file, which Document Styling allows in place of each page's suppression. |
+| `check-spelling`        | boolean | `true`                                                                         | Check spelling with typos. A \_typos.toml, typos.toml or .typos.toml in the repository adds words and paths to leave alone.                                                                                                                                                                                                                                   |
+| `check-links`           | boolean | `true`                                                                         | Check every link and anchor with lychee, resolving '/' from the repository root. A lychee.toml or .lycheeignore at the root narrows it.                                                                                                                                                                                                                       |
+| `check-external-links`  | boolean | `true`                                                                         | Also fetch links to other sites. False checks only links within the repository.                                                                                                                                                                                                                                                                               |
+| `prettier-single-quote` | boolean | `true`                                                                         | Check with Prettier's --single-quote, which wants single quotes in front matter, link titles and the code blocks Prettier formats.                                                                                                                                                                                                                            |
+| `forbidden-characters`  | string  | `U+2014`                                                                       | Characters that may not appear anywhere in the checked files. The default is the em dash (U+2014), which Document Styling forbids.                                                                                                                                                                                                                            |
+| `banned-phrases`        | string  | The list in [`content-checks.yml`](../../.github/workflows/content-checks.yml) | Newline-separated words and phrases that may not appear outside code and link targets, matched whole and in any case. Empty turns the check off. The default is Document Styling's Plain Words and Inclusive Words lists. 'Leverage' as a noun, and 'simple', 'easy' and 'quick', need a reader's judgment, so review checks them.                            |
+| `expected-license`      | string  | Required                                                                       | The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or none for a repository that grants no license.                                                                                                                                                                                                                           |
+| `rights-statement`      | string  | `all rights reserved`                                                          | With expected-license none, words the README must contain, matched in any case, that tell readers no license is granted.                                                                                                                                                                                                                                      |
+| `conflict-label`        | string  | `status: conflict`                                                             | The label a conflicting pull request carries. It must already exist in the repository.                                                                                                                                                                                                                                                                        |
+
+<!-- end of generated block -->
+
+<!-- generated by tests/doc_blocks.py from content-checks.yml: outputs -->
+
+It sets no outputs.
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+Each job asks only for what the table below shows. The calling job grants what its jobs ask for, as
+[The Universal Rules][rules] set out. A run that a pull request from a fork starts carries a
+read-only token. Prose lint and License check only read, so they run on it as on any other pull
+request. Merge conflict cannot set a label with that token, so it leaves the pull request to the
+next push to its base. A run that Dependabot starts holds what the calling job grants, as GitHub's
+[Troubleshooting Dependabot on GitHub Actions][dependabot-actions] explains, so Merge conflict labels
+its pull request as any other.
+
+<!-- generated by tests/doc_blocks.py from content-checks.yml: jobs -->
+
+| Job            | ID               | Asks for                                                                  |
+| :------------- | :--------------- | :------------------------------------------------------------------------ |
+| Prose lint     | `prose-lint`     | `contents: read`: check out the repository                                |
+| License check  | `license-check`  | `contents: read`: check out the repository                                |
+| Merge conflict | `merge-conflict` | `pull-requests: write`: read each pull request and set its conflict label |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+Another repository calls it from its own callers for the same events, at a release's commit, as
+[Pinning A Release][pinning] sets out. This is the calling job, and its name is the first half of
+each check name, such as `content-checks / Prose lint`. It must pass `expected-license`, which has
+no default, since only the repository can state its license, as [The Universal Rules][rules] set
+out.
+
+<!-- generated by tests/doc_blocks.py from content-checks.yml: calling-job -->
+
+```yaml
+jobs:
+  content-checks:
+    name: content-checks
+    permissions:
+      contents: read # check out the repository
+      pull-requests: write # read each pull request and set its conflict label
+    uses: tannergolden/.github/.github/workflows/content-checks.yml@<release-commit> # <version>
+    with:
+      expected-license: <expected-license>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+| The run says                                                                                                                      | Because                                                                                                          | Do this                                                                                                                            |
+| :-------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
+| `<file> is a JavaScript or TypeScript configuration. …`                                                                           | A configuration in JavaScript or TypeScript is code, and the job runs none of the repository's code              | Rewrite it as a JSON or YAML file that sets rules only                                                                             |
+| `<file> loads plugins, custom rules or formatters. …` or `package.json sets a Prettier configuration that loads plugins. …`       | The configuration names `customRules`, `markdownItPlugins`, `outputFormatters` or `plugins`                      | Remove those settings, and keep the rules alone                                                                                    |
+| `<file> extends <target>, which is not a JSON or YAML file. …`                                                                    | Its `extends` names a package or a code file                                                                     | Extend a JSON or YAML file instead, or copy in the rules you need                                                                  |
+| `<file> names a shared configuration package. …` or `package.json names a shared Prettier configuration package. …`               | A `.prettierrc` file, or the `prettier` key of `package.json`, holds only the name of a package                  | Write the settings themselves in its place                                                                                         |
+| `package.yaml mentions prettier. …` or `package.yaml holds a backslash, which YAML can use to spell prettier. …`                  | The job cannot read a `package.yaml` as Prettier does, so it refuses any that could set Prettier's configuration | Move Prettier's settings to `.prettierrc.json`, and a manifest that lists prettier to `package.json`                               |
+| `markdownlint: <n> problems in <m> files`                                                                                         | A file breaks a markdownlint rule                                                                                | Fix each line the summary's table lists, by the rule it names                                                                      |
+| `Not formatted as Prettier formats it`                                                                                            | Prettier would format the file another way                                                                       | Format the file with Prettier, using the options the summary lists                                                                 |
+| `Prettier: <n> problems in <m> files`, with Prettier's own error                                                                  | Prettier cannot parse the file                                                                                   | Fix the error the row quotes                                                                                                       |
+| `'<word>' should be <correction>.` or `'<word>' in the file name should be <correction>.`                                         | typos reads the word as a misspelling                                                                            | Correct the word or the file name; where the word is right, add it to `_typos.toml`                                                |
+| `'<word>' is misspelled, and typos has no suggestion.` or `'<word>' in the file name is misspelled, and typos has no suggestion.` | The repository's typos configuration marks the word as never valid, so typos offers no correction                | Replace the word or rename the file. Where the word is right, remove the blank correction that marks it in the typos configuration |
+| `typos failed with exit code <n>.`                                                                                                | typos could not run, such as on a broken configuration                                                           | Fix what the summary quotes from typos                                                                                             |
+| `lychee exited with 2; the log above lists each broken link, or says why lychee could not run.`                                   | A link or an anchor is broken                                                                                    | Fix or remove each link the summary lists; a `.lycheeignore` at the root narrows the check                                         |
+| `lychee exited with <n>; …`, with a code other than 2                                                                             | lychee could not run, such as with code 3 on a broken configuration file                                         | Fix what the summary quotes from lychee, such as `lychee.toml`                                                                     |
+| `U+2014 is not allowed; use a comma, colon, parentheses or a spaced hyphen.`                                                      | The line holds a character from `forbidden-characters`, in code or prose                                         | Replace it with a comma, colon, parentheses or a spaced hyphen                                                                     |
+| `'<phrase>': say it plainly.`                                                                                                     | The line holds a phrase from `banned-phrases`, outside code                                                      | Say it in plain words; to name the phrase itself, put it in inline code                                                            |
+| `<step> failed, so no check ran; its log says why.`                                                                               | Check out, Set up Node.js or List the files failed                                                               | Read that step's log for the cause                                                                                                 |
+| `Its step, <step>, stopped with exit code <n>: …` or `Its step, <step>, failed before it finished; …`                             | A tool could not run, or its step failed before the tool ran                                                     | Fix the cause the summary quotes, or the step's log gives, such as a broken configuration file                                     |
+| `Prose lint: no files to check`                                                                                                   | No tracked file matches `include` outside `exclude`, and the job passes                                          | Check the globs the summary lists, if files should have been checked                                                               |
+| `GitHub detects no license file; the repository's license is <id>.`                                                               | GitHub detects no license at the commit checked, or the call failed, which the summary says                      | Add the license file at the root, as [The License][license] sets out, or run the job again if the call failed                      |
+| `GitHub detects the license as <id>, but the repository's license is <id>.`                                                       | The license file holds another license, or `expected-license` differs from GitHub's identifier, case included    | Correct whichever is wrong: the license file, or the identifier the caller passes                                                  |
+| `This repository grants no license, yet it holds <file>.`                                                                         | `expected-license` is `none`, but a license file sits at the root, or GitHub detects one                         | Remove the license file, or pass its SPDX identifier in `expected-license`                                                         |
+| `The README must say '<words>', so readers know no license is granted.`                                                           | The README in `.github`, the root or `docs` lacks the words in `rights-statement`, or there is none              | Add the words to the README, as [The License][license] sets out                                                                    |
+| `License check: could not finish`                                                                                                 | Check out failed, or the check stopped before it reached a result                                                | Read the step's log for the cause                                                                                                  |
+| `The label '<label>' does not exist here, so none is set.`                                                                        | The repository lacks the conflict label, so the job checked no pull request, and passes                          | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks     |
+| `A pull request from a fork is labeled on the next push to its base, since this run's token is read-only.`                        | The run a fork's pull request starts cannot set a label, and the job passes                                      | Wait for the next push to the base, which checks the pull request                                                                  |
+| `#<n> conflicts, labeled` or `<k> of <n> pull requests conflict`                                                                  | GitHub reports that the branch cannot merge into its base, and the job passes                                    | Resolve the conflict on the branch; the next run that checks it takes the label off                                                |
+| `#<n>: mergeability unknown, so its label is left as it is.`                                                                      | GitHub had not worked out whether it can merge within five minutes                                               | Wait for the next run that checks it, which sets the label                                                                         |
+| `The call <call> failed: <error>.`                                                                                                | GitHub answered a call with an error, such as anything but a `404` for the label, so the job failed              | Run the job again; the summary lists what the run did before the call failed                                                       |
+| `The step stopped on <error>: …`                                                                                                  | The step met a fault of its own, and the log holds the traceback                                                 | Read the traceback in the step's log                                                                                               |
+
+---
+
+## 🔗 See Also
+
+- [Document Styling & Formatting][styling]: the writing rules Prose lint checks, and the tools that
+  check a document.
+- [Repository Hygiene][hygiene]: the license file, or the README line, each repository holds.
+- [Repository Labels][labels]: the `status: conflict` label, and who applies it.
+- [Universal Workflows][universal]: why these jobs share one file, and how a repository calls them.
+- [Repository Settings Workflow](../operations/Repository-Settings-Workflow.md): how the shared
+  labels reach every repository.
+- [Callers](../references/Callers.md): which of this repository's callers run it, and what each
+  grants.
+- [Documentation](../README.md): every page about what this repository provides.
+
+[styling]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md
+[plain-words]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md#plain-words
+[inclusive-words]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md#inclusive-words
+[hygiene]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md
+[license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
+[labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
+[may-change]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-repository-may-change
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[dependabot-actions]: https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions
+
+---
+
+<div align="center">
+
+**Every pull request and push, read for its words, its license and its conflicts.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
