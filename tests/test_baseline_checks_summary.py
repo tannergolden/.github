@@ -432,6 +432,18 @@ class Gitleaks(unittest.TestCase):
             "- **Ignore file:** `.gitleaksignore` from the checked-out merge", result.summary
         )
 
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.scan(HEAD_REF=head, LONG_LIVED=written)
+                self.assertIn(
+                    "- **Configuration:** `.gitleaks.toml` from the checked-out merge, which this "
+                    "promotion carries",
+                    result.summary,
+                )
+
     def test_without_a_configuration_the_default_rules_are_named(self):
         self.repo.git("rm", "-q", ".gitleaks.toml")
         self.repo.git("commit", "-q", "-m", "chore: drop the configuration")
