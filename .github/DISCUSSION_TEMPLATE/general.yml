@@ -12,6 +12,7 @@ body:
       options:
         - A general discussion
         - A problem report
+        - An accessibility barrier
         - Feedback
         - An introduction
         - An event or meeting
@@ -24,7 +25,7 @@ body:
     id: message
     attributes:
       label: 💬 Message
-      description: What you want to talk about. Reporting a problem? Say what happened, what you expected, how to reproduce it and the version or page.
+      description: What you want to talk about. Reporting a problem? Say what happened, what you expected, how to reproduce it and the version or page, and for a barrier, what you use to get around, such as a screen reader.
     validations:
       required: true
   - type: input
