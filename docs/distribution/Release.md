@@ -141,7 +141,9 @@ Once the tag passes, the job looks for a GitHub release on the tag:
 
 - **The tag has no release yet.** The job creates one from the tag, titled with it, with GitHub's
   generated notes. It is a draft, or published, as `draft` sets, and marked as a pre-release when
-  the tag is a candidate.
+  the tag is a candidate. The job names no target, so GitHub records the default branch as the
+  release's target. The target is informational: GitHub creates the tag from a target only when
+  the tag does not exist yet, and here the tag, pushed first, sets the code the release holds.
 - **The caller's build drafted one with no notes.** The build made the draft before the tag existed,
   and the job fills in its notes.
 - **The release has notes, or is published.** The job leaves it as it is, and the log says
