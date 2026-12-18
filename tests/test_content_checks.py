@@ -50,9 +50,10 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             "content-checks.yml", "prose-lint", "Refuse configuration that runs code"
         )
 
-    def refuse(self, files, config=""):
+    def refuse(self, files, config="", **more):
         """Runs the step over a repository that tracks these files, with markdownlint-config set to
-        CONFIG; returns the run and the reason given for each path it refuses."""
+        CONFIG and the step's env holding MORE; returns the run and the reason given for each path
+        it refuses."""
         with tempfile.TemporaryDirectory() as folder:
             env = {"PATH": os.environ["PATH"], "HOME": folder}
             subprocess.run(
@@ -62,7 +63,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(folder, name).write_text(text, encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
-            result = run(self.script, {"CONFIG": config}, cwd=folder)
+            result = run(self.script, {"CONFIG": config, **more}, cwd=folder)
         found = re.findall(
             r"::error file=([^,]+),title=Prose lint::\S+ (.+?)\. This check", result.log
         )
@@ -193,6 +194,37 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 self.assertEqual(result.code, 1, result.log)
                 self.assertEqual(refused, {config: why})
                 self.assertEqual(result.log.count("::error "), 1, result.log)
+
+    def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
+        # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
+        # package after comments that hold quotes, and is refused.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "// Prettier's settings\n{semi: false}\n",
+                "b/.prettierrc.json5": "// Prettier's\n/* 'shared' */ '@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(refused, {"b/.prettierrc.json5": "names a shared configuration package"})
+        self.assertEqual(result.code, 1, result.log)
+
+    def test_long_runs_of_json5_comments_are_read_in_one_pass(self):
+        # Read once for each way to split it into comments, a run of 40 slashes took 8.7 seconds,
+        # each slash more about 1.6 times as long, and 22 empty block comments half a second,
+        # each one more twice as long. bash runs BASH_ENV first, so the step gets 10 seconds of
+        # CPU time, where one pass takes a few milliseconds.
+        with tempfile.TemporaryDirectory() as folder:
+            limit = Path(folder, "bash_env")
+            limit.write_text("ulimit -t 10\n", encoding="utf-8")
+            result, refused = self.refuse(
+                {
+                    "a/.prettierrc.json5": "/" * 200 + "\n{semi: false}\n",
+                    "b/.prettierrc.json5": "/**/" * 200 + "\n{semi: false}\n",
+                    "c/.prettierrc.json5": "/**/" * 200 + "\n'@acme/prettier-config'\n",
+                },
+                BASH_ENV=limit,
+            )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(refused, {"c/.prettierrc.json5": "names a shared configuration package"})
 
 
 # What typos 1.53.0 printed, run as the step runs it, over a repository holding a misspelled file
