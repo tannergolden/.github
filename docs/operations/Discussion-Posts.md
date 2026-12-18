@@ -186,8 +186,10 @@ and changes, and its message holds:
   discussions started.
 - **Releases**: each one published that month. In a month with none, a line after Coming up names
   the most recent release instead.
-- **Changes merged**: each change by group, with its author and day. Merged is not released, so it
-  names the month's releases that may hold some, and says the rest ship in a later release.
+- **Changes merged**: each change by group, with its author and day. The groups follow the release
+  notes' order, so a change labeled both `type: bug` and `type: accessibility` shows under
+  Accessibility, as it does there. Merged is not released, so it names the month's releases that
+  may hold some, and says the rest ship in a later release.
 - **Issues**: what the closed ones were closed as, and how many of those opened are still open.
 - **Most discussed**: up to three issues or pull requests updated that month with the most
   comments in all.

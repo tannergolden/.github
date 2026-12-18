@@ -136,21 +136,24 @@ DONE = (
     ("closed", "closed", ("post", "posts")),
 )
 # The groups a change falls in, in the order posts list them: by its "type:" label, or else by the
-# type its Conventional Commits title gives.
+# type its Conventional Commits title gives. A change with two "type:" labels goes in the first
+# group here, which is the order .github/release.yml checks the same labels for the release notes:
+# a label added by hand, such as "type: accessibility", before the one its title adds. The groups
+# the notes leave out, refactors, tests and style, come last.
 GROUPS = (
+    ("Security", {"security"}, {"security"}),
+    ("Deprecations", {"deprecation"}, set()),
+    ("Accessibility", {"accessibility"}, set()),
     ("Features", {"feature"}, {"feat"}),
     ("Fixes", {"bug"}, {"fix"}),
-    ("Security", {"security"}, {"security"}),
     ("Performance", {"performance"}, {"perf"}),
-    ("Accessibility", {"accessibility"}, set()),
-    ("Deprecations", {"deprecation"}, set()),
+    ("Reverts", {"revert"}, {"revert"}),
     ("Docs", {"documentation"}, {"docs"}),
+    ("Build and CI", {"build", "ci"}, {"build", "ci"}),
+    ("Chores", {"chore"}, {"chore"}),
     ("Refactors", {"refactor"}, {"refactor"}),
     ("Tests", {"tests"}, {"test"}),
-    ("Build and CI", {"build", "ci"}, {"build", "ci"}),
     ("Style", {"style"}, {"style"}),
-    ("Reverts", {"revert"}, {"revert"}),
-    ("Chores", {"chore"}, {"chore"}),
 )
 OTHER = "Other changes"
 # The days at the start of a month on which a scheduled run posts the month before's summary if
