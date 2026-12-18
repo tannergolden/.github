@@ -1,6 +1,7 @@
 """What the default branch's workflow files decide: the checks rulesets require, whether CodeQL runs
 as a workflow, and which outside actions are allowed."""
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -22,6 +23,11 @@ from fake_api import (
 )
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+# The breaking-change check, whose interface() reports what a calling job must grant a workflow.
+INTERFACE = WORKFLOWS.parent / "scripts" / "workflow-interface.py"
+spec = importlib.util.spec_from_file_location("workflow_interface", INTERFACE)
+wi = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wi)
 SHARED_BASELINE_CHECKS = (
     "jobs:\n  secret-scan:\n    name: Gitleaks\n    runs-on: ubuntu-24.04\n    steps: []\n"
 )
@@ -799,6 +805,47 @@ class CallerConcurrency(unittest.TestCase):
             "key the group on nothing that differs between runs",
         )
         self.assertIs(concurrency.get("cancel-in-progress"), False)
+
+
+@needs_yq
+class CallerGrants(unittest.TestCase):
+    """GitHub fails a run at its start when a job of a called workflow asks for more than its
+    calling job grants, so each calling job here grants at least what workflow-interface.py reports
+    the called file's jobs ask for. A calling job without a permissions: block of its own grants
+    the caller's top-level one, so the test compares that one, and says which one it compared.
+    Where the caller has no top-level block either, GitHub gives the repository's default grant,
+    which no file holds, so the test compares an empty grant and still names the top-level one.
+    That is stricter than GitHub, never looser, so it passes no caller GitHub would fail; and every
+    caller here sets permissions: {} at the top."""
+
+    def test_each_calling_job_grants_what_the_workflow_it_calls_asks_for(self):
+        callers, shared = workflows()
+        checked = 0
+        for path, workflow in callers:
+            for job_id, job in (workflow.get("jobs") or {}).items():
+                called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
+                if not called:
+                    continue
+                checked += 1
+                if "permissions" in job:
+                    compared, grants = "its own permissions", wi.permissions(job["permissions"])
+                else:
+                    compared = "the caller's top-level permissions"
+                    grants = wi.permissions(workflow.get("permissions"))
+                asks = wi.interface(shared[called.group(1)])["permissions"]
+                short = [
+                    f"{scope}: {wi.level_name(level)}"
+                    for scope, level in sorted(asks.items())
+                    if max(grants.get(scope, 0), grants.get("*", 0)) < level
+                ]
+                with self.subTest(caller=path.name, job=job_id, compared=compared):
+                    self.assertEqual(
+                        short,
+                        [],
+                        f"grant these in {compared}: {called.group(1)} asks for them, and GitHub "
+                        "fails the run at its start without them",
+                    )
+        self.assertTrue(checked, "found no calling job to check")
 
 
 @needs_yq
