@@ -1208,9 +1208,15 @@ class Run:
 
     def release_for_tag(self, tag):
         """Announce the release of a pushed TAG if the release workflow published it at once. A
-        published release starts no run of its own when this run's token published it. Only a 404
-        means the tag has no release yet: any other error fails the run, rather than passing for
-        a release still to come and leaving a published one unannounced."""
+        published release starts no run of its own when this run's token published it. A
+        pre-release's tag, such as v1.0.0-rc.4, gets no announcement, so its release goes unread.
+        Only a 404 means the tag has no release yet: any other error fails the run, rather than
+        passing for a release still to come and leaving a published one unannounced."""
+        # A hyphen before any build metadata marks a pre-release, as the release workflow reads it.
+        if "-" in tag.split("+", 1)[0]:
+            print("A pre-release gets no announcement.")
+            self.notes.append("It is a pre-release, which gets no announcement.")
+            return
         try:
             release = self.api.first(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
         except subprocess.CalledProcessError as error:

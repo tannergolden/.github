@@ -135,8 +135,10 @@ the job posts the release post as a reply under it, without the form's checkboxe
 **On a pushed tag**, the job posts the tag's release the same way, when the
 [Release](../distribution/Release.md) workflow published it at once. A release that run's
 token publishes starts no run of its own, so the 🏷️ Release Tag caller calls this job after its
-`release` job. A tag whose release is missing or still a draft gets no post yet, and the summary
-says `No published release was found for it, so its post waits for one.` Publishing the draft then
+`release` job. A tag with a pre-release part, such as `v1.0.0-rc.4`, gets no post, and the summary
+says `It is a pre-release, which gets no announcement.` Any other tag whose release is missing or
+still a draft gets no post yet, and the summary says
+`No published release was found for it, so its post waits for one.` Publishing the draft then
 starts the run that posts it. Only a 404 means the release is not out yet. Any other error reading
 it fails the run, so a published release is never left unannounced.
 

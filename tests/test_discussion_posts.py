@@ -574,6 +574,21 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("v2.0.0 has no published release yet", out)
 
+    def test_a_pre_release_tag_push_says_it_gets_no_announcement(self):
+        # A pre-release gets no post once published either, so the run says so rather than wait
+        # for its release. A hyphen before any build metadata marks one, as the release workflow
+        # reads a tag; a hyphen in build metadata alone does not.
+        for tag in ("v2.0.0-rc.1", "v2.0.0-rc.1+build.5"):
+            with self.subTest(tag=tag):
+                fake = self.fake(discussion_url=None)
+                _, out = run(fake, "push", {"ref": f"refs/tags/{tag}"})
+                self.assertIn("A pre-release gets no announcement.", out)
+                self.assertNotIn("has no published release yet", out)
+                self.assertEqual([p for p in fake.reads if "/releases/tags/" in p], [])
+                self.assertEqual(fake.mutations, [])
+        _, out = run(self.fake(discussion_url=None), "push", {"ref": "refs/tags/v2.0.0+build-5"})
+        self.assertIn("v2.0.0+build-5 has no published release yet", out)
+
     def test_a_tag_push_fails_when_github_will_not_say_whether_its_release_is_out(self):
         # Only a 404 means the tag has no release yet. A refused or failed read fails the run,
         # rather than passing for a release still to come and leaving a published one
@@ -2213,6 +2228,14 @@ class RunSummary(unittest.TestCase):
                 {},
                 "Ran for the push of the tag `v2.0.0`. No published release was found for it, so "
                 "its post waits for one.",
+            ),
+            (
+                FakeGitHub(),
+                "push",
+                {"ref": "refs/tags/v2.0.0-rc.1"},
+                {},
+                "Ran for the push of the tag `v2.0.0-rc.1`. It is a pre-release, which gets no "
+                "announcement.",
             ),
             (
                 FakeGitHub(),
