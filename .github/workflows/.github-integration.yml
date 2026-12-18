@@ -102,7 +102,6 @@ jobs:
         # brought it.
         if: github.event_name == 'pull_request'
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -111,6 +110,11 @@ jobs:
           LONG_LIVED: Experimental, Development, Preview, Release
         run: |
           set -euo pipefail
+          # The base is the first parent of the merge commit GitHub tests, which it builds on the
+          # base branch's tip. The event's base.sha can name an older commit, such as when another
+          # pull request merged moments before, and a change that came in with that one would then
+          # count as this pull request's.
+          base=$(git rev-parse HEAD^1)
           # A topic pull request is judged by the base's copy of the script, so editing the script
           # cannot loosen the check on the same pull request; editing this step could, and shows in
           # the diff. Only a base without the script, before the check first merges, runs the head's.
@@ -126,10 +130,10 @@ jobs:
           fi
           script="${RUNNER_TEMP}/workflow-interface.py"
           if [ "$promotion" = true ] \
-            || ! git show "${BASE}:.github/scripts/workflow-interface.py" > "$script" 2> /dev/null; then
+            || ! git show "${base}:.github/scripts/workflow-interface.py" > "$script" 2> /dev/null; then
             cp .github/scripts/workflow-interface.py "$script"
           fi
-          PROMOTION="$promotion" python3 -I "$script"
+          BASE="$base" PROMOTION="$promotion" python3 -I "$script"
 
       - name: Lint and format-check the Python
         # Runs after a failed interface check too, so one run reports both.
