@@ -40,6 +40,7 @@ ENV = {
     "REPOSITORY": "owner/repo",
     "TAG": "v1.2.0",
     "PREVIOUS": "v1.1.0",
+    "NOTES_START": "v1.1.0",
     "CHECKOUT": "success",
     "SOURCE": "success",
     "SCRIPT": "success",
@@ -146,7 +147,7 @@ class Summarize(unittest.TestCase):
         url = "https://github.com/owner/repo/releases/tag/v0.1.0-rc.1"
         self.leave("release-check.json", PASSED)
         self.leave("release-draft", record("created", url, "false", "true"))
-        summary = self.summarize(TAG="v0.1.0-rc.1", PREVIOUS="")
+        summary = self.summarize(TAG="v0.1.0-rc.1", PREVIOUS="", NOTES_START="")
         self.assertTrue(summary.startswith("### ✅ Release: published `v0.1.0-rc.1`\n"))
         self.assertIn(
             f"- **Release:** [`v0.1.0-rc.1`]({url}), published, marked as a pre-release\n"
@@ -158,7 +159,17 @@ class Summarize(unittest.TestCase):
         self.assertIn(
             "- **Notes:** generated with no start tag, since the version check named no previous "
             "release, so GitHub chose where they start\n",
-            self.summarize(PREVIOUS=""),
+            self.summarize(PREVIOUS="", NOTES_START=""),
+        )
+
+    def test_a_first_release_s_notes_start_at_its_first_released_candidate(self):
+        self.leave("release-check.json", PASSED)
+        self.leave("release-draft", record("created"))
+        summary = self.summarize(TAG="v1.0.0", PREVIOUS="", NOTES_START="v1.0.0-rc.1")
+        self.assertIn(
+            "- **Notes:** generated from the pull requests merged since `v1.0.0-rc.1`, the "
+            "version's first released candidate, as no stable release comes before it\n",
+            summary,
         )
 
     def test_a_build_s_draft_gets_its_notes_filled_in(self):
@@ -346,7 +357,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
         base = {
             "REPOSITORY": "owner/repo",
             "TAG": "v1.2.0",
-            "PREVIOUS": "v1.1.0",
+            "NOTES_START": "v1.1.0",
             "DRAFT": "true",
             "DEFAULT_BRANCH": "Development",
             "RUNNER_TEMP": str(self.runner),
@@ -428,6 +439,28 @@ class StepsLeaveTheirParts(unittest.TestCase):
         summary = self.summarize(TAG="v1.2.0-rc.1")
         self.assertTrue(summary.startswith("### ✅ Release: published `v1.2.0-rc.1`\n"))
         self.assertIn(f"[`v1.2.0-rc.1`]({url}), published, marked as a pre-release", summary)
+
+    def test_a_first_release_s_notes_start_where_the_check_says(self):
+        result = self.draft(
+            route(r"/releases\?per_page=100", []),
+            route(r"^$", f"{URL}\n"),
+            TAG="v1.0.0",
+            NOTES_START="v1.0.0-rc.1",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        create = next(c for c in result.calls if c[:2] == ["release", "create"])
+        self.assertEqual(create[create.index("--notes-start-tag") + 1], "v1.0.0-rc.1")
+        # A build's draft gets its notes from the same start.
+        result = self.draft(
+            route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.0.0")]),
+            route(r"/releases/generate-notes$", {"name": "v1.0.0", "body": "notes"}, method="POST"),
+            route(r"/releases/5$", "{}", method="PATCH"),
+            TAG="v1.0.0",
+            NOTES_START="v1.0.0-rc.1",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        notes = next(c for c in result.calls if any("generate-notes" in a for a in c))
+        self.assertIn("previous_tag_name=v1.0.0-rc.1", notes)
 
     def test_a_build_s_empty_draft_is_filled_in(self):
         result = self.draft(

@@ -148,8 +148,11 @@ Once the tag passes, the job looks for a GitHub release on the tag:
   `The release for <tag> already has notes or is published, so it is left as it is: <url>`.
 
 The release is the one thing the job writes: it sets no label, opens no issue and posts no
-comment. The notes list the pull requests merged since the previous release. For a first release,
-the job names GitHub no start tag, so GitHub chooses where the notes start.
+comment. The notes list the pull requests merged since the previous release. A release with none
+starts its notes at its version's first released candidate, where it has one: GitHub would choose
+the start, and might take the last candidate, which holds the same code, so the notes would list
+nothing. With no such candidate, as for a candidate before the first release, the job names
+GitHub no start tag, so GitHub chooses where the notes start. The summary says where they start.
 
 GitHub sorts the notes into groups by the calling repository's own `.github/release.yml`, which it
 never takes from the account's `.github` repository, as it would a community health file. The job
