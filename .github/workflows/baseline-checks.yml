@@ -842,7 +842,11 @@ jobs:
               else:
                   z = "✅", f"no findings in {plural(len(audited), 'file')}" if audited else "no findings", []
 
-          lead = "Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+          # actionlint also runs the shellcheck on the runner's PATH, which no step here pins, on each
+          # run: script.
+          lead = ("Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+                  " actionlint also checks each `run:` script with the runner's shellcheck, whose findings a repository can ignore"
+                  " in `.github/actionlint.yaml`.")
           if env["INSTALL"] != "success":
               icon, words = "❌", "could not finish"
               lead += (" Installing them failed, so neither ran; the log of that step says why." if env["INSTALL"] == "failure"

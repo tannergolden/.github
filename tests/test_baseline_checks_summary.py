@@ -819,7 +819,9 @@ class WorkflowLint(unittest.TestCase):
             summary,
             "### ✅ Workflow lint: no problems in 3 files\n\n"
             "Checked the GitHub Actions files with actionlint, for syntax and expression errors, "
-            "and with zizmor, for security flaws.\n\n"
+            "and with zizmor, for security flaws. actionlint also checks each `run:` script with "
+            "the runner's shellcheck, whose findings a repository can ignore in "
+            "`.github/actionlint.yaml`.\n\n"
             "- **Files checked:** 3\n"
             "- **actionlint:** 1.7.12\n"
             "- **zizmor:** 1.33.1, persona `regular`, minimum severity `low`, offline\n\n"
