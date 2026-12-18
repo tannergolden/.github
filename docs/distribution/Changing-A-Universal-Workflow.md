@@ -121,8 +121,8 @@ the repository's root.
 
 6. **Lint the Markdown** as Prose lint does. This repository holds no markdownlint configuration, so
    write the job's default one first. The commands read the files Git tracks, so add a page you
-   create to Git before you run them. lychee runs with `--offline`, since this repository's callers
-   pass `check-external-links: false`:
+   create to Git before you run them. lychee runs with `--offline`, since Prose lint fetches no
+   link to another site unless a caller passes `check-external-links: true`:
 
    ```bash
    dir="$(mktemp -d)"
