@@ -145,10 +145,11 @@ jobs:
           # A topic pull request is judged by the base's copy of the script, so editing the script
           # cannot loosen the check on the same pull request; editing this step could, and shows in
           # the diff. Only a base without the script, before the check first merges, runs the head's.
-          # A promotion or the back-merge, from a long-lived branch of this repository, runs the
-          # copy it carries, which passes it: each change in it was judged on its topic pull
-          # request, and the base's copy changes only through this pull request, so a fault in that
-          # copy could never be fixed. Branch names hold no spaces, so the list drops its spaces.
+          # A promotion, from a long-lived branch of this repository, runs the copy it carries,
+          # which passes it: each change in it was judged on its topic pull request, and the base's
+          # copy changes only through this pull request, so a fault in that copy could never be
+          # fixed. A back-merge comes from a branch of its own, so it runs the base's copy, as a
+          # topic pull request does. Branch names hold no spaces, so the list drops its spaces.
           promotion=false
           if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] \
             && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then

@@ -74,8 +74,10 @@ A pull request the check flags passes in one of three ways, and the run lists ea
 - **It says why no caller breaks**, with a line in its description's Validation section that starts
   `Not breaking:` and gives the reason, such as a renamed job that no ruleset requires.
   [Validation][pr-validation] asks for that line.
-- **It is a promotion**, or the back-merge, from one long-lived branch of this repository to
-  another. Each change in it was judged on the topic pull request that brought it.
+- **It is a promotion**, from one long-lived branch of this repository to another. Each change in
+  it was judged on the topic pull request that brought it. A back-merge comes from a branch of its
+  own, so it is judged as a topic pull request is: where the hotfix it brings back changed an
+  interface, its description gives the hotfix's `Not breaking:` line again.
 
 The check reads the description as
 [Pull Request Checks](Pull-Request-Checks.md#conventional-commits) does, so a footer or a
