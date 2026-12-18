@@ -284,6 +284,27 @@ class SizeLabel(unittest.TestCase):
             "- **Label:** `size: medium` does not exist here, so none was added", result.summary
         )
 
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with no size label.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.size(routes=[failing, *self.routes([changed("a.py", 60)])])
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request size::The call GET "
+            "repos/owner/repo/labels/size%253A%2520medium failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Size label: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/size%3A%20medium` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+
     def test_an_extra_large_pull_request_fails_where_the_caller_asks(self):
         result = self.size([changed("a.py", 1500)], FAIL_ON_EXTRA_LARGE="true")
         self.assertEqual(result.code, 1)
@@ -738,6 +759,27 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Labels now:** none", result.summary)
+
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with the label left off.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.label([], failing, TITLE="fix: 🐛 a", INHERITED="")
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request labels::The call GET "
+            "repos/owner/repo/labels/semver%253A%2520patch failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Type and semver labels: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/semver%3A%20patch` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
 
     def test_a_dependabot_fix_takes_the_security_label(self):
         result = self.label(
