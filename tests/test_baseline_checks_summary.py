@@ -473,16 +473,39 @@ class Gitleaks(unittest.TestCase):
             result.summary,
         )
 
-    def test_a_sha1_repository_is_refused_with_a_summary(self):
+    def test_a_sha1_repository_is_scanned_and_its_commits_linked(self):
+        # Its IDs are 40 characters, and the null ID of a ref a push creates or deletes is 40
+        # zeros, so the summary reads both as it reads a SHA-256 repository's.
         self.repo = Repo(self.folder / "sha1", object_format="sha1")
-        result = self.push(self.base, self.head)
-        self.assertEqual(result.code, 1, result.log)
-        self.assertEqual(
-            result.summary,
-            "### ❌ Gitleaks: not a SHA-256 repository\n\n"
-            "This workflow scans SHA-256 repositories only, so it scanned nothing here.\n",
-        )
-        self.assertFalse(self.calls.exists())
+        base = self.repo.commit({".gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        self.repo.commit({"a.txt": "a\n"})
+        head = self.repo.commit({"b.txt": "b\n"})
+        self.assertEqual(len(head), 40)
+        with self.subTest("a pull request with a leak"):
+            result = self.scan(leaks=[leak(commit=head)], status=2, BASE_SHA=base, HEAD_SHA=head)
+            self.assertEqual(result.code, 1, result.log)
+            self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 1 leak in 2 commits\n"))
+            self.assertIn(f"- **Range:** {self.compared(base, head)}\n", result.summary)
+            commit = f"[`{head[:12]}`]({SERVER}/owner/repo/commit/{head})"
+            self.assertIn(f"| `test-marker` | `cfg.ini` | 1 | {commit} |\n", result.summary)
+        self.repo.git("update-ref", "refs/remotes/origin/Development", base)
+        with self.subTest("a created branch"):
+            result = self.push("0" * 40, head, REF_NAME="feat/x")
+            self.assertEqual(result.code, 0, result.log)
+            self.assertIn(
+                "This push created the branch `feat/x`, so no earlier commit marks where its new "
+                "commits start.",
+                result.summary,
+            )
+            self.assertIn("- **Commits in range:** 2\n", result.summary)
+        with self.subTest("a deleted branch"):
+            result = self.push(head, "0" * 40)
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(
+                result.summary,
+                "### ➖ Gitleaks: nothing to scan\n\n"
+                "This push deleted `Development`, so it added no commits to scan.\n",
+            )
 
     def test_a_named_configuration_that_is_missing_stops_the_scan_with_a_summary(self):
         result = self.scan(CONFIG_PATH="ci/gitleaks.toml")
