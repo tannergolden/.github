@@ -1012,6 +1012,23 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs["bump"], "minor")
 
+    def test_on_a_single_branch_a_candidate_behind_the_tip_lacks_no_hotfix(self):
+        self.commit("feat(a): ✨ one")
+        self.tag("v0.1.0", "Development")
+        code, log, _ = self.run_main("v0.1.0", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.released.add("v0.1.0")
+        self.commit("feat(a): ✨ two")
+        self.commit("fix(a): 🐛 three")
+        self.tag("v0.2.0-rc.1", "Development~1")
+        code, log, outputs = self.run_main("v0.2.0-rc.1", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["version"], "0.2.0-rc.1")
+        self.assertIn(
+            "- **Hotfixes:** none to hold, since candidates and releases share `Development`\n",
+            self.check["markdown"],
+        )
+
     def test_a_release_must_hold_what_its_candidate_held(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
