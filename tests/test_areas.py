@@ -2,7 +2,11 @@
 security, Actions and labels, in a dry run and when applying, and what a private repository's
 notes and errors leave out of the public log."""
 
+import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -23,6 +27,19 @@ from fake_api import (
 
 def ruleset_listing(*names):
     return (200, [{"id": n, "name": name} for n, name in enumerate(names, 1)])
+
+
+def refusing_yq(folder, said):
+    """A PATH whose yq refuses every file with SAID on stderr and exit code 1, as the runner's yq
+    refuses a file that holds .inf."""
+    bin_dir = Path(folder, "bin")
+    bin_dir.mkdir()
+    yq = bin_dir / "yq"
+    yq.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nsys.exit({said!r})\n", encoding="utf-8"
+    )
+    yq.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
 
 class Applying(unittest.TestCase):
@@ -543,6 +560,88 @@ class Actions(unittest.TestCase):
         )
 
 
+class WorkflowReads(unittest.TestCase):
+    """Only a 404 for the workflows folder means the default branch has none. Any other failure to
+    read the workflows is an error, and the allowed actions, CodeQL default setup and the rulesets,
+    which they decide, stay as they are."""
+
+    UNREAD = "so the allowed actions, CodeQL default setup and the rulesets stay as they are"
+
+    def routes(self, m):
+        """A repository a run would change in each of those: every action allowed, default setup
+        off and no rulesets. Everything else is in line."""
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        routes["labels"] = (200, in_line_labels(m))
+        return routes
+
+    def test_a_missing_workflows_folder_means_none(self):
+        m = load(apply=True)
+        routes = self.routes(m)
+        routes["contents/.github/workflows"] = (404, {"message": "Not Found"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m))
+        self.assertEqual(run.errors, [])
+        self.assertEqual(
+            {path.split("/x/", 1)[1] for _, path in fake.writes()},
+            {
+                "actions/permissions",
+                "actions/permissions/selected-actions",
+                "code-scanning/default-setup",
+                "rulesets",
+            },
+        )
+
+    def test_a_failed_listing_changes_nothing_the_workflows_decide(self):
+        m = load(apply=True)
+        routes = self.routes(m)
+        routes["contents/.github/workflows"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m))
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [f"could not read the default branch's workflows, {self.UNREAD}: 502 Server Error"],
+        )
+
+    def test_a_file_that_cannot_be_fetched_changes_nothing_they_decide(self):
+        m = load(apply=True)
+        routes = self.routes(m)
+        listed = [{"type": "file", "name": "ci.yml", "path": ".github/workflows/ci.yml"}]
+        routes["contents/.github/workflows"] = (200, listed)
+        routes["contents/.github/workflows/ci.yml"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m))
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                f"could not read .github/workflows/ci.yml on the default branch, {self.UNREAD}: "
+                "502 Server Error"
+            ],
+        )
+
+    def test_a_file_yq_cannot_parse_changes_nothing_they_decide(self):
+        m = load(apply=True)
+        workflow = f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}"
+        fake = Fake(self.routes(m), files={workflow: "on: push\nenv:\n  LIMIT: .inf\n"})
+        refused = "Error: json: unsupported value: +Inf"
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.dict(os.environ, {"PATH": refusing_yq(folder, refused)}),
+        ):
+            run = area(m, fake, repo(m))
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                f"could not read .github/workflows/ci.yml on the default branch, {self.UNREAD}: "
+                f"yq exited with 1: {refused}"
+            ],
+        )
+
+
 class Labels(unittest.TestCase):
     def test_labels_in_line_change_nothing_whatever_the_color_case(self):
         m = load()
@@ -658,6 +757,25 @@ class PrivateNames(unittest.TestCase):
             [
                 "a workflow filters its pull_request trigger by paths, so no ruleset requires its "
                 "checks: every required check runs on every pull request (Branch Protection)"
+            ],
+        )
+
+    def test_a_workflow_yq_cannot_parse_is_neither_named_nor_quoted(self):
+        # yq's error can quote the file it refuses.
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        text = "on: push\nenv:\n  LIMIT: 99999999999999999999\n"
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": text})
+        refused = 'Error: strconv.ParseInt: parsing "99999999999999999999": value out of range'
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.dict(os.environ, {"PATH": refusing_yq(folder, refused)}),
+        ):
+            run.actions()
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read a workflow on the default branch, so the allowed actions, CodeQL "
+                "default setup and the rulesets stay as they are"
             ],
         )
 
