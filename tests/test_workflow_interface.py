@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fake_api import needs_yq
+from fake_api import load, needs_yq
 from fake_gh import step
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +63,14 @@ class Interface(unittest.TestCase):
     def test_a_job_is_named_by_its_name_or_else_its_id(self):
         doc = workflow(jobs={"size": {"name": "Size label"}, "test": {}})
         self.assertEqual(set(wi.interface(doc)["checks"]), {"Size label", "test"})
+        self.assertEqual(wi.interface(doc)["jobs"], {"size", "test"})
+
+    def test_check_jobs_is_read_from_the_settings_script_as_written(self):
+        # The script reads its settings from the environment when it runs, so it is never run.
+        text = 'import os\nOWNER = os.environ["OWNER"]\nCHECK_JOBS = {\n    "a": {"x", "y"},\n}\n'
+        self.assertEqual(wi.check_jobs(text), {"a": {"x", "y"}})
+        with self.assertRaises(ValueError):
+            wi.check_jobs("CHECKS = {}\n")
 
 
 class Breaking(unittest.TestCase):
@@ -143,6 +151,32 @@ class Breaking(unittest.TestCase):
             ["job 'Size label' is removed or renamed, which renames its check"],
         )
         self.assertEqual(breaking(old, workflow(jobs={"b": {"name": "Size label"}, "c": {}})), [])
+
+    def test_removing_or_renaming_a_required_job_s_id_breaks(self):
+        # The settings workflow finds each check a ruleset requires by its job's ID, so after a
+        # renamed ID a ruleset it creates goes without the check, though the check's name stays.
+        # Any other job's ID may change.
+        old = workflow(jobs={"commit-lint": {"name": "Commits"}, "label": {"name": "Label"}})
+        new = workflow(
+            jobs={"conventional-commits": {"name": "Commits"}, "labels": {"name": "Label"}}
+        )
+        message = (
+            "job ID 'commit-lint' is removed or renamed, and the settings workflow finds its "
+            "required check by that ID"
+        )
+        required = {"commit-lint", "sign-off"}
+        found, _ = wi.compare(wi.interface(old), wi.interface(new), required)
+        self.assertEqual(found, [message])
+        self.assertEqual(breaking(old, new), [])
+        found, _ = wi.compare(wi.interface(old), wi.interface(workflow(jobs={})), required)
+        self.assertEqual(
+            found,
+            [
+                "job 'Commits' is removed or renamed, which renames its check",
+                "job 'Label' is removed or renamed, which renames its check",
+                message,
+            ],
+        )
 
     def test_adding_or_changing_a_matrix_renames_a_job_s_checks(self):
         old = workflow(jobs={"test": {}})
@@ -375,14 +409,14 @@ class Repository(unittest.TestCase):
             os.chdir(cwd)
         return code, stdout.getvalue()
 
-    def reusable(self, extra_input=None, job="Check"):
+    def reusable(self, extra_input=None, job="Check", job_id="check"):
         lines = ["on:", "  workflow_call:", "    inputs:", "      depth:", "        type: number"]
         if extra_input:
             lines += [f"      {extra_input}:", "        type: string"]
         lines += [
             "permissions: {}",
             "jobs:",
-            "  check:",
+            f"  {job_id}:",
             f"    name: {job}",
             "    runs-on: ubuntu-24.04",
             "    permissions:",
@@ -432,6 +466,35 @@ class Repository(unittest.TestCase):
                 self.assertEqual(code, 1, log)
                 self.assertNotIn("Passed as not breaking", log)
 
+    def test_a_required_job_s_id_comes_from_the_base_s_check_jobs(self):
+        # With no settings script on the base, no ruleset requires a job by its ID.
+        self.write("shared.yml", self.reusable())
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job_id="checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 0, log)
+        self.write("shared.yml", self.reusable())
+        scripts = self.path / ".github" / "scripts"
+        scripts.mkdir()
+        (scripts / "repository-settings.py").write_text(
+            'CHECK_JOBS = {\n    "shared": {"check"},\n    "other": {"lint"},\n}\n'
+        )
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job_id="checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        self.assertIn(
+            "::error file=.github/workflows/shared.yml,title=Workflow interface::job ID 'check' is "
+            "removed or renamed, and the settings workflow finds its required check by that ID",
+            log,
+        )
+        # An ID that only another workflow's entry names is not required of this one.
+        self.write("shared.yml", self.reusable(job="Lint", job_id="lint"))
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job="Lint", job_id="lint-all"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 0, log)
+
     def test_a_promotion_lists_what_it_carries_and_passes(self):
         # Each change was judged on the topic pull request that brought it, and a promotion has
         # no branch of its own to take a fix, so it is not judged again.
@@ -474,6 +537,26 @@ class Repository(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_main("0" * 64)
 
+    def test_a_read_that_fails_stops_the_check(self):
+        # An object missing from the base, as in a broken clone, is no missing file: the run
+        # stops, where it would pass as if the base held no settings script, or no workflows.
+        self.write("shared.yml", self.reusable())
+        settings = self.path / ".github" / "scripts" / "repository-settings.py"
+        settings.parent.mkdir()
+        settings.write_text('CHECK_JOBS = {"shared": {"check"}}\n')
+        with_settings = self.commit()
+        settings.unlink()
+        without_settings = self.commit()
+        for base, path in (
+            (with_settings, ".github/scripts/repository-settings.py"),
+            (without_settings, ".github/workflows"),
+        ):
+            with self.subTest(path=path):
+                found = self.git("rev-parse", f"{base}:{path}").strip()
+                (self.path / ".git" / "objects" / found[:2] / found[2:]).unlink()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.run_main(base)
+
 
 @needs_yq
 class ThisRepository(unittest.TestCase):
@@ -487,6 +570,10 @@ class ThisRepository(unittest.TestCase):
                 else:
                     self.assertIsNotNone(found)
                     self.assertTrue(found["checks"])
+
+    def test_check_jobs_reads_as_the_settings_script_holds_it(self):
+        text = (ROOT / wi.SETTINGS).read_text(encoding="utf-8")
+        self.assertEqual(wi.check_jobs(text), load().CHECK_JOBS)
 
 
 if __name__ == "__main__":

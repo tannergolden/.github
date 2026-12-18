@@ -59,6 +59,7 @@ job depends on:
 | An output is removed or renamed                                       | A caller that reads it gets nothing                                                               |
 | The calling job must grant a permission it did not, or a higher level | The call fails until each caller grants it                                                        |
 | A job is removed or renamed, or its matrix changes                    | Its check is renamed, and a ruleset that requires the old name waits for a check that never comes |
+| A job ID that `CHECK_JOBS` names is removed or renamed                | The settings workflow finds each check to require by its job's ID, and skips one it cannot find   |
 
 A changed default fails nothing. The run warns instead, since the change breaks only a caller that
 relied on the old default.
