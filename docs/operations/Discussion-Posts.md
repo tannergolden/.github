@@ -204,7 +204,8 @@ and changes, and its message holds:
 Its `links` lead to the month's merged changes, issues opened and closed, discussions started and
 releases. Once posted, the summary closes each earlier summary still open, even when `posts` leaves
 out `close`, after a note that opens `The summary for <month> is up, so this one is closing` and
-links the summary that takes over.
+links the summary that takes over. A later run that finds the summary posted already closes any
+earlier one still open the same way, such as one left open by a run that stopped before closing it.
 
 Then, unless `posts` leaves out `close`, the job closes each automated post that is done. A release
 post or a summary closes as outdated after `close-after-days` quiet days, with no comment or reply.
