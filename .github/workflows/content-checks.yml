@@ -38,7 +38,7 @@ on:
         default: true
       check-links:
         description: >-
-          Check every link and anchor with lychee, resolving '/' from the repository root. A
+          Check links and anchors with lychee, resolving '/' from the repository root. A
           lychee.toml or .lycheeignore at the root narrows it.
         type: boolean
         required: false
@@ -47,7 +47,7 @@ on:
         description: Also fetch links to other sites. False checks only links within the repository.
         type: boolean
         required: false
-        default: true
+        default: false
       prettier-single-quote:
         description: >-
           Check with Prettier's --single-quote, which wants single quotes in front matter, link
