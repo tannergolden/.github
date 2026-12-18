@@ -115,6 +115,9 @@ class Applying(unittest.TestCase):
 
 
 class FeaturesAndMerging(unittest.TestCase):
+    # git's answer for a wiki with no pages, and for a private wiki the token cannot read.
+    NO_WIKI = SimpleNamespace(returncode=128, stdout="", stderr="remote: Repository not found.")
+
     def test_settings_that_differ_are_set_in_one_call(self):
         m = load(apply=True)
         fake = Fake()
@@ -209,10 +212,60 @@ class FeaturesAndMerging(unittest.TestCase):
         private = repo(m, public=False)
         self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
 
-    def test_unused_projects_are_turned_off(self):
+    def test_projects_with_none_the_token_sees_stay_on_with_a_note(self):
+        # A fine-grained token cannot see the projects a personal account owns, so 0 proves nothing.
         m = load()
         run = area(m, Fake(), repo(m, has_projects=True), "features_and_merging")
-        self.assertEqual(run.changes, ["Would set has_projects = false"])
+        self.assertEqual(run.changes, [])
+        self.assertEqual(
+            run.notes,
+            [
+                "projects stay on, since the token cannot see the projects the account owns: turn "
+                "them off by hand if none is linked (Repository Settings)"
+            ],
+        )
+
+    def test_a_linked_project_turns_projects_on(self):
+        m = load()
+        count = {"data": {"repository": {"projectsV2": {"totalCount": 1}}}}
+        run = area(m, Fake(graphql={"projectsV2": (200, count)}), repo(m), "features_and_merging")
+        self.assertEqual(run.changes, ["Would set has_projects = true"])
+        self.assertEqual(run.notes, [])
+
+    def test_a_private_wiki_git_cannot_find_stays_on_until_the_token_reads_one(self):
+        # git gives the same answer for a wiki with no pages and for one the token cannot read,
+        # until the token has read another private repository's wiki in the run.
+        m = load()
+        pages = SimpleNamespace(returncode=0, stdout="0123abc\trefs/heads/master\n", stderr="")
+        answers = {"quince": self.NO_WIKI, "medlar": pages, "loquat": self.NO_WIKI}
+
+        def git(args, **_):
+            return answers[args[-1].rsplit("/", 1)[1].removesuffix(".wiki.git")]
+
+        runs = {}
+        with mock.patch.object(m.subprocess, "run", side_effect=git):
+            for name in answers:
+                data = repo(m, public=False, has_wiki=True, full_name=f"{OWNER}/{name}", name=name)
+                runs[name] = area(m, Fake(), data, "features_and_merging")
+        self.assertEqual(runs["quince"].changes, [])
+        self.assertEqual(
+            runs["quince"].notes,
+            [
+                "the wiki stays on, since git answers 'not found' both for a wiki with no pages "
+                "and for one the token cannot read: turn it off by hand if it has no pages "
+                "(Repository Settings)"
+            ],
+        )
+        self.assertEqual(runs["medlar"].changes, [])
+        self.assertEqual(runs["loquat"].changes, ["Would set has_wiki = false"])
+        self.assertEqual(runs["loquat"].notes, [])
+
+    def test_a_public_wiki_git_cannot_find_has_no_pages(self):
+        m = load()
+        with mock.patch.object(m.subprocess, "run", return_value=self.NO_WIKI):
+            run = area(m, Fake(), repo(m, has_wiki=True), "features_and_merging")
+        self.assertEqual(run.changes, ["Would set has_wiki = false"])
+        self.assertEqual(run.notes, [])
 
     def test_a_failed_projects_count_leaves_projects_as_they_are(self):
         m = load()
