@@ -441,10 +441,48 @@ class Propose(unittest.TestCase):
         published = propose("release", existing, changes=feature, same_tree=lambda n: False)
         self.assertEqual((published["tag"], published["waits"]), (None, None))
         self.assertIn("not validated with. Tag v1.1.0-rc.2 on it", published["problem"])
-        # A promotion into the pre-release branch names the candidate past it.
+        # A promotion into the pre-release branch gives the candidate past it, which the check
+        # accepts whether v1.1.0-rc.1's release is a draft or it was refused, so nothing waits.
         candidate = propose("candidate", existing, ["v1.0.0"], changes=feature)
-        self.assertEqual((candidate["tag"], candidate["waits"]), (None, "v1.1.0-rc.1"))
-        self.assertIn("keep it and tag v1.1.0-rc.2, the next version past it", candidate["problem"])
+        self.assertEqual((candidate["tag"], candidate["waits"]), ("v1.1.0-rc.2", None))
+        for released in (existing, ["v1.0.0"]):
+            check("v1.1.0-rc.2", existing, released, changes_since=lambda name: feature)
+
+    def test_the_note_names_no_tag_to_keep_while_another_tag_could_refuse_it(self):
+        # v1.1.0's release is a draft, and v1.1.1-rc.1, which the note gave before, was refused.
+        # The check measures from v1.1.0 and refuses v1.1.1-rc.2, so the note waits on v1.1.0.
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        existing = ["v1.0.0", "v1.1.0", "v1.1.1-rc.1"]
+        waiting = propose("candidate", existing, ["v1.0.0"], changes=feature)
+        self.assertEqual((waiting["tag"], waiting["waits"]), (None, "v1.1.0"))
+        self.assertIn("If the release of v1.1.0 is a draft, publish it.", waiting["problem"])
+        self.assertNotIn("keep it", waiting["problem"])
+        with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.2 is a patch one"):
+            check("v1.1.1-rc.2", existing, ["v1.0.0", "v1.1.0"], changes_since=lambda n: feature)
+        # v2.0.0's release is a draft, and v2.1.0 was refused: kept, v2.1.1-rc.1 would still fall
+        # short of the breaking change since v2.0.0, so the note names no tag to keep it with.
+        breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
+        existing = ["v1.0.0", "v2.0.0", "v2.1.0"]
+        waiting = propose("candidate", existing, ["v1.0.0"], changes=breaking)
+        self.assertEqual((waiting["tag"], waiting["waits"]), (None, "v2.1.0"))
+        self.assertIn("refused v2.1.0, delete the tag. The next run", waiting["problem"])
+        with self.assertRaisesRegex(rv.Refused, "major release, but v2.1.1-rc.1 is a minor one"):
+            check("v2.1.1-rc.1", existing, ["v1.0.0", "v2.0.0"], changes_since=lambda n: breaking)
+        # With no previous release, any other such tag could refuse it: v0.2.0-rc.1's draft
+        # refuses v0.1.1.
+        hotfix = propose("hotfix", ["v0.1.0", "v0.2.0-rc.1"], [])
+        self.assertEqual((hotfix["tag"], hotfix["waits"]), (None, "v0.1.0"))
+        self.assertIn("refused v0.1.0, delete the tag. The next run", hotfix["problem"])
+        with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v0.2.0-rc.1"):
+            check("v0.1.1", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"], hotfix=True)
+        # A tag below the previous release changes nothing the check decides, so the note still
+        # names the tag to keep it with.
+        existing = ["v1.0.0", "v1.0.1-rc.1", "v1.1.0", "v1.2.0"]
+        kept = propose("candidate", existing, ["v1.0.0", "v1.1.0"], changes=feature)
+        self.assertEqual((kept["tag"], kept["waits"]), (None, "v1.2.0"))
+        self.assertIn("keep it and tag v1.2.1-rc.1, the next version past it", kept["problem"])
+        drafts = ["v1.0.0", "v1.0.1-rc.1", "v1.1.0"]
+        check("v1.2.1-rc.1", existing, drafts, changes_since=lambda name: feature)
 
     def test_the_highest_tag_candidates_aside_and_a_hotfix_s_own_candidate_hold_it_too(self):
         # v1.0.0's release is a draft below v1.1.0-rc.1's published one. The check measures the
@@ -602,33 +640,40 @@ class Note(unittest.TestCase):
         )
 
     def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
+        past = (
+            "No version tag, candidates aside, has a published release yet, so no change is "
+            "counted. The next version steps past `v0.1.0`, the highest of them."
+        )
         for kind in ("candidate", "release"):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v0.1.0"], []), BRANCHES)
-                self.assertIn(
-                    "No release is published yet, so no change is counted. The next version steps "
-                    "past `v0.1.0`, the highest version tag, which has no published release.",
-                    text,
-                )
+                self.assertIn(past, text)
                 self.assertNotIn("This is the first release", text)
-        # Below a candidate, the stable tag is the highest version tag candidates aside.
-        text = rv.note(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"], []), BRANCHES)
-        self.assertIn(
-            "The next version steps past `v0.1.0`, the highest version tag, candidates aside, "
-            "which has no published release.",
-            text,
-        )
+        # Below a candidate whose release is published, the note does not say no release is.
+        text = rv.note(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"]), BRANCHES)
+        self.assertIn(past, text)
+        self.assertNotIn("No release is published", text)
 
     def test_a_note_that_waits_on_a_candidate_names_no_first_release(self):
         # v1.0.0-rc.1's release is a draft, or it was refused: the first version is v1.0.0, or
         # v0.1.0 too.
         text = rv.note(propose("candidate", ["v1.0.0-rc.1"], []), BRANCHES)
         self.assertIn(
-            "No release is published yet, so no change is counted. The first version waits on "
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
             "`v1.0.0-rc.1`, which has no published release.",
             text,
         )
         self.assertNotIn("This is the first release", text)
+        # With v1.0.0-rc.1's release published and v1.0.0-rc.2's not, a release waits on rc.2,
+        # and the note does not say no release is published.
+        tags = ["v1.0.0-rc.1", "v1.0.0-rc.2"]
+        text = rv.note(propose("release", tags, ["v1.0.0-rc.1"]), BRANCHES)
+        self.assertIn(
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
+            "`v1.0.0-rc.2`, which has no published release.",
+            text,
+        )
+        self.assertNotIn("No release is published", text)
 
     def test_after_a_released_1_0_0_candidate_the_note_offers_v1_0_0_alone(self):
         for kind in ("candidate", "release"):

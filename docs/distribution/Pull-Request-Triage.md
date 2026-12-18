@@ -241,14 +241,14 @@ The note takes one of these headings:
 | `Next version: <tag>`               | A version passes the release check                                                                              | What the merge makes, and the commands that tag the commit it leaves and push the tag                                                                            |
 | `Hold: merge the hotfix back first` | A promotion lacks a commit the release branch holds, such as a hotfix                                           | Merge the release branch back into the development branch by pull request, then promote it                                                                       |
 | `Nothing to release`                | Every change since the previous release has a title type `no-release-types` names, or is labeled `semver: none` | It can merge without a tag                                                                                                                                       |
-| `No version yet`                    | No version passes the release check, or a tag the version turns on has no published release                     | Why, such as a hotfix that calls for more than a patch, a pre-release branch that moved on from its last released candidate, or a draft release to publish first |
+| `No version yet`                    | No version passes the release check, or a tag the note waits on has no published release, as below              | Why, such as a hotfix that calls for more than a patch, a pre-release branch that moved on from its last released candidate, or a draft release to publish first |
 | `No version note`                   | A pull request that had a note is now no promotion or hotfix, as when its base moved                            | Why it gets no note now, and that the version it gave before no longer applies                                                                                   |
 
 Below every heading but the hold and `No version note`, the note lists each change since the
 previous release. It gives the step each counts as, and whether its label or its title set it, and
 for a commit no pull request merged, when a shipped file it changes made it a patch. It says so
-instead when this is the first release. With no release published but a version tag in place,
-candidates aside, it says the next version steps past that tag instead, since it is no first
+instead when this is the first release. With a version tag in place, candidates aside, but none with
+a published release, it says the next version steps past the highest instead, since it is no first
 version. With only candidates tagged, and the note waiting on one with no published release, it says
 the first version waits on that candidate. A commit's subject shows in the list with its Markdown
 escaped and each mention broken by a zero-width space, and in the hold as code, so it cannot add a
@@ -262,20 +262,29 @@ release.
   another app's, even one that quotes the marker.
 - **A note that no longer applies says so.** When an open pull request's base moves, so that it is
   no promotion or hotfix, its note becomes `No version note`, which says why the version it gave no
-  longer applies. One that had no note gets none, and a closed pull request keeps its note. Only the
-  run for the event that moved the base can do this: a later event's run has no base change to go
-  on, and the schedule reads only pull requests into the two branches. A caller that cancels a
-  superseded run, as the [🔀 Pull Request caller](../references/Callers.md#-pull-request) does,
-  cancels that run when another event, such as a push, follows before it ends, and the note stays.
-  Run the cancelled run again, since its event still holds the base change, or delete the note.
-- **A tag with no published release holds the note.** The release check counts a draft release,
-  but the job cannot see one, so it cannot tell a draft from a tag the check refused. The note
-  gives no version while one of these tags has no published release: the highest version tag, the
-  highest once candidates are set aside, and the latest candidate of the version a release or
-  hotfix makes. A hotfix's note does not wait on a later version's candidate, which the check does
-  not measure a hotfix against. Whether any other tag's release is a draft changes nothing the
-  check decides, so it holds nothing. The note says to publish the draft, or for a refused tag, to
-  delete it, or to keep it and tag the next version past it, which it names when there is one.
+  longer applies. One that had no note gets none, and a closed pull request keeps its note. The run
+  for the event that moved the base does this, and when the base moved to the other of
+  `prerelease-branch` and `release-branch`, so does the next scheduled run, or one a person starts
+  by hand, which reads every open pull request into those two. A later event's run has no base
+  change to go on. A caller that cancels a superseded run, as the
+  [🔀 Pull Request caller](../references/Callers.md#-pull-request) does, cancels that run when
+  another event, such as a push, follows before it ends. A note whose new base is neither of the two
+  then stays: run the cancelled run again, since its event still holds the base change, or delete
+  the note.
+- **A tag with no published release holds the note.** The release check counts a draft release, but
+  the job cannot see one, so it cannot tell a draft from a tag the check refused. The note gives no
+  version while one of these tags has no published release: the highest version tag, the highest
+  once candidates are set aside, and the latest candidate of the version a release or hotfix makes.
+  A promotion into `prerelease-branch` does not wait on the highest version tag when that ranks
+  below the candidate it would give, since the candidate rises above that tag whether its release is
+  a draft or it was refused. Once a version tag is in place, candidates aside, a hotfix does not
+  wait on a later version's candidate, which the check does not measure a hotfix against. Whether
+  any other tag's release is a draft changes nothing the check decides about the version the note
+  gives, so it holds nothing. The note says to publish the draft, or for a refused tag, to delete
+  it. It also offers to keep the tag and tag the next version past it, which it names, when there is
+  one and no other tag with no published release ranks above the previous release, or, with no
+  previous release, when there is no other such tag at all, since a draft among them could refuse
+  that version too.
 - **On the schedule**, it reads every open pull request into `prerelease-branch` or
   `release-branch`, and brings the note of each promotion and hotfix up to date.
 - **A failed read is tried again** after 10 seconds, then after 30, to ride out a brief outage. A

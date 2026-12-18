@@ -421,13 +421,19 @@ def propose(
     # The check counts a draft release, which the preview cannot see, so the version waits while
     # one of these tags has no release the preview can see. Released, the highest version tag,
     # candidates aside, is the previous release the changes are measured from, and the highest of
-    # all is one a candidate must rise above and a release must reach. A release holds the code
-    # of its version's last released candidate, so the latest candidate of its version counts
-    # too. A hotfix, a patch to the last release, rises above no later candidate. Whether any
-    # other tag's release is a draft changes nothing the check decides.
+    # all is one a release must reach and a candidate must rise above. A candidate that ranks
+    # above it rises above it whatever its release, so for a candidate it counts only when it
+    # ranks at or above it. A release holds the code of its version's last released candidate,
+    # so the latest candidate of its version counts too. A hotfix, a patch to the last release,
+    # rises above no later candidate. Whether any other tag's release is a draft changes nothing
+    # the check decides about the version the note gives.
     watched = [anchor]
-    if kind != "hotfix" or anchor is None:
-        watched.append(proposal["top"])
+    top = proposal["top"]
+    if kind == "candidate":
+        if top is not None and precedence(tags[top]) >= precedence(parse(tag)):
+            watched.append(top)
+    elif kind != "hotfix" or anchor is None:
+        watched.append(top)
     if kind != "candidate":
         own = [n for n, v in tags.items() if v.core == core and v.candidate]
         watched.append(max(own, key=lambda n: tags[n].candidate, default=None))
@@ -440,8 +446,19 @@ def propose(
             role = "the highest version tag, candidates aside"
         else:
             role = f"the latest candidate of v{text(core)}"
-        # The version the note would give were the tag refused, named when it steps past the tag.
-        past = proposal["problem"] is None and precedence(parse(tag)) > precedence(tags[waits])
+        # The version the note would give were the tag refused, named when it steps past the tag
+        # and no other tag with no release the preview can see ranks above the previous release,
+        # or, with no previous release, when there is no other such tag: a draft among them could
+        # still refuse it.
+        doubt = [n for n in tags if n != waits and n not in released]
+        alone = all(
+            base is not None and precedence(tags[n]) < precedence(tags[base]) for n in doubt
+        )
+        past = (
+            alone
+            and proposal["problem"] is None
+            and precedence(parse(tag)) > precedence(tags[waits])
+        )
         proposal["waits"] = waits
         proposal["problem"] = waiting(waits, role, tag if past else None)
         return proposal
@@ -453,7 +470,8 @@ def propose(
 def waiting(waits, role, past):
     """Why there is no version yet while waits, a tag whose release the release check may count,
     has no release the preview can see, and what to do. role says which tag it is, and past is
-    the version the note would give were waits refused, when that steps past it."""
+    the version the note would give were waits refused, when that steps past it and no other tag
+    with no release the preview can see could still refuse it."""
     keep = f", or keep it and tag {past}, the next version past it" if past else ""
     return (
         f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
@@ -561,19 +579,18 @@ def note(proposal, branches):
 
     lines.append("")
     if proposal["base"] is None and proposal["unpublished"]:
-        # A stable tag with no release the preview can see: the next version steps past it, so
-        # it is no first version.
-        aside = ", candidates aside" if proposal["unpublished"] != proposal["top"] else ""
+        # Stable tags, none with a release the preview can see, though a candidate's may be: the
+        # next version steps past the highest, so it is no first version.
         lines.append(
-            "No release is published yet, so no change is counted. The next version steps past "
-            f"`{proposal['unpublished']}`, the highest version tag{aside}, which has no published "
-            "release."
+            "No version tag, candidates aside, has a published release yet, so no change is "
+            f"counted. The next version steps past `{proposal['unpublished']}`, the highest of "
+            "them."
         )
     elif proposal["base"] is None and proposal["waits"]:
         # Only candidates, one with no release the preview can see: which version comes first
         # turns on it.
         lines.append(
-            "No release is published yet, so no change is counted. The first version waits on "
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
             f"`{proposal['waits']}`, which has no published release."
         )
     elif proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
