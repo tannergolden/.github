@@ -4,7 +4,17 @@ import os
 import unittest
 from unittest import mock
 
-from fake_api import OWNER, Account, base_routes, in_line_labels, in_line_rulesets, load, run_main
+from fake_api import (
+    DEFAULT_BRANCH,
+    OWNER,
+    Account,
+    base_routes,
+    in_line_labels,
+    in_line_rulesets,
+    load,
+    needs_yq,
+    run_main,
+)
 
 OURS = ("Integration", "Preview", "Release", "Experimental", "Release tags")
 
@@ -203,6 +213,58 @@ class PrivateNames(unittest.TestCase):
         printed = log.splitlines()[1:]  # after the mask
         self.assertNotIn("quince", (summary + "\n".join(printed)).lower())
         self.assertEqual(code, 1)
+
+    @needs_yq
+    def test_its_outside_actions_are_counted_and_still_allowed(self):
+        # The change line reaches the summary, and the log too when GitHub refuses it. The body of
+        # the call, which neither shows, still names each one.
+        workflow = """on: push
+jobs:
+  call:
+    uses: someone/tools/.github/workflows/build.yml@abc
+  step:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: other/action/sub@abc
+"""
+        line = "allow GitHub's actions, plus 2 outside actions"
+        for refused, said in ((False, f"- Did {line}\n"), (True, f"- ❌ {line}: 500 x\n")):
+            with self.subTest(refused=refused):
+                m = load(apply=True)
+                account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",))
+                account.fake.files = {
+                    f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}": workflow
+                }
+                if refused:
+                    account.fake.write_failures = {
+                        ("PUT", "selected-actions"): (500, {"message": "x"})
+                    }
+                _, summary, log = run_main(m, account)
+                self.assertIn(said, summary)
+                if refused:
+                    self.assertIn(f"private repository 1: {line}: 500 x\n", log)
+                shown = summary + log
+                self.assertNotIn("other/action", shown)
+                self.assertNotIn("someone/tools", shown)
+                puts = [
+                    body
+                    for method, path, body in account.fake.calls
+                    if method == "PUT" and path.endswith("/selected-actions")
+                ]
+                self.assertEqual(
+                    puts,
+                    [
+                        {
+                            "github_owned_allowed": True,
+                            "verified_allowed": False,
+                            "patterns_allowed": [
+                                "other/action@*",
+                                "someone/tools/.github/workflows/build.yml@*",
+                                f"{OWNER}/*",
+                            ],
+                        }
+                    ],
+                )
 
 
 class RemoveRulesets(unittest.TestCase):

@@ -8,12 +8,13 @@ instead. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
 public. A private repository's notes count the workflows, branches and checks they mean rather
-than name them, and its number takes the place of its name wherever a note or an error repeats
-it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides a masked
-value wherever it appears, even inside other words, so a short name masked alone would leave gaps
-across the whole log that show what it is. The repositories input comes from the event file, not
-the step's env: block, which the runner prints before anything is masked, and a private repository
-named there by its own name stops the run.
+than name them, the change that allows its actions counts the outside ones its workflows use, and
+its number takes the place of its name wherever a note or an error repeats it. Its full name,
+owner/name, is also masked. Its name alone is not: the runner hides a masked value wherever it
+appears, even inside other words, so a short name masked alone would leave gaps across the whole
+log that show what it is. The repositories input comes from the event file, not the step's env:
+block, which the runner prints before anything is masked, and a private repository named there by
+its own name stops the run.
 """
 
 import base64
@@ -501,8 +502,9 @@ class Repository:
         return text if self.public else self.own_name.sub(lambda _: self.label, text)
 
     def named(self, names, one, many):
-        """NAMES joined for a public repository. A private repository's branch and check names
-        are its own, so for one only how many there are, as '1 branch' or '2 branches'."""
+        """NAMES joined for a public repository. A private repository's branch, check and outside
+        action names are its own, so for one only how many there are, as '1 branch' or
+        '2 branches'."""
         if self.public:
             return ", ".join(names)
         return f"{len(names)} {one if len(names) == 1 else many}"
@@ -905,8 +907,17 @@ class Repository:
             or have.get("github_owned_allowed") is not True
             or have.get("verified_allowed") is not False
         ):
+            plus = ", ".join(missing)
+            if not self.public:
+                # A private repository's outside actions and reusable workflows are its own, so its
+                # line counts them. The account's own pattern names nothing private.
+                outside = [p for p in missing if p != f"{OWNER}/*"]
+                parts = [p for p in missing if p not in outside]
+                if outside:
+                    parts.append(self.named(outside, "outside action", "outside actions"))
+                plus = " and ".join(parts)
             self.change(
-                f"allow GitHub's actions, plus {', '.join(missing) or 'the list as it is'}",
+                f"allow GitHub's actions, plus {plus or 'the list as it is'}",
                 "PUT",
                 f"{self.path}/actions/permissions/selected-actions",
                 want,
