@@ -184,6 +184,12 @@ def check_name(tag, allow_prerelease=True):
         raise Refused(
             f"{tag} is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0."
         )
+    # Build metadata is valid Semantic Versioning, but a tag holds nothing but the version.
+    if "+" in tag:
+        raise Refused(
+            f"{tag} holds build metadata, the part from its +, but a tag is the version alone, "
+            f"such as {tag.split('+', 1)[0]}."
+        )
     if current.pre is not None:
         if not allow_prerelease:
             raise Refused(f"{tag} is a pre-release, and this repository does not release them.")
