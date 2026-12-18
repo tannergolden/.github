@@ -666,13 +666,48 @@ jobs:
                       found.append(f"a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran on: {shown}")
               return found
 
+          def uncommented(body):
+              """BODY without its HTML comments, found in one pass, so a body of many '<!--' stays
+              quick. A '<!--' its line does not close hides all up to the next '-->', or all that
+              follows when none comes, where GitHub hides it: when it starts its line, after up to three
+              spaces, or when a later line of its paragraph closes it. Any other is text."""
+              lines = body.split("\n")
+              # For each line, the next line from it on that holds '-->', and the next blank one, read
+              # once from the end, so no line searches ahead.
+              closer, blank = [len(lines)] * (len(lines) + 1), [len(lines)] * (len(lines) + 1)
+              for i in range(len(lines) - 1, -1, -1):
+                  closer[i] = i if "-->" in lines[i] else closer[i + 1]
+                  blank[i] = i if not lines[i].strip() else blank[i + 1]
+              shown, hidden = [], False
+              for i, line in enumerate(lines):
+                  at = 0
+                  if hidden:
+                      # The comment runs to the first '-->', and the rest of that line shows.
+                      end = line.find("-->")
+                      if end < 0:
+                          continue
+                      at, hidden = end + 3, False
+                  kept = []
+                  while (start := line.find("<!--", at)) >= 0:
+                      kept.append(line[at:start])
+                      end = line.find("-->", start + 4)
+                      if end >= 0:
+                          at = end + 3
+                          continue
+                      at = start
+                      if (start <= 3 and not line[:start].strip(" ")) or closer[i + 1] < blank[i + 1]:
+                          hidden, at = True, len(line)
+                      break
+                  shown.append("".join(kept) + line[at:])
+              return "\n".join(shown)
+
           def check_validation(body):
               """The problems in the layout of each Validation section of BODY, once its HTML comments,
               such as the template's guidance, are taken out. A section runs to the next heading of its
               level or higher. A line inside a code fence is never a heading, a table row or a closing
               line, but it is the last line when a fence ends the section."""
               lines, fence = [], ""
-              for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
+              for line in uncommented(body).split("\n"):
                   m = fence_line.match(line)
                   fenced = bool(fence or m)
                   if m and not fence:
