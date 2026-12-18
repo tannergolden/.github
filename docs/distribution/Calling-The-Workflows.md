@@ -1,6 +1,6 @@
 <!--
 title: '📞 CALLING THE WORKFLOWS'
-description: 'How another repository on the account calls the universal workflows: the callers it holds, pinning each call to a release, what each calling job grants, the checks the calls report, and how Dependabot moves the pins. Read it before you set up the callers of a repository, or change one.'
+description: 'How another repository on the account calls the universal workflows: the callers and other files it holds, pinning each call to a release, what each calling job grants, the checks the calls report, and how Dependabot moves the pins. Read it before you set up the callers of a repository, or change one.'
 type: guide
 keywords: [caller workflows, workflow_call, pinning, permissions, required checks, dependabot, reusable workflows]
 -->
@@ -206,6 +206,29 @@ So:
 
 ---
 
+## 📦 Files A Repository Holds
+
+Beside its callers, a repository holds the files its checks look for. Add each it lacks in the pull
+request that adds the callers, or before it:
+
+- **The root files**, as [What Every Repository Holds][root-files] sets out. Baseline Checks fails
+  when one is missing, and holds each to the rules its
+  [Repository Hygiene](Baseline-Checks.md#repository-hygiene) section lists:
+  - `README.md`, and no README directly in `.github/`.
+  - `.gitignore`, whose rules match no file Git tracks.
+  - `.gitattributes`, whose first rule is `* text=auto eol=lf`.
+  - `.editorconfig`, with `root = true` and the four `[*]` settings that section names.
+  - `CODEOWNERS`, at the root alone, not in `.github/` or `docs/`.
+- **A license, or the words that grant none.** A licensed repository holds `LICENSE` at its root
+  and passes the license's SPDX identifier, such as `MIT`, as `expected-license` to Content Checks.
+  One without a license holds no license file, passes `expected-license: none`, and says
+  `All rights reserved.` in its README's footer, as [The License][license] sets out and
+  [License Check](Content-Checks.md#license-check) reads it.
+- **`.github/dependabot.yml`**, with the `github-actions` entry that
+  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives.
+
+---
+
 ## 🔍 Checking The Result
 
 1. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
@@ -262,6 +285,8 @@ So:
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-required-checks
 [dm-actions]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
+[root-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
 
 ---
 
