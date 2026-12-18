@@ -119,6 +119,8 @@ FAKE_LYCHEE = (
     'while [ $# -gt 0 ]; do [ "$1" = --output ] && cp "$FAKE_REPORT" "$2"; shift; done\n'
     'exit "$LYCHEE_STATUS"\n'
 )
+# The Prettier step's node, which prints what the test gives and exits as it says.
+FAKE_NODE = 'printf "%s" "$NODE_OUT"\nexit "$NODE_STATUS"\n'
 
 # The configuration step's reason for refusing a package.yaml, after what it found, as the summary
 # escapes it.
@@ -788,6 +790,78 @@ class ProseLint(unittest.TestCase):
             ran = commands(result.log)
             self.assertEqual(len(ran), 3, ran)
             self.assertEqual([ran[0], ran[2]], ["stop-commands", "error"], ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_a_refused_file_name_cannot_run_a_workflow_command(self):
+        # A tracked file's name can hold a line break and colons, which the configuration step's
+        # annotation escapes, so only its error runs.
+        name = "x\n::warning title=Injected::pwned/.prettierrc.js"
+        job = self.job({**FILES, name: "module.exports = {};\n"})
+        job.run()
+        result = job.results["config"]
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(commands(result.log), ["error"], result.log)
+        self.assertIn(
+            "::error file=x%0A%3A%3Awarning title=Injected%3A%3Apwned/.prettierrc.js,"
+            "title=Prose lint::x%0A::warning title=Injected::pwned/.prettierrc.js is a JavaScript "
+            "or TypeScript configuration. This check runs none of the repository's code",
+            result.log,
+        )
+
+    def test_markdownlint_output_in_the_log_cannot_run_a_workflow_command(self):
+        # markdownlint quotes a file's name as it is, line breaks and all, and the step prints
+        # what it says, so commands stay stopped while it prints.
+        found = (
+            "x\n::warning title=Injected::pwned.md:1 error MD041/first-line-heading Heading "
+            '[Context: "##[warning]pwned"]\n'
+        )
+        tokens = []
+        for _ in range(2):
+            job = self.job()
+            job.run(markdownlint=(1, MARKDOWNLINT_PASS, found))
+            result = job.results["markdownlint"]
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(found, result.log)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_prettier_output_in_the_log_cannot_run_a_workflow_command(self):
+        # Prettier names each file it would change as it is, line breaks and all, and the step
+        # prints what it says, so commands stay stopped while it prints.
+        job = self.job()
+        job.real("files", "List the files", INCLUDE=job.inputs["INCLUDE"], EXCLUDE="")
+        for name, body in {**FAKE_DOWNLOADS, "node": FAKE_NODE}.items():
+            (job.bin / name).write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+            (job.bin / name).chmod(0o755)
+        said = "[warn] x\n::warning title=Injected::pwned.md\n[warn] ##[warning]pwned.md\n"
+        script, env = step(WORKFLOW, "prose-lint", "Run Prettier")
+        given = {
+            "RUNNER_TEMP": job.temp,
+            "PATH": f"{job.bin}{os.pathsep}{os.environ['PATH']}",
+            "SINGLE_QUOTE": "true",
+            "PRETTIER_VERSION": env["PRETTIER_VERSION"],
+            "PRETTIER_SHA256": env["PRETTIER_SHA256"],
+            "NODE_OUT": said,
+            "NODE_STATUS": 1,
+        }
+        tokens = []
+        for _ in range(2):
+            result = run(script, given, cwd=job.repo)
+            # xargs exits 123 when the command it runs exits 1, as Prettier does on a problem.
+            self.assertEqual(result.code, 123, result.log)
+            self.assertIn(said, result.log)
+            self.assertEqual((job.temp / "prose-lint" / "prettier.log").read_text(), said)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
             self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
             tokens.append(ran[1])
         self.assertNotEqual(*tokens)
