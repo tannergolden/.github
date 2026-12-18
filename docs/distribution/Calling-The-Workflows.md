@@ -64,9 +64,10 @@ event. Copy each from this repository's caller of the same name:
 3. **Copy** each calling job with its ID, its `name:`, and any `needs:` and `if:`, such as the
    `if: always()` that runs `ci-failure` after a failed check. Take its `permissions:` and `uses:`
    from the steps below.
-4. **Leave out** the `test` and `lint` jobs of the 🔀 Pull Request caller. They run steps of their
-   own for this repository; another repository runs its own `lint`, `test` and `build` from a
-   workflow of its own, as [Lint, Test & Build][lint-test-build] sets out.
+4. **Leave out** [`.github-integration.yml`](../../.github/workflows/.github-integration.yml),
+   which runs this repository's own `lint` and `test`. Another repository runs its own `lint`,
+   `test` and `build` from a workflow of its own, as [Lint, Test & Build][lint-test-build] sets
+   out.
 5. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
    goes with it.

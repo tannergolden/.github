@@ -351,9 +351,9 @@ How triage moves an issue from `status: needs triage` on is set out in
   when a field or dropdown option the script fills is missing, or a field's label does not lead
   with an emoji.
 - **A change to a form runs the tests.** The `test` job of
-  [🔀 Pull Request](../../.github/workflows/.github-pull-request.yml) runs them when a pull request
+  [Integration](../../.github/workflows/.github-integration.yml) runs them when a pull request
   changes `.github/ISSUE_TEMPLATE/`, `.github/DISCUSSION_TEMPLATE/` or
-  `.github/VULNERABILITY_REPORT.yml`.
+  `.github/VULNERABILITY_REPORT.yml`, and on every push to a long-lived branch.
 - **The tests read the files, not the forms GitHub shows**, so open a changed form on GitHub once
   the change reaches the default branch.
 - **Add a label to a form only once it is in `LABELS`**, and change it in
