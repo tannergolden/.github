@@ -209,6 +209,55 @@ class CIFailure(unittest.TestCase):
             result = self.track([failed], issues=[issue(3)], routes=[listed])
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
 
+    def test_a_commit_that_passes_only_on_a_rerun_leaves_the_issue_open(self):
+        """A re-run diagnoses a failed check, never fixes it. When the issue, or a comment the job
+        wrote on it, names the commit as failed, a pass on a re-run leaves the issue open, with a
+        comment that a check may be flaky. A first attempt, or a re-run at a commit no failure the
+        job wrote names, still closes it."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+
+        def sent(result, path):
+            # The body the job sent, so each issue below holds the job's own words.
+            return next(f for f in fields(result, "POST", path)[0] if f.startswith("body="))[5:]
+
+        opened = sent(self.track([failed]), "repos/owner/repo/issues")
+        other = sent(self.track([failed], SHA="b" * 64), "repos/owner/repo/issues")
+        again = sent(self.track([failed], issues=[issue(3)]), "repos/owner/repo/issues/3/comments")
+        own = {"body": again, "user": BOT}
+        someone = {"body": again, "user": {"login": "mallory", "type": "User"}}
+        cases = {
+            "the issue names the commit": ("2", opened, [], True),
+            "a comment the job wrote names it": ("2", other, [own], True),
+            "the first attempt": ("1", opened, [], False),
+            "a re-run at another commit": ("2", other, [], False),
+            "someone else's comment names it": ("2", other, [someone], False),
+        }
+        flaky = (
+            f"body=Push passes on `Development` at {ENV['SHA']} only on a re-run, attempt 2 of "
+            f"[this run]({RUN}). The same commit failed before, so a check may be flaky. A re-run "
+            "never fixes a failed check, so this issue stays open."
+        )
+        for case, (attempt, body, comments, kept) in cases.items():
+            with self.subTest(case):
+                listed = [
+                    route(rf"/attempts/{attempt}/jobs", [{"jobs": [ITSELF, PASSED]}]),
+                    route(r"/issues/3/comments\?", [comments]),
+                ]
+                result = self.track(
+                    [PASSED], issues=[issue(3, body)], routes=listed, RUN_ATTEMPT=attempt
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.called("PATCH", "issues/3"), not kept)
+                (comment,) = fields(result, "POST", "repos/owner/repo/issues/3/comments")
+                if kept:
+                    self.assertEqual(comment, [flaky])
+                    self.assertIn(
+                        "#3: left open, since this commit passes only on a re-run.", result.log
+                    )
+                else:
+                    self.assertTrue(comment[0].startswith("body=Push passes again on "), comment)
+                    self.assertIn("#3: closed, since the branch passes again.", result.log)
+
     def test_a_failed_call_fails_the_job_and_names_its_method_and_path(self):
         error = "gh: Server Error (HTTP 502)"
         failed = job(8, "baseline-checks / Gitleaks", "failure")

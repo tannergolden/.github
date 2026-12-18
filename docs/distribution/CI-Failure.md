@@ -13,9 +13,9 @@ keywords: [ci failure, tracking issue, failing branch, long-lived branches, push
 
 <a name="top"></a>
 
-**Tracks a workflow failing on a long-lived branch in one issue, open until a run passes.**
+**Tracks a workflow failing on a long-lived branch in one issue, open until a run shows it fixed.**
 
-_The run that finds the failure opens the issue, and the run that passes closes it._
+_The run that finds the failure opens the issue, and the run that shows it fixed closes it._
 
 </div>
 
@@ -30,7 +30,8 @@ change to fix it or revert it, as [When A Check Fails][when-fails] sets out.
 
 - **The first failed run** opens the issue, and lists the jobs that failed.
 - **Each later failed run** adds itself to the issue in a comment.
-- **The first passing run** closes the issue.
+- **The first passing run** closes the issue. A re-run that passes at a commit that failed leaves
+  it open instead, since a check may be flaky.
 
 It runs only on a push, so it keeps a file of its own, as
 [Grouping Shared Jobs By Event][grouping] sets out. Of this repository's callers, only
@@ -80,6 +81,12 @@ missing, the issue it opens has none, so it lists every open issue. Then:
   and adds no second one. With more than one such issue open, it comments on the first listed.
 - **On a pass**, it comments `<workflow> passes again on <branch> at <sha>` on each such issue, with
   a link to the run, and closes it as completed. With none open, it says there is nothing to close.
+- **On a pass in a re-run**, when the issue, or a comment the job wrote on it, names the commit as
+  one that failed, it comments `<workflow> passes on <branch> at <sha> only on a re-run` on each
+  such issue, with the attempt and a link to the run, and leaves it open. A re-run diagnoses a
+  failed check, never fixes it, as [When A Check Fails][when-fails] sets out, and a check that
+  fails and then passes on the same commit may be flaky. A comment anyone else writes does not
+  count. The next run that passes on its first attempt closes the issue.
 
 An issue renamed or closed by hand is no longer found, so the next failure opens another. Once the
 label exists, an issue without it is not found either, such as one opened while the label was
@@ -94,12 +101,13 @@ that one gets a 404, which means the label is missing: it then lists every open 
 the issue without the label. Either way, it says why in the log and the summary.
 
 Its run summary opens with `CI failure:` and the outcome, after an icon: ✅ the branch passes,
-⚠️ jobs failed, ⏸️ it cannot tell whether the branch passes, ⏭️ a newer run decides, ➖ the branch
-is not tracked, ❌ it could not finish. A line then says what the run did to the issue, or why it
-left it. The **Branch**, **Commit** and **Run attempt** follow. Once it has read the run, a
-**Jobs** table gives each other job and its result. The table stops at 50 rows, then says
-`…and <n> more, listed in the log.`, and the log lists every job. A job's name shows as code, so it
-cannot add a link, a mention or HTML, and the log lists the names with workflow commands stopped.
+🔁 it passes only on a re-run of a commit that failed, ⚠️ jobs failed, ⏸️ it cannot tell whether
+the branch passes, ⏭️ a newer run decides, ➖ the branch is not tracked, ❌ it could not finish. A
+line then says what the run did to the issue, or why it left it. The **Branch**, **Commit** and
+**Run attempt** follow. Once it has read the run, a **Jobs** table gives each other job and its
+result. The table stops at 50 rows, then says `…and <n> more, listed in the log.`, and the log
+lists every job. A job's name shows as code, so it cannot add a link, a mention or HTML, and the
+log lists the names with workflow commands stopped.
 
 ---
 
@@ -183,6 +191,7 @@ On any event but a push, the job is skipped, so call it from no other caller.
 | The run says                                                                                                          | Because                                                                                                                                                           | Do this                                                                                                                                                                                                       |
 | :-------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `<workflow> is failing on <branch>`, or a comment that starts `It failed again at <sha>`                              | A job failed in the newest push run on that branch, and the issue or comment lists it                                                                             | Open the run it links, then fix the change or revert it, as [When A Check Fails][when-fails] sets out. The page for the check's first half, such as [Baseline Checks](Baseline-Checks.md), says how to fix it |
+| `<workflow> passes on <branch> at <sha> only on a re-run`, and `<branch> passes only on a re-run` in the summary      | A re-run passed at a commit the issue names as failed, so a check may be flaky. The issue stays open                                                              | Open the run the issue links, and find the check that failed in its earlier attempt. Fix it, as [Flaky Tests][flaky] sets out. The next run that passes on its first attempt closes the issue                 |
 | `This job cannot find its own entry among the run's jobs, so it cannot tell whether the others have finished: <why>.` | `<why>` says `job.check_run_id is empty`, or that no job of the run has the check run it gives. The job fails rather than read itself as unfinished               | Run the job again. The issue stays as it was until a run gets past this                                                                                                                                       |
 | `gh api <method> <path> failed: <error>`, and `The call <method> <path> failed: <error>` in the summary               | GitHub answered one of the job's calls with an error, such as an `HTTP 403`, so the job stopped and failed. When gh writes no error, `<error>` is `exit code <n>` | Check that the calling job grants what [Permissions](#-permissions) shows, then run the job again                                                                                                             |
 | `This repository has issues turned off, so no issue tracks the failure of <jobs>.`                                    | The repository has issues turned off, so the job tracks nothing, and passes                                                                                       | Fix the jobs it names. Turn issues on, as [Features][features] sets, so the next failure is tracked                                                                                                           |
@@ -209,6 +218,7 @@ On any event but a push, the job is skipped, so call it from no other caller.
 
 [ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
 [when-fails]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#when-a-check-fails
+[flaky]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Testing-Strategy.md#-flaky-tests
 [labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [ci-label]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#continuous-integration
 [long-lived]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-the-long-lived-branches
@@ -224,7 +234,7 @@ On any event but a push, the job is skipped, so call it from no other caller.
 
 <div align="center">
 
-**One issue tracks the failure, and the first passing run closes it.**
+**One issue tracks the failure, and the first run that shows it fixed closes it.**
 
 [↑ Back to Top](#top)
 
