@@ -636,6 +636,95 @@ class ForkPromotions(SizeStep):
         self.assertNotIn("type: release", result.log)
 
 
+@needs_yq
+class BackMerges(SizeStep):
+    """A back-merge, from chore/back-merge-<x>-<y>-<z> in this repository, brings the release
+    branch's reviewed changes back down after a hotfix: like a promotion, it is not sized and takes
+    only the promotion label. A fork's branch of that name, or a branch named otherwise, is a topic
+    branch."""
+
+    HEAD = "chore/back-merge-1-4-1"
+    TOPICS = (
+        {"HEAD_REPOSITORY": "someone/repo", "READ_ONLY": "true"},
+        {"HEAD_REF": "chore/back-merge-1-4"},
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.labels, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def test_a_back_merge_is_not_sized(self):
+        files = [changed_file("a.py", 1500)]
+        result = self.size(files, HEAD_REF=self.HEAD, FAIL_ON_EXTRA_LARGE="true")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            f"A back-merge from {self.HEAD} carries changes already reviewed, so it is not sized.",
+            result.log,
+        )
+        self.assertEqual(result.outputs, "label=\n")
+        self.assertEqual(changed(result), ({}, {}))
+        self.assertEqual(
+            result.summary,
+            "### ➖ Size label: back-merge, not sized\n\n"
+            f"[#7](https://github.com/owner/repo/pull/7) comes from `{self.HEAD}`, a back-merge "
+            "branch of this repository, which brings the release branch's changes, already "
+            "reviewed, back down: it is not sized.\n",
+        )
+        for env in self.TOPICS:
+            with self.subTest(env=env):
+                result = self.size(
+                    files, **{"HEAD_REF": self.HEAD, **env}, FAIL_ON_EXTRA_LARGE="true"
+                )
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(result.outputs, "label=size: extra large\n")
+
+    def test_a_back_merge_takes_only_the_promotion_label(self):
+        result = run(self.labels, {**LABEL_ENV, "HEAD_REF": self.HEAD}, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            f"A back-merge from {self.HEAD} brings back pull requests already labeled, so it takes "
+            "only the promotion label.",
+            result.log,
+        )
+        self.assertEqual(changed(result), ({"7": {"type: release"}}, {}))
+        for env in self.TOPICS:
+            with self.subTest(env=env):
+                result = run(
+                    self.labels, {**LABEL_ENV, "HEAD_REF": self.HEAD, **env}, label_routes()
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("Wants ['semver: patch', 'type: bug']", result.log)
+                self.assertNotIn("type: release", result.log)
+
+    def test_a_scheduled_run_passes_over_a_back_merge_as_it_does_a_promotion(self):
+        head = {"ref": self.HEAD, "sha": "f" * 64, "repo": {"full_name": "owner/repo"}}
+        pulls = route(r"/pulls\?state=open", [[{"number": 7, "labels": [], "head": head}]])
+        on = route(r"^repos/owner/repo$", {"has_pull_requests": True})
+        result = self.size([], routes=[on, pulls], EVENT="schedule")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"#7: a back-merge from {self.HEAD}, not sized.", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Size label: no open pull request to size\n\nEvery open pull request is a "
+                "back-merge, which carries changes already reviewed, so none is sized.\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "- **Open pull requests:** 0 sized, 0 relabeled; back-merges, not sized: "
+            "[#7](https://github.com/owner/repo/pull/7)\n",
+            result.summary,
+        )
+        back_merge = open_pull(7, "fix(x): 🐛 a", [], head=self.HEAD)
+        fork = open_pull(8, "fix(x): 🐛 a", [], head=self.HEAD, repo="someone/repo")
+        routes = label_routes(pulls=[back_merge, fork])
+        result = run(self.labels, {**LABEL_ENV, "EVENT": "schedule"}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            changed(result)[0], {"7": {"type: release"}, "8": {"type: bug", "semver: patch"}}
+        )
+
+
 class PrivateGit(http.server.BaseHTTPRequestHandler):
     """Serves the repositories in server.root over git's smart HTTP as GitHub serves a private
     one: only to x-access-token with server.token."""
