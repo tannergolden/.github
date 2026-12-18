@@ -367,7 +367,7 @@ class IssueStatus(unittest.TestCase):
                 self.assertIn(row, result.summary)
                 self.assertIn(line, result.log)
 
-    def test_an_issue_closed_as_not_planned_loses_its_pull_request_status(self):
+    def test_an_issue_closed_as_not_planned_loses_every_status_label(self):
         for reason, how in (("not_planned", "as not planned"), ("duplicate", "as a duplicate")):
             with self.subTest(reason):
                 labels = issue_labels(5, REVIEW, "type: bug")
@@ -379,8 +379,7 @@ class IssueStatus(unittest.TestCase):
                 )
                 self.assertIn(
                     f"{link('issues', 5)} closed {how}, so no pull request will finish it: it "
-                    "loses `status: needs review` and `status: in progress`, and any other status "
-                    "label stays.",
+                    "loses every status label, `status: blocked` and `status: on hold` included.",
                     result.summary,
                 )
                 self.assertIn(f"- **Issue:** {link('issues', 5)}, closed {how}", result.summary)
@@ -389,21 +388,36 @@ class IssueStatus(unittest.TestCase):
                     result.summary,
                 )
 
-    def test_an_issue_closed_as_not_planned_with_neither_label_or_a_hold_says_so(self):
-        cases = {
-            "no change\n": ["status: needs triage"],
-            "no change, 1 kept by hand\n": ["status: on hold", PROGRESS],
+    def test_an_issue_closed_as_not_planned_with_no_status_label_says_so(self):
+        found = [issue_labels(5, "type: bug"), *WRITES]
+        result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("DELETE", "labels"))
+        self.assertTrue(
+            result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+        )
+        self.assertIn("`status: on hold` included. It carries none.\n", result.summary)
+
+    def test_an_issue_closed_without_a_merge_loses_a_hold_and_any_other_status(self):
+        closes = {
+            "as not planned": ([], {"STATE_REASON": "not_planned"}),
+            "as completed by hand": ([answer(), LABELS], {}),
         }
-        for outcome, labels in cases.items():
-            with self.subTest(outcome):
-                found = [issue_labels(5, *labels), *WRITES]
-                result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
-                self.assertEqual(result.code, 0, result.log)
-                self.assertFalse(result.called("DELETE", "labels"))
-                self.assertTrue(
-                    result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
-                )
-                self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
+        for how, (found, env) in closes.items():
+            for labels in (["status: needs triage"], ["status: on hold", PROGRESS]):
+                with self.subTest(how=how, labels=labels):
+                    read = [*found, issue_labels(5, *labels), *WRITES]
+                    result = self.status(read, **{**CLOSED, **env})
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(
+                        result.summary.startswith("### ✅ Issue status: 1 issue updated\n"),
+                        result.summary,
+                    )
+                    self.assertNotIn("Kept by hand", result.summary)
+                    shown = ", ".join(f"`{label}`" for label in labels)
+                    self.assertIn(
+                        f"| {link('issues', 5)} | {shown} | none | closed {how} |", result.summary
+                    )
 
     def issue_closed(self, closer, labels=(REVIEW,)):
         found = [answer(closer=closer), issue_labels(5, *labels), LABELS, *WRITES]
@@ -479,7 +493,7 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
-    def test_an_issue_closed_as_completed_by_hand_loses_its_pull_request_status(self):
+    def test_an_issue_closed_as_completed_by_hand_loses_every_status_label(self):
         result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("DELETE", "issues/5/labels/status%3A%20needs%20review"))
@@ -488,9 +502,8 @@ class IssueStatus(unittest.TestCase):
             result.summary.startswith(
                 "### ✅ Issue status: 1 issue updated\n\n"
                 f"{link('issues', 5)} closed as completed by hand, with no commit or pull request "
-                "behind it, so the work is done and no release here ships it: it loses "
-                "`status: needs review` and `status: in progress`, and any other status label "
-                "stays.\n"
+                "behind it, so the work is done and no release here ships it: it loses every "
+                "status label, `status: blocked` and `status: on hold` included.\n"
             ),
             result.summary,
         )
@@ -502,21 +515,6 @@ class IssueStatus(unittest.TestCase):
             "closed as completed by hand |",
             result.summary,
         )
-
-    def test_an_issue_closed_as_completed_by_hand_keeps_a_hold_and_any_other_status(self):
-        cases = {
-            "no change\n": ["status: needs triage"],
-            "no change, 1 kept by hand\n": ["status: blocked", PROGRESS],
-        }
-        for outcome, labels in cases.items():
-            with self.subTest(outcome):
-                result = self.issue_closed(None, labels=labels)
-                self.assertEqual(result.code, 0, result.log)
-                self.assertFalse(result.called("DELETE", "labels"))
-                self.assertTrue(
-                    result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
-                )
-                self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
 
     def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
         cases = {
