@@ -563,8 +563,8 @@ class Note(unittest.TestCase):
             text,
         )
         self.assertIn("Since `v1.0.0`, 2 change(s) call for a minor release:", text)
-        self.assertIn("| #12 feat(x): ✨ add a \\| b | minor, by its label |", text)
-        self.assertIn("| ci(x): 👷 c | none, by its title |", text)
+        self.assertIn("| #12 feat\\(x\\): ✨ add a \\| b | minor, by its label |", text)
+        self.assertIn("| ci\\(x\\): 👷 c | none, by its title |", text)
 
     def test_a_release_and_a_hotfix_are_tagged_on_the_release_branch(self):
         for kind, what in (("release", "a release"), ("hotfix", "a patch release")):
@@ -614,6 +614,30 @@ class Note(unittest.TestCase):
             waiting,
         )
         self.assertNotIn("git tag", waiting)
+
+    def test_a_commit_s_subject_cannot_shape_the_note(self):
+        # Anyone can write a subject: in the table it is plain words, in the hold inline code.
+        subject = f"fix(x): 🐛 keep <!-- comments, thanks @octocat {HOSTILE}"
+        changes = [rv.Change(f"{subject}\n\nbody", ("semver: patch",), 12)]
+        text = rv.note(propose("candidate", ["v1.0.0"], changes=changes), BRANCHES)
+        self.assertIn(
+            "| #12 fix\\(x\\): 🐛 keep \\<\\!\\-\\- comments, thanks \\@\u200boctocat x\\]\\("
+            "https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
+            "label |\n",
+            text,
+        )
+        # GitHub finds mentions once Markdown has dropped the backslash, so each @ is broken too.
+        self.assertIn("@\u200boctocat", text)
+        self.assertNotIn("@octocat", text)
+        self.assertNotIn("@someone", text)
+        # The marker is the note's one HTML comment.
+        self.assertEqual(text.count("<!--"), 1)
+        held = rv.note(propose("candidate", ["v1.0.0"], missing_hotfixes=[subject]), BRANCHES)
+        self.assertIn(
+            "lacks, such as `` fix(x): 🐛 keep <!-- comments, thanks @octocat x](https://evil."
+            "example)|<img src=x>@someone` ``. Merge `Release` back",
+            held,
+        )
 
     def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
         past = (
@@ -986,7 +1010,7 @@ class Repository(unittest.TestCase):
         self.pull(2, "Development", "Preview")
         _, notes = self.run_preview(2, shipped="change-*")
         self.assertIn(
-            "| ci(a): 👷 move the script | patch, by its title, but it changes a file "
+            "| ci\\(a\\): 👷 move the script | patch, by its title, but it changes a file "
             "`shipped-paths` names |",
             notes[2],
         )
