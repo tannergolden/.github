@@ -220,7 +220,18 @@ the gist of a pull request, never a copy of its description, its diff or the rel
   the merge.
 - **The release notes** stay on the release page, which the post links. The post lists every change
   only when the release has no notes.
-- **A person** shows as a link to their profile, not a mention, so nobody is notified.
+- **A person** shows as a link to their profile, not a mention.
+- **A title**, of an issue, a pull request or a milestone, shows with its Markdown escaped, so it
+  can't add a link, an image or a tag.
+- **Text the post copies**, a lead, a Risk & Rollback point or a breaking-change footer, keeps its
+  Markdown, but an HTML tag in it shows as text, outside code.
+- **A mention** in a title or in copied text gets a zero-width space after its `@`, so nobody is
+  notified. An `@` after a letter or a digit, as in an email address, starts no mention, so it
+  stays as it is.
+- **Code and addresses** in copied text stay as written, so a command or a link still works when
+  copied: code spans, fenced code blocks, the address of a link or an image, and web addresses.
+  GitHub finds no mention in them. Where GitHub might read one as text, such as a code span that
+  may end on a later line, its mentions get the space too.
 
 A post warns rather than fails when the repository lacks its category, its form or a label the form
 names. So does a post whose form lacks a dropdown option it wants, or asks for what the job can't
