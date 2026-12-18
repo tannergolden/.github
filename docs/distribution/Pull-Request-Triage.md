@@ -140,7 +140,8 @@ It also adds labels from places a title cannot show:
 - **The issues it closes.** It takes each label `inherited-labels` names from the issues the pull
   request closes in this repository. An entry that ends in a colon, such as `area:`, takes every
   label that starts with it. That is how `type: accessibility` reaches a pull request. When the
-  issues cannot be read, the job warns and takes no label from them.
+  issues cannot be read, the job warns and takes no label from them. A label taken from an issue
+  the pull request no longer closes stays until a person removes it.
 - **Dependabot's alerts.** A pull request Dependabot opens takes the label `type-labels` pairs with
   `security` when it fixes a Dependabot alert. The job reads the packages and versions it moves from
   the metadata Dependabot writes in each commit message. Where that gives no version for a package,
