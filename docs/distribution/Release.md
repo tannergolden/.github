@@ -75,7 +75,8 @@ to these rules, in this order, and refuses it at the first one it breaks:
 - **It sits on its branch.** A release's commit is on `release-branch`, and a candidate's on
   `prerelease-branch`.
 - **A candidate holds every hotfix.** Its commit holds every commit on the release branch, merges
-  aside, so a hotfix not yet merged back refuses it.
+  aside, so a hotfix not yet merged back refuses it. Before the release branch exists, there is no
+  hotfix to hold, and the summary says so.
 - **It rises above every release.** The version ranks above every version with a release,
   candidates included. Once there is a previous release, a release may still sit below a later
   version's released candidate, as a hotfix does while the next minor is a candidate.

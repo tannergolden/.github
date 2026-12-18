@@ -703,8 +703,24 @@ class History:
     def same_tree(self, rev, other):
         return git("rev-parse", f"{rev}^{{tree}}") == git("rev-parse", f"{other}^{{tree}}")
 
+    def has_release_branch(self):
+        """Whether the release branch exists, which a repository makes no earlier than its first
+        release. git exits 1 for a ref it cannot find, and any other failure, such as a checkout
+        git cannot read, is raised as git() raises it."""
+        ref = f"refs/remotes/origin/{self.release_branch}^{{commit}}"
+        command = ["git", "rev-parse", "--verify", "--quiet", ref]
+        found = subprocess.run(command, capture_output=True, text=True)
+        if found.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(
+                found.returncode, command, found.stdout, found.stderr
+            )
+        return found.returncode == 0
+
     def missing_hotfixes(self, commit):
-        """The release branch's commits that commit lacks, by subject."""
+        """The release branch's commits that commit lacks, by subject: none while the release
+        branch does not exist."""
+        if not self.has_release_branch():
+            return []
         return git(
             "log",
             "--no-merges",
@@ -825,6 +841,8 @@ def verify_tag(seen):
     tags, released = history.tags(leave_out=tag), history.released()
     missing = history.missing_hotfixes(commit) if current.pre else ()
     seen.update(hotfix=hotfix, missing=list(missing))
+    if current.pre and not history.has_release_branch():
+        seen["no_release_branch"] = True
 
     def changes_since(name):
         # verify() reads the changes once; the summary lists the same ones.
@@ -909,6 +927,11 @@ def shifted(base):
     return ""
 
 
+def no_release_branch(branch):
+    """The hotfixes fact of a candidate while the release branch does not exist."""
+    return f"none to hold, since {code(branch)} does not exist yet"
+
+
 def check_part(seen, outcome):
     """The version check's part of the release run's summary, in Markdown lines."""
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -948,15 +971,16 @@ def check_part(seen, outcome):
         )
     if "missing" in seen and seen.get("prerelease"):
         missing, branch = seen["missing"], code(seen["release_branch"])
-        facts.append(
-            (
-                "Hotfixes",
-                f"it holds every commit on {branch}"
-                if not missing
-                else f"it lacks {count(len(missing), 'commit')} on {branch}, such as "
-                f"{plain(missing[0][:200])}",
+        if seen.get("no_release_branch"):
+            held = no_release_branch(seen["release_branch"])
+        elif not missing:
+            held = f"it holds every commit on {branch}"
+        else:
+            held = (
+                f"it lacks {count(len(missing), 'commit')} on {branch}, such as "
+                f"{plain(missing[0][:200])}"
             )
-        )
+        facts.append(("Hotfixes", held))
     if base is not None or outcome == "passed":
         facts.append(
             ("Previous release", code(base) if base else "none: this is the first release")
@@ -1110,6 +1134,8 @@ def put_notes(report):
             missing_hotfixes=history.missing_hotfixes(head),
         )
         entry["proposal"] = proposal
+        if kind == "candidate" and not history.has_release_branch():
+            entry["no_release_branch"] = True
         outcome = post_note(repo, number, note(proposal, branches))
         entry.update(outcome=outcome, noted=NOTED.get(number, {}))
         found = proposal["tag"] or ("a hold" if proposal["hold"] else "no version")
@@ -1203,6 +1229,8 @@ def entry_facts(entry, repo, branches):
         if proposal["required"] is not None:
             read = f"{count(len(proposal['changes']), 'change')} since {code(base)}"
             facts.append(("Required step", f"{proposal['required']}{shifted(base)}, from {read}"))
+        if entry.get("no_release_branch"):
+            facts.append(("Hotfixes", no_release_branch(branches["release"])))
         facts.append(("Note", note_words(entry, repo)))
     lines = [f"- **{name}:** {value}" for name, value in facts]
     if proposal and proposal["changes"]:
