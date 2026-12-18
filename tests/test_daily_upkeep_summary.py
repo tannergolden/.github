@@ -837,6 +837,10 @@ class BotPullRequests(unittest.TestCase):
         self.assertIn("Left alone: laid out already at its latest commit", result.summary)
         self.assertIn("#6: laid out already at", result.log)
 
+    def test_the_listed_bots_come_from_the_bot_authors_input(self):
+        _, env = step(WORKFLOW, "bot-pull-requests", "Lay out bot pull requests")
+        self.assertEqual(env["BOTS"], "${{ inputs.bot-authors }}")
+
     def test_only_the_listed_bots_are_looked_at(self):
         pulls = [pull(5), pull(6, login="renovate[bot]")]
         result = self.lay_out(bot_routes(pulls), BOTS="dependabot[bot]")

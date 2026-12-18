@@ -266,7 +266,7 @@ sets out.
 | `days-before-close`  | number | `14`                                                                       | Days after the stale warning before the item closes.                                                                                                                            |
 | `exempt-labels`      | string | `pinned,status: blocked,status: on hold,priority: critical,priority: high` | Comma-separated labels that keep an item from going stale. Empty for none.                                                                                                      |
 | `operations-per-run` | number | `100`                                                                      | The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.                                                                                    |
-| `bots`               | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                                                       |
+| `bot-authors`        | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                                                       |
 
 <!-- end of generated block -->
 
