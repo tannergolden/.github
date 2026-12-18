@@ -390,6 +390,31 @@ class AuthorAnswered(unittest.TestCase):
         )
         self.assertIn("#13: took off 'status: needs info'.\n", result.log)
 
+    def test_a_label_gone_already_is_no_failure_and_is_said(self):
+        # A person took the label off #12 after the run listed it, so GitHub answers 404.
+        gone = route(
+            r"/issues/12/labels/status%3A%20needs%20info$",
+            method="DELETE",
+            status=1,
+            stderr="gh: Not Found (HTTP 404)",
+        )
+        found = item(12, labels=("status: needs info", "status: stale"))
+        result = self.answered([gone, *answered_routes([found, item(13)])])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "issues/12/labels/status%3A%20stale"))
+        self.assertTrue(result.called("POST", "issues/12/labels"))
+        self.assertTrue(result.called("DELETE", "issues/13/labels/status%3A%20needs%20info"))
+        self.assertTrue(
+            result.summary.startswith("### ✅ Author answered: 2 items handed back to triage\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "| Took off `status: stale`; `status: needs info` was gone already; put on "
+            "`status: needs triage` |",
+            result.summary,
+        )
+        self.assertIn("#12: 'status: needs info' was gone already.\n", result.log)
+
     def test_an_unexpected_error_still_leaves_a_summary(self):
         found = [route(r"/issues\?state=open&labels=", [[{"number": 12}]])]
         result = self.answered(found)

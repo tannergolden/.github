@@ -240,7 +240,12 @@ jobs:
               # failed call still shows what it changed.
               for label in (waiting, stale):
                   if label and label in names:
-                      gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}")
+                      # GitHub answers 404 for a label gone already, as when a person took it off after the
+                      # list was read, and that is no failure.
+                      if gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", missing_ok=True).returncode:
+                          print(f"#{number}: '{label}' was gone already.")
+                          handing_back(item, since, answers[0])["notes"].append(f"{cell(code(label))} was gone already")
+                          continue
                       print(f"#{number}: took off '{label}'.")
                       handing_back(item, since, answers[0])["removed"].append(label)
               row = handing_back(item, since, answers[0])
