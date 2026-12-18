@@ -212,6 +212,7 @@ def verify(
     same_tree=lambda name: True,
     holds=lambda name: True,
     upstream=lambda: True,
+    squashed=lambda: None,
     changes_since=lambda name: [],
 ):
     """Check tag against every other version tag in the repository.
@@ -222,8 +223,10 @@ def verify(
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
     tree matches tag name's, holds(name) whether the tag's commit holds the commit tag name sits
     on, upstream() whether the pre-release branch, or the default branch where it is not the
-    release branch, holds the tag's commit, and changes_since(name) gives the Changes from tag
-    name to the tag. Returns the outputs, or raises Refused."""
+    release branch, holds the tag's commit, squashed() the number of the pull request from the
+    pre-release branch that left the tag's commit when it was squashed or rebased, or None, and
+    changes_since(name) gives the Changes from tag name to the tag. Returns the outputs, or raises
+    Refused."""
     current = check_name(tag, allow_prerelease)
     if current.pre is not None:
         if missing_hotfixes:
@@ -273,6 +276,17 @@ def verify(
             f"{tag} would be the first release, but its commit has a single parent, as a squashed "
             "or rebased promotion leaves. Promote with a merge commit, and tag that merge commit."
         )
+    # A squashed or rebased promotion also leaves a commit with a single parent, as a hotfix does,
+    # but with the pre-release branch's code, which no candidate need hold once the branch has
+    # moved past its last one. The pull request that left the commit tells the two apart, before
+    # the rules for the version's step would take the squash for a hotfix.
+    if hotfix and current.pre is None:
+        number = squashed()
+        if number is not None:
+            raise Refused(
+                f"{tag} is on the commit promotion #{number} left when it was squashed or "
+                "rebased. Promote with a merge commit, and tag that merge commit."
+            )
 
     if anchor is None:
         if current.core not in FIRST:
@@ -288,15 +302,26 @@ def verify(
             )
     else:
         moved = step(stable[anchor].core, current.core)
-        if moved is None:
+        # A hotfix takes the next free patch, past any whose released candidate it changes. It
+        # patches a release, so before any stable version has one, a single parent marks none:
+        # the rule for a first release above has checked where the commit came from.
+        fixes = hotfix and current.pre is None and base is not None
+        nearest = step_from(stable[anchor].core, "patch")
+        patch = free_patch(nearest, others, released, same_tree) if fixes else None
+        if moved is None and not (fixes and current.core == patch):
             raise Refused(
                 f"{tag} does not follow {anchor} by one step: raise one number by one and reset "
                 "the numbers after it to 0."
             )
-        if hotfix and current.pre is None and moved != "patch":
+        if fixes and current.core != patch:
+            taken = (
+                f" A candidate of v{text(nearest)} is released already, so v{text(nearest)} must "
+                "ship that candidate's code."
+                if patch != nearest
+                else ""
+            )
             raise Refused(
-                f"{tag} is on a hotfix, which is a patch release: tag "
-                f"v{text(step_from(stable[anchor].core, 'patch'))}."
+                f"{tag} is on a hotfix, which is a patch release: tag v{text(patch)}.{taken}"
             )
 
     if current.pre is not None:
@@ -362,6 +387,22 @@ def step_from(core, kind):
     return (core[0], core[1], core[2] + 1)
 
 
+def free_patch(core, tags, released, same_tree=lambda name: False):
+    """The first patch from core on that a hotfix may take. A version with a released candidate
+    must ship the code of the last one, so a hotfix, which changes the code, passes over it, as
+    Releases & Versioning sets: with v1.0.0 and v1.0.1-rc.1 released, it is v1.0.2. A commit with
+    that candidate's code changes none of it, so the version stays open to it. verify() refuses a
+    promotion's squash or rebase by the pull request that left it, but a commit that reached the
+    release branch with no such pull request, as by a fast-forward or a pushed squash, has only
+    its code to tell: it keeps its version, and cannot pass as the next patch to get around the
+    commit check. same_tree(name) says whether the commit holds tag name's code."""
+    while True:
+        held = [n for n in released if n in tags and tags[n].core == core and tags[n].candidate]
+        if not held or same_tree(max(held, key=lambda n: tags[n].candidate)):
+            return core
+        core = step_from(core, "patch")
+
+
 def propose(
     kind,
     tags,
@@ -425,7 +466,7 @@ def propose(
             lifted = [n for n in released if n in tags and tags[n].core == floor]
             proposal["above"] = max(lifted, key=lambda n: tags[n].candidate or 0)
     elif kind == "hotfix":
-        core = step_from(stable[anchor].core, "patch")
+        core = free_patch(step_from(stable[anchor].core, "patch"), tags, released, same_tree)
     else:
         # The smallest step from the highest version tag that still moves far enough from the
         # previous release, and reaches any candidate already released past it.
@@ -467,9 +508,10 @@ def propose(
     # all is one a release must reach and a candidate must rise above. A candidate that ranks
     # above it rises above it whatever its release, so for a candidate it counts only when it
     # ranks at or above it. A release holds the code of its version's last released candidate,
-    # so the latest candidate of its version counts too. A hotfix, a patch to the last release,
-    # rises above no later candidate. Whether any other tag's release is a draft changes nothing
-    # the check decides about the version the note gives.
+    # and a hotfix passes over a version with one, so the latest candidate of its version counts
+    # too. A hotfix, a patch to the last release, rises above no later candidate. Whether any
+    # other tag's release is a draft changes nothing the check decides about the version the note
+    # gives.
     watched = [anchor]
     top = proposal["top"]
     if kind == "candidate":
@@ -823,6 +865,25 @@ class History:
             f"{commit}..refs/remotes/origin/{self.release_branch}",
         ).splitlines()
 
+    def squashed(self, commit, branch):
+        """The number of the pull request from branch, in this repository, whose squash or rebase
+        left commit, or None. GitHub gives a merged pull request's merge_commit_sha as its merge
+        commit, its squash commit, or the commit a rebase moved the base to, so for a commit with
+        a single parent it names a squash or a rebase. REST API version 2026-03-10 drops the
+        field, so a pull request without it is raised as an error, not read as no squash."""
+        for pull in api(f"repos/{self.repo}/commits/{commit}/pulls?per_page=100"):
+            if "merge_commit_sha" not in pull:
+                raise RuntimeError(
+                    f"GitHub gave pull request #{pull.get('number')} of {commit} with no "
+                    "merge_commit_sha, so a squashed promotion cannot be told from a hotfix."
+                )
+            if pull["merge_commit_sha"] != commit:
+                continue
+            head = pull["head"]
+            if head["ref"] == branch and (head.get("repo") or {}).get("full_name") == self.repo:
+                return pull["number"]
+        return None
+
     def changes(self, base, commit):
         changes = []
         for sha in git("log", "--no-merges", "--format=%H", f"{base}..{commit}").split():
@@ -951,7 +1012,17 @@ def verify_tag(seen):
     # Where candidates and releases share one branch, its later commits are no hotfixes, so a
     # candidate behind its tip lacks none.
     missing = history.missing_hotfixes(commit) if current.pre and separate else ()
-    seen.update(hotfix=hotfix, missing=list(missing))
+    # The release branch holds every tag on it, so where it is the default branch, that branch
+    # shows nothing of where a release came from.
+    sources = [
+        name
+        for name in dict.fromkeys((prerelease_branch, default_branch))
+        if name and name != release_branch
+    ]
+    # Before any stable version has a release, a single parent asks only where the commit came
+    # from, so the summary names the branches that may hold it.
+    first_release = ladder(tags, released)[2] is None
+    seen.update(hotfix=hotfix, missing=list(missing), sources=sources, first_release=first_release)
     if current.pre and not separate:
         seen["one_branch"] = True
     elif current.pre and not history.has_release_branch():
@@ -965,6 +1036,11 @@ def verify_tag(seen):
         seen["base"], seen["changes"] = name, history.changes(name, commit)
         return seen["changes"]
 
+    def squashed():
+        # The summary names the promotion, so a squash the check refuses reads as no hotfix.
+        seen["squashed"] = history.squashed(commit, prerelease_branch)
+        return seen["squashed"]
+
     try:
         outputs = verify(
             tag,
@@ -975,13 +1051,8 @@ def verify_tag(seen):
             missing_hotfixes=missing,
             same_tree=lambda name: history.same_tree(tag, name),
             holds=lambda name: history.holds(commit, name),
-            # The release branch holds every tag on it, so where it is the default branch, that
-            # branch shows nothing of where a release came from.
-            upstream=lambda: any(
-                history.on_branch(commit, name)
-                for name in (prerelease_branch, default_branch)
-                if name and name != release_branch
-            ),
+            upstream=lambda: any(history.on_branch(commit, name) for name in sources),
+            squashed=squashed,
             changes_since=changes_since,
         )
     except Refused as refusal:
@@ -1091,8 +1162,21 @@ def check_part(seen, outcome):
         facts.append(("Branch", f"{where}on {code(seen['branch'])}, where {kind} must sit{why}"))
     if "hotfix" in seen and not seen.get("prerelease"):
         absent = seen.get("no_prerelease_branch")
-        if seen["hotfix"]:
-            hotfix = "yes: its commit has a single parent, so it must be a patch"
+        # Said as the check held the tag: a squash it found, a first release's origin, or the
+        # next free patch.
+        if seen["hotfix"] and seen.get("squashed") is not None:
+            hotfix = (
+                "no: its commit has a single parent, but promotion "
+                f"{pull_link(repo, seen['squashed'])} left it when squashed or rebased"
+            )
+        elif seen["hotfix"] and seen.get("first_release"):
+            where = " or ".join(code(name) for name in seen["sources"])
+            hotfix = (
+                "not counted, since no stable version has a release yet: its commit has a single "
+                f"parent, so {where} must hold it"
+            )
+        elif seen["hotfix"]:
+            hotfix = "yes: its commit has a single parent, so it takes the next free patch"
         elif absent:
             hotfix = f"not counted, since the repository has no {code(absent)}"
         else:

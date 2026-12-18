@@ -137,7 +137,8 @@ back to `Development` at once, before anything else is promoted, by the back-mer
 hotfix only:
 
 1. **Fix** the defect on `hotfix/<topic>`, cut from `Release`, and open a pull request into
-   `Release`. Its version note proposes the next patch, such as `v1.2.1`.
+   `Release`. Its version note proposes the next free patch, such as `v1.2.1`. With a candidate of
+   `v1.2.1` released already, it is `v1.2.2`, since `v1.2.1` must ship that candidate's code.
 2. **Squash** it into `Release`, then tag the squash commit with that version and publish the
    release, as steps 4 and 5 do for a promotion.
 3. **Cut** `chore/back-merge-<x>-<y>-<z>` from `Development`, named after the hotfix's version with
