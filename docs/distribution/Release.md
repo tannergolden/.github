@@ -74,7 +74,7 @@ It holds the tag to these rules, in this order, and refuses it at the first one 
 - **The tag is signed.** Where `require-signed-tag` is on, the tag is annotated, not lightweight,
   and GitHub shows its signature as Verified, as [Tags][tags] sets.
 - **It sits on its branch.** A release's commit is on `release-branch`, and a candidate's on
-  `prerelease-branch`.
+  `prerelease-branch`. Where the repository has no such branch, the refusal says so.
 - **A candidate holds every hotfix.** Its commit holds every commit on the release branch, merges
   aside, so a hotfix not yet merged back refuses it. Before the release branch exists, or where
   candidates and releases share one branch, there is no hotfix to hold, and the summary says so.
@@ -84,18 +84,21 @@ It holds the tag to these rules, in this order, and refuses it at the first one 
 - **A promotion lands by merge commit.** A squashed or rebased promotion copies the code alone,
   onto a commit with a single parent, as a hotfix's squash commit has, and leaves the release
   branch without the commits the candidates sit on. So a release with the code of its version's
-  last released candidate must hold that candidate's commit too. Where the release and pre-release
-  branches differ, and no stable version has a release yet, there is no release to hotfix, so a
-  release's commit with a single parent must be one that `prerelease-branch` holds, or the default
-  branch where it is not the release branch, as when the release branch was made from it. This
-  comes before the rules for the version's step, so a squash is not taken for a hotfix.
+  last released candidate must hold that candidate's commit too. Before any stable version has a
+  release, there is no release to hotfix. Until then, where the pre-release branch exists and is
+  not the release branch, a release's single-parent commit must be one that `prerelease-branch`
+  holds. A commit the default branch holds passes too, where that branch is not the release
+  branch, as when the release branch was made from it. This comes before the rules for the
+  version's step, so a squash is not taken for a hotfix.
 - **It moves one step.** The version is one step from the highest stable version tag, with a
   release or without: one number up by one, and those after it reset to 0. With no stable version
   tag yet, it is the first release, `v0.1.0` or `v1.0.0`, or `v1.0.0` alone once a candidate of it
   has a release.
 - **A hotfix is a patch.** Where the release and pre-release branches differ, a release whose
   commit has a single parent is a hotfix's squash commit, not a promotion's merge commit. Its
-  version must be the next patch.
+  version must be the next patch. Where the pre-release branch does not exist, nothing is promoted
+  from it, so a single parent marks neither a hotfix nor, for a first release, a squashed promotion,
+  and the summary says why.
 - **Candidates count up.** A candidate's N is one more than the highest among its version's
   candidate tags, with a release or without.
 - **A release holds its last candidate's code.** Where its version has released candidates, the
@@ -290,6 +293,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `<tag> is a lightweight tag. Release tags are annotated and signed: git tag -s.`                                                                                                   | The tag is lightweight, and `require-signed-tag` is on                                                                                       | Tag the commit with `git tag -s`, as [Tags][tags] shows                                                                                                     |
 | `GitHub does not show <tag> as Verified (<reason>).`                                                                                                                               | The tag is not signed, or GitHub cannot verify its signature, for the reason it gives                                                        | Add the key you sign with to your GitHub account, as [Signed Commits][signed] sets out, and tag with `git tag -s`                                           |
 | `<tag> is not on <branch>, the branch a tag like it must sit on.`                                                                                                                  | The tag's commit is not on `release-branch`, for a release, or on `prerelease-branch`, for a candidate                                       | Tag the commit the merge left on that branch, as [Tags][tags] sets                                                                                          |
+| `<tag> must sit on <branch>, but the repository has no such branch. Pass the branches it tags on as release-branch and prerelease-branch, or both empty for its default branch.`   | The branch the tag must sit on does not exist, as in a repository that tags on its default branch alone and passes neither input             | Pass `release-branch: ''` and `prerelease-branch: ''` to tag on the default branch, or pass the branches the repository tags on, or create them             |
 | `<tag> lacks <n> hotfix commit(s) on the release branch, such as '<subject>'. Merge the release branch back into the development branch and promote it, then tag a new candidate.` | A hotfix on the release branch has not been merged back, so the candidate lacks it                                                           | Merge the release branch back as [Hotfixes][branch-hotfixes] sets out, promote it, then tag the next candidate                                              |
 | `<tag> is not above <released>, which is released already. A version only grows, and is never reused.`                                                                             | A version with a release ranks the same as the tag, or above it                                                                              | Tag a version above `<released>`, one step from the highest stable version tag                                                                              |
 | `<tag> does not hold the commit <candidate> was tagged on, as when its promotion was squashed or rebased. Promote with a merge commit, and tag that merge commit.`                 | The promotion was squashed or rebased: the release has the code of `<candidate>`, the last released candidate, but not its commit            | Delete the refused tag, push a merge commit over the squash with the ruleset off for that one push, as [Branching Strategy][squashed] sets out, and tag it  |
