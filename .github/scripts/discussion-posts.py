@@ -2202,7 +2202,8 @@ def main():
     try:
         run.main(event_name, event)
     except subprocess.CalledProcessError as error:
-        message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
+        # The call by its method and path, as the summary names it.
+        message = f"{call_of(error)} failed: {(error.stderr or '').strip()}"
         print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
     except Exception as error:
