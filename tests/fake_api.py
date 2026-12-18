@@ -439,7 +439,27 @@ def in_line_rulesets(checks=(), maintainers=1, codeql=True):
     return saved
 
 
-def repo(module, public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
+# Repository Settings' Merging & Commits, as the run sets them on every repository: squash merges
+# and merge commits, each with the pull request's title and no message, and no rebase merges, no
+# suggestion to update a branch, auto-merge on, head branches deleted once merged, and a sign-off on
+# commits made in the browser. They are written out here, not taken from the script, so a change to
+# any of them fails a test.
+MERGE_OPTIONS = {
+    "allow_squash_merge": True,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "BLANK",
+    "allow_merge_commit": True,
+    "merge_commit_title": "PR_TITLE",
+    "merge_commit_message": "BLANK",
+    "allow_rebase_merge": False,
+    "allow_update_branch": False,
+    "allow_auto_merge": True,
+    "delete_branch_on_merge": True,
+    "web_commit_signoff_required": True,
+}
+
+
+def repo(public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
     """A repository as GET repos/{owner}/{repo} returns it, in line with the standards."""
     data = {
         "full_name": f"{OWNER}/x",
@@ -458,7 +478,7 @@ def repo(module, public=True, open_pull_requests=False, default=DEFAULT_BRANCH, 
         "has_discussions": True,
         "pull_request_creation_policy": "all" if open_pull_requests else "collaborators_only",
     }
-    data.update(module.MERGE)
+    data.update(MERGE_OPTIONS)
     if public:
         data["security_and_analysis"] = {
             "secret_scanning": {"status": "enabled"},
@@ -590,9 +610,8 @@ class Account:
     """The account main() lists: one Fake answers every repository, by name."""
 
     def __init__(
-        self, module, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
+        self, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
     ):
-        self.module = module
         self.names, self.private, self.failing = names, set(private), set(failing)
         self.skipped = skipped or {}
         self.fake = Fake(routes)
@@ -625,7 +644,6 @@ class Account:
                     if name in account.failing:
                         raise RuntimeError("network down")
                     return 200, repo(
-                        account.module,
                         public=name not in account.private,
                         full_name=f"{OWNER}/{name}",
                         name=name,
