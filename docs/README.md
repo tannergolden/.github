@@ -46,18 +46,18 @@ carry out, and each page links to the standard behind it rather than repeating i
 
 How a change to this repository is checked, released and taken up.
 
-| Document                                                                       | Covers                                                                                                                |
-| :----------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| [Calling The Workflows](distribution/Calling-The-Workflows.md)                 | Adding the callers, pinning each call to a release, granting each calling job, the checks they report, and Dependabot |
-| [Changing A Universal Workflow](distribution/Changing-A-Universal-Workflow.md) | Where a workflow and its tests live, running the checks locally, adding a job or input, the interface check, and docs |
-| [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                   | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back             |
-| [Baseline Checks](distribution/Baseline-Checks.md)                             | Secret scan, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure             |
-| [Content Checks](distribution/Content-Checks.md)                               | Prose lint, License check and Merge conflict: what each reads and fails on, and how to fix a failure                  |
-| [Pull Request Checks](distribution/Pull-Request-Checks.md)                     | Sign-off, Conventional commits and Branch flow: the rules each applies, and how to fix a failure                      |
-| [Dependency Review](distribution/Dependency-Review.md)                         | What fails the review, how a promotion and a private repository differ, and how to fix a failure                      |
-| [Pull Request Triage](distribution/Pull-Request-Triage.md)                     | Size label, Type and semver labels and Release preview: what each sets or notes, and how to fix what it reports       |
-| [Release](distribution/Release.md)                                             | The rules a version tag must pass, the release it drafts and how its notes are grouped, and each refusal              |
-| [CI Failure](distribution/CI-Failure.md)                                       | The issue that tracks a failing long-lived branch: when it opens, grows and closes, and how to fix a failure          |
+| Document                                                                       | Covers                                                                                                                                          |
+| :----------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Calling The Workflows](distribution/Calling-The-Workflows.md)                 | Adding the callers and the files beside them, pinning each call to a release, granting each calling job, the checks they report, and Dependabot |
+| [Changing A Universal Workflow](distribution/Changing-A-Universal-Workflow.md) | Where a workflow and its tests live, running the checks locally, adding a job or input, the interface check, and docs                           |
+| [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                   | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back                                       |
+| [Baseline Checks](distribution/Baseline-Checks.md)                             | Secret scan, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure                                       |
+| [Content Checks](distribution/Content-Checks.md)                               | Prose lint, License check and Merge conflict: what each reads and fails on, and how to fix a failure                                            |
+| [Pull Request Checks](distribution/Pull-Request-Checks.md)                     | Sign-off, Conventional commits and Branch flow: the rules each applies, and how to fix a failure                                                |
+| [Dependency Review](distribution/Dependency-Review.md)                         | What fails the review, how a promotion and a private repository differ, and how to fix a failure                                                |
+| [Pull Request Triage](distribution/Pull-Request-Triage.md)                     | Size label, Type and semver labels and Release preview: what each sets or notes, and how to fix what it reports                                 |
+| [Release](distribution/Release.md)                                             | The rules a version tag must pass, the release it drafts and how its notes are grouped, and each refusal                                        |
+| [CI Failure](distribution/CI-Failure.md)                                       | The issue that tracks a failing long-lived branch: when it opens, grows and closes, and how to fix a failure                                    |
 
 ---
 
