@@ -83,21 +83,18 @@ event. Copy each from this repository's caller of the same name:
 
 ## 📌 Pinning Each Call
 
-Each call names a release's commit, with its version in a comment, as [Pinning A Release][pinning]
-and [Actions From Other Repositories][actions-pins] require.
+Each call names the version tag of a published release of this repository, such as `v1.0.0`, as
+[Pinning A Release][pinning] sets out. [Actions From Other Repositories][actions-pins] requires a
+full commit SHA, and the tag is an exception to it that only the account's owner grants, and only
+for this repository. This repository is a SHA-256 repository, so its commit IDs are 64 characters,
+and Dependabot moves a commit pin of at most 40 characters, so it cannot move one of them. A
+release's tag never moves, so the pin still names one release.
 
-1. **Find** the commit the release's tag points to. Each tag is annotated, so ask for the commit it
-   peels to:
-
-   ```bash
-   git ls-remote https://github.com/tannergolden/.github 'refs/tags/<version>^{}'
-   ```
-
-   This repository is a SHA-256 repository, so the ID is 64 characters. [Pinning A Release][pinning]
-   says what to do if GitHub does not resolve it.
-
-2. **Write** each `uses:` with the owner's path, the full commit and the tag in a comment, as the
-   **Calling It** section of each workflow's page shows:
+1. **Choose** a published release on this repository's **Releases** page, and take its tag, such as
+   `v1.0.0`, or a candidate's, such as `v1.0.0-rc.4`, to try a version before its release. Never
+   pin a tag that moves, such as `v1`, or a branch.
+2. **Write** each `uses:` with the owner's path, an `@` and the tag, with no comment after it, as
+   the **Calling It** section of each workflow's page shows:
 
    ```yaml
    jobs:
@@ -105,7 +102,7 @@ and [Actions From Other Repositories][actions-pins] require.
        name: baseline-checks
        permissions:
          contents: read # check out the repository
-       uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
+       uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<version>
    ```
 
 3. **Never call by local path.** A `uses:` such as `./.github/workflows/baseline-checks.yml`
@@ -114,7 +111,8 @@ and [Actions From Other Repositories][actions-pins] require.
    only here.
 
 The settings workflow allows every action and workflow of the account, `tannergolden/*`, and turns
-on the Actions setting that requires each one pinned to a full commit SHA.
+on the Actions setting that requires each action pinned to a full commit SHA. GitHub applies it to
+actions alone, and lets a reusable workflow be called at a tag, so these calls run.
 
 ---
 
@@ -152,7 +150,7 @@ callers have them: the calling job's name is the first half of each check a rule
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
 these pass, and why a check that only labels a change is never required. The settings workflow
 names them from each workflow on the default branch that runs on `pull_request`, reading each
-called job's name from this repository at the commit the call pins, as its
+called job's name from this repository at the release the call pins, as its
 [Required Checks](../operations/Repository-Settings-Workflow.md#required-checks) section sets out.
 So:
 
@@ -198,8 +196,9 @@ So:
 
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
-3. **Keep** the tag in the comment beside each pin. Dependabot moves the commit and its comment to
-   each release; from an untagged commit, it moves to the last commit, which may not be a release.
+3. **Keep** each pin on a release's tag. Dependabot raises the tag to each new release in a pull
+   request. It never moves a pin to one of this repository's commits, whose IDs are 64 characters,
+   so change such a pin to a release's tag by hand.
 4. **Merge** Dependabot's pull request as
    [Moving A Repository To A Release](Versioning-&-Rollout.md#-moving-a-repository-to-a-release)
    sets out, and go back to a release as
