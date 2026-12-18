@@ -313,7 +313,7 @@ def verify(
 
     outputs = {"version": tag[1:], "previous-tag": base or "", "bump": "first"}
     if base is None:
-        outputs["notice"] = f"{tag} is the first release, so no earlier release constrains it."
+        outputs["notice"] = f"{tag} follows no stable release, so no change is counted."
         return outputs
 
     changes = changes_since(base)
@@ -636,12 +636,14 @@ def note(proposal, branches):
         )
     elif proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
         lines.append(
-            "This is the first release: `v1.0.0`, since a candidate of it is released already."
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v1.0.0`, since a candidate of it is released already."
         )
     elif proposal["base"] is None:
         lines.append(
-            "This is the first release: `v0.1.0`, or `v1.0.0` once others run it in production or "
-            "build on its public API."
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v0.1.0`, or `v1.0.0` once others run it in production or build on its "
+            "public API."
         )
     elif proposal["changes"]:
         required = proposal["required"]
@@ -1030,11 +1032,15 @@ def check_part(seen, outcome):
     tag, base = seen["tag"], seen.get("base")
     if outcome == "passed":
         previous = seen["outputs"]["previous-tag"]
-        words = (
-            f"a {seen['outputs']['bump']} release after {code(previous)}"
-            if previous
-            else "the first release"
-        )
+        if previous:
+            words = f"a {seen['outputs']['bump']} release after {code(previous)}"
+        else:
+            # A candidate is no release, and the first release is still to come.
+            words = (
+                "a candidate before the first release"
+                if seen.get("prerelease")
+                else "the first release"
+            )
         lines = [f"#### ✅ Version check: {words}", ""]
     else:
         lines = [
@@ -1076,7 +1082,7 @@ def check_part(seen, outcome):
         facts.append(("Hotfixes", held))
     if base is not None or outcome == "passed":
         facts.append(
-            ("Previous release", code(base) if base else "none: this is the first release")
+            ("Previous release", code(base) if base else "none: it follows no stable release")
         )
     if "changes" in seen:
         changes = seen["changes"]
@@ -1400,8 +1406,8 @@ def retired_facts(retired, repo, single):
 
 
 def first_release(proposal):
-    """The base release fact of a first release: none, and any released candidate it rises
-    above, or the tag with no published release it steps past or waits on."""
+    """The base release fact with no previous release: none, and any released candidate the
+    first release rises above, or the tag with no published release it steps past or waits on."""
     if proposal.get("unpublished"):
         return (
             f"none published: the next version steps past {code(proposal['unpublished'])}, which "
@@ -1415,10 +1421,10 @@ def first_release(proposal):
     above = proposal.get("above")
     if above:
         return (
-            f"none yet: this is the first release, and it rises above {code(above)}, a candidate "
-            "already released"
+            "none yet: no version is tagged, candidates aside, and the first release rises "
+            f"above {code(above)}, a candidate already released"
         )
-    return "none yet: this is the first release"
+    return "none yet: no version is tagged, candidates aside"
 
 
 def script_source():
