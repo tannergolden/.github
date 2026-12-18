@@ -240,6 +240,15 @@ request that adds the callers, or before it:
   [License Check](Content-Checks.md#license-check) reads it.
 - **`.github/dependabot.yml`**, with the `github-actions` entry that
   [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives.
+- **Its own pull request template, if it keeps one.** Conventional commits, in Pull Request Checks,
+  fails a description whose Validation section is laid out otherwise than its
+  [Conventional Commits](Pull-Request-Checks.md#conventional-commits) section sets out, and GitHub
+  fills each new description from the template on the default branch. So before the pull request
+  that adds the callers, merge a change that lays out the template's Validation section as
+  [this repository's template](../../.github/pull_request_template.md) does, or deletes the
+  template so the repository takes that one, unless
+  [Replacing A Default](../references/Community-Health-Files.md#-replacing-a-default) says it keeps
+  its own.
 
 ---
 
