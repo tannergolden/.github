@@ -917,6 +917,28 @@ class BranchFlow(unittest.TestCase):
         )
         self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
 
+    def test_a_tool_s_branch_without_its_type_or_in_capitals_fails(self):
+        # The start of a tool's branch name is still held to the form: a type from the list,
+        # then a slash, and lowercase throughout.
+        prefix = "must start with '<type>/' and be in lowercase; set the tool's branch name prefix"
+        cases = {
+            "deps/Bump-x": f"'deps/Bump-x' {prefix}",
+            "Deps/x": f"'Deps/x' {prefix}",
+            "misc/x": "'misc/x' starts with 'misc', which is not one of: build, feat, fix",
+        }
+        for head, problem in cases.items():
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, PR_AUTHOR="dependabot[bot]")
+                self.assertEqual(result.code, 1)
+                self.assertTrue(
+                    result.summary.startswith(
+                        f"### ❌ Branch flow: 1 problem, `{head}` into `Development`\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+                self.assertIn(f"::error title=Branch flow::{problem}\n", result.log)
+
     def test_a_branch_name_cannot_change_its_annotation(self):
         # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's
         # message, so the name is escaped: feat/x%0Ay would otherwise split its annotation.
