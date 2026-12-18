@@ -1722,8 +1722,8 @@ class Run:
         ]
         message.append(
             "#### 📊 In numbers\n\n"
-            f"| | {calendar.month_name[start.month]} | {before_name} |\n| --- | ---: | ---: |\n"
-            + "\n".join(rows)
+            f"| Count | {calendar.month_name[start.month]} | {before_name} |\n"
+            "| --- | ---: | ---: |\n" + "\n".join(rows)
         )
 
         if releases:
