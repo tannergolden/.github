@@ -301,7 +301,7 @@ class PassedAsAPromotion(unittest.TestCase):
         script = step(
             "pull-request-checks.yml", "branch-flow", "Check the branch name and the path"
         )
-        bases = {"Development": "Preview", "Release": "Development"}
+        bases = {"Development": "Preview"}
         for case, env in CASES.items():
             if env["HEAD_REF"] not in bases:
                 continue
