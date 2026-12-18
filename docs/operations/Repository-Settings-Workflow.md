@@ -153,6 +153,15 @@ The rulesets require each check the default branch's workflows report on a pull 
 [Setting & Changing The Rulesets][setting-rulesets] says which workflows the run leaves out, and
 what it keeps, corrects and removes in each ruleset.
 
+Where GitHub answers the list of rulesets, one of them, the list of collaborators or CodeQL default
+setup with an error, the run reports it and leaves the rulesets as they are. Three failures are
+notes instead:
+
+- A private repository's 403 for its rulesets, since GitHub Free gives it none.
+- A 403 or 404 for the collaborators, which leaves the count unknown: a ruleset the run creates gets
+  one maintainer's reviews, and an existing one keeps its own.
+- A failed check for classic branch protection, since the run only reports what that check finds.
+
 ---
 
 ## ✅ Reading A Run
@@ -203,6 +212,11 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
 | `❌ could not read …, so the allowed actions, CodeQL default setup and …`       | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed  |
 | `❌ could not read … from tannergolden/.github at …`                            | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to a commit of `.github` that holds the workflow  |
+| `❌ could not read rulesets, so they stay as they are`                          | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                           |
+| `❌ could not count maintainers, so the rulesets stay as they are`              | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                    |
+| `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`       | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile        |
+| `❌ could not read CodeQL default setup, so the rulesets stay as they are`      | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                           |
+| `⚠️ could not check … for classic branch protection (…)`                        | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                       |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |

@@ -94,6 +94,81 @@ class RulesetsInLine(unittest.TestCase):
             run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
         )
 
+    def test_a_failed_list_of_rulesets_is_an_error_and_changes_nothing(self):
+        for answer in [
+            (502, {"message": "Server Error"}),
+            # Only a private repository's 403 means its plan has no rulesets.
+            (403, {"message": "You have exceeded a secondary rate limit"}),
+        ]:
+            with self.subTest(answer=answer):
+                m = load(apply=True)
+                routes = base_routes()
+                routes["rulesets"] = answer
+                fake = Fake(routes)
+                run = area(m, fake, repo(m), "rulesets")
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        "could not read rulesets, so they stay as they are: "
+                        f"{answer[0]} {answer[1]['message']}"
+                    ],
+                )
+                self.assertEqual(run.notes, [])
+
+    def test_a_ruleset_that_cannot_be_read_leaves_every_ruleset(self):
+        # Taken for missing, the run would create it again beside the one GitHub holds.
+        m = load(apply=True)
+        fake = Fake(routes_with(in_line_rulesets(m)))
+        get = fake.get
+
+        def get_or_fail(path, accept=None):
+            if path == f"repos/{OWNER}/x/rulesets/1":
+                return 502, {"message": "Server Error"}
+            return get(path, accept)
+
+        fake.get = get_or_fail
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read rulesets, so they stay as they are: 502 Server Error for "
+                "'Integration'"
+            ],
+        )
+
+    def test_a_ruleset_deleted_since_the_list_is_created_again(self):
+        m = load(apply=True)
+        fake = Fake(routes_with(in_line_rulesets(m)))
+        get = fake.get
+
+        def get_or_gone(path, accept=None):
+            if path == f"repos/{OWNER}/x/rulesets/1":
+                return 404, {"message": "Not Found"}
+            return get(path, accept)
+
+        fake.get = get_or_gone
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(fake.writes(), [("POST", f"repos/{OWNER}/x/rulesets")])
+
+    def test_a_failed_read_of_codeql_default_setup_leaves_the_rulesets(self):
+        # Taken for no language, it would create the integration ruleset without code scanning.
+        m = load(apply=True)
+        routes = base_routes()
+        routes["code-scanning/default-setup"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read CodeQL default setup, so the rulesets stay as they are: 502 "
+                "Server Error"
+            ],
+        )
+
     @needs_yq
     def test_a_shared_workflow_that_cannot_be_read_leaves_the_rulesets(self):
         # Its job names are the checks its caller reports, so without them the checks are unknown.
@@ -262,6 +337,38 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(self.pull_request_rule(run)["required_approving_review_count"], 0)
         self.assertTrue(
             any(n.startswith("could not count maintainers") for n in run.notes), run.notes
+        )
+
+    def test_unreadable_collaborators_leave_a_saved_rulesets_reviews(self):
+        # The count is unknown, so a saved ruleset keeps the approval two maintainers need, while
+        # one the run creates gets one maintainer's reviews.
+        m = load(apply=True)
+        saved = by_name(in_line_rulesets(m, maintainers=2))["Integration"]
+        routes = routes_with([saved])
+        routes["collaborators"] = (403, {"message": "Forbidden"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [("POST", f"repos/{OWNER}/x/rulesets")] * 4)
+        created = {body["name"]: body for method, _, body in fake.calls if method == "POST"}
+        preview = created["Preview"]["rules"][0]["parameters"]
+        self.assertEqual(preview["required_approving_review_count"], 0)
+        self.assertIn(
+            "could not count maintainers (403 Forbidden), so a ruleset the run creates gets one "
+            "maintainer's reviews and the existing ones keep theirs",
+            run.notes,
+        )
+
+    def test_collaborators_that_fail_otherwise_leave_the_rulesets(self):
+        # Counted as one maintainer, two maintainers' rulesets would lose their approval.
+        m = load(apply=True)
+        routes = routes_with(in_line_rulesets(m, maintainers=2))
+        routes["collaborators"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            ["could not count maintainers, so the rulesets stay as they are: 502 Server Error"],
         )
 
 
