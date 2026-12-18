@@ -136,6 +136,17 @@ configuration files.
   injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
   `zizmor-min-severity` set how strict it is.
 
+zizmor counts only a 40-character ID as a commit pin, but `.github` is a SHA-256 repository, whose
+commit IDs are 64 characters. So the step reads the `uses:` value that each `unpinned-uses` finding
+names, and where it names the `.github` of the repository's owner, such as `tannergolden/.github`,
+plain or quoted, judges its ref itself:
+
+- **A full commit ID**, of 40 or 64 characters, passes: the step drops zizmor's `unpinned-uses`
+  finding on it.
+- **Any other ref** keeps zizmor's findings.
+
+Another owner's `.github`, like any other repository, gets zizmor's findings as they are.
+
 Each finding becomes an annotation at its file and line. actionlint's are errors. zizmor's are
 errors at high severity, warnings at medium or low, and notices otherwise. A finding zizmor marks as
 ignored gets no annotation and no row. A workflow zizmor cannot read is skipped with a warning,
@@ -145,7 +156,8 @@ which the summary flags with ⚠️, and which alone does not fail the job. The 
 - A zizmor finding at or above `zizmor-min-severity`.
 - A `zizmor-persona` or `zizmor-min-severity` value the input does not take, which stops the step
   before zizmor runs.
-- A tool, or the install, stopping before it finishes.
+- A tool, or the install, stopping before it finishes. zizmor counts as stopped when its output is
+  no JSON list of findings, or lists none while its exit code, 11 to 14, says it found one.
 
 Only `zizmor-online` changes how it runs, and of this repository's callers only `⏰ Schedule` turns
 it on:
@@ -292,7 +304,7 @@ jobs:
 | `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                             |
 | `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow, or shellcheck, which it runs, found a problem in a `run:` script     | Fix each error at the file and line its annotation gives. To keep a shellcheck finding on purpose, ignore it as [Workflow Lint](#workflow-lint) sets out                                   |
 | `actionlint found problems, so zizmor, which runs after it, did not run.`                                                          | zizmor runs only once actionlint passes                                                                                           | Fix actionlint's errors first; the next run shows zizmor's findings                                                                                                                        |
-| `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives. A `uses:` that pins `.github` passes once `.github/zizmor.yml` lets it through, as [Pinning A Release][pinning] sets out       |
+| `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives. A tag of `.github` passes once `.github/zizmor.yml` lets it through, as [Pinning A Release][pinning] sets out                  |
 | `zizmor-persona must be regular, pedantic or auditor.` or `zizmor-min-severity must be informational, low, medium or high.`        | The caller passes a value the input does not take                                                                                 | Pass a value the message lists, or leave the input out                                                                                                                                     |
 | `zizmor could not read <file>, so it did not audit that workflow`                                                                  | zizmor skipped a workflow it could not read, which alone does not fail the job                                                    | Read zizmor's warning in the step's log, which says why                                                                                                                                    |
 | `actionlint stopped: <error>` or `zizmor stopped: <error>`                                                                         | The tool stopped before it finished, and the summary quotes its error                                                             | Fix what the quoted line names                                                                                                                                                             |
