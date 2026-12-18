@@ -60,7 +60,7 @@ CHECK_JOBS = {
     "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
     "content-checks": {"prose-lint", "license-check"},
     "dependency-review": {"review"},
-    "pull-request-checks": {"sign-off", "commit-lint", "branch-flow"},
+    "pull-request-checks": {"sign-off", "conventional-commits", "branch-flow"},
 }
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # The events whose workflow runs GitHub counts for a pull request's required check. A job's check
