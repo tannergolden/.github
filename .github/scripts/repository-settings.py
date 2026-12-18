@@ -357,7 +357,7 @@ LABELS = [
     ("good first issue", "7057ff", "Good for newcomers"),
     ("help wanted", "008672", "Extra attention is needed"),
     ("invalid", "e4e669", "This doesn't seem right"),
-    ("question", "d876e3", "Further information is requested"),
+    ("question", "d876e3", "Asks rather than reports; points to Q&A and closes"),
     ("wontfix", "ffffff", "This will not be worked on"),
     ("dependencies", "0366d6", "Pull requests that update a dependency file"),
     (
