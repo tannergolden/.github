@@ -18,6 +18,7 @@ its own name stops the run.
 """
 
 import base64
+import itertools
 import json
 import os
 import re
@@ -1091,6 +1092,15 @@ class Repository:
             if p.get("type") == "User" and (p.get("permissions") or {}).get("push")
         )
 
+    def note_unnamed_matrix(self, key, path):
+        """Note that the job KEY in PATH has a matrix whose checks the run cannot name. A private
+        repository's workflow files and jobs are its own, so its note names neither."""
+        which = f"the job {key} in {path}" if self.public else "a job"
+        self.note(
+            f"{which} has a matrix whose checks the run cannot name, so no ruleset requires them: "
+            "add them to the rulesets by hand (Branch Protection)"
+        )
+
     def required_checks(self):
         """The checks the rulesets require, named as the default branch's workflows report them.
         None when those workflows, or a shared workflow one of them calls, cannot be read."""
@@ -1135,6 +1145,11 @@ class Repository:
                         continue  # a personal account's private repository cannot run it
                     if uses.startswith("./") and self.repo["full_name"] != DOT_GITHUB_REPOSITORY:
                         continue
+                    if matrix_of(job):
+                        # GitHub writes the calling job's matrix into its half of each check's
+                        # name, in a form its docs do not give.
+                        self.note_unnamed_matrix(key, path)
+                        continue
                     ref = called.group(2) or self.repo["default_branch"]
                     called_path = f".github/workflows/{called.group(1)}.yml"
                     quoted_ref = urllib.parse.quote(ref, safe="")
@@ -1152,9 +1167,17 @@ class Repository:
                     for hub_key, hub_job in ((hub_wf or {}).get("jobs") or {}).items():
                         if hub_key in CHECK_JOBS[called.group(1)]:
                             checks.add(f"{caller} / {(hub_job or {}).get('name') or hub_key}")
-                elif not uses and (key in OWN_CHECKS or caller in OWN_CHECKS or "matrix" in caller):
-                    for name in job_contexts(caller, job):
-                        if name in OWN_CHECKS:
+                elif not uses and (
+                    key in OWN_CHECKS or caller in OWN_CHECKS or MATRIX_VALUE.fullmatch(caller)
+                ):
+                    names = job_contexts(caller, job)
+                    if names is None:
+                        self.note_unnamed_matrix(key, path)
+                        continue
+                    # A name that holds a matrix value is the check's whole name once filled in.
+                    # Any other is lint, test or build, with the matrix's values after it.
+                    for name in names:
+                        if (name if MATRIX_VALUE.search(caller) else caller) in OWN_CHECKS:
                             checks.add(name)
         return sorted(checks)
 
@@ -1354,14 +1377,83 @@ class Repository:
                 self.error(f"{area.__name__}: {error}")
 
 
+# A matrix value in a job's name, which GitHub fills in for each combination of the matrix.
+MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
+def matrix_of(job):
+    """The job's matrix, or None where it has none."""
+    strategy = job.get("strategy")
+    return strategy.get("matrix") if isinstance(strategy, dict) else strategy
+
+
 def job_contexts(name, job):
-    """The names a job reports its checks under: one per matrix value where its name is the
-    matrix."""
-    match = re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", name)
-    if match:
-        values = ((job.get("strategy") or {}).get("matrix") or {}).get(match.group(1))
-        return [str(v) for v in values] if isinstance(values, list) else []
-    return [name]
+    """The names a job reports its checks under, or None where the run cannot work them out. A job
+    with a matrix reports once for each combination of it: under its name with each matrix value
+    it holds filled in, or, where it holds none, under its name with the combination's values after
+    it in brackets, as 'test (3.12, ubuntu-24.04)'. GitHub does not say which values it writes
+    there for an include entry, so such a name is unknown where the matrix has include entries."""
+    matrix = matrix_of(job)
+    if not matrix:
+        return [name]
+    found = combinations(matrix)
+    if not found:
+        return None
+    if not MATRIX_VALUE.search(name):
+        if "include" in matrix:
+            return None
+        return [f"{name} ({', '.join(shown(v) for v in c.values())})" for c in found]
+    if any(key not in c for c in found for key in MATRIX_VALUE.findall(name)):
+        return None
+    return [MATRIX_VALUE.sub(lambda m, c=c: shown(c[m.group(1)]), name) for c in found]
+
+
+def combinations(matrix):
+    """The combinations GitHub runs a matrix as, each the values of one job by key, or None where
+    the matrix comes from an expression or holds anything but strings, numbers and booleans. Each
+    exclude entry drops the combinations of the lists that hold all its values. Each include entry
+    then joins every one of those it changes no value of, or stands as a combination of its own
+    where it joins none."""
+    if not isinstance(matrix, dict):
+        return None
+    lists = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+    include, exclude = (matrix.get(k) or [] for k in ("include", "exclude"))
+    if not all(isinstance(v, list) and all(map(plain, v)) for v in lists.values()):
+        return None
+    for entries in (include, exclude):
+        if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and all(map(plain, e.values())) for e in entries
+        ):
+            return None
+    found = []  # a matrix of include entries alone has no combination of lists to join
+    if lists:
+        found = [dict(zip(lists, v, strict=True)) for v in itertools.product(*lists.values())]
+        found = [c for c in found if not any(c.items() >= e.items() for e in exclude)]
+    original = len(found)
+    for entry in include:
+        joined = [
+            c for c in found[:original] if all(c[k] == v for k, v in entry.items() if k in lists)
+        ]
+        for c in joined:
+            c.update(entry)
+        if not joined:
+            found.append(dict(entry))
+    return found
+
+
+def plain(value):
+    """Whether a matrix value is a string, number or boolean, and no expression."""
+    return isinstance(value, (str, int, float)) and "${{" not in str(value)
+
+
+def shown(value):
+    """A matrix value as GitHub writes it into a name: a boolean as true or false, and a number to
+    15 significant digits, so 3.0 as 3."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return format(value, ".15g")
+    return value
 
 
 def read_yaml(api, path):
