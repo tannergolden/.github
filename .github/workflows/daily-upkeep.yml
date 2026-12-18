@@ -478,6 +478,10 @@ jobs:
           # one stays when new commits lay the description out again.
           end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
                         "again from its first comment to this one, and what you write above or below stays. -->")
+          # Opens the bot's own notes in their fold, so a new layout finds them by it, whatever the
+          # fold's summary says.
+          notes_marker = ("<!-- The bot's own notes. When new commits arrive, the layout keeps them, from this "
+                          "comment to the end of the fold. -->")
 
           # What the run found, for the summary: the template it used, how many pull requests are
           # open, how many it read and how many of those a bot opened, and what it did with each.
@@ -815,13 +819,19 @@ jobs:
               # The guidance comments are for a person writing the description, not for the commit.
               return re.sub(r"\n{3,}", "\n\n", re.sub(r"<!--.*?-->", "", text, flags=re.S))
 
-          def bot_notes(body, bot):
-              # A description this workflow laid out keeps the bot's own in its last folded block.
-              start = body.find(f"<summary>{bot}'s notes</summary>\n\n")
-              end = body.rfind("\n\n</details>")
-              if start < 0 or end < start:
+          def bot_notes(layout, bot):
+              # A layout keeps the bot's own notes in its last folded block, from the comment that opens
+              # them, or in a layout from before that comment, from the fold's summary. A layout with no
+              # fold holds no notes. None when the fold holds neither opening, as after a person edits
+              # it, since the notes cannot then be told from the rest.
+              end = layout.rfind("\n\n</details>")
+              if end < 0:
                   return ""
-              return body[start + len(f"<summary>{bot}'s notes</summary>\n\n"):end].strip()
+              for opening in (notes_marker, f"<summary>{bot}'s notes</summary>\n\n"):
+                  start = layout.find(opening)
+                  if 0 <= start < end:
+                      return layout[start + len(opening):end].strip()
+              return None
 
           def left_open(text):
               # Closes what a cut at the end of this text leaves open: a code fence, then the bot's
@@ -874,6 +884,7 @@ jobs:
           headings = [parts[i].strip() for i in range(1, len(parts), 2)]
           now = datetime.now(timezone.utc)
           failed = []  # the pull requests whose description GitHub refused
+          lost = []  # the pull requests whose bot's notes the run could not find, so their layout stays
           done = []
           pulls = pages(f"repos/{repo}/pulls?state=open&per_page=100")
           total = len(pulls)
@@ -897,8 +908,19 @@ jobs:
                   start = body.find(marker)
                   end = body.find(end_marker, start)
                   end = len(body) if end < 0 else end
+                  notes = bot_notes(body[start:end], bot)
+                  if notes is None:
+                      # Laid out again, the description would lose the notes, so it stays for a person.
+                      lost.append(pr["number"])
+                      fold = f"{bot}'s notes"
+                      print(f"::warning title=Bot pull requests::#{pr['number']} was not laid out again: the bot's notes "
+                            "cannot be found, since its fold holds neither the comment that opens them nor the summary "
+                            f"'{escaped(fold)}'.")
+                      rows.append((pr, "left alone", "Left alone: the bot's notes cannot be found, since its fold holds "
+                                   f"neither the comment that opens them nor the summary {cell(code(fold))}"))
+                      continue
                   above, below = body[:start], body[end + len(end_marker):]
-                  body = bot_notes(body[start:end], bot)
+                  body = notes
               elif all(h in body for h in headings):
                   print(f"#{pr['number']}: its bot filled in the template itself, so it stays.")
                   # With no "## " section in the template, every description holds them all.
@@ -950,7 +972,7 @@ jobs:
                   inner = uncomment(re.sub(r"\n---\s*$", "", content)).strip("\n")
                   out += [heading, "\n\n", wrap(fill(heading, inner, facts)), "\n", rule]
               if body.strip():
-                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n", body.strip(), "\n\n</details>\n"]
+                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n{notes_marker}\n\n", body.strip(), "\n\n</details>\n"]
               out += (["\n"] if body.strip() else []) + last
               description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
               cut = len(description) > 65536 and bool(body.strip())  # for the summary
@@ -988,6 +1010,14 @@ jobs:
                       f"{'it keeps' if len(failed) == 1 else 'each keeps'} the one it had. The run went on to the rest, "
                       "then failed, and the next run tries again. Each row says why GitHub refused it, or what the run "
                       "did with it.")
+          elif lost:
+              shown = ", ".join(f"[#{n}]({server}/{repo}/pull/{n})" for n in lost[:50])
+              more = f" and {len(lost) - 50} more, listed in the log" if len(lost) > 50 else ""
+              summary("⚠️", f"notes not found in {len(lost)}" + (f", {len(done)} laid out" if done else ""),
+                      f"The run could not find the bot's notes in {shown}{more}, since the fold that holds them has "
+                      "neither the comment that opens them nor the summary the layout gave it. "
+                      f"{'It keeps' if len(lost) == 1 else 'Each keeps'} the description it had, rather than lose the "
+                      "notes. Each row says what the run did.")
           elif done:
               summary("✅", f"{len(done)} laid out in the template",
                       "Laid out each bot pull request below that needed it in the pull request template's "
