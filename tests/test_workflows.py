@@ -28,6 +28,9 @@ SHARED_BASELINE_CHECKS = (
 SHARED_DEPENDENCY_REVIEW = (
     "jobs:\n  review:\n    name: Review\n    runs-on: ubuntu-24.04\n    steps: []\n"
 )
+# The old ID of each required job that took a new one, which CHECK_JOBS keeps beside the new ID
+# while a repository still pins a release with the old: {workflow: {old ID: new ID}}.
+RENAMED_JOBS = {"pull-request-checks": {"commit-lint": "conventional-commits"}}
 
 
 def caller(job, workflow, ref="@abc"):
@@ -162,6 +165,32 @@ class RequiredChecks(unittest.TestCase):
             files(DOT_GITHUB, secret=local), full_name=DOT_GITHUB, name=".github"
         )
         self.assertEqual(found, ["baseline-checks / Gitleaks"])
+
+    def test_conventional_commits_is_required_from_a_job_by_its_new_id_or_its_old_one(self):
+        # The job's ID was commit-lint up to v1.0.0-rc.3, and a repository may still pin one of
+        # those releases.
+        shared = f"{DOT_GITHUB}/.github/workflows/pull-request-checks.yml"
+        for key in ("conventional-commits", "commit-lint"):
+            workflows = files(pr=caller("pull-request-checks", shared))
+            workflows[f"{shared}@abc"] = (
+                f"jobs:\n  {key}:\n    name: Conventional commits\n    runs-on: x\n    steps: []\n"
+            )
+            with self.subTest(key=key):
+                self.assertEqual(
+                    self.checks(workflows)[0], ["pull-request-checks / Conventional commits"]
+                )
+
+    def test_this_repository_requires_its_shared_checks_by_the_names_its_workflows_give(self):
+        # Its callers call the shared workflows by local path, so each check takes its job's name
+        # from the workflow files here.
+        workflows = {
+            f"{DOT_GITHUB}/.github/workflows/{path.name}@{DEFAULT_BRANCH}": path.read_text()
+            for path in WORKFLOWS.glob("*.yml")
+        }
+        found, _ = self.checks(workflows, full_name=DOT_GITHUB, name=".github")
+        self.assertIn("baseline-checks / Secret scan", found)
+        self.assertIn("pull-request-checks / Conventional commits", found)
+        self.assertNotIn("baseline-checks / Gitleaks", found)
 
     def test_own_checks_are_named_by_job_and_by_matrix_value(self):
         own = """on: [pull_request]
@@ -522,7 +551,18 @@ class SharedCheckJobs(unittest.TestCase):
             path = WORKFLOWS / f"{name}.yml"
             self.assertTrue(path.is_file(), f"{path.name} is missing")
             jobs = read(path).get("jobs") or {}
-            self.assertLessEqual(judges, set(jobs), f"{path.name} lacks a required job")
+            kept = set(RENAMED_JOBS.get(name, {}))
+            self.assertLessEqual(judges - kept, set(jobs), f"{path.name} lacks a required job")
+
+    def test_a_renamed_job_s_old_id_is_required_beside_its_new_one(self):
+        check_jobs = load().CHECK_JOBS
+        for name, renamed in RENAMED_JOBS.items():
+            jobs = set(read(WORKFLOWS / f"{name}.yml").get("jobs") or {})
+            for old, new in renamed.items():
+                with self.subTest(old=old):
+                    self.assertLessEqual({old, new}, check_jobs[name])
+                    self.assertNotIn(old, jobs)
+                    self.assertIn(new, jobs)
 
 
 @needs_yq
