@@ -1068,9 +1068,13 @@ jobs:
 
   release-preview:
     name: Release preview
+    # After the labels job, so a hotfix's note reads the semver label that job sets in the same
+    # run: a label this run's token changes starts no run of its own. It runs whatever that job
+    # ended in, short of a cancelled run.
+    needs: pr-labels
     if: >-
-      github.event_name == 'pull_request' || github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch'
+      ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -33,7 +33,8 @@ out. Each job asks for its own permissions and reads its own inputs.
 - **Type and semver labels** gives it the `type:` its title names and the one `semver:` label it
   calls for, as [Labeling A Pull Request][labels-pull-request] sets.
 - **Release preview** comments on each promotion and hotfix pull request with the version to tag
-  once it merges, as [Cutting A Release][cutting] sets.
+  once it merges, as [Cutting A Release][cutting] sets. It runs after Type and semver labels,
+  whatever that job ended in, so a hotfix's note reads the `semver:` label the run left.
 
 Each job runs on a `pull_request` event, on the schedule, and when a person starts a run by hand.
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, and both pass

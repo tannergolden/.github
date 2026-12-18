@@ -15,6 +15,7 @@ from unittest import mock
 from fake_api import needs_yq
 from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
 from test_pull_request_labels import git
+from test_workflows import Context, runs
 
 SCRIPT = WORKFLOWS.parent / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -1357,6 +1358,27 @@ class ReleasePreviewGate(unittest.TestCase):
             with self.subTest(step=later["name"]):
                 self.assertEqual(later["if"], "steps.gate.outputs.note != 'false'")
         self.assertEqual(steps[-2]["name"], "Write the version note")
+
+
+@needs_yq
+class ReleasePreviewOrder(unittest.TestCase):
+    def test_it_runs_after_the_labels_job_whatever_that_ended_in(self):
+        """A hotfix's note counts its semver label above its title, and a label the labels job
+        changes with this run's token starts no run, so the note waits for that job."""
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.loads(out)["jobs"]["release-preview"]
+        self.assertEqual(job["needs"], "pr-labels")
+        for event in ("pull_request", "schedule", "workflow_dispatch", "push"):
+            for status in ("success", "failure", "cancelled"):
+                with self.subTest(event=event, status=status):
+                    expected = event != "push" and status != "cancelled"
+                    github = Context(event_name=event)
+                    self.assertEqual(runs(job["if"], github, status=status), expected)
 
 
 if __name__ == "__main__":
