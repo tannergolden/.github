@@ -826,6 +826,23 @@ class PrivateNames(unittest.TestCase):
             ],
         )
 
+    @needs_yq
+    def test_a_matrix_it_cannot_name_names_no_job(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        matrix = (
+            "on: [pull_request]\njobs:\n  test:\n    strategy:\n"
+            "      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}\n"
+        )
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": matrix})
+        self.assertEqual(run.required_checks(), [])
+        self.assertEqual(
+            run.notes,
+            [
+                "a job has a matrix whose checks the run cannot name, so no ruleset requires "
+                "them: add them to the rulesets by hand (Branch Protection)"
+            ],
+        )
+
     def test_a_workflow_yq_cannot_parse_is_neither_named_nor_quoted(self):
         # yq's error can quote the file it refuses.
         workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"

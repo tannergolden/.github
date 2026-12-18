@@ -146,7 +146,7 @@ callers have them: the calling job's name is the first half of each check a rule
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |
 | `pull-request-triage` | None                                                             | Size label, Type and semver labels and Release preview |
-| The repository's own  | `lint`, `test` and `build`, with one check for each matrix value | Any other job of its own                               |
+| The repository's own  | `lint`, `test` and `build`, a check for every matrix combination | Any other job of its own                               |
 
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
 these pass, and why a check that only labels a change is never required. The settings workflow
