@@ -37,11 +37,25 @@ def job(check_run, name, conclusion, status="completed"):
 # This job's own entry: it is still running when it reads the run's jobs.
 ITSELF = job(7, "ci-failure / CI failure", None, "in_progress")
 PASSED = job(9, "content-checks / License check", "success")
+# The account the run's token acts as, which opens the tracking issue.
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+MISSING = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
 
 
 def issue(number, body=""):
     """An open tracking issue."""
-    return {"number": number, "title": TITLE, "body": body}
+    return {"number": number, "title": TITLE, "body": body, "user": BOT}
+
+
+def fields(result, method, path):
+    """The -f fields of each call the step made with this method to exactly this path."""
+    found = []
+    for args in result.calls:
+        args = args[1:] if args[:1] == ["api"] else args
+        verb = args[args.index("-X") + 1] if "-X" in args else "GET"
+        if verb == method and path in args:
+            found.append([args[i + 1] for i, arg in enumerate(args) if arg == "-f"])
+    return found
 
 
 @needs_yq
@@ -226,7 +240,7 @@ class CIFailure(unittest.TestCase):
         backticks than they hold, so a backtick in a name cannot end the span early."""
         failed = job(8, "lint `x` / y", "failure")
         env = {"BRANCH": "dev`x", "LONG_LIVED": "dev`x"}
-        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": ""}
+        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": "", "user": BOT}
 
         def body(result, path):
             sent = next(c for c in result.calls if any(a.endswith(path) for a in c))
@@ -250,8 +264,7 @@ class CIFailure(unittest.TestCase):
         """Any other failed lookup fails the job, rather than opening the issue with no label."""
         failed = job(8, "baseline-checks / Gitleaks", "failure")
         with self.subTest("missing"):
-            missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
-            result = self.track([failed], routes=[missing])
+            result = self.track([failed], routes=[MISSING])
             self.assertEqual(result.code, 0, result.log)
             self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
             self.assertIn("The label 'ci: failure' does not exist here", result.log)
@@ -265,6 +278,40 @@ class CIFailure(unittest.TestCase):
             self.assertIn(
                 f"gh api GET repos/owner/repo/labels/ci%3A%20failure failed: {error}", result.log
             )
+
+    def test_an_issue_someone_else_opened_with_its_title_is_left_alone(self):
+        """Anyone can open an issue with the tracking issue's title, so only one the run's token
+        opened is the tracking issue, whether or not the label exists."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        planted = {**issue(4), "user": {"login": "mallory", "type": "User"}}
+        for case, routes in {"labeled": [], "label missing": [MISSING]}.items():
+            with self.subTest(case, outcome="failed"):
+                result = self.track([failed], issues=[planted], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "issues/4/comments"))
+                self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues")), 1)
+                self.assertIn("#9: opened for this failure.", result.log)
+            with self.subTest(case, outcome="passed"):
+                result = self.track([PASSED], issues=[planted], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "issues/4/comments"))
+                self.assertFalse(result.called("PATCH", "issues/4"))
+                self.assertIn("nothing to close", result.summary)
+
+    def test_the_search_asks_for_the_label_only_when_it_exists(self):
+        """The issue carries the label when it exists, so the search lists only labeled issues.
+        Without the label, the issue it opens has none, so every open issue is listed."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        cases = {
+            "labeled": ([], "/issues?state=open&labels=ci%3A%20failure&per_page=100"),
+            "label missing": ([MISSING], "/issues?state=open&per_page=100"),
+        }
+        for case, (routes, listed) in cases.items():
+            with self.subTest(case):
+                result = self.track([failed], issues=[issue(3)], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(result.called("GET", listed), result.calls)
+                self.assertIn("#3: added this failed run.", result.log)
 
 
 if __name__ == "__main__":

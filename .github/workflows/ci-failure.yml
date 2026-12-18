@@ -57,6 +57,7 @@ jobs:
           server, sha = os.environ["SERVER"], os.environ["SHA"]
           run_url = f"{server}/{repo}/actions/runs/{os.environ['RUN_ID']}"
           title = f"{workflow} is failing on {branch}"
+          bot = "github-actions[bot]"  # the account the run's token opens and comments on issues as
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           jobs = []  # the run's other jobs, each with its result, for the summary
 
@@ -170,8 +171,20 @@ jobs:
                     "⏭️", "left to a newer run",
                     f"Left the tracking issue as it is: [a newer run]({server}/{repo}/actions/runs/{int(newest[0]['id'])}) "
                     f"on {code(branch)} decides whether the branch passes.")
-          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100").stdout)
-          tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i]
+          # The tracking issue is one this job opened, as the bot, so an issue or pull request anyone
+          # else opens with its title is never taken for it. The issue carries the label when the
+          # label exists, so the search then lists only labeled issues; without it, every open one.
+          # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+          # outage, fails the step, rather than search for or open the issue without the label.
+          path = f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}"
+          r = gh(path, check=False)
+          if r.returncode and "(HTTP 404)" not in r.stderr:
+              call_failed((path,), r)
+          has_label = r.returncode == 0
+          search = f"&labels={urllib.parse.quote(os.environ['LABEL'], safe='')}" if has_label else ""
+          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open{search}&per_page=100").stdout)
+          tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i
+                      and (i.get("user") or {}).get("login") == bot]
 
           def names_this_run(issue):
               """Whether the issue, or a comment on it, already links this run, as a re-run finds."""
@@ -198,13 +211,7 @@ jobs:
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
                   args = ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}"]
-                  # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
-                  # outage, fails the step, rather than opening the issue with no label.
-                  path = f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}"
-                  r = gh(path, check=False)
-                  if r.returncode and "(HTTP 404)" not in r.stderr:
-                      call_failed((path,), r)
-                  if r.returncode == 0:
+                  if has_label:
                       args += ["-f", f"labels[]={os.environ['LABEL']}"]
                       labeled = f", labeled {code(os.environ['LABEL'])}"
                   else:

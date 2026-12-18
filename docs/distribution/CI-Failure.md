@@ -67,7 +67,10 @@ the workflow's newest push run on the branch says whether the branch passes, so 
 changes the issue. Any other run, a re-run of an older one included, leaves the issue to it.
 
 It finds the tracking issue by its title, `<workflow> is failing on <branch>`, among the open
-issues, whatever their labels. `<workflow>` is the caller's name, such as 📤 Push. Then:
+issues it opened itself, as `github-actions[bot]` with the run's token. `<workflow>` is the caller's
+name, such as 📤 Push. An issue or pull request anyone else opens with that title is left alone.
+When the label `label` names exists, it lists only the open issues that carry it. When the label is
+missing, the issue it opens has none, so it lists every open issue. Then:
 
 - **On a failure with no issue open**, it opens one. The issue names the commit, links the run,
   lists the jobs that failed, and says it closes when the branch passes again. It carries the label
@@ -78,15 +81,17 @@ issues, whatever their labels. `<workflow>` is the caller's name, such as 📤 P
 - **On a pass**, it comments `<workflow> passes again on <branch> at <sha>` on each such issue, with
   a link to the run, and closes it as completed. With none open, it says there is nothing to close.
 
-An issue renamed or closed by hand is no longer found, so the next failure opens another. In a
-repository with issues turned off, the job touches no issue, and passes. On a failure it warns, as
-[Coping With Every Repository][coping] sets out, and the summary still says what it found.
+An issue renamed or closed by hand is no longer found, so the next failure opens another. Once the
+label exists, an issue without it is not found either, such as one opened while the label was
+missing, until someone labels it. In a repository with issues turned off, the job touches no issue,
+and passes. On a failure it warns, as [Coping With Every Repository][coping] sets out, and the
+summary still says what it found.
 
 Tracking a failure never fails the job: it passes, marked ⚠️. It fails when it cannot find its own
 entry among the run's jobs, since it would then read itself as unfinished and never close the
 issue. It also fails when a call to GitHub fails, the one that reads the label included, unless
-that one gets a 404, which means the label is missing: the issue then opens without it. Either
-way, it says why in the log and the summary.
+that one gets a 404, which means the label is missing: it then lists every open issue, and opens
+the issue without the label. Either way, it says why in the log and the summary.
 
 Its run summary opens with `CI failure:` and the outcome, after an icon: ✅ the branch passes,
 ⚠️ jobs failed, ⏸️ it cannot tell whether the branch passes, ⏭️ a newer run decides, ➖ the branch
@@ -181,7 +186,7 @@ On any event but a push, the job is skipped, so call it from no other caller.
 | `This job cannot find its own entry among the run's jobs, so it cannot tell whether the others have finished: <why>.` | `<why>` says `job.check_run_id is empty`, or that no job of the run has the check run it gives. The job fails rather than read itself as unfinished               | Run the job again. The issue stays as it was until a run gets past this                                                                                                                                       |
 | `gh api <method> <path> failed: <error>`, and `The call <method> <path> failed: <error>` in the summary               | GitHub answered one of the job's calls with an error, such as an `HTTP 403`, so the job stopped and failed. When gh writes no error, `<error>` is `exit code <n>` | Check that the calling job grants what [Permissions](#-permissions) shows, then run the job again                                                                                                             |
 | `This repository has issues turned off, so no issue tracks the failure of <jobs>.`                                    | The repository has issues turned off, so the job tracks nothing, and passes                                                                                       | Fix the jobs it names. Turn issues on, as [Features][features] sets, so the next failure is tracked                                                                                                           |
-| `The label '<label>' does not exist here, so the issue has none.`                                                     | The repository has no label by the name `label` gives, so the issue opened unlabeled. The job passes                                                              | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, then label the open issue by hand                                             |
+| `The label '<label>' does not exist here, so the issue has none.`                                                     | The repository has no label by the name `label` gives, so the issue opened unlabeled. The job passes                                                              | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, then label the open issue by hand, so the next run finds it                   |
 | `Left the tracking issue as it is: <jobs> did not finish, so this run cannot tell whether <branch> passes.`           | A job was cancelled, or had not finished when the job read the run, and none failed                                                                               | If a job was still running, add it to the calling job's `needs:`. If one was cancelled, run the workflow again, or wait for the next push                                                                     |
 | `Left the tracking issue as it is: <url> is a newer run on <branch>, so it decides whether the branch passes.`        | A newer push run of the workflow is on the branch, and only the newest changes the issue                                                                          | Read the newer run, which the line links                                                                                                                                                                      |
 | `<branch> is not a long-lived branch, so its failures are not tracked.`                                               | `long-lived-branches` does not name the branch, matched exactly                                                                                                   | Add the branch to `long-lived-branches`, if its failures should be tracked                                                                                                                                    |
