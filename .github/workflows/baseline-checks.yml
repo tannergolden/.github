@@ -650,6 +650,7 @@ jobs:
           ONLINE: ${{ inputs.zizmor-online }}
           PERSONA: ${{ inputs.zizmor-persona }}
           MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           part="${RUNNER_TEMP}/workflow-lint"
@@ -676,20 +677,23 @@ jobs:
           fi
           # zizmor runs once, since online audits ask GitHub. Its findings come as JSON, for the
           # summary, and the lines below print them as the annotations its github format prints.
-          # The step still ends with zizmor's own exit code, 11 to 14 for findings. Its log names
-          # each file it audits, so, as in the secret scan, workflow commands stay stopped while it
-          # runs, under a random token.
+          # Its log names each file it audits, so, as in the secret scan, workflow commands stay
+          # stopped while it runs, under a random token.
           status=0
           printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
           printf '\n::stop-commands::%s\n' "$token"
           zizmor --format json "${mode[@]}" --persona "$PERSONA" --min-severity "$MIN_SEVERITY" . \
             2>&1 > "$part/zizmor.out" | tee "$part/zizmor.log" || status=${PIPESTATUS[0]}
           printf '\n::%s::\n' "$token"
-          set +e
+          # The lines below end the step as zizmor would on the findings they keep, so the step
+          # fails too if they stop on an error.
           python3 -I - "$part" "$status" <<'PY'
           import json, os, pathlib, re, subprocess, sys
 
           part, status = sys.argv[1], int(sys.argv[2])
+          # The owner's .github, such as tannergolden/.github, in lower case, since GitHub
+          # matches owner and repository names in any case.
+          dot_github = f"{os.environ['OWNER']}/.github".lower()
 
           def esc(value):
               """A workflow command property: its separators and line breaks escaped."""
@@ -698,6 +702,24 @@ jobs:
           def data(value):
               """A workflow command message: its line breaks escaped, so it stays one command."""
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def passes(ref):
+              """Whether a uses: of the owner's .github passes at this ref: a full commit ID. zizmor
+              1.33.1 counts only one of 40 characters as a pin, but .github is a SHA-256 repository,
+              whose IDs are 64, so zizmor's unpinned-uses finding on such a uses: is dropped."""
+              return re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", ref) is not None
+
+          def call(uses):
+              """The repository, as written, and the ref of a uses: value, quoted or not, that names
+              the owner's .github, or None for any other value."""
+              named = re.fullmatch(r"([^/\s@]+/[^/\s@]+)(?:/[^@]*)?@(.+)", unquoted(uses), re.S)
+              if named and named[1].lower() == dot_github:
+                  return named[1], named[2]
+              return None
+
+          def unquoted(value):
+              """A YAML value as written, without the quotes around it."""
+              return re.fullmatch(r"""(['"]?)(.*)\1""", value, re.S)[2]
 
           version = subprocess.run(["zizmor", "--version"], capture_output=True, text=True).stdout.strip()
           log = re.sub(r"\x1b\[[0-9;]*m", "", pathlib.Path(part, "zizmor.log").read_text(encoding="utf-8", errors="replace"))
@@ -709,8 +731,11 @@ jobs:
               "findings": [],
           }
           try:
-              findings = json.loads(pathlib.Path(part, "zizmor.out").read_text(encoding="utf-8") or "[]")
+              findings = json.loads(pathlib.Path(part, "zizmor.out").read_text(encoding="utf-8"))
           except ValueError:
+              findings = None
+          # zizmor prints its findings as a JSON list, and exits 11 to 14 only when it lists one.
+          if not isinstance(findings, list) or (not findings and status in (11, 12, 13, 14)):
               findings = None
           # As zizmor 1.33.1's github format: the level its severity maps to, the primary location's
           # file and line, the audit as the title, and "{file name}:{line}: {description}: {annotation}".
@@ -721,6 +746,11 @@ jobs:
               primary = next((loc for loc in f["locations"] if loc["symbolic"]["kind"] == "Primary"), f["locations"][0])
               path = primary["symbolic"]["key"].get("Local", {}).get("verbatim_path", "").removeprefix("./")
               line = primary["concrete"]["location"]["start_point"]["row"] + 1
+              # An unpinned-uses finding names the uses: value it is on, as written, so one on the
+              # owner's .github at a ref that passes is dropped, and one on any other action stays.
+              named = call(primary["concrete"].get("feature", "")) if f["ident"] == "unpinned-uses" else None
+              if named and passes(named[1]):
+                  continue
               severity = f["determinations"]["severity"]
               message = f"{f['desc']}: {primary['symbolic']['annotation']}"
               where = f"file={esc(path)},line={line}," if path else ""
@@ -729,10 +759,16 @@ jobs:
               found["findings"].append({"file": path, "line": line, "rule": f["ident"], "severity": severity.lower(), "message": message})
           if findings is None or status not in (0, 11, 12, 13, 14):
               said = [line.strip() for line in log.splitlines() if line.strip()]
+              if status in (0, 11, 12, 13, 14):
+                  # zizmor ended as if it had finished, so what it printed is what failed.
+                  said.append(f"exit code {status}, but no JSON list of findings to match it")
               found["error"] = next((line for line in said if line.startswith("error:")), (said[-1:] or [f"exit code {status}"])[0])
           pathlib.Path(part, "zizmor.json").write_text(json.dumps(found), encoding="utf-8")
+          # As zizmor exits: 11 to 14 by the highest severity left, or, when it did not finish, its
+          # own code, or 1 in place of a 0.
+          codes = {"informational": 11, "low": 12, "medium": 13, "high": 14}
+          sys.exit((status or 1) if "error" in found else max((codes.get(f["severity"], 14) for f in found["findings"]), default=0))
           PY
-          exit "$status"
 
       - name: Summarize the lint
         if: ${{ !cancelled() }}

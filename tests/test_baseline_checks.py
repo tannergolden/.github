@@ -1,7 +1,9 @@
 """Baseline Checks: the secret scan's choice of commits, run as the workflow runs it on SHA-256
-fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs."""
+fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs, and the
+refs of the owner's .github that Workflow lint passes, with a stand-in for zizmor."""
 
 import ast
+import json
 import os
 import re
 import subprocess
@@ -12,6 +14,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import run, step
+from test_baseline_checks_summary import FAKE_ZIZMOR, finding, tools
 
 ZERO = "0" * 64
 MARKER = "LEAK-FOR-TEST"
@@ -307,6 +310,161 @@ class HygieneStep(unittest.TestCase):
         }
         used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
         self.assertEqual(imported - used, set())
+
+
+# A commit ID of 64 characters, as .github's are, and one of 40.
+SHA256 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d9418e8b3a2c8566f34aa3b30c8"
+SHA1 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d94"
+CALLER = ".github/workflows/caller.yml"
+CALLED = "owner/.github/.github/workflows/baseline-checks.yml"
+# What zizmor 1.33.1 says of a uses: not at a 40-character ID, with no configuration.
+UNPINNED = "action is not pinned to a hash (required by blanket policy)"
+
+
+def unpinned(line, uses):
+    """zizmor 1.33.1's unpinned-uses error at LINE, which names the uses: value it is on, USES, as
+    it is written: in quotes if it is quoted, and without a comment after it."""
+    flaw = finding("unpinned-uses", CALLER, line - 1, UNPINNED, desc="unpinned action reference")
+    flaw["locations"][0]["concrete"]["feature"] = uses
+    return flaw
+
+
+@needs_yq
+class WorkflowLintPins(unittest.TestCase):
+    """The zizmor step of Workflow lint on each uses: of the owner's .github, run as the workflow
+    runs it, with a stand-in for zizmor that gives zizmor 1.33.1's findings and exit code."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = self.folder / "repo"
+        Path(self.repo, CALLER).parent.mkdir(parents=True)
+        self.path = tools(self.folder, zizmor=FAKE_ZIZMOR)
+        self.script, _ = step("baseline-checks.yml", "workflow-lint", "Run zizmor")
+
+    def calls(self, *uses):
+        """Writes a caller with a job for each uses: value; returns the line each one is on."""
+        lines = ["on: pull_request", "jobs:"]
+        for n, value in enumerate(uses):
+            lines += [f"  job{n}:", f"    uses: {value}"]
+        Path(self.repo, CALLER).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return [4 + 2 * n for n in range(len(uses))]
+
+    def lint(self, flagged=(), others=(), output=None, status=None):
+        """Runs the step on the caller, with zizmor reporting an unpinned-uses error on the uses: at
+        each line in FLAGGED, as zizmor 1.33.1 reports a uses: not at a 40-character ID, and the
+        findings in OTHERS, and exiting 11 to 14 by the highest severity; or else printing OUTPUT
+        and exiting STATUS. Returns the run and the findings the step saves for the summary, and
+        keeps all it saves in self.saved."""
+        # zizmor counts lines at "\n" only.
+        written = Path(self.repo, CALLER).read_bytes().decode("utf-8").split("\n")
+        findings = [
+            unpinned(line, re.search(r"uses:\s*(.*?)(?:\s+#.*)?\r?$", written[line - 1])[1])
+            for line in flagged
+        ] + list(others)
+        codes = {"Informational": 11, "Low": 12, "Medium": 13, "High": 14}
+        if status is None:
+            status = max((codes[f["determinations"]["severity"]] for f in findings), default=0)
+        if output is None:
+            output = json.dumps(findings)
+        Path(self.folder, "zizmor.out").write_text(output, encoding="utf-8")
+        temp = tempfile.mkdtemp(dir=self.folder)
+        env = {
+            "PATH": self.path,
+            "RUNNER_TEMP": temp,
+            "GH_TOKEN": "",
+            "ONLINE": "false",
+            "PERSONA": "regular",
+            "MIN_SEVERITY": "low",
+            "OWNER": "owner",
+            "FAKE_CALLS": str(self.folder / "calls"),
+            "FAKE_ZIZMOR_OUT": str(self.folder / "zizmor.out"),
+            "FAKE_ZIZMOR_STATUS": str(status),
+            "FAKE_AUDITED": CALLER,
+        }
+        result = run(self.script, env, cwd=self.repo)
+        saved = Path(temp, "workflow-lint", "zizmor.json").read_text(encoding="utf-8")
+        self.saved = json.loads(saved)
+        return result, self.saved["findings"]
+
+    def test_a_full_commit_id_of_the_owner_s_dot_github_passes(self):
+        # zizmor 1.33.1 counts only a 40-character ID as a pin. GitHub reads the owner and the
+        # repository in any case, and the uses: may be quoted.
+        lines = self.calls(
+            f"{CALLED}@{SHA256} # v1.0.0",
+            f"{CALLED}@{SHA1} # v1.0.0",
+            f"Owner/.GitHub/.github/workflows/content-checks.yml@{SHA256}",
+            f'"{CALLED}@{SHA256}" # v1.0.0',
+        )
+        result, kept = self.lint(flagged=[lines[0], lines[2], lines[3]])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_another_owner_s_dot_github_keeps_zizmor_s_finding(self):
+        lines = self.calls(f"someone/.github/.github/workflows/baseline-checks.yml@{SHA256}")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertIn(
+            f"::error file={CALLER},line={lines[0]},title=unpinned-uses::caller.yml:{lines[0]}: "
+            f"unpinned action reference: {UNPINNED}\n",
+            result.log,
+        )
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(lines[0], "unpinned-uses")])
+
+    def test_the_step_ends_by_the_highest_severity_of_the_findings_left(self):
+        lines = self.calls(f"{CALLED}@{SHA256}")
+        artipacked = finding("artipacked", CALLER, 0, "no persist-credentials", severity="Medium")
+        result, kept = self.lint(flagged=lines, others=[artipacked])
+        self.assertEqual(result.code, 13, result.log)
+        self.assertEqual([f["rule"] for f in kept], ["artipacked"])
+
+    def test_another_action_s_finding_stays_on_the_line_of_a_call_that_passes(self):
+        # In flow style, a uses: of another action can share a line with one of .github.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps: [\n"
+            "      {name: a,\n"
+            f'      uses: "owner/.github/.github/actions/x@{SHA1}"}},'
+            " {uses: evil/action@main}]\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint(others=[unpinned(7, "evil/action@main")])
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(7, "unpinned-uses")])
+
+    def test_another_action_s_finding_stays_after_a_line_break_zizmor_does_not_count(self):
+        # Python's splitlines() also breaks at U+2028 and U+0085, but zizmor counts only "\n".
+        for brk in ("\u2028", "\x85"):
+            with self.subTest(f"U+{ord(brk):04X}"):
+                Path(self.repo, CALLER).write_text(
+                    f"# note:{brk}\n"
+                    "on: pull_request\n"
+                    "jobs:\n"
+                    "  job:\n"
+                    "    runs-on: ubuntu-24.04\n"
+                    "    steps:\n"
+                    f"      - uses: owner/.github/.github/actions/x@{SHA1}\n"
+                    "      - uses: evil/action@main\n",
+                    encoding="utf-8",
+                )
+                result, kept = self.lint(flagged=[8])
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["rule"]) for f in kept], [(8, "unpinned-uses")])
+
+    def test_the_step_fails_without_a_list_of_findings_that_fits_zizmor_s_exit_code(self):
+        # zizmor prints its findings as a JSON list, and exits 11 to 14 only when it lists one.
+        self.calls(f"{CALLED}@Development")
+        for output, status in (("", 0), ("", 14), ("{}", 14), ("[]", 12), ("not JSON", 0)):
+            with self.subTest(output=output, status=status):
+                result, _ = self.lint(output=output, status=status)
+                self.assertEqual(result.code, status or 1, result.log)
+                said = f"exit code {status}, but no JSON list of findings to match it"
+                self.assertEqual(self.saved["error"], said)
 
 
 if __name__ == "__main__":

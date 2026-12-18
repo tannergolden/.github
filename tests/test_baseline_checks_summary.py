@@ -822,6 +822,7 @@ class WorkflowLint(unittest.TestCase):
             "ONLINE": "false",
             "PERSONA": "regular",
             "MIN_SEVERITY": "low",
+            "OWNER": "owner",
             "FAKE_CALLS": str(self.calls),
             "FAKE_ACTIONLINT_OUT": str(self.folder / "actionlint.out"),
             "FAKE_ACTIONLINT_STATUS": str(lint_status),
