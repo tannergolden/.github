@@ -56,8 +56,8 @@ and the settings it ran with. A list or table there stops at 50 entries, then sa
 The `secret-scan` job checks out the full history and installs Gitleaks, pinned and checked against
 its SHA-256. It reads only Git history, and refuses a repository that is not SHA-256, as
 [The Universal Rules][universal-rules] set. Gitleaks reads the configuration file
-`config-path` chooses, and `.gitleaksignore`, which lists the fingerprints of findings that are not
-credentials. The scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
+`config-path` chooses, and `.gitleaksignore`, which lists findings that are not credentials. The
+scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
 
 Which commits it scans, and which copy of those files it reads, depend on the event:
 
@@ -87,14 +87,25 @@ Each merge's own changes are scanned too, such as a conflict resolution. The ste
 before Gitleaks runs, since Gitleaks reports no leaks when its own `git log` fails. So a range Git
 cannot list fails the scan. The job fails on:
 
-- A finding, with an error annotation at its file and line that names its rule, commit and
-  fingerprint.
+- A finding, with an error annotation at its file and line that names its rule and commit, and the
+  entry that ignores it.
 - A repository that is not SHA-256.
 - A `config-path` that names a missing file.
 - A pull request whose copy of the configuration does not load, or that removes the file
   `config-path` names.
 - A range of commits that Git cannot list.
 - Gitleaks stopping on an error, or any step stopping before the scan ends.
+
+A finding's annotation gives the line of `.gitleaksignore` that ignores it, `<file>:<rule>:<line>`:
+Gitleaks' fingerprint without its commit. It matches that rule at that line of that file in any
+commit, so it still matches after a squash merge or a rebase gives the change a new commit, if the
+value stays on the same line. If it moves, as when a later commit of the pull request adds lines
+above it, the scan of the push fails again, and its annotation gives the new entry. The same happens
+to a value added while resolving a merge's conflict: Gitleaks names its file with `b/` in front
+there, but not in the commit a squash merge makes, which is no merge. A value that recurs, such as a
+test token in many files, goes in an `[[allowlists]]` table in the configuration instead. A
+configuration made for one keeps Gitleaks' default rules only with `[extend]` and
+`useDefault = true`: without them it holds no rules, and the scan finds nothing.
 
 It writes nothing to the repository: its results go to annotations, its summary and the
 `leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
@@ -260,7 +271,7 @@ jobs:
 | The run says                                                                                                                       | Because                                                                                                                           | Do this                                                                                                                                                                              |
 | :--------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `❌ Gitleaks: <n> leaks in <m> commits`                                                                                            | Gitleaks found a credential in a scanned commit, and each finding has an annotation                                               | Revoke each credential first, then remove it, as [When A Secret Leaks][leaks] sets out                                                                                               |
-| `If it is not a credential, add <fingerprint> to .gitleaksignore.`                                                                 | The finding is a false positive or a test value                                                                                   | Add the fingerprint to `.gitleaksignore`. A topic pull request reads the base commit's copy, as the summary's **Ignore file** line shows, so merge that change first                 |
+| `If it is not a credential, add <file>:<rule>:<line> to .gitleaksignore`                                                           | The finding is a false positive or a test value                                                                                   | Add the entry, or put a value that recurs in an allowlist, as [Gitleaks](#gitleaks) sets out. A topic pull request reads both files from its base commit, so merge that change first |
 | `This repository is not SHA-256, which this workflow requires.`                                                                    | The repository uses SHA-1 object IDs                                                                                              | Use a SHA-256 repository, as [The Universal Rules][universal-rules] expect                                                                                                           |
 | `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                   |
 | `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                  |

@@ -294,7 +294,9 @@ jobs:
               icon = "❌"
               words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
               lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
-                       " add the fingerprint its annotation gives to `.gitleaksignore`.")
+                       " add the entry its annotation gives to `.gitleaksignore`: it names no commit, so it can still"
+                       " match after a squash merge or a rebase. For a value that recurs, add an allowlist to the"
+                       " Gitleaks configuration instead.")
               rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
               # Each finding's email, author and secret stay out: the summary is as public as the repository.
               rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
@@ -502,9 +504,12 @@ jobs:
           with open(sys.argv[1], "w", encoding="utf-8") as report:
               json.dump(findings, report)
           for f in findings:
-              # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
-              fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
+              # .gitleaksignore matches Gitleaks' own fingerprint, commit:file:rule:line, which keeps
+              # any b/ dropped above, or the same without its commit. A squash merge or a rebase gives
+              # the change a new commit, so the entry given leaves the commit out.
+              entry = f["Fingerprint"].removeprefix(f"{f['Commit']}:")
+              entry = entry.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
