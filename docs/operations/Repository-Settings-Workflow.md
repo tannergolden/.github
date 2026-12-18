@@ -97,7 +97,8 @@ never shows the name.
   the three standards changes. In a public repository that uses CodeQL default setup, run it once
   more after CodeQL's first analysis has finished: until default setup has found a language, the
   integration ruleset leaves out code scanning, and the summary says so.
-- **One run at a time.** A run started while another is going waits for it to finish.
+- **One run at a time.** A run started while another is going waits for it, and a later start
+  replaces any run still waiting.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
   repository creates its rulesets again. The removal leaves Release tags, which guards only version
   tags, so that run can still tell the repository was set up, and leaves who may open issues and
