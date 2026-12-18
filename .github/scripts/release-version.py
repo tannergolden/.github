@@ -465,6 +465,8 @@ def waiting(waits, role, past):
 
 
 MARKER = "<!-- release-version-note -->"
+# Who writes the note: the job's GITHUB_TOKEN comments as this app.
+BOT = "github-actions[bot]"
 WHAT = {
     "candidate": "This promotion makes a release candidate",
     "release": "This promotion makes a release",
@@ -1007,13 +1009,30 @@ def record_check(seen, outcome, lead):
 NOTED = {}
 
 
-def post_note(repo, number, body):
-    """Add the note to the pull request, or bring the one already there up to date."""
+def retired(pull, repo):
+    """The note of a pull request that no longer leads to a release, as after its base changed."""
+    return (
+        f"{MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a release: "
+        f"{why_no_note(pull, repo)}. The version this note gave before no longer applies.\n"
+    )
+
+
+def post_note(repo, number, body, add=True):
+    """Add the note to the pull request, or bring the one already there up to date. With add
+    false, only a note already there changes: the outcome is None where there is none."""
     comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100")
-    ours = [c for c in comments if MARKER in (c.get("body") or "") and c["user"]["type"] == "Bot"]
+    # The note is this job's own: GITHUB_TOKEN writes as github-actions[bot], and another app's
+    # comment that quotes the marker is not one to edit.
+    ours = [
+        c
+        for c in comments
+        if MARKER in (c.get("body") or "") and (c.get("user") or {}).get("login") == BOT
+    ]
     NOTED[number] = {"id": ours[0]["id"]} if ours else {}
     try:
         if not ours:
+            if not add:
+                return None
             made = api_write("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})
             NOTED[number] = {"id": (made or {}).get("id")}
             return "added"
@@ -1039,7 +1058,13 @@ def preview():
     """Release Preview: put the version note on each promotion and hotfix pull request, and say in
     the run summary, on every outcome, what each note proposes and what became of it."""
     NOTED.clear()
-    report = {"repo": os.environ["REPOSITORY"], "branches": None, "notes": [], "others": []}
+    report = {
+        "repo": os.environ["REPOSITORY"],
+        "branches": None,
+        "notes": [],
+        "others": [],
+        "retired": [],
+    }
     try:
         put_notes(report)
     except Exception as error:
@@ -1079,6 +1104,16 @@ def put_notes(report):
         if kind is None or pull["state"] != "open":
             print(f"#{number} is no open promotion or hotfix, so it gets no version note.")
             report["others"].append(pull)
+            ours = (pull["head"].get("repo") or {}).get("full_name") == repo
+            if pull["state"] == "open" and ours:
+                # An open pull request of this repository whose base changed leads to no version:
+                # a note it had says so, and none is added. A closed one keeps its note.
+                outcome = post_note(repo, number, retired(pull, repo), add=False)
+                if outcome:
+                    report["retired"].append(
+                        {"pull": pull, "outcome": outcome, "noted": NOTED.get(number, {})}
+                    )
+                    print(f"#{number}: its note no longer applies, and is {outcome}.")
             continue
         entry = {"pull": pull, "kind": kind}
         report["notes"].append(entry)
@@ -1086,9 +1121,11 @@ def put_notes(report):
             tags, released = history.tags(), history.released()
         head = pull["head"]["sha"]
         if subprocess.run(["git", "cat-file", "-e", f"{head}^{{commit}}"]).returncode:
-            # The branch moved after the checkout.
-            fetch = ["git", "fetch", "--quiet", "origin", head]
-            if subprocess.run(fetch, capture_output=True).returncode:
+            # The branch moved after the checkout, which keeps no credentials: gh lends the fetch
+            # the job's token, as Size label's fetches, which a private repository needs.
+            helper = "credential.helper=!gh auth git-credential"
+            fetch = ["git", "-c", "credential.helper=", "-c", helper, "fetch", "--quiet", "origin"]
+            if subprocess.run([*fetch, head], capture_output=True).returncode:
                 print(f"::notice title=Release preview::#{number}: its head could not be fetched.")
                 entry["unfetched"] = True
                 continue
@@ -1239,6 +1276,21 @@ def why_no_note(pull, repo):
     )
 
 
+def retired_facts(retired, repo, single):
+    """A fact for each note the run found no longer applies, and what became of it, linked where
+    it is."""
+    lines = []
+    for entry in retired[:50]:
+        where = "" if single else f" on {pull_link(repo, entry['pull']['number'])}"
+        words = note_words(entry, repo)
+        if entry["outcome"] == "updated":
+            words += " to say it no longer applies"
+        elif entry["outcome"] == "already up to date":
+            words += ": it says it no longer applies"
+        lines.append(f"- **Earlier note{where}:** {words}")
+    return lines
+
+
 def first_release(proposal):
     """The base release fact of a first release: none, and any released candidate it rises
     above, or the tag with no published release it steps past or waits on."""
@@ -1299,6 +1351,9 @@ def preview_summary(report, error=None):
     request's version or why it has none, the release and changes behind it, and its note."""
     repo, branches, entries = report["repo"], report["branches"], report["notes"]
     single = bool(os.environ.get("NUMBER"))
+    # An earlier note that no longer applies, but could not be changed, is one to look at.
+    retired = report.get("retired") or []
+    stale = any(entry["outcome"].startswith("not written") for entry in retired)
 
     def heading(icon, outcome, lead):
         return [f"### {icon} Release preview: {outcome}", "", lead]
@@ -1313,13 +1368,14 @@ def preview_summary(report, error=None):
         if single and report["others"]:
             pull = report["others"][0]
             number = pull["number"]
-            return heading(
-                "➖",
+            lines = heading(
+                "⚠️" if stale else "➖",
                 f"no note for #{number}",
                 f"{pull_link(repo, number)} gets no version note: {why_no_note(pull, repo)}.",
             )
+            return lines + ([""] + retired_facts(retired, repo, single) if retired else [])
         lines = heading(
-            "➖",
+            "⚠️" if stale else "➖",
             "no open promotion or hotfix",
             f"No open pull request into {code(branches['prerelease'])} or "
             f"{code(branches['release'])} is a promotion or a hotfix, so none gets a version note.",
@@ -1343,7 +1399,7 @@ def preview_summary(report, error=None):
     else:
         look = sum(1 for entry in entries if needs_look(entry))
         lines = heading(
-            "⚠️" if look else "✅",
+            "⚠️" if look or stale else "✅",
             count(len(entries), "version note") + (f", {look} to look at" if look else ""),
             "Worked out the version each open promotion and hotfix leads to once it merges, with "
             "the release workflow's own checks, and brought its note up to date.",
@@ -1353,6 +1409,7 @@ def preview_summary(report, error=None):
         shown = ", ".join(pull_link(repo, pull["number"]) for pull in others[:50])
         more = f" and {len(others) - 50} more" if len(others) > 50 else ""
         lines += ["", f"- **No note:** {shown}{more}, since none is an open promotion or hotfix"]
+        lines += retired_facts(retired, repo, single)
     for entry in entries[:50]:
         icon = "⚠️" if needs_look(entry) else "✅"
         link = pull_link(repo, entry["pull"]["number"])
