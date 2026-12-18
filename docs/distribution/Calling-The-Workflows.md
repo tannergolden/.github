@@ -67,12 +67,19 @@ event. Copy each from this repository's caller of the same name:
 4. **Leave out** the `test` and `lint` jobs of the 🔀 Pull Request caller. They run steps of their
    own for this repository; another repository runs its own `lint`, `test` and `build` from a
    workflow of its own, as [Lint, Test & Build][lint-test-build] sets out.
-5. **Leave out** `dependency-review` in a private repository, as
+5. **End** each workflow of the repository's own that runs on a push to a long-lived branch, such as
+   the one that runs its `lint`, `test` and `build`, with a `ci-failure` job that calls
+   [CI Failure](CI-Failure.md), as [Continuous Integration & Delivery][ci-tracking] sets out. The
+   job comes last: its `needs:` names every other job of the workflow, `if: always()` runs it after
+   a failure too, and it grants `actions: read` and `issues: write`, as
+   [Calling It](CI-Failure.md#-calling-it) shows. On a pull request it is skipped, and lists as one
+   skipped check that no ruleset requires.
+6. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
    goes with it.
-6. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
+7. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own.
-7. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
+8. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
    page before you copy one.
@@ -145,6 +152,7 @@ callers have them: the calling job's name is the first half of each check a rule
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |
 | `pull-request-triage` | None                                                             | Size label, Type and semver labels and Release preview |
+| `ci-failure`          | None                                                             | CI failure, which a pull request skips                 |
 | The repository's own  | `lint`, `test` and `build`, a check for every matrix combination | Any other job of its own                               |
 
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
@@ -232,8 +240,8 @@ request that adds the callers, or before it:
 ## 🔍 Checking The Result
 
 1. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
-   its checks show each check of the 🔀 Pull Request caller, named as the table above shows, and
-   none as skipped.
+   its checks show each check of the 🔀 Pull Request caller, named as the table above shows. Only
+   the `ci-failure / CI failure` check of a workflow of the repository's own shows as skipped.
 2. **Merge** it once every check passes.
 3. **Run** the ⚙️ Settings workflow in this repository, with **Repositories** naming the repository
    and **Mode** on **Report what differs**, as
@@ -280,6 +288,7 @@ request that adds the callers, or before it:
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [names]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#names-in-the-actions-list
 [lint-test-build]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#lint-test--build
+[ci-tracking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
 [actions-pins]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#actions-from-other-repositories
 [tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
