@@ -1,7 +1,8 @@
 # Keeps the actions these workflows pin by commit current, as Dependency Management sets. It
 # cannot see the tools pinned inside run steps (Gitleaks, actionlint, zizmor, typos, lychee,
-# markdownlint-cli2, Prettier): those are raised by hand, with the new checksum, in a pull request
-# of their own.
+# markdownlint-cli2, Prettier, ruff) or the Node.js major Content Checks sets up. Those are raised
+# by hand, a tool with its new checksum, each in a pull request of its own. Raising A Pinned Tool
+# in docs/distribution/Changing-A-Universal-Workflow.md gives the steps.
 version: 2
 updates:
   - package-ecosystem: 'github-actions'
