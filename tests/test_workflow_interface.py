@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -34,6 +35,19 @@ def workflow(inputs=None, outputs=None, secrets=None, permissions=None, jobs=Non
 
 def breaking(old, new):
     return wi.compare(wi.interface(old), wi.interface(new))[0]
+
+
+def stopped(log):
+    """The lines of LOG printed while workflow commands were stopped, and the lines outside."""
+    inside, outside, token = [], [], None
+    for line in log.splitlines():
+        if token is None and (started := re.fullmatch(r"::stop-commands::([0-9a-f]{32})", line)):
+            token = started[1]
+        elif token is not None and line == f"::{token}::":
+            token = None
+        else:
+            (outside if token is None else inside).append(line)
+    return inside, outside
 
 
 class Interface(unittest.TestCase):
@@ -386,7 +400,9 @@ class Repository(unittest.TestCase):
         return self.git("rev-parse", "HEAD").strip()
 
     def run_main(self, base, title="ci(x): 👷 change", body="", promotion="false"):
+        """The exit code and the log, with the run's summary in self.summary."""
         summary = self.path.parent / (self.path.name + "-summary.md")
+        summary.unlink(missing_ok=True)
         self.addCleanup(summary.unlink, missing_ok=True)
         env = {
             "BASE": base,
@@ -407,12 +423,15 @@ class Repository(unittest.TestCase):
                     code = exit.code
         finally:
             os.chdir(cwd)
+        self.summary = summary.read_text(encoding="utf-8")
         return code, stdout.getvalue()
 
-    def reusable(self, extra_input=None, job="Check", job_id="check"):
+    def reusable(self, extra_input=None, job="Check", job_id="check", default=None, required=False):
         lines = ["on:", "  workflow_call:", "    inputs:", "      depth:", "        type: number"]
         if extra_input:
             lines += [f"      {extra_input}:", "        type: string"]
+            lines += [f"        default: {default}"] if default is not None else []
+            lines += ["        required: true"] if required else []
         lines += [
             "permissions: {}",
             "jobs:",
@@ -494,6 +513,48 @@ class Repository(unittest.TestCase):
         self.write("shared.yml", self.reusable(job="Lint", job_id="lint-all"))
         code, log = self.run_main(base)
         self.assertEqual(code, 0, log)
+
+    def test_a_name_or_reason_from_the_pull_request_starts_no_workflow_command(self):
+        # The head's workflow files and the description are the pull request author's. The runner
+        # reads a line that starts with '::' as a workflow command, and '##[' anywhere in a line,
+        # so a line break in a name, or '##[' in a reason, could otherwise run one.
+        crafted = '"c\\n::warning::INJECTED"'
+        self.write("shared,x.yml", self.reusable(extra_input=crafted, default="a"))
+        base = self.commit()
+        self.write("shared,x.yml", self.reusable(extra_input=crafted, default="b", required=True))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        inside, outside = stopped(log)
+        self.assertIn(
+            "- .github/workflows/shared,x.yml: input 'c\\x0a::warning::INJECTED' is now required",
+            inside,
+        )
+        where = "file=.github/workflows/shared%2Cx.yml,title=Workflow interface"
+        self.assertEqual(
+            outside,
+            [
+                f"::warning {where}::input 'c%0A::warning::INJECTED' changed its default from 'a' "
+                "to 'b': breaking if a caller that relied on it now fails",
+                f"::error {where}::input 'c%0A::warning::INJECTED' is now required",
+                "::error title=Workflow interface::These changes can break a caller. Mark the pull "
+                "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' "
+                "footer, or, if no caller depends on what changed, add a line to the description's "
+                "Validation section that starts with 'Not breaking:' and says why.",
+            ],
+        )
+        self.assertIn(
+            "- `.github/workflows/shared,x.yml`: input 'c ::warning::INJECTED' is now required",
+            self.summary,
+        )
+        body = "## Validation\n\nNot breaking: ##[warning]spoof <b>x</b>"
+        code, log = self.run_main(base, body=body)
+        self.assertEqual(code, 0, log)
+        inside, outside = stopped(log)
+        self.assertEqual(inside[0], "Passed as not breaking: ##[warning]spoof <b>x</b>")
+        self.assertFalse([line for line in outside if not line.startswith("::warning ")])
+        self.assertIn(
+            "Passed as not breaking (\\#\\#\\[warning\\]spoof \\<b\\>x\\</b\\>):", self.summary
+        )
 
     def test_a_promotion_lists_what_it_carries_and_passes(self):
         # Each change was judged on the topic pull request that brought it, and a promotion has

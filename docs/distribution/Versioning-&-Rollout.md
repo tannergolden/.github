@@ -79,6 +79,10 @@ The check reads the description as
 [Pull Request Checks](Pull-Request-Checks.md#conventional-commits) does, so a footer or a
 `Not breaking:` line in an HTML comment or a code fence counts for nothing.
 
+The names it lists come from the head's workflow files, and the reason from the description, so the
+summary shows them with their Markdown escaped. The log lists them with workflow commands stopped,
+and each warning and error escapes their line breaks, so none can run a workflow command.
+
 A topic pull request runs the base's copy of the script, so a pull request that edits the script
 cannot loosen the check on itself. A promotion runs the copy it carries.
 

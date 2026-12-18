@@ -27,6 +27,7 @@ import ast
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -381,6 +382,45 @@ def changes(base, folder):
     return found
 
 
+# The names in each change come from the head's workflow files and a 'Not breaking:' reason from
+# the description, both the pull request author's, so each is printed escaped.
+
+
+def command_text(value):
+    """VALUE as a workflow command's message, which a CR or LF would end. The runner reads each
+    escape back."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def command_property(value):
+    """VALUE as a workflow command's property, such as file=, which a ':' or ',' would end."""
+    return command_text(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def code(value):
+    """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+    value = " ".join(str(value).split()) or " "
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+    pad = " " if value[0] == "`" or value[-1] == "`" else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def plain(value):
+    """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+
+def logged(lines):
+    """Untrusted text for the log, a line each with its control characters escaped. The runner
+    reads a line that starts with :: as a workflow command, and ##[ anywhere in a line too, so
+    commands stay stopped while the lines print, under a random token no line can hold."""
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}")
+    for line in lines:
+        print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+    print(f"::{token}::")
+
+
 def main():
     base = os.environ["BASE"]
     # A description written on github.com ends its lines with CRLF.
@@ -392,33 +432,37 @@ def main():
     breaking = [(path, b) for path, (items, _) in found.items() for b in items]
     for path, (_, notes) in found.items():
         for note in notes:
-            print(f"::warning file={path},title=Workflow interface::{note}")
+            where = command_property(path)
+            print(f"::warning file={where},title=Workflow interface::{command_text(note)}")
     summary = ["### Workflow interface", ""]
+    heading = None
     if not breaking:
         print("No reusable workflow changed in a way that could break a caller.")
         summary.append("No change could break a caller.")
     elif promotion:
-        print("A promotion: each change was judged on the topic pull request that brought it:")
+        heading = "A promotion: each change was judged on the topic pull request that brought it:"
         summary.append("A promotion, each change judged on the topic pull request that brought it:")
     elif declared(title, body):
-        print("The pull request says it is breaking, so these changes are expected:")
+        heading = "The pull request says it is breaking, so these changes are expected:"
         summary.append("Breaking, as the pull request says:")
     else:
         reason = not_breaking(body)
         if reason:
-            print(f"Passed as not breaking: {reason}")
-            summary.append(f"Passed as not breaking ({reason}):")
+            heading = f"Passed as not breaking: {reason}"
+            summary.append(f"Passed as not breaking ({plain(reason)}):")
         else:
             summary.append("Breaking, but the pull request does not say so:")
     for path, item in breaking:
-        summary.append(f"- `{path}`: {item}")
-        print(f"- {path}: {item}")
+        summary.append(f"- {code(path)}: {plain(item)}")
+    if breaking:
+        logged(([heading] if heading else []) + [f"- {path}: {item}" for path, item in breaking])
     with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
         out.write("\n".join(summary) + "\n")
     passed = promotion or declared(title, body) or not_breaking(body)
     if breaking and not passed:
         for path, item in breaking:
-            print(f"::error file={path},title=Workflow interface::{item}")
+            where = command_property(path)
+            print(f"::error file={where},title=Workflow interface::{command_text(item)}")
         print(
             "::error title=Workflow interface::These changes can break a caller. Mark the pull "
             "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' footer, "
