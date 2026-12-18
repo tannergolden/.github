@@ -34,9 +34,10 @@ jobs:
       pull-requests: read # list the files the pull request changes
     steps:
       # A pull request runs the tests only when it changes a file they read: the filter names each
-      # folder and file outside tests/ that a test reads, and a test checks that it does. A push
-      # runs them all every time: two pull requests that each pass can still fail together once
-      # both land.
+      # folder and file outside tests/ that a test reads, and a test checks that it does. A renamed
+      # file counts at its old path too, so moving a file the tests read away still runs them. A
+      # push runs them all every time: two pull requests that each pass can still fail together
+      # once both land.
       - name: Look for a change to a file the tests read
         if: github.event_name == 'pull_request'
         id: changed
@@ -46,7 +47,7 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
+          files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/ISSUE_TEMPLATE/|\.github/DISCUSSION_TEMPLATE/|\.github/VULNERABILITY_REPORT\.yml$|\.github/pull_request_template\.md$|\.github/release\.yml$|tests/|docs/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
