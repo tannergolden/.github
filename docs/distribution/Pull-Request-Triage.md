@@ -272,8 +272,9 @@ check out the script, or when a git command or a read fails.
 Its run summary's heading gives the version proposed, or why there is none, such as `on hold` or
 `nothing to release`. ⚠️ marks a note to look at: one on hold, with no version yet, not written, or
 missing for a head it could not fetch. Below it come what the pull request leads to and why, the
-version it proposes, the previous release, and the step the changes call for. It says what became of
-the note, linked to it, and a table lists the changes that set the step. A scheduled run's summary
+version it proposes, the previous release, and the step the changes call for. For a candidate before
+the release branch exists, it says there is no hotfix to hold. It says what became of the note,
+linked to it, and a table lists the changes that set the step. A scheduled run's summary
 counts the notes and those to look at, and gives each promotion and hotfix a section. It names the
 open pull requests that got no note.
 

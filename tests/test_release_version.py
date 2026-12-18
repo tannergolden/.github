@@ -697,9 +697,11 @@ class Repository(unittest.TestCase):
         self.git("tag", name, branch)
 
     def push(self):
+        # Each of the branches the repository has made: a new one may have no release branch yet.
         for branch in ("Development", "Preview", "Release"):
-            sha = self.git("rev-parse", branch).strip()
-            self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
+            if self.git("branch", "--list", branch).strip():
+                sha = self.git("rev-parse", branch).strip()
+                self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
 
     def run_main(
         self,
@@ -1283,6 +1285,43 @@ class Repository(unittest.TestCase):
             "- **Hotfixes:** it lacks 1 commit on `Release`, such as fix\\(a\\): 🐛 urgent",
             self.check["markdown"],
         )
+
+    def test_with_no_release_branch_yet_a_candidate_lacks_no_hotfix(self):
+        self.git("branch", "-D", "Release")
+        self.commit("feat(a): ✨ one")
+        self.pull(2, "Development", "Preview")
+        self.assertEqual(self.proposed(2), "v0.1.0-rc.1")
+        none = "- **Hotfixes:** none to hold, since `Release` does not exist yet\n"
+        self.assertIn(none, self.summary)
+        self.promote("Development", "Preview")
+        self.tag("v0.1.0-rc.1", "Preview")
+        code, log, _ = self.run_main("v0.1.0-rc.1")
+        self.assertEqual(code, 0, log)
+        self.assertIn(none, self.check["markdown"])
+
+    def test_only_a_ref_git_cannot_find_counts_as_no_release_branch(self):
+        history = rv.History("owner/repo", "Release")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        cwd = os.getcwd()
+        os.chdir(self.path)
+        try:
+            self.push()
+            self.assertTrue(history.has_release_branch())
+            self.git("update-ref", "-d", "refs/remotes/origin/Release")
+            self.assertFalse(history.has_release_branch())
+            # Outside a repository git exits 128, which says nothing of the branch: the run stops.
+            os.chdir(outside.name)
+            ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(outside.name).parent)}
+            with (
+                mock.patch.dict(os.environ, ceiling),
+                self.assertRaises(subprocess.CalledProcessError) as raised,
+            ):
+                history.has_release_branch()
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(raised.exception.returncode, 128)
+        self.assertIn("not a git repository", rv.failure(raised.exception))
 
     def test_the_preview_summary_gives_the_version_and_the_changes_that_set_its_step(self):
         self.commit("feat(a): ✨ one")
