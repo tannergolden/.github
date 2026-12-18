@@ -629,9 +629,30 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(
             [line for line in done.log.split("\n") if line.startswith("::error")],
             [
-                "::error title=Discussion posts::gh api repos/tannergolden/x/releases/tags/v2.0.0 "
-                "failed: gh: 50%25 of requests failed (HTTP 502)%0Aretry later"
+                "::error title=Discussion posts::gh api GET "
+                "repos/tannergolden/x/releases/tags/v2.0.0 failed: gh: 50%25 of requests failed "
+                "(HTTP 502)%0Aretry later"
             ],
+        )
+
+    def test_a_failed_read_of_every_page_is_named_by_its_method_and_path(self):
+        # A read of every page runs gh api --paginate --slurp <path>: the log names the call by
+        # its method and path, as the summary does, not by its first three words.
+        path = r"^repos/tannergolden/x/releases/9$"
+        routes = [fake_gh.route(path, status=1, stderr="gh: Server Error (HTTP 502)\n")]
+        done = run_step("release", self.event(), routes, POSTS="release")
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            [line for line in done.log.split("\n") if line.startswith("::error")],
+            [
+                "::error title=Discussion posts::gh api GET repos/tannergolden/x/releases/9 "
+                "failed: gh: Server Error (HTTP 502)"
+            ],
+        )
+        self.assertIn(
+            "The call `gh api GET repos/tannergolden/x/releases/9` failed: "
+            "`gh: Server Error (HTTP 502)`.",
+            done.summary,
         )
 
     def test_a_tag_push_and_its_published_release_post_once(self):
@@ -3134,7 +3155,8 @@ class RunStart(unittest.TestCase):
         result = self.script([found], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "::error title=Discussion posts::gh api graphql failed: gh: Bad credentials (HTTP 401)",
+            "::error title=Discussion posts::gh api POST graphql failed: gh: Bad credentials "
+            "(HTTP 401)",
             result.log,
         )
         self.assertIn(
