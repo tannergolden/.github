@@ -61,7 +61,9 @@ To set the token up, or to replace one that has expired:
 1. Create the token under **Settings > Developer settings > Personal access tokens > Fine-grained
    tokens**, with the values above.
 2. In this repository, open **Settings > Environments**, and create `repository-settings` if it is
-   missing, with **Deployment branches and tags** limited to the default branch.
+   missing. Set its **Deployment branches and tags** to **Selected branches and tags**, with one
+   rule of ref type **Branch** that names the default branch. A tag can share the branch's name,
+   and a rule of ref type Branch never matches a tag.
 3. Save the token in that environment as the secret `REPOSITORY_SETTINGS_TOKEN`.
 
 An environment secret reaches only the jobs that name its environment, and only on the branches the
@@ -72,7 +74,8 @@ environment allows, so no pull request's run can read it.
 ## 🚀 Running It
 
 1. In this repository, open **Actions > ⚙️ Settings > Run workflow**.
-2. Leave **Use workflow from** on the default branch: from any other branch, the job is skipped.
+2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
+   is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
 4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
@@ -181,7 +184,7 @@ This repository's run logs are public, so the summary and the log name a private
 
 | What you see                                                                    | Why                                                                    | What to do                                                                      |
 | :------------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
-| The job shows as skipped                                                        | The run started from a branch other than the default branch            | Start it again from the default branch                                          |
+| The job shows as skipped                                                        | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                          |
 | `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`        | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                            |
 | The run stops with `listing failed with 401`                                    | The token expired or was revoked                                       | Create a new token and replace the secret                                       |
 | A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                       |
