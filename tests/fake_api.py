@@ -6,7 +6,6 @@ then puts the environment back.
 """
 
 import contextlib
-import copy
 import importlib.util
 import io
 import json
@@ -104,14 +103,133 @@ def in_line_labels(module):
     return [{"name": n, "color": c, "description": d} for n, c, d in module.LABELS]
 
 
-def in_line_rulesets(module, checks=(), maintainers=1, codeql=True):
-    """The five rulesets as GitHub returns them once saved: with ids, and with a parameter GitHub
-    adds that the script does not set, which a comparison must ignore."""
+# The repository admin role, set to always allow: the whole bypass list of the integration and
+# release tags rulesets.
+ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+
+
+def branch_protection(checks=(), maintainers=1, codeql=True):
+    """Branch Protection's five rulesets, as the run sends them to a repository whose workflows
+    report CHECKS on pull requests, where MAINTAINERS people can push, and, where CODEQL, CodeQL
+    analyses each pull request. They are written out here, not taken from the script, so a change
+    to what the run writes to every repository fails a test."""
+    many = maintainers > 1
+
+    def pull_request(*methods):
+        # Zero approvals while one maintainer works alone. From a second on, one approval, from a
+        # code owner other than the last person to push. A new commit dismisses an approval.
+        return {
+            "type": "pull_request",
+            "parameters": {
+                "allowed_merge_methods": list(methods),
+                "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": many,
+                "require_last_push_approval": many,
+                "required_approving_review_count": 1 if many else 0,
+                "required_review_thread_resolution": False,
+            },
+        }
+
+    def status_checks():
+        # Each check from GitHub Actions, and no branch required to be up to date. A repository
+        # whose workflows report no check gets no such rule.
+        if not checks:
+            return []
+        return [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
+                    "required_status_checks": [
+                        {"context": check, "integration_id": 15368} for check in checks
+                    ],
+                },
+            }
+        ]
+
+    def code_scanning():
+        # CodeQL's security alerts of high or higher, and no other alert.
+        if not codeql:
+            return []
+        return [
+            {
+                "type": "code_scanning",
+                "parameters": {
+                    "code_scanning_tools": [
+                        {
+                            "tool": "CodeQL",
+                            "security_alerts_threshold": "high_or_higher",
+                            "alerts_threshold": "none",
+                        }
+                    ]
+                },
+            }
+        ]
+
+    def held():
+        # Signed commits, and no force push or deletion.
+        return [{"type": "required_signatures"}, {"type": "non_fast_forward"}, {"type": "deletion"}]
+
+    def branches(*include):
+        return {"ref_name": {"include": list(include), "exclude": []}}
+
+    return [
+        {
+            "name": "Integration",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": branches(
+                "~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"
+            ),
+            "rules": [
+                pull_request("squash", "merge"),
+                *status_checks(),
+                *code_scanning(),
+                *held(),
+            ],
+        },
+        {
+            "name": "Preview",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Preview"),
+            "rules": [pull_request("merge"), *status_checks(), *held()],
+        },
+        {
+            "name": "Release",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Release"),
+            "rules": [pull_request("merge", "squash"), *status_checks(), *held()],
+        },
+        {
+            "name": "Experimental",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Experimental"),
+            "rules": [{"type": "deletion"}],
+        },
+        {
+            "name": "Release tags",
+            "target": "tag",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": {"ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}},
+            "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+        },
+    ]
+
+
+def in_line_rulesets(checks=(), maintainers=1, codeql=True):
+    """Branch Protection's five rulesets as GitHub returns them once saved: with ids, and with a
+    parameter GitHub adds that the script does not set, which a comparison must ignore."""
     saved = []
-    for number, ruleset in enumerate(
-        module.desired_rulesets(list(checks), maintainers, codeql), start=1
-    ):
-        ruleset = copy.deepcopy(ruleset)
+    for number, ruleset in enumerate(branch_protection(checks, maintainers, codeql), start=1):
         ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
         for rule in ruleset["rules"]:
             if rule["type"] == "pull_request":

@@ -365,7 +365,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_after_remove_the_rulesets_an_opening_by_hand_stays_open(self):
         # The removal leaves Release tags, which shows the next run that the repository was set up.
         m = load(apply=True)
-        saved = in_line_rulesets(m)
+        saved = in_line_rulesets()
         routes = base_routes()
         routes["rulesets"] = (200, saved)
         removal = Fake(routes)
@@ -959,7 +959,7 @@ class PrivateNames(unittest.TestCase):
 
     def test_a_stale_check_gives_how_many_checks(self):
         routes = base_routes()
-        saved = in_line_rulesets(self.m, checks=["deploy-staging", "e2e"], codeql=False)
+        saved = in_line_rulesets(checks=["deploy-staging", "e2e"], codeql=False)
         routes["rulesets"] = (200, saved)
         run = self.private(routes)
         run.rulesets()
