@@ -60,10 +60,12 @@ on:
         description: The version the tag names, without its leading v.
         value: ${{ jobs.release.outputs.version }}
       previous-tag:
-        description: The previous stable release tag, empty for a first release.
+        description: The previous stable release tag, empty when the tag follows no stable release.
         value: ${{ jobs.release.outputs.previous-tag }}
       bump:
-        description: How the version moved from the previous tag, major, minor, patch or first.
+        description: >-
+          How the version moved from the previous tag: major, minor or patch, or first when the tag
+          follows no stable release.
         value: ${{ jobs.release.outputs.bump }}
       release-url:
         description: The address of the release, draft or published.

@@ -686,7 +686,11 @@ class Note(unittest.TestCase):
                 text = rv.note(propose("release", ["v1.0.0"], changes=unshipped), BRANCHES)
                 self.assertIn(f"Every change since `v1.0.0` {says} labeled `semver: none`", text)
         first = rv.note(propose("candidate"), BRANCHES)
-        self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+        self.assertIn(
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v0.1.0`, or `v1.0.0`",
+            first,
+        )
         waiting = rv.note(propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"]), BRANCHES)
         self.assertIn(
             "### ⚠️ No version yet\n\nv1.1.0 is the highest version tag, but it has no published "
@@ -728,7 +732,7 @@ class Note(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v0.1.0"], []), BRANCHES)
                 self.assertIn(past, text)
-                self.assertNotIn("This is the first release", text)
+                self.assertNotIn("The first release is", text)
         # Below a candidate whose release is published, the note does not say no release is.
         text = rv.note(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"]), BRANCHES)
         self.assertIn(past, text)
@@ -743,7 +747,7 @@ class Note(unittest.TestCase):
             "`v1.0.0-rc.1`, which has no published release.",
             text,
         )
-        self.assertNotIn("This is the first release", text)
+        self.assertNotIn("The first release is", text)
         # With v1.0.0-rc.1's release published and v1.0.0-rc.2's not, a release waits on rc.2,
         # and the note does not say no release is published.
         tags = ["v1.0.0-rc.1", "v1.0.0-rc.2"]
@@ -760,8 +764,8 @@ class Note(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v1.0.0-rc.1"]), BRANCHES)
                 self.assertIn(
-                    "This is the first release: `v1.0.0`, since a candidate of it is released "
-                    "already.",
+                    "No version is tagged yet, candidates aside, so no change is counted. The "
+                    "first release is `v1.0.0`, since a candidate of it is released already.",
                     text,
                 )
                 self.assertNotIn("v0.1.0", text)
@@ -1487,6 +1491,14 @@ class Repository(unittest.TestCase):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
         self.release("v1.0.0-rc.1", "Preview")
+        # A candidate before the first release is no release itself.
+        self.assertEqual(
+            self.check["lead"],
+            "v1\\.0\\.0\\-rc\\.1 follows no stable release, so no change is counted\\.",
+        )
+        self.assertIn(
+            "#### ✅ Version check: a candidate before the first release\n", self.check["markdown"]
+        )
         self.promote("Preview", "Release")
         self.tag("v0.1.0", "Release")
         self.run_main("v0.1.0")
@@ -1502,7 +1514,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(self.check["outcome"], "passed")
         self.assertIn("#### ✅ Version check: the first release\n", self.check["markdown"])
         self.assertIn(
-            "- **Previous release:** none: this is the first release", self.check["markdown"]
+            "- **Previous release:** none: it follows no stable release", self.check["markdown"]
         )
 
     def test_after_a_released_1_0_0_candidate_the_summary_refuses_another_first_version(self):
@@ -2314,7 +2326,8 @@ class PreviewSummary(unittest.TestCase):
             (
                 entry(4, propose("candidate")),
                 "### ✅ Release preview: `v0.1.0-rc.1` for #4\n",
-                "- **Base release:** none yet: this is the first release\n- **Note:** added\n",
+                "- **Base release:** none yet: no version is tagged, candidates aside\n"
+                "- **Note:** added\n",
             ),
         ]
         for note, heading, facts in cases:
@@ -2349,8 +2362,8 @@ class PreviewSummary(unittest.TestCase):
 
     def test_a_first_release_above_a_released_candidate_says_so(self):
         above = (
-            "- **Base release:** none yet: this is the first release, and it rises above "
-            "`v1.0.0-rc.1`, a candidate already released\n"
+            "- **Base release:** none yet: no version is tagged, candidates aside, and the first "
+            "release rises above `v1.0.0-rc.1`, a candidate already released\n"
         )
         release = entry(4, propose("release", ["v1.0.0-rc.1"]), "release", "Preview", "Release")
         summary = self.summary([release])
@@ -2361,7 +2374,9 @@ class PreviewSummary(unittest.TestCase):
         self.assertIn(above, candidate)
         # A released 0.1.0 candidate lifts nothing: 0.1.0 is the first release anyway.
         first = self.summary([entry(4, propose("release", ["v0.1.0-rc.1"]), "release")])
-        self.assertIn("- **Base release:** none yet: this is the first release\n", first)
+        self.assertIn(
+            "- **Base release:** none yet: no version is tagged, candidates aside\n", first
+        )
 
     def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
         summary = self.summary([entry(4, propose("candidate", ["v0.1.0"], []))])
@@ -2370,14 +2385,14 @@ class PreviewSummary(unittest.TestCase):
             "no published release\n",
             summary,
         )
-        self.assertNotIn("this is the first release", summary)
+        self.assertNotIn("no version is tagged", summary)
         summary = self.summary([entry(4, propose("candidate", ["v1.0.0-rc.1"], []))])
         self.assertIn(
             "- **Base release:** none published: the first version waits on `v1.0.0-rc.1`, which "
             "has no published release\n",
             summary,
         )
-        self.assertNotIn("this is the first release", summary)
+        self.assertNotIn("no version is tagged", summary)
 
     def test_a_head_that_could_not_be_fetched_gets_no_note(self):
         summary = self.summary([entry(4, unfetched=True)])
