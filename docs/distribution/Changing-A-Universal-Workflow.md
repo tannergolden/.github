@@ -156,7 +156,8 @@ as [Coping With Every Repository][coping] sets out.
    jobs in the file show.
 4. **Add its ID to `CHECK_JOBS`** in `repository-settings.py` when it judges a change, so the
    rulesets require its check. Leave out a job that only labels. `test_workflows.py` fails when a
-   job `CHECK_JOBS` names is missing from its workflow.
+   job `CHECK_JOBS` names is missing from its workflow, unless its `RENAMED_JOBS` lists the ID: a
+   renamed job's old ID stays in `CHECK_JOBS` while a repository still pins a release that has it.
 5. **Write its tests** in the workflow's test file, covering each case it passes, warns on and fails
    on.
 
