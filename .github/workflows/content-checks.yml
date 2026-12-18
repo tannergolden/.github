@@ -1083,8 +1083,18 @@ jobs:
             result=none
             exit 0
           fi
+          # A call that failed counts as no license too, so the annotation names its error, as the
+          # summary does: cut at 300 characters, on one line, with % escaped for the runner.
           if [ -z "$detected" ]; then
-            echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            if [[ "$error" == *"(HTTP 404)"* ]]; then
+              echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            else
+              shown="${error:-no message}"
+              shown="${shown:0:300}"
+              shown="${shown//[$'\r\n']/ }"
+              shown="${shown//'%'/%25}"
+              echo "::error title=License check::The license call failed (${shown}), which this check counts as no license; the repository's license is ${EXPECTED}."
+            fi
             result=not-detected
             exit 1
           fi
