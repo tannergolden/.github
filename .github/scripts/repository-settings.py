@@ -349,7 +349,7 @@ LABELS = [
         "📈 Tracking, data logging, or business intelligence.",
     ),
     ("area: i18n", "0052cc", "🌍 Internationalization, translations, or localization."),
-    ("accessibility", "f143ab", "Barrier affecting people with disabilities"),
+    ("accessibility", "c21c7a", "Barrier affecting people with disabilities"),
     ("bug", "d73a4a", "Something isn't working"),
     ("documentation", "0075ca", "Improvements or additions to documentation"),
     ("duplicate", "cfd3d7", "This issue or pull request already exists"),
