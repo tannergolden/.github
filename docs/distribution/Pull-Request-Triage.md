@@ -195,8 +195,9 @@ Release preview comments on each promotion and hotfix pull request with the vers
 merges, and the commands that tag it. It works the version out with
 [`release-version.py`](../../.github/scripts/release-version.py), the script the release workflow
 checks each tag with. It runs the copy at the commit the run resolved this workflow to, as the run's
-referenced workflows list it. So the note and that commit's check agree. Where the list also holds
-the caller's own workflow of the same name, it takes the other, and the summary names both.
+referenced workflows list it. So the note follows that commit's check, save for a draft release,
+which it cannot see. Where the list also holds the caller's own workflow of the same name, it takes
+the other, and the summary names both.
 
 It writes a note on these pull requests, and on no other:
 
@@ -212,12 +213,12 @@ development branch is a topic pull request, so it gets none either. With `prerel
 request gets a note.
 
 The job reads the version tags from the checkout, and which of them have a release through the API.
-The previous release is the highest version tag with a release, candidates aside. A promotion counts
-each commit since then by the `semver:` label of the pull request that squash-merged it. Where no
-pull request did, or it carries none, the commit counts by its own message. A commit no pull
-request merged that changes a file `shipped-paths` matches counts as at least a patch, whatever its
-title, as the pull request's label would. A hotfix counts as one change, by its own labels and
-title.
+The previous release is the highest version tag with a published release, candidates aside. A
+promotion counts each commit since then by the `semver:` label of the pull request that
+squash-merged it. Where no pull request did, or it carries none, the commit counts by its own
+message. A commit no pull request merged that changes a file `shipped-paths` matches counts as at
+least a patch, whatever its title, as the pull request's label would. A hotfix counts as one change,
+by its own labels and title.
 
 The note steps up from the highest version tag, candidates aside. It takes the smallest step that
 moves as far from the previous release as the changes call for, and reaches the version of any
@@ -228,12 +229,12 @@ the next version is `0.1.0`, or `1.0.0` once a candidate of it is released, as
 
 The note takes one of these headings:
 
-| Heading                             | When                                                                                    | It says                                                                                                                        |
-| :---------------------------------- | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `Next version: <tag>`               | A version passes the release check                                                      | What the merge makes, and the commands that tag the commit it leaves and push the tag                                          |
-| `Hold: merge the hotfix back first` | A promotion lacks a commit the release branch holds, such as a hotfix                   | Merge the release branch back into the development branch by pull request, then promote it                                     |
-| `Nothing to release`                | Every change since the previous release is docs, tests or CI, or labeled `semver: none` | It can merge without a tag                                                                                                     |
-| `No version yet`                    | No version passes the release check                                                     | Why, such as a hotfix that calls for more than a patch, or a pre-release branch that moved on from its last released candidate |
+| Heading                             | When                                                                                               | It says                                                                                                                                                          |
+| :---------------------------------- | :------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Next version: <tag>`               | A version passes the release check                                                                 | What the merge makes, and the commands that tag the commit it leaves and push the tag                                                                            |
+| `Hold: merge the hotfix back first` | A promotion lacks a commit the release branch holds, such as a hotfix                              | Merge the release branch back into the development branch by pull request, then promote it                                                                       |
+| `Nothing to release`                | Every change since the previous release is docs, tests or CI, or labeled `semver: none`            | It can merge without a tag                                                                                                                                       |
+| `No version yet`                    | No version passes the release check, or a tag the note waits on has no published release, as below | Why, such as a hotfix that calls for more than a patch, a pre-release branch that moved on from its last released candidate, or a draft release to publish first |
 
 Below every heading but the hold, the note lists each change since the previous release. It gives
 the step each counts as, and whether its label or its title set it, and for a commit no pull
@@ -244,9 +245,20 @@ rest of cutting the release.
 - **One note per pull request.** The note is a comment marked `<!-- release-version-note -->`. Each
   run edits the comment a bot left with that marker, leaves it alone when nothing changed, and adds
   one only when there is none. It never edits a person's comment, even one that quotes the marker.
-- **A draft release does not count.** The job cannot see a draft release, so it counts a tag whose
-  release is still a draft as refused until that release is published. The tag's number stays
-  taken, and the next version moves past it.
+- **A tag with no published release holds the note.** The release check counts a draft release, but
+  the job cannot see one, so it cannot tell a draft from a tag the check refused. The note gives no
+  version while one of these tags has no published release: the highest version tag, the highest
+  once candidates are set aside, and the latest candidate of the version a release or hotfix makes.
+  A promotion into `prerelease-branch` does not wait on the highest version tag when that ranks
+  below the candidate it would give, since the candidate rises above that tag whether its release is
+  a draft or it was refused. Once a version tag is in place, candidates aside, a hotfix does not
+  wait on a later version's candidate, which the check does not measure a hotfix against. Whether
+  any other tag's release is a draft changes nothing the check decides about the version the note
+  gives, so it holds nothing. The note says to publish the draft, or for a refused tag, to delete
+  it. It also offers to keep the tag and tag the next version past it, which it names, when there is
+  one and no other tag with no published release ranks above the previous release, or, with no
+  previous release, when there is no other such tag at all, since a draft among them could refuse
+  that version too.
 - **On the schedule**, it reads every open pull request into `prerelease-branch` or
   `release-branch`, and brings the note of each promotion and hotfix up to date.
 - **A failed read is tried again** after 10 seconds, then after 30, to ride out a brief outage. A
@@ -381,6 +393,7 @@ jobs:
 | `No version yet`                                                                                                                                                     | No version passes the release check, and the note says why                                                                          | Do what the note says, then let the next run bring it up to date                                                                                                    |
 | `A hotfix is a patch release, but this change calls for a <step> one. …`                                                                                             | The hotfix's labels or title call for more than a patch                                                                             | Make the change on the development branch, and release it with the next promotion                                                                                   |
 | `The pre-release branch holds changes <tag> was not validated with. …`                                                                                               | The pre-release branch moved on from the last candidate released for this version                                                   | Tag the candidate the note names on the pre-release branch, and validate it before this merges                                                                      |
+| `<tag> is the highest version tag, but it has no published release. …`, `… candidates aside, but …` or `<tag> is the latest candidate of v<version>, but …`          | The tag's release is a draft, which the job cannot see, or the release check refused the tag                                        | Publish the draft. For a refused tag, delete it, or keep it and tag the version the note names, if it names one. The next run brings the note up to date            |
 | `#<n>: its head could not be fetched.`                                                                                                                               | The pull request's head was not in the checkout, and fetching it failed, so it got no note                                          | Run the job again                                                                                                                                                   |
 | `not written, since the token cannot comment: <error>`                                                                                                               | GitHub refused the comment with a `403` that is no rate limit, so the job left a notice and passed                                  | Check that the calling job grants `pull-requests: write`, then run the job again. The note there stays as it was                                                    |
 | `#<n>: the note could not be written: <error>`                                                                                                                       | Writing the note failed another way, such as on a server error, a rate limit or a note too long                                     | Run the job again. The note there stays as it was                                                                                                                   |

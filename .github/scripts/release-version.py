@@ -314,7 +314,9 @@ def propose(
     the Changes the pull request brings since release name, same_tree(name) says whether its head
     holds tag name's tree, and missing_hotfixes lists the release branch's commits its head lacks.
     Returns a dict: the tag, or why there is none in 'hold', 'problem' or a 'required' of none,
-    with the previous release, the changes that set the step and the first versions open."""
+    with the previous release, the changes that set the step, the first versions open, the
+    highest stable tag in 'unpublished' when released lacks it, the highest version tag in 'top',
+    and in 'waits' the tag with no release the version waits on."""
     stable, anchor, base = ladder(tags, released)
     proposal = {
         "kind": kind,
@@ -324,6 +326,11 @@ def propose(
         "changes": [],
         "hold": None,
         "problem": None,
+        # A tag whose release is a draft, which the release check counts, or a tag the check
+        # refused: Release preview's token lists no draft, so it cannot tell the two apart.
+        "unpublished": anchor if anchor is not None and anchor not in released else None,
+        "top": max(tags, key=lambda n: precedence(tags[n]), default=None),
+        "waits": None,
     }
     if kind != "hotfix" and missing_hotfixes:
         proposal["hold"] = list(missing_hotfixes)
@@ -375,22 +382,81 @@ def propose(
                     f"The pre-release branch holds changes {last} was not validated with. Tag "
                     f"{candidate} on it and validate that before this merges."
                 )
-                return proposal
-    try:
-        verify(
-            tag,
-            tags,
-            released,
-            hotfix=kind == "hotfix",
-            missing_hotfixes=missing_hotfixes if kind == "candidate" else (),
-            same_tree=same_tree,
-            changes_since=lambda name: proposal["changes"],
+    if proposal["problem"] is None:
+        try:
+            verify(
+                tag,
+                tags,
+                released,
+                hotfix=kind == "hotfix",
+                missing_hotfixes=missing_hotfixes if kind == "candidate" else (),
+                same_tree=same_tree,
+                changes_since=lambda name: proposal["changes"],
+            )
+        except Refused as refusal:
+            proposal["problem"] = str(refusal)
+    # The check counts a draft release, which the preview cannot see, so the version waits while
+    # one of these tags has no release the preview can see. Released, the highest version tag,
+    # candidates aside, is the previous release the changes are measured from, and the highest of
+    # all is one a release must reach and a candidate must rise above. A candidate that ranks
+    # above it rises above it whatever its release, so for a candidate it counts only when it
+    # ranks at or above it. A release holds the code of its version's last released candidate,
+    # so the latest candidate of its version counts too. A hotfix, a patch to the last release,
+    # rises above no later candidate. Whether any other tag's release is a draft changes nothing
+    # the check decides about the version the note gives.
+    watched = [anchor]
+    top = proposal["top"]
+    if kind == "candidate":
+        if top is not None and precedence(tags[top]) >= precedence(parse(tag)):
+            watched.append(top)
+    elif kind != "hotfix" or anchor is None:
+        watched.append(top)
+    if kind != "candidate":
+        own = [n for n, v in tags.items() if v.core == core and v.candidate]
+        watched.append(max(own, key=lambda n: tags[n].candidate, default=None))
+    unseen = [name for name in watched if name is not None and name not in released]
+    if unseen:
+        waits = max(unseen, key=lambda n: precedence(tags[n]))
+        if waits == proposal["top"]:
+            role = "the highest version tag"
+        elif waits == anchor:
+            role = "the highest version tag, candidates aside"
+        else:
+            role = f"the latest candidate of v{text(core)}"
+        # The version the note would give were the tag refused, named when it steps past the tag
+        # and no other tag with no release the preview can see ranks above the previous release,
+        # or, with no previous release, when there is no other such tag: a draft among them could
+        # still refuse it.
+        doubt = [n for n in tags if n != waits and n not in released]
+        alone = all(
+            base is not None and precedence(tags[n]) < precedence(tags[base]) for n in doubt
         )
-    except Refused as refusal:
-        proposal["problem"] = str(refusal)
+        past = (
+            alone
+            and proposal["problem"] is None
+            and precedence(parse(tag)) > precedence(tags[waits])
+        )
+        proposal["waits"] = waits
+        proposal["problem"] = waiting(waits, role, tag if past else None)
         return proposal
-    proposal["tag"] = tag
+    if proposal["problem"] is None:
+        proposal["tag"] = tag
     return proposal
+
+
+def waiting(waits, role, past):
+    """Why there is no version yet while waits, a tag whose release the release check may count,
+    has no release the preview can see, and what to do. role says which tag it is, and past is
+    the version the note would give were waits refused, when that steps past it and no other tag
+    with no release the preview can see could still refuse it."""
+    keep = f", or keep it and tag {past}, the next version past it" if past else ""
+    return (
+        f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
+        "release, and the job that writes this note cannot see drafts, so it cannot tell which "
+        f"version Release Tag would accept. If the release of {waits} is a draft, publish it. If "
+        f"Release Tag refused {waits}, delete the tag{keep}. The next run then brings this note "
+        "up to date."
+    )
 
 
 MARKER = "<!-- release-version-note -->"
