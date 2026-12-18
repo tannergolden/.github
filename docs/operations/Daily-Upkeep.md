@@ -201,11 +201,11 @@ For each bot's pull request, the first row below that holds decides what the job
 
 | When                                                                                                                         | The job                                                    |
 | :--------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------- |
-| Its opening comment names its head commit                                                                                    | Leaves it alone, laid out already                          |
+| Its opening comment names its head commit, and its layout holds a Validation table or no Validation section                  | Leaves it alone, laid out already                          |
 | It has an opening comment, and its fold holds neither the comment that opens the bot's notes nor the summary `<bot>'s notes` | Leaves it alone, and warns, since it cannot find the notes |
 | It has no opening comment, and its description holds every `##` heading of the template                                      | Leaves it alone, since the bot filled in the template      |
 | No check has started on its head commit, and it opened or got that commit under an hour ago                                  | Waits for a later run                                      |
-| Its opening comment names another commit                                                                                     | Lays it out again, from the bot's notes in the fold        |
+| Its opening comment names another commit, or its layout holds a Validation section but no Validation table                   | Lays it out again, from the bot's notes in the fold        |
 | Anything else                                                                                                                | Lays it out                                                |
 
 A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
@@ -214,6 +214,12 @@ request waits for its checks too. After that hour, a pull request with no check 
 same. Validation then says that no check ran on it. Its one row, `Checks`, reads
 `Not run: none started within an hour`, and the section ends
 `Not verified: all of it, since no check ran on it.`
+
+A Validation table is one whose header row reads `| Check | Result | Ran on |`. A layout from before
+Validation took that table lists the checks as bullets, which Conventional commits fails, so the
+job lays it out again, even at the same head commit. The job edits a description with the run's own
+token, and an edit made with that token starts no run, so Conventional commits keeps the result it
+gave the description before. Where it failed, re-run it after the job lays the description out.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
@@ -237,8 +243,8 @@ files or checks stops the job at once, and fails it.
 Its summary's heading gives the outcome, such as how many it laid out. The summary names the bots
 it looked for and the template it used. It counts the open pull requests, and the bots' among them
 by result. A table gives each bot's pull request, who opened it, and what the run did: laid out,
-left alone and why, waiting, or refused. The heading is marked ⚠️ when the run left a description
-as it was because it could not find the bot's notes.
+laid out again and why, left alone and why, waiting, or refused. The heading is marked ⚠️ when the
+run left a description as it was because it could not find the bot's notes.
 
 ---
 
