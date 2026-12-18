@@ -239,9 +239,10 @@ by its own labels and title.
 The note steps up from the highest version tag, candidates aside. It takes the smallest step that
 moves as far from the previous release as the changes call for, and reaches the version of any
 candidate already released, as [Version Numbers][version-numbers] sets. A candidate counts on from
-the last candidate of that version, a refused one included. With only candidates tagged, or none,
-the next version is `0.1.0`, or `1.0.0` once a candidate of it is released, as
-[Initial Development][initial] sets.
+the last candidate of that version, a refused one included. A hotfix takes the next free patch, the
+next patch with no released candidate, as [Releases & Versioning][releases] sets. A version with one
+must ship that candidate's code. With only candidates tagged, or none, the next version is `0.1.0`,
+or `1.0.0` once a candidate of it is released, as [Initial Development][initial] sets.
 
 The note takes one of these headings:
 

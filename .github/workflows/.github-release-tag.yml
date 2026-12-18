@@ -29,7 +29,7 @@ jobs:
     permissions:
       actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
-      pull-requests: read # read the semver label of each pull request the release holds
+      pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
     uses: ./.github/workflows/release.yml
     with:
       # The same patterns the pull request caller passes to Pull Request Triage, so a commit no
