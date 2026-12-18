@@ -551,6 +551,24 @@ class StepEnvironments(unittest.TestCase):
 
 
 @needs_yq
+class SettingsInput(unittest.TestCase):
+    def test_the_repositories_input_never_passes_through_an_env_block(self):
+        """The runner prints a step's env: block in the public log before the settings script
+        masks anything, so the script reads the input from the event instead."""
+        workflow = read(WORKFLOWS / ".github-settings.yml")
+        blocks = [workflow.get("env")]
+        for job in (workflow.get("jobs") or {}).values():
+            blocks += [job.get("env")] + [step.get("env") for step in job.get("steps") or []]
+        passed = [
+            name
+            for block in blocks
+            for name, value in (block or {}).items()
+            if "inputs.repositories" in str(value)
+        ]
+        self.assertEqual(passed, [])
+
+
+@needs_yq
 class CallerConcurrency(unittest.TestCase):
     def test_the_sweeps_run_one_at_a_time_however_they_start(self):
         """Every sweep acts on the whole repository, so a run by hand that overlaps a scheduled

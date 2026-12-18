@@ -1,6 +1,8 @@
 """main(): which repositories a run reads, what its summary and log say, and how it exits."""
 
+import os
 import unittest
+from unittest import mock
 
 from fake_api import OWNER, Account, base_routes, in_line_labels, in_line_rulesets, load, run_main
 
@@ -61,6 +63,33 @@ class Scope(unittest.TestCase):
         self.assertIn("Nothing was read or changed", code)
         self.assertFalse(any(path.startswith("repos/") for _, path, _ in account.fake.calls))
         self.assertEqual(summary, "")
+
+    def test_a_private_repository_named_by_its_own_name_stops_the_run_unread(self):
+        for entry in ("secret", f"{OWNER}/secret", "SECRET"):
+            with self.subTest(entry=entry):
+                m = load(repositories=f"{OWNER}/b, {entry}")
+                account = Account(m, names=("b", "secret"), private=("secret",))
+                code, summary, log = run_main(m, account)
+                self.assertEqual(
+                    code,
+                    "::error title=Repository settings::The repositories input names private "
+                    "repository 1 by name, and the public log must never show a private "
+                    "repository's name. Write private repository 1 instead. Nothing was read or "
+                    "changed.",
+                )
+                self.assertFalse(
+                    any(path.startswith("repos/") for _, path, _ in account.fake.calls)
+                )
+                self.assertEqual(summary, "")
+                self.assertEqual(log.splitlines(), [f"::add-mask::{OWNER}/secret"])
+
+    def test_the_input_comes_from_the_event_and_never_the_environment(self):
+        # Set in a step's env: block, the runner would print it in the public log.
+        with mock.patch.dict(os.environ, {"REPOSITORIES": f"{OWNER}/b"}):
+            m = load(repositories=f"{OWNER}/a")
+            code, summary, _ = run_main(m, Account(m))
+        self.assertEqual(repository_sections(summary), [f"{OWNER}/a", "Set by hand"])
+        self.assertEqual(code, 0)
 
 
 class Summary(unittest.TestCase):
