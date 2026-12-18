@@ -117,6 +117,15 @@ class Summary(unittest.TestCase):
         # A dry run that only lists changes passes: only an error fails it.
         self.assertEqual(code, 0)
 
+    def test_the_set_by_hand_list_keeps_github_s_malware_preset_off(self):
+        # Dependency Management leaves the preset off, since it would also dismiss a package
+        # malicious in every version, and GitHub offers no API for Dependabot's rules.
+        m = load()
+        _, summary, _ = run_main(m, Account(m, names=("a",), private=()))
+        by_hand = summary.split("### Set by hand\n\n", 1)[1]
+        self.assertIn("'Dismiss package malware alerts'", by_hand)
+        self.assertIn("kept off in every repository (Dependency Management)", by_hand)
+
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
         code, summary, _ = run_main(m, Account(m, names=("a",), private=()))

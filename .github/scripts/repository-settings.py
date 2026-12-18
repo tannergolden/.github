@@ -377,6 +377,9 @@ LABELS = [
 BY_HAND = [
     "Dependabot malware alerts: Settings > Code security > Dependabot > Malware alerts, in every "
     "repository.",
+    "GitHub's preset Dependabot rule 'Dismiss package malware alerts': "
+    "Settings > Advanced Security > Dependabot > Dependabot rules, kept off in every repository "
+    "(Dependency Management).",
     "The account's Code security settings: dependency graph, Dependabot alerts and security "
     "updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
