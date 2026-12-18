@@ -78,7 +78,13 @@ event. Copy each from this repository's caller of the same name:
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
    goes with it.
 7. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
-   repository's caller lists its own.
+   repository's caller lists its own. Where they differ from the default,
+   `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
+   each job that calls one of the six workflows that take it: `baseline-checks`,
+   `pull-request-checks`, `pull-request-triage` and `dependency-review` in each caller, and
+   `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
+   `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
+   maintained, so it never deletes that branch either.
 8. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
