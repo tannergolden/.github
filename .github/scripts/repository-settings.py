@@ -1176,9 +1176,23 @@ class Repository:
                         continue
                     # A name that holds a matrix value is the check's whole name once filled in.
                     # Any other is lint, test or build, with the matrix's values after it.
-                    for name in names:
-                        if (name if MATRIX_VALUE.search(caller) else caller) in OWN_CHECKS:
-                            checks.add(name)
+                    required = [
+                        name
+                        for name in names
+                        if (name if MATRIX_VALUE.search(caller) else caller) in OWN_CHECKS
+                    ]
+                    checks.update(required)
+                    if key in OWN_CHECKS and not required:
+                        # A private repository's workflow files and check names are its own.
+                        which = (
+                            f"the job {key} in {path} reports as {', '.join(dict.fromkeys(names))}"
+                            if self.public
+                            else "a job whose ID is lint, test or build reports under another name"
+                        )
+                        self.note(
+                            f"{which}, so no ruleset requires it: name it after its ID, or drop "
+                            "its name (Branch Protection)"
+                        )
         return sorted(checks)
 
     def rulesets(self):

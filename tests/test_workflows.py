@@ -227,6 +227,51 @@ jobs:
         self.assertEqual(found, ["lint", "test"])
         self.assertEqual(notes, [])
 
+    def test_a_lint_test_or_build_job_named_another_way_gets_a_note(self):
+        own = """on: [pull_request]
+jobs:
+  lint:
+    name: Lint
+    runs-on: x
+    steps: []
+  build:
+    name: Build ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, macos]
+    runs-on: x
+    steps: []
+  test:
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(found, ["test"])
+        self.assertEqual(
+            notes,
+            [
+                "the job lint in .github/workflows/ci.yml reports as Lint, so no ruleset requires "
+                "it: name it after its ID, or drop its name (Branch Protection)",
+                "the job build in .github/workflows/ci.yml reports as Build linux, Build macos, so "
+                "no ruleset requires it: name it after its ID, or drop its name (Branch "
+                "Protection)",
+            ],
+        )
+
+    def test_a_job_named_by_a_matrix_value_needs_no_note_where_none_is_lint_test_or_build(self):
+        # Only a job whose ID is lint, test or build is meant to report as one.
+        docs = """on: [pull_request]
+jobs:
+  docs:
+    name: ${{ matrix.site }}
+    strategy:
+      matrix:
+        site: [docs, blog]
+    runs-on: x
+    steps: []
+"""
+        self.assertEqual(self.checks(files(ci=docs)), ([], []))
+
     def test_a_matrix_whose_checks_cannot_be_named_is_left_out_with_a_note(self):
         test = "on: [pull_request]\njobs:\n  test:\n    strategy:\n      matrix: {matrix}\n"
         for matrix in (
