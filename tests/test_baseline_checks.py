@@ -1,5 +1,6 @@
 """Baseline Checks: the secret scan's choice of commits, run as the workflow runs it on SHA-256
-fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs."""
+fixture repositories and a SHA-1 one, with a stand-in for Gitleaks that runs the git log Gitleaks
+runs."""
 
 import ast
 import os
@@ -84,14 +85,15 @@ ENV = {
 
 
 class Fixture:
-    """A SHA-256 repository standing in for the one on GitHub, and the clone a runner's checkout
-    makes of it, with each of its branches as origin/<branch> and no origin/HEAD."""
+    """A repository standing in for the one on GitHub, SHA-256 unless a test asks for SHA-1, and
+    the clone a runner's checkout makes of it, with each of its branches as origin/<branch> and no
+    origin/HEAD."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, object_format="sha256"):
         self.folder = Path(folder)
         self.upstream = self.folder / "upstream"
         self.upstream.mkdir()
-        self.git("init", "-q", "--object-format=sha256", "-b", "main")
+        self.git("init", "-q", f"--object-format={object_format}", "-b", "main")
 
     def git(self, *args, cwd=None, check=True):
         env = {
@@ -171,6 +173,39 @@ class SecretScanRange(unittest.TestCase):
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual(scanned, 2)
                 self.assertIn("### ✅ Gitleaks: no leaks in 2 commits", result.summary)
+
+    def test_a_sha1_repository_is_scanned_in_every_scope(self):
+        # Its IDs are 40 characters, and the null ID of a ref a push creates or deletes is 40
+        # zeros, so each scope takes the path a SHA-256 repository takes.
+        folder = self.folder / "sha1"
+        folder.mkdir()
+        self.repo = Fixture(folder, object_format="sha1")
+        base = self.repo.commit("base", {"base.txt": "base\n"})
+        self.repo.git("switch", "-q", "-c", "feat/x")
+        leaked = self.repo.commit("one", {"one.txt": f"key = {MARKER}\n"})
+        head = self.repo.commit("two", {"two.txt": "two\n"})
+        zero = "0" * 40
+        cases = {
+            "pull request": (dict(EVENT="pull_request", BASE_SHA=base, HEAD_SHA=head), 2),
+            "push": (dict(BEFORE=base, AFTER=head), 2),
+            "first push": (dict(BEFORE=zero, AFTER=head), 2),
+            "force-push": (dict(BEFORE="b" * 40, AFTER=head), 2),
+            "full history": (dict(EVENT="schedule"), 3),
+        }
+        for case, (env, commits) in cases.items():
+            with self.subTest(case):
+                result, scanned = self.scan(**env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(scanned, commits)
+                self.assertIn(
+                    f"file=one.txt,line=1,title=Secret scan::test in commit {leaked[:12]}.",
+                    result.log,
+                )
+        with self.subTest("deleted branch"):
+            result, scanned = self.scan(BEFORE=head, AFTER=zero)
+            self.assertEqual(result.code, 0, result.log)
+            self.assertIsNone(scanned)
+            self.assertEqual(result.outputs, "leaks-found=0\n")
 
     def test_a_range_git_cannot_list_fails_before_gitleaks_runs(self):
         head = self.repo.commit("base", {"base.txt": "base\n"})
