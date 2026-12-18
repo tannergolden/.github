@@ -174,7 +174,8 @@ calling job grant more, which breaks each caller that does not.
 3. **Raise a permission** in the job's `permissions:`, then on each calling job in this repository's
    callers that calls the workflow, with the same reason beside it.
    [Callers](../references/Callers.md) shows which callers call it. A calling job grants what its
-   workflow's jobs ask for, and the workflow can only lower it.
+   workflow's jobs ask for, and the workflow can only lower it. `test_workflows.py` fails a calling
+   job here that grants less, since GitHub would fail the run at its start.
 4. **Run the breaking-change check** to see whether the change could break a caller.
 
 ### Renaming A Required Job
