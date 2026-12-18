@@ -1135,7 +1135,9 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("The summary for November 2026 is up, so this one is closing:", note)
         self.assertIn(f"{SERVER}/{REPO}/discussions/", note)
 
-    def test_a_summary_that_exists_closes_nothing(self):
+    def test_a_summary_that_exists_takes_over_from_one_still_open(self):
+        # A run that repeats, such as a re-run after the close of October's summary failed, posts
+        # no second November summary, and closes October's as the run that posted it would have.
         fake = self.fake([pull(12, "feat: ✨ x")])
         marker = "<!-- discussion-posts: {} -->"
         fake.discussions = [
@@ -1150,8 +1152,20 @@ class MonthlySummary(unittest.TestCase):
         ]
         for discussion in fake.discussions:
             discussion["author"] = BOT
-        run(fake, "schedule", {}, POSTS="summary")
-        self.assertEqual(fake.mutations, [])
+        _, out = run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.made("createDiscussion"), [])
+        self.assertEqual(fake.made("closeDiscussion"), [{"id": "D_1", "reason": "OUTDATED"}])
+        (note,) = fake.made("addDiscussionComment")
+        self.assertEqual(
+            note,
+            {
+                "id": "D_1",
+                "body": "The summary for November 2026 is up, so this one is closing: u2. "
+                "Everything in it still stands.",
+            },
+        )
+        self.assertIn("The November 2026 summary is posted already: u2", out)
+        self.assertFalse(any("search/issues" in path for path in fake.reads))
 
     def test_a_summary_past_the_100_newest_discussions_is_still_found(self):
         # A busy category: 150 newer discussions stand before this month's summary.
@@ -2604,6 +2618,34 @@ class RunSummary(unittest.TestCase):
             f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
             f"2026 summary, {linked(101)}, takes over from.\n",
             summary,
+        )
+
+    def test_a_summary_posted_already_and_the_one_it_takes_over_from_are_linked(self):
+        # A later run finds the month's summary, and closes the one before it that the run which
+        # posted it left open.
+        fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+        fake.discussions = [
+            {
+                "id": f"D_{number}",
+                "number": number,
+                "url": f"{SERVER}/{REPO}/discussions/{number}",
+                "body": f"<!-- discussion-posts: summary {key} -->",
+                "category": "C_gen",
+                "author": BOT,
+            }
+            for number, key in ((1, "2026-10"), (2, "2026-11"))
+        ]
+        summary, _ = self.summary(fake, "schedule", {}, now=NOW.replace(day=3), POSTS="summary")
+        self.assertEqual(
+            summary,
+            "### ✅ Discussion posts: closed 1 post\n\n"
+            f"Ran on the daily schedule. The November 2026 summary is posted already: {linked(2)}. "
+            "The posts input leaves out closing the posts that are done.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary\n\n"
+            "#### Changes (1)\n\n"
+            f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
+            f"2026 summary, {linked(2)}, takes over from.\n",
         )
 
     def test_a_month_with_no_summary_says_why(self):
