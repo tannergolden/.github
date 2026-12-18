@@ -770,6 +770,9 @@ class Run:
         # Where each form came from, as (repository, ref), for the run's summary: ref None is the
         # repository's default branch.
         self._form_sources = {}
+        # The merged pull requests of each commit looked up, by its SHA. A release's commits and
+        # those of each promotion in it hold the same changes, so each is looked up once.
+        self._pulls = {}
 
     # The repository.
 
@@ -1077,9 +1080,15 @@ class Run:
     # Pull requests.
 
     def pulls_of(self, sha):
-        """The merged pull requests whose merge made commit SHA."""
-        pulls = self.api.get(f"repos/{self.repo}/commits/{sha}/pulls")
-        return [p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha]
+        """The merged pull requests whose merge made commit SHA, looked up once: a release that
+        two promotions brought holds each change's commit three times, its own and in each
+        promotion's commits."""
+        if sha not in self._pulls:
+            pulls = self.api.get(f"repos/{self.repo}/commits/{sha}/pulls")
+            self._pulls[sha] = [
+                p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha
+            ]
+        return self._pulls[sha]
 
     def carried(self, pull, seen=None):
         """The pull requests a merged pull request brings in: itself, or for a promotion, the
