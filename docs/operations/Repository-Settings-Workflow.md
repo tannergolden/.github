@@ -249,6 +249,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
 | `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning         |
+| `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                     | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request             |
 
 ---
 

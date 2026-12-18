@@ -524,6 +524,57 @@ jobs:
         self.assertNotIn(self.NOTE, run.notes)
 
 
+class CodeScanningRuleWithoutCodeQL(unittest.TestCase):
+    """Where CodeQL analyses no pull request, as in a private repository, Integration loses the
+    code scanning rule the run set for CodeQL alone, but keeps one the repository set."""
+
+    NOTE = (
+        "ruleset 'Integration' held code_scanning for CodeQL, which analyses none of the "
+        "repository's pull requests, so the run removes it"
+    )
+
+    def setUp(self):
+        self.m = load()
+        # Saved while CodeQL analysed each pull request, so Integration requires code scanning.
+        self.saved = in_line_rulesets(self.m, codeql=True)
+
+    def test_a_repository_gone_private_loses_the_codeql_rule(self):
+        run = area(self.m, Fake(routes_with(self.saved)), repo(self.m, public=False), "rulesets")
+        self.assertIn("Would update ruleset 'Integration'", run.changes)
+        self.assertIn(self.NOTE, run.notes)
+        self.assertEqual([note for note in run.notes if "also holds" in note], [])
+        merged = self.m.merge_ruleset(
+            by_name(self.saved)["Integration"],
+            by_name(self.m.desired_rulesets([], 1, False))["Integration"],
+        )
+        self.assertNotIn("code_scanning", {rule["type"] for rule in merged["rules"]})
+
+    def test_a_public_repository_whose_codeql_has_no_language_loses_it_too(self):
+        routes = routes_with(self.saved)
+        routes["code-scanning/default-setup"] = (200, {"state": "configured", "languages": []})
+        run = area(self.m, Fake(routes), repo(self.m), "rulesets")
+        self.assertIn("Would update ruleset 'Integration'", run.changes)
+        self.assertIn(self.NOTE, run.notes)
+
+    def test_code_scanning_the_repository_set_for_another_tool_too_stays(self):
+        rule = next(
+            rule
+            for rule in by_name(self.saved)["Integration"]["rules"]
+            if rule["type"] == "code_scanning"
+        )
+        rule["parameters"]["code_scanning_tools"].append(
+            {"tool": "Semgrep", "security_alerts_threshold": "none", "alerts_threshold": "errors"}
+        )
+        run = area(self.m, Fake(routes_with(self.saved)), repo(self.m, public=False), "rulesets")
+        self.assertNotIn("Would update ruleset 'Integration'", run.changes)
+        self.assertNotIn(self.NOTE, run.notes)
+        self.assertIn(
+            "ruleset 'Integration' also holds code_scanning, which the repository added and the "
+            "run keeps",
+            run.notes,
+        )
+
+
 class Archiving(unittest.TestCase):
     """Branch Protection's archive steps disable some rulesets before Archived becomes the
     default branch."""
