@@ -585,10 +585,14 @@ jobs:
               return found, m
 
           def footer_block(body):
-              # The trailers are the last paragraph, when every line in it is 'Key: value'.
+              # The trailers are the last paragraph, when every line in it is 'Key: value', or when it
+              # holds a 'BREAKING CHANGE:' footer, so a footer wrapped onto a second line is named as
+              # such rather than missed.
               paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
-              if paragraphs and all(trailer.match(line) for line in paragraphs[-1].splitlines()):
-                  return paragraphs[:-1], paragraphs[-1].splitlines()
+              last = paragraphs[-1].splitlines() if paragraphs else []
+              if last and (all(trailer.match(line) for line in last)
+                           or any(line.startswith("BREAKING CHANGE: ") for line in last)):
+                  return paragraphs[:-1], last
               return paragraphs, []
 
           def check_breaking(m, body, strict):
@@ -598,6 +602,12 @@ jobs:
               _, footers = footer_block(body)
               if strict:
                   marked = [i for i, line in enumerate(footers) if line.startswith("BREAKING CHANGE: ")]
+                  # Each footer and trailer is one line, so any other line there is the rest of a
+                  # wrapped footer, or body text with no blank line between it and the footers.
+                  wrapped = [line for line in footers if not trailer.match(line)]
+                  if wrapped:
+                      found.append("has a line among its footers that is not 'Key: value'; each footer and trailer "
+                                   f"must be one line: {quoted(wrapped[0])}")
               else:
                   # A description is free-form until the squash merge, so its footer is matched loosely.
                   marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
