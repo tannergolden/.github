@@ -100,7 +100,7 @@ class InterfaceScript(unittest.TestCase):
         stub = "import os\nprint('{} copy, promotion', os.environ.get('PROMOTION'))\n"
         self.base = self.repo.commit({self.SCRIPT: stub.format("base")})
         self.repo.commit({self.SCRIPT: stub.format("carried")})
-        self.run_script = step(".github-pull-request.yml", "lint", self.STEP)
+        self.run_script = step(".github-integration.yml", "lint", self.STEP)
 
     def run_step(self, env):
         temp = Path(self.dir.name, "runner")

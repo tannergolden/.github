@@ -198,6 +198,19 @@ class RequiredChecks(unittest.TestCase):
         self.assertIn("pull-request-checks / Conventional commits", found)
         self.assertNotIn("baseline-checks / Gitleaks", found)
 
+    def test_this_repository_requires_its_own_lint_and_test_from_integration(self):
+        # The jobs moved out of the Pull Request caller with their names, so the rulesets still
+        # require the same checks.
+        workflows = {
+            f"{DOT_GITHUB}/.github/workflows/{path.name}@{DEFAULT_BRANCH}": path.read_text()
+            for path in WORKFLOWS.glob("*.yml")
+        }
+        found, _ = self.checks(workflows, full_name=DOT_GITHUB, name=".github")
+        self.assertLessEqual({"lint", "test"}, set(found))
+        del workflows[f"{DOT_GITHUB}/.github/workflows/.github-integration.yml@{DEFAULT_BRANCH}"]
+        found, _ = self.checks(workflows, full_name=DOT_GITHUB, name=".github")
+        self.assertFalse({"lint", "test"} & set(found))
+
     def test_own_checks_are_named_by_job_and_by_matrix_value(self):
         own = """on: [pull_request]
 jobs:
@@ -472,11 +485,12 @@ class Context(SimpleNamespace):
         return None
 
 
-def runs(condition, github, inputs=None, status="success"):
+def runs(condition, github, inputs=None, status="success", steps=None):
     """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
     workflows here use: comparisons, `!`, `&&`, `||`, contains(), format(), fromJSON() and the
     status functions, after the jobs before it ended in this status: success, failure or cancelled.
-    A condition that names no status function gets success() added, as GitHub adds it."""
+    A condition that names no status function gets success() added, as GitHub adds it. A step's
+    condition reads the outputs of the steps before it from STEPS."""
     text = "success()" if condition is None else str(condition).strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
@@ -487,6 +501,7 @@ def runs(condition, github, inputs=None, status="success"):
     names = {
         "github": github,
         "inputs": inputs or Context(),
+        "steps": steps or Context(),
         "always": lambda: True,
         "success": lambda: status == "success",
         "failure": lambda: status == "failure",
@@ -541,13 +556,27 @@ def events(callers):
 
 
 def workflows():
-    """This repository's callers and the shared workflows they call, each parsed."""
+    """The workflows here that start runs of their own, each parsed: the callers, the manual
+    Settings workflow and Integration. Then the shared workflows the callers call, by file name."""
     found = [(path, read(path)) for path in sorted(WORKFLOWS.glob("*.yml"))]
     if not found:
         raise AssertionError(f"no workflow files in {WORKFLOWS}: check them out with the tests")
     callers = [(p, w) for p, w in found if "workflow_call" not in triggers(w)]
     shared = {p.name: w for p, w in found if "workflow_call" in triggers(w)}
     return callers, shared
+
+
+# The workflows this repository writes for itself, as Universal Workflows calls a
+# repository-specific workflow: Integration runs this repository's lint and test, and ends with a
+# ci-failure job, since CI Failure reads only the jobs of its own run. None is a caller.
+OWN_WORKFLOWS = {".github-integration.yml"}
+
+
+def tracks_own_failures(path, called):
+    """Whether a calling job is an own workflow's call to CI Failure. It tracks that workflow's
+    failures in an issue of its own, so it runs beside the 📤 Push caller's on each push, and off a
+    push CI Failure's one job skips: a single skipped check, which no ruleset requires."""
+    return path.name in OWN_WORKFLOWS and called == "ci-failure.yml"
 
 
 @needs_yq
@@ -583,7 +612,11 @@ class GroupedWorkflows(unittest.TestCase):
                 if not called:
                     continue
                 target = shared[called.group(1)]
+                own = tracks_own_failures(path, called.group(1))
                 for name, github in events([(path, workflow)]):
+                    # Off a push, an own workflow's CI Failure job skips, as it should.
+                    if own and github.event_name != "push":
+                        continue
                     for job_id, inner in (target.get("jobs") or {}).items():
                         with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
                             context = f"{github.event_name} {github.event.action or ''}".strip()
@@ -603,8 +636,12 @@ class GroupedWorkflows(unittest.TestCase):
                 called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
                 if not called or not job.get("needs"):
                     continue
+                own = tracks_own_failures(path, called.group(1))
                 for name, github in events([(path, workflow)]):
                     if not runs(job.get("if"), github, status="failure"):
+                        continue
+                    # Off a push, an own workflow's CI Failure job skips, as it should.
+                    if own and github.event_name != "push":
                         continue
                     for job_id, inner in (shared[called.group(1)].get("jobs") or {}).items():
                         with self.subTest(caller=name, job=f"{called.group(1)} {job_id}"):
@@ -634,7 +671,8 @@ class GroupedWorkflows(unittest.TestCase):
         for path, workflow in callers:
             for job in (workflow.get("jobs") or {}).values():
                 called = re.fullmatch(r"\./\.github/workflows/([^@]+)", job.get("uses") or "")
-                if called:
+                # An own workflow's CI Failure runs beside the 📤 Push caller's on the same push.
+                if called and not tracks_own_failures(path, called.group(1)):
                     starts += [(called.group(1), *start) for start in events([(path, workflow)])]
         for index, (target, name, github) in enumerate(starts):
             for other_target, other, theirs in starts[index + 1 :]:
@@ -661,9 +699,18 @@ class GroupedWorkflows(unittest.TestCase):
         self.assertTrue(runs(None, github))
 
     def test_callers_start_with_an_emoji_and_shared_workflows_do_not(self):
+        """As Universal Workflows names them: a caller or a manual workflow starts with an emoji of
+        its own, and a shared workflow, or one this repository writes for itself, is plain."""
         callers, shared = workflows()
         marks = {}
         for path, workflow in callers:
+            if path.name in OWN_WORKFLOWS:
+                with self.subTest(own=path.name):
+                    self.assertTrue(
+                        (workflow.get("name") or "")[:1].isalpha(),
+                        "name a workflow this repository writes for itself plainly",
+                    )
+                continue
             mark, _, rest = (workflow.get("name") or "").partition(" ")
             with self.subTest(caller=path.name):
                 self.assertEqual(
@@ -886,6 +933,101 @@ class CallerGrants(unittest.TestCase):
                         "fails the run at its start without them",
                     )
         self.assertTrue(checked, "found no calling job to check")
+
+
+# This repository's own lint and test, run as a workflow of its own.
+INTEGRATION = WORKFLOWS / ".github-integration.yml"
+
+
+@needs_yq
+class OwnIntegration(unittest.TestCase):
+    """This repository's lint and test run on every pull request and every push to a long-lived
+    branch, as Continuous Integration & Delivery sets, from Integration: a caller holds only
+    calling jobs, as Universal Workflows sets."""
+
+    def test_a_caller_holds_only_calling_jobs(self):
+        checked = 0
+        for path in sorted(WORKFLOWS.glob(".github-*.yml")):
+            jobs = read(path).get("jobs") or {}
+            # An own workflow is no caller, and nor is a file with no calling job, such as the
+            # Settings workflow.
+            calls = any("uses" in (job or {}) for job in jobs.values())
+            if path.name in OWN_WORKFLOWS or not calls:
+                continue
+            checked += 1
+            for job_id, job in jobs.items():
+                with self.subTest(caller=path.name, job=job_id):
+                    self.assertIn("uses", job or {}, "run a job's own steps outside the callers")
+        self.assertTrue(checked, "found no caller to check")
+
+    def test_lint_and_test_keep_their_names_and_run_on_every_pull_request(self):
+        workflow = read(INTEGRATION)
+        jobs = workflow["jobs"]
+        self.assertEqual(
+            {job_id: (jobs.get(job_id) or {}).get("name") for job_id in ("test", "lint")},
+            {"test": "test", "lint": "lint"},
+        )
+        trigger = workflow["on"]["pull_request"]
+        self.assertFalse(
+            {"branches", "branches-ignore", "paths", "paths-ignore"} & set(trigger),
+            "a required check runs on every pull request",
+        )
+        # GitHub's default types, and an edit of the title, description or base.
+        self.assertLessEqual({"opened", "reopened", "synchronize", "edited"}, set(trigger["types"]))
+
+    def test_a_push_to_a_long_lived_branch_runs_every_test_and_lints_the_python(self):
+        """A push runs the tests whatever changed: two pull requests that each pass can still fail
+        together once both land."""
+        workflow = read(INTEGRATION)
+        branches = read(WORKFLOWS / ".github-push.yml")["on"]["push"]["branches"]
+        self.assertEqual(workflow["on"]["push"]["branches"], branches)
+        jobs = workflow["jobs"]
+        # A step that did not run has no outputs.
+        skipped = Context(changed=Context(outputs=Context()))
+        for branch in branches:
+            push = Context(
+                event_name="push",
+                ref=f"refs/heads/{branch}",
+                ref_name=branch,
+                ref_type="branch",
+                event=Context(),
+            )
+            for job_id in ("test", "lint"):
+                job = jobs[job_id]
+                last = job["steps"][-1]
+                with self.subTest(branch=branch, job=job_id):
+                    self.assertTrue(runs(job.get("if"), push))
+                    self.assertTrue(runs(last.get("if"), push, steps=skipped), last["name"])
+            gate = next(step for step in jobs["test"]["steps"] if step.get("id") == "changed")
+            with self.subTest(branch=branch, step=gate["name"]):
+                self.assertFalse(runs(gate.get("if"), push), "a push runs every test")
+
+    def test_ci_failure_runs_last_and_tracks_each_push_whatever_the_checks_did(self):
+        """CI Failure reads only the jobs of its own run, so Integration tracks its own failures:
+        its last job calls CI Failure after every other job, after a failure too, on each push."""
+        workflow = read(INTEGRATION)
+        jobs = workflow["jobs"]
+        last = jobs.get("ci-failure") or {}
+        self.assertEqual(list(jobs)[-1], "ci-failure", "end with a ci-failure job")
+        self.assertEqual(last.get("uses"), "./.github/workflows/ci-failure.yml")
+        self.assertEqual(sorted(last.get("needs") or []), sorted(set(jobs) - {"ci-failure"}))
+        track = read(WORKFLOWS / "ci-failure.yml")["jobs"]["track"]
+        pushes = [github for _, github in events([(INTEGRATION, workflow)])]
+        pushes = [github for github in pushes if github.event_name == "push"]
+        self.assertTrue(pushes, "found no push to check")
+        for github in pushes:
+            for status in ("success", "failure"):
+                with self.subTest(branch=github.ref_name, status=status):
+                    self.assertTrue(runs(last.get("if"), github, status=status))
+                    self.assertTrue(runs(track.get("if"), github, status=status))
+
+    def test_a_pull_request_runs_the_tests_only_when_it_changes_a_file_they_read(self):
+        tests = read(INTEGRATION)["jobs"]["test"]["steps"][-1]
+        pull_request = Context(event_name="pull_request", event=Context(action="synchronize"))
+        for found, expected in (("true", True), ("false", False)):
+            outputs = Context(changed=Context(outputs=Context(run=found)))
+            with self.subTest(run=found):
+                self.assertIs(runs(tests.get("if"), pull_request, steps=outputs), expected)
 
 
 @needs_yq

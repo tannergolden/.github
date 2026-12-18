@@ -42,7 +42,7 @@ Read the page for each kind of change before you make it. Each page links the st
 | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A universal workflow in `.github/workflows/`, named without a leading dot, or its tests | [Changing A Universal Workflow](docs/distribution/Changing-A-Universal-Workflow.md), then the workflow's own page in [Documentation](docs/README.md)                     |
 | A script in `.github/scripts/`, or its tests                                            | [Scripts](docs/references/Scripts.md), then the page of the workflow that runs it                                                                                        |
-| A caller, `.github/workflows/.github-<caller>.yml`                                      | [Callers](docs/references/Callers.md)                                                                                                                                    |
+| A caller, `.github/workflows/.github-<caller>.yml`, or `.github-integration.yml`        | [Callers](docs/references/Callers.md)                                                                                                                                    |
 | A file directly in `.github/`, such as `SECURITY.md` or `dependabot.yml`                | [Community Health Files](docs/references/Community-Health-Files.md)                                                                                                      |
 | An issue form, a discussion form or `VULNERABILITY_REPORT.yml`                          | [Issue & Discussion Forms](docs/references/Issue-&-Discussion-Forms.md)                                                                                                  |
 | The settings script, `repository-settings.py`, or `.github-settings.yml`                | [Repository Settings Workflow](docs/operations/Repository-Settings-Workflow.md)                                                                                          |
@@ -65,7 +65,7 @@ pins, as
 lists. Run every command from the root, before every push.
 
 Run the tests of what you changed first, such as these for `content-checks.yml`, then every test as
-the `test` job of [🔀 Pull Request](.github/workflows/.github-pull-request.yml) does:
+the `test` job of [Integration](.github/workflows/.github-integration.yml) does:
 
 ```bash
 python3 -m unittest discover --start-directory tests --pattern 'test_content_checks*.py'
