@@ -58,17 +58,16 @@ class Interface(unittest.TestCase):
         self.assertIsNotNone(wi.interface(workflow(on="workflow_call")))
 
     def test_permissions_are_the_most_any_job_asks_for(self):
-        doc = workflow(
-            jobs={
-                "a": {"permissions": {"contents": "read", "issues": "write"}},
-                "b": {"permissions": {"contents": "write"}},
-                "c": {},
-            }
-        )
-        doc["permissions"] = {"actions": "read"}
-        self.assertEqual(
-            wi.interface(doc)["permissions"], {"contents": 2, "issues": 2, "actions": 1}
-        )
+        a = {"permissions": {"contents": "read", "issues": "write"}}
+        b = {"permissions": {"contents": "write"}}
+        # In both orders, so the most any job asks for wins, not the last job's level.
+        for jobs in ({"a": a, "b": b, "c": {}}, {"b": b, "a": a, "c": {}}):
+            with self.subTest(order=list(jobs)):
+                doc = workflow(jobs=jobs)
+                doc["permissions"] = {"actions": "read"}
+                self.assertEqual(
+                    wi.interface(doc)["permissions"], {"contents": 2, "issues": 2, "actions": 1}
+                )
         self.assertEqual(
             wi.interface(workflow(jobs={"a": {"permissions": "read-all"}}))["permissions"],
             {"*": 1},
@@ -356,6 +355,17 @@ class DescriptionRule(unittest.TestCase):
         body = f"## Validation\n\nNot verified: nothing.\n\nRisk\n----\n\n{line}"
         self.assertIsNone(wi.not_breaking(body))
 
+    def test_the_unedited_template_says_nothing(self):
+        # Its Validation section names the line only in a comment that asks for one.
+        template = ROOT / ".github" / "pull_request_template.md"
+        self.assertIsNone(wi.not_breaking(template.read_text(encoding="utf-8")))
+
+    def test_a_not_breaking_line_must_start_a_line_of_its_own(self):
+        # As the template asks: a list item, or a sentence that holds the words, says nothing.
+        for line in ("- Not breaking: no caller requires it.", "So. Not breaking: none needs it."):
+            with self.subTest(line=line):
+                self.assertIsNone(wi.not_breaking(f"## Validation\n\n{line}"))
+
 
 @needs_yq
 class Repository(unittest.TestCase):
@@ -572,6 +582,19 @@ class Repository(unittest.TestCase):
         code, log = self.run_main(base)
         self.assertEqual(code, 1, log)
         self.assertIn("the workflow is removed or renamed", log)
+
+    def test_a_yaml_workflow_is_compared_as_a_yml_one_is(self):
+        # GitHub runs a workflow file named .yaml as it runs one named .yml.
+        self.write("shared.yaml", self.reusable())
+        base = self.commit()
+        self.write("shared.yaml", self.reusable(job="Checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        self.assertIn(
+            "::error file=.github/workflows/shared.yaml,title=Workflow interface::"
+            "job 'Check' is removed or renamed, which renames its check\n",
+            log,
+        )
 
     def test_a_base_with_no_workflows_has_nothing_a_change_can_break(self):
         # A long-lived branch still at its empty first commit, as Preview is before its first
