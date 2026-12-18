@@ -545,7 +545,23 @@ def note(proposal, branches):
         lines += ["### ⚠️ No version yet", "", proposal["problem"]]
 
     lines.append("")
-    if proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
+    if proposal["base"] is None and proposal["unpublished"]:
+        # A stable tag with no release the preview can see: the next version steps past it, so
+        # it is no first version.
+        aside = ", candidates aside" if proposal["unpublished"] != proposal["top"] else ""
+        lines.append(
+            "No release is published yet, so no change is counted. The next version steps past "
+            f"`{proposal['unpublished']}`, the highest version tag{aside}, which has no published "
+            "release."
+        )
+    elif proposal["base"] is None and proposal["waits"]:
+        # Only candidates, one with no release the preview can see: which version comes first
+        # turns on it.
+        lines.append(
+            "No release is published yet, so no change is counted. The first version waits on "
+            f"`{proposal['waits']}`, which has no published release."
+        )
+    elif proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
         lines.append(
             "This is the first release: `v1.0.0`, since a candidate of it is released already."
         )
@@ -1182,7 +1198,17 @@ def why_no_note(pull, repo):
 
 def first_release(proposal):
     """The base release fact of a first release: none, and any released candidate it rises
-    above."""
+    above, or the tag with no published release it steps past or waits on."""
+    if proposal.get("unpublished"):
+        return (
+            f"none published: the next version steps past {code(proposal['unpublished'])}, which "
+            "has no published release"
+        )
+    if proposal.get("waits"):
+        return (
+            f"none published: the first version waits on {code(proposal['waits'])}, which has no "
+            "published release"
+        )
     above = proposal.get("above")
     if above:
         return (

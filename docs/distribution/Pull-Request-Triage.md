@@ -240,8 +240,12 @@ The note takes one of these headings:
 Below every heading but the hold, the note lists each change since the previous release. It gives
 the step each counts as, and whether its label or its title set it, and for a commit no pull
 request merged, when a shipped file it changes made it a patch. It says so instead when this is the
-first release. [Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the
-rest of cutting the release.
+first release. With no release published but a version tag in place, candidates aside, it says the
+next version steps past that tag instead, since it is no first version. With only candidates tagged,
+and the note waiting on one with no published release, it says the first version waits on that
+candidate.
+[Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the rest of cutting the
+release.
 
 - **One note per pull request.** The note is a comment marked `<!-- release-version-note -->`. Each
   run edits the comment a bot left with that marker, leaves it alone when nothing changed, and adds
