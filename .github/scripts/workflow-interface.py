@@ -9,11 +9,12 @@ repository-settings.py names: the settings workflow finds each check it requires
 in the workflow file at a repository's pin.
 
 A pull request says it is breaking with a '!' before the colon of its title or a 'BREAKING CHANGE:'
-footer in its description, as Conventional Commits sets, which Pull Request Labels turns into
-'semver: major'. A line in the description's Validation section that starts with 'Not breaking:'
-and gives a reason passes a change the check would flag, such as renaming a job no caller requires,
-and the run lists what it passed. The description is read as GitHub shows it, by the description
-rule below, so a line in an HTML comment or a code fence counts for neither.
+footer in its description, as Conventional Commits sets, which the Type and semver labels job of
+Pull Request Triage turns into 'semver: major'. A line in the description's Validation section that
+starts with 'Not breaking:' and gives a reason passes a change the check would flag, such as
+renaming a job no caller requires, and the run lists what it passed. The description is read as
+GitHub shows it, by the description rule below, so a line in an HTML comment or a code fence counts
+for neither.
 
 A promotion, or the back-merge, runs with PROMOTION=true. It carries only changes that topic pull
 requests brought, and each was judged when it merged, so the run lists them and passes: judging

@@ -1,5 +1,6 @@
-"""Pull Request Labels: the semver label a pull request event sets, run as the workflow runs it,
-with a fake gh that serves the pull request's files and records the labels it adds."""
+"""The Type and semver labels job of Pull Request Triage: the semver label a pull request event
+sets, run as the workflow runs it, with a fake gh that serves the pull request's files and records
+the labels it adds."""
 
 import base64
 import http.server
