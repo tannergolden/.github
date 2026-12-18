@@ -843,6 +843,20 @@ class PrivateNames(unittest.TestCase):
             ],
         )
 
+    @needs_yq
+    def test_a_job_named_another_way_names_neither_job_nor_check(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        lint = "on: [pull_request]\njobs:\n  lint:\n    name: Style check\n"
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": lint})
+        self.assertEqual(run.required_checks(), [])
+        self.assertEqual(
+            run.notes,
+            [
+                "a job whose ID is lint, test or build reports under another name, so no ruleset "
+                "requires it: name it after its ID, or drop its name (Branch Protection)"
+            ],
+        )
+
     def test_a_workflow_yq_cannot_parse_is_neither_named_nor_quoted(self):
         # yq's error can quote the file it refuses.
         workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
