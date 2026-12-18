@@ -208,6 +208,15 @@ class Validation(unittest.TestCase):
             "'1. Run the dry run and read what it prints.'",
         )
 
+    def test_a_comment_opener_in_a_code_fence_is_code(self):
+        # A fence shows a '<!--' as it is, so the Validation section after it is still read.
+        fenced = "```html\n<!-- the template's guidance\n```\n\n"
+        self.assert_fails(
+            fenced + described(table="- Unit tests pass.\n"),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
     def test_a_body_of_unclosed_comment_openers_finishes_fast(self):
         # Matched with a regular expression, each '<!--' read on to the end of the body for a
         # '-->', so 10,000 of them took about two seconds. Each kind is read in one pass: at a
@@ -368,6 +377,49 @@ class Validation(unittest.TestCase):
             "one naming what nobody checked, or 'Not verified: nothing.': "
             "'- Not verified: a real release.'",
         )
+
+
+@needs_yq
+class BreakingChange(unittest.TestCase):
+    """A breaking change as Conventional Commits marks it: a '!' before the title's colon and a
+    'BREAKING CHANGE:' footer. The description's footer is read by the description rule."""
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+
+    def errors(self, title="feat(checks): ✅ try a spike", body="Why.", message=WITH_BODY):
+        """The problems the check finds, as the log's errors name them."""
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, message)))]
+        env = {**LINT, "COMMITS": "1", "TITLE": title, "BODY": body}
+        prefix = "::error title=Commit lint::"
+        log = run(self.script, env, routes).log
+        return [line[len(prefix) :] for line in log.splitlines() if line.startswith(prefix)]
+
+    def test_a_footer_after_an_opener_inside_a_line_that_nothing_closes_is_read(self):
+        # GitHub shows such a '<!--' as text, so the footer under it shows too.
+        body = "Why `<!--` matters.\n\nBREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.errors("feat(checks)!: ✅ try a spike", body), [])
+        self.assertEqual(
+            self.errors(body=body),
+            ["Pull request: has a 'BREAKING CHANGE:' footer but no '!' before the colon"],
+        )
+
+    def test_a_footer_in_a_comment_or_a_code_fence_is_no_footer(self):
+        # A reader never sees the one, and the other quotes a footer, such as an example commit's.
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.errors("feat(checks)!: ✅ try a spike", f"Why.\n\n{footer}"), [])
+        for body in (f"Why.\n\n<!--\n{footer}\n-->", f"Why.\n\n```text\n{footer}\n```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.errors(body=body), [])
+                self.assertEqual(
+                    self.errors("feat(checks)!: ✅ try a spike", body),
+                    [
+                        "Pull request: marks a breaking change with '!' but has no "
+                        "'BREAKING CHANGE:' footer"
+                    ],
+                )
 
 
 if __name__ == "__main__":

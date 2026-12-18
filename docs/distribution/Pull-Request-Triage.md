@@ -121,6 +121,9 @@ Commits title, it sets these labels, and removes any other `semver:` label:
 | Has a title whose type `no-release-types` names, and changes no file `shipped-paths` matches                   | `semver: none`  |
 | Has any other title, a `no-release-types` one that changes such a file included                                | `semver: patch` |
 
+The description is read as [Conventional Commits](Pull-Request-Checks.md#conventional-commits)
+reads it, so a footer in an HTML comment or a code fence counts for nothing.
+
 A title that is not a Conventional Commit gets no label. The job changes nothing, leaves a notice
 and passes, and [Conventional Commits](Pull-Request-Checks.md#conventional-commits) says what is
 wrong.
