@@ -496,6 +496,52 @@ class BreakingFooters(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 1)
 
 
+@needs_yq
+class Deprecations(unittest.TestCase):
+    """'type: deprecation' takes 'semver: minor' whatever the title's type, whether the pull request
+    carries it or takes it from an issue it closes. Only a breaking change takes more."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def added(self, title, current=(), issue_labels=()):
+        """The labels the step adds to pull request 7 with this title, carrying these labels and
+        closing an issue that carries those."""
+        routes = label_routes(current=current, issue_labels=issue_labels)
+        result = run(self.script, {**LABEL_ENV, "TITLE": title}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        return changed(result)[0]["7"]
+
+    def test_a_fix_carrying_a_deprecation_takes_minor(self):
+        added = self.added("fix(x): 🐛 a", current=["type: deprecation"])
+        self.assertEqual(added, {"type: bug", "semver: minor"})
+
+    def test_a_docs_title_closing_a_deprecation_issue_takes_minor(self):
+        # A docs title alone takes 'semver: none'; the deprecation it inherits outranks that.
+        added = self.added("docs(x): 📝 a", issue_labels=["type: deprecation"])
+        self.assertEqual(added, {"type: deprecation", "semver: minor"})
+
+    def test_a_breaking_fix_carrying_a_deprecation_takes_major(self):
+        added = self.added("fix(x)!: 🐛 a", current=["type: deprecation"])
+        self.assertEqual(added, {"type: bug", "semver: major"})
+
+
+@needs_yq
+class ClosingIssues(unittest.TestCase):
+    """A pull request takes each label inherited-labels names from the issues it closes, where an
+    entry that ends in a colon takes every label that starts with it."""
+
+    def test_an_issue_gives_its_area_and_security_labels_and_no_other(self):
+        # 'type: security' is also the label a security title sets, yet it comes from the issue
+        # beside the fix title's own type label.
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        issue_labels = ["area: forms", "type: security", "priority: high"]
+        result = run(script, LABEL_ENV, label_routes(issue_labels=issue_labels))
+        self.assertEqual(result.code, 0, result.log)
+        added = changed(result)[0]["7"]
+        self.assertEqual(added, {"type: bug", "semver: patch", "area: forms", "type: security"})
+
+
 SIZE_ENV = {
     "REPOSITORY": "owner/repo",
     "EVENT": "pull_request",
