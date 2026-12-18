@@ -773,6 +773,24 @@ class Labels(unittest.TestCase):
         self.assertEqual(patch[0], f"repos/{OWNER}/x/labels/{quoted}")
         self.assertEqual(patch[1]["new_name"], wrong["name"].lower())
 
+    def test_a_label_whose_name_differs_only_in_case_is_renamed_not_created(self):
+        # The run matches it to its entry in any case, and its name's case alone is a difference
+        # it sets right.
+        m = load(apply=True)
+        labels = in_line_labels(m)
+        critical = next(label for label in labels if label["name"] == "priority: critical")
+        critical["name"] = "Priority: Critical"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "labels")
+        self.assertEqual(run.changes, ["Did update label 'priority: critical'"])
+        self.assertEqual(
+            fake.writes(), [("PATCH", f"repos/{OWNER}/x/labels/Priority%3A%20Critical")]
+        )
+        patch = next(body for method, _, body in fake.calls if method == "PATCH")
+        self.assertEqual(patch["new_name"], "priority: critical")
+
     def test_unreadable_labels_are_an_error(self):
         m = load()
         routes = base_routes()

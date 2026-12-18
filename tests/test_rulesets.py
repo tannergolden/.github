@@ -1013,6 +1013,26 @@ class Maintainers(unittest.TestCase):
         self.assertTrue(rule["require_code_owner_review"])
         self.assertTrue(rule["require_last_push_approval"])
 
+    def test_a_bot_or_a_collaborator_who_cannot_push_is_no_second_maintainer(self):
+        # Neither one's approval counts for a merge, so the one person who can push still works
+        # alone.
+        person = {
+            "type": "User",
+            "permissions": {"admin": True, "maintain": True, "push": True, "pull": True},
+        }
+        for why, other in (
+            ("a bot", {"type": "Bot", "permissions": {"push": True, "pull": True}}),
+            ("a reader", {"type": "User", "permissions": {"push": False, "pull": True}}),
+        ):
+            with self.subTest(why=why):
+                routes = base_routes()
+                routes["collaborators"] = (200, [person, other])
+                m = load(apply=True)
+                rule = self.pull_request_rule(area(m, Fake(routes), repo(m), "rulesets"))
+                self.assertEqual(rule["required_approving_review_count"], 0)
+                self.assertFalse(rule["require_code_owner_review"])
+                self.assertFalse(rule["require_last_push_approval"])
+
     def test_unreadable_collaborators_count_as_one_maintainer(self):
         routes = base_routes()
         routes["collaborators"] = (403, {"message": "Forbidden"})
