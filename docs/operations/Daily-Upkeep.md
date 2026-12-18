@@ -306,7 +306,7 @@ sets out.
 
 ## 📞 Calling It
 
-A repository calls it from its ⏰ Schedule caller, at a release's commit, as
+A repository calls it from its ⏰ Schedule caller, at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its name is
 the first half of each job's name in a run, such as `daily-upkeep / Stale`. The caller runs on its
 schedule and by `workflow_dispatch`, as [What A Caller Holds][caller-holds] allows. Author answered
@@ -323,7 +323,7 @@ jobs:
       contents: read # read the pull request template
       issues: write # swap an issue's labels; label, comment on and close stale issues
       pull-requests: write # swap a pull request's labels; label, comment on and close stale pull requests; rewrite a bot's pull request description
-    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<version>
 ```
 
 <!-- end of generated block -->

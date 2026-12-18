@@ -385,7 +385,7 @@ label its pull request at once.
 
 ## 📞 Calling It
 
-A repository calls it from its 🔀 Pull Request and ⏰ Schedule callers, at a release's commit, as
+A repository calls it from its 🔀 Pull Request and ⏰ Schedule callers, at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. Pass `shipped-paths` where a `docs`,
 `test` or `ci` title can change what the repository ships, as this repository's callers do. This is
 the calling job, and its name is the first half of each check name, such as
@@ -403,7 +403,7 @@ jobs:
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # add and remove the size label; add and remove the type and semver labels; read each change's semver label, and write the version note
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
-    uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
 ```
 
 <!-- end of generated block -->

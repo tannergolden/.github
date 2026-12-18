@@ -313,7 +313,7 @@ def calling_job(name, text, doc, page):
             lines.append(f"      {scope}: {level_name}{comment}")
     else:
         lines.append("    permissions: {}")
-    lines.append(f"    uses: {REPOSITORY}/.github/workflows/{name}@<release-commit> # <version>")
+    lines.append(f"    uses: {REPOSITORY}/.github/workflows/{name}@<version>")
     if required:
         lines.append("    with:")
         lines.extend(f"      {key}: <{key}>" for key in required)

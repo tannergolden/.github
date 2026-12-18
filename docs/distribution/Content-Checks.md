@@ -227,7 +227,7 @@ its pull request as any other.
 
 ## 📞 Calling It
 
-Another repository calls it from its own callers for the same events, at a release's commit, as
+Another repository calls it from its own callers for the same events, at a release's version tag, as
 [Pinning A Release][pinning] sets out. This is the calling job, and its name is the first half of
 each check name, such as `content-checks / Prose lint`. It must pass `expected-license`, which has
 no default, since only the repository can state its license, as [The Universal Rules][rules] set
@@ -242,7 +242,7 @@ jobs:
     permissions:
       contents: read # check out the repository
       pull-requests: write # read each pull request and set its conflict label
-    uses: tannergolden/.github/.github/workflows/content-checks.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/content-checks.yml@<version>
     with:
       expected-license: <expected-license>
 ```

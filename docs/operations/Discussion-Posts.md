@@ -325,7 +325,7 @@ read-only token of a run that a fork or Dependabot starts, as
 ## 📞 Calling It
 
 A repository calls it from its ⏰ Schedule, 💬 Issue Labeled and 🏷️ Release Tag callers. Each calls
-it at a release's commit, as [Pinning A Release][pinning] sets out. It needs no input. In
+it at a release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. In
 🏷️ Release Tag, the calling job needs the `release` job, so a release that job publishes at once is
 announced from the tag push. This is the calling job, and its name is the first half of the job's
 name in a run, `discussion-posts / Discussion posts`:
@@ -342,7 +342,7 @@ jobs:
       discussions: write # start, fill in, comment on and close the posts
       issues: write # point a question's author to Q&A, and close the issue
       pull-requests: read # read the labels and description of each pull request a release holds
-    uses: tannergolden/.github/.github/workflows/discussion-posts.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/discussion-posts.yml@<version>
 ```
 
 <!-- end of generated block -->
