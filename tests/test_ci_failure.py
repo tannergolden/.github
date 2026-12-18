@@ -362,6 +362,10 @@ class CIFailure(unittest.TestCase):
                 self.assertTrue(result.called("GET", listed), result.calls)
                 self.assertIn("#3: added this failed run.", result.log)
 
+    def test_the_label_comes_from_the_failure_label_input(self):
+        _, env = step("ci-failure.yml", "track", "Open, update or close the tracking issue")
+        self.assertEqual(env["LABEL"], "${{ inputs.failure-label }}")
+
     def test_the_issue_opens_with_its_title_body_and_label(self):
         """The create call sends the title the next run looks for, the body, and the label when it
         exists, which the next run's search asks for. Without the label, it sends none."""
