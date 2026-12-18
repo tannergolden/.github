@@ -31,7 +31,8 @@ keeps a file of its own, as [Grouping Shared Jobs By Event][grouping] sets out. 
 - `status: needs review`, while a pull request that closes it is open for review.
 - `status: in progress`, while those pull requests are drafts, or after they close unmerged.
 - `status: awaiting release`, once a change merged here closes it.
-- No status label, once a published release holds that change.
+- No status label, once a published release holds that change, or once it closes as not planned,
+  as a duplicate or by hand, unless a workflow closes it with its own token, which starts no run.
 
 It acts on pull request, issue and release events, on a pushed version tag, and on the schedule.
 In this repository, [🔔 Tracking](../../.github/workflows/.github-tracking.yml) calls it when an
@@ -54,19 +55,20 @@ Each status it sets takes the place of every other label that starts with `statu
 the one triage set. So an issue carries one at a time. This page names each label by its default,
 which a caller can change through the inputs below.
 
-| Event                                                                                 | What the job does                                                                                                                                  |
-| :------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A pull request opened, reopened or marked ready, while open for review                | Gives each open issue here that it closes `status: needs review`                                                                                   |
-| A pull request opened or reopened as a draft, made a draft, or closed without merging | Gives each open issue here that it closes `status: in progress`, unless another pull request open for review closes it too                         |
-| A pull request merged                                                                 | Changes nothing: the issues it closes close too, and each one's own closed event sets its label                                                    |
-| An issue closed as completed by a change merged here                                  | Gives it `status: awaiting release` in place of every other status label, a hold included                                                          |
-| An issue closed as completed by hand, with no commit or pull request                  | Takes off `status: needs review` and `status: in progress`, since the work is done and no release here ships it, and leaves any other status label |
-| An issue closed as completed any other way                                            | Changes nothing, since no release here ships the change: a project's workflow, or a change from another repository, closed it                      |
-| An issue closed for any other reason, such as not planned or a duplicate              | Takes off `status: needs review` and `status: in progress`, since no pull request will finish it, and leaves any other status label                |
-| An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would   |
-| A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                              |
-| A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                   |
-| The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                            |
+| Event                                                                                 | What the job does                                                                                                                                |
+| :------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| A pull request opened, reopened or marked ready, while open for review                | Gives each open issue here that it closes `status: needs review`                                                                                 |
+| A pull request opened or reopened as a draft, made a draft, or closed without merging | Gives each open issue here that it closes `status: in progress`, unless another pull request open for review closes it too                       |
+| A pull request merged                                                                 | Changes nothing: the issues it closes close too, and each one's own closed event sets its label                                                  |
+| An issue closed as completed by a change merged here                                  | Gives it `status: awaiting release` in place of every other status label, a hold included                                                        |
+| An issue closed as completed by hand, with no commit or pull request                  | Takes off every status label, a hold included, since the work is done and no release here ships it                                               |
+| An issue closed as completed any other way                                            | Changes nothing, since no release here ships the change: a project's workflow, or a change from another repository, closed it                    |
+| An issue closed for any other reason, such as not planned or a duplicate              | Takes off every status label, a hold included, since no pull request will finish it                                                              |
+| A close a workflow makes with its own token, such as Stale's or a question's          | Nothing: that close starts no run, so the issue keeps its status labels                                                                          |
+| An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would |
+| A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                            |
+| A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                 |
+| The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                          |
 
 On any other event or action, such as a push to a branch, the job is skipped. Where it acts but
 has nothing to change, it passes, marked ➖, and its summary says why. It works by these rules:
@@ -76,11 +78,13 @@ has nothing to change, it passes, marked ➖, and its summary says why. It works
 - **One pull request open for review is enough.** The job reads every other open pull request too,
   so one open for review keeps an issue in review while another that closes it turns draft or
   closes.
-- **A person's hold stands until the work is done.** An issue marked `status: blocked` or
+- **A person's hold stands until the work ends.** An issue marked `status: blocked` or
   `status: on hold` keeps its status labels as they are, and the summary lists it under
   **Kept by hand**. A reopen still takes `status: awaiting release` off, since no release waits to
-  ship an open issue. Only a change merged here closing it ends the hold. The work is then done, so
-  it takes `status: awaiting release` in place of every other status label, the hold included.
+  ship an open issue. Two closes end the work, and the hold with it. A change merged here closing
+  it means the work is done, so it takes `status: awaiting release` in place of every other status
+  label. A close as not planned, as a duplicate or by hand leaves nothing to wait for, so every
+  status label comes off, unless a workflow made it with its own token, which starts no run.
 - **Only a change made here waits for a release here.** An issue's closing commit is the merge
   commit of the pull request, or the commit, that closed it. An issue that a change from another
   repository closed keeps its labels, since no release here ships that change.

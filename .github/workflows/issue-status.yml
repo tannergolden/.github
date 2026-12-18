@@ -249,7 +249,8 @@ jobs:
           def set_status(number, labels, wanted, why, done=False):
               """Give one issue the status label wanted, or none, removing every other status label.
               An issue a person marked blocked or on hold keeps its labels, so its status stays theirs,
-              unless it is done: a merged change closed it, so neither mark holds it back any more."""
+              unless it is done: a merged change closed it, or it closed with no change behind it, so
+              neither mark holds it back any more."""
               # Why says what asks for the change, for the summary.
               if not done and held(number, labels):
                   return
@@ -421,25 +422,18 @@ jobs:
               by_hand = reason == "completed" and closers[int(number)] is None
               if reason != "completed" or by_hand:
                   # Closed as not planned or as a duplicate, or as completed by hand with no commit or pull
-                  # request behind it: no pull request will finish it, so the status its pull requests gave
-                  # it no longer holds. Any other status label stays, and an issue a person marked blocked
-                  # or on hold keeps them all.
+                  # request behind it: no pull request will finish it and no release here ships it, so no
+                  # status holds any more. Every status label goes, a hold a person set included.
                   labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
-                  gone = [l for l in (os.environ["REVIEW"], os.environ["PROGRESS"]) if l in labels]
                   how = ("as completed by hand" if by_hand
                          else {"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
                          or (f"with {code(reason)}" if reason else "with no reason"))
                   facts.append(f"- **Issue:** {issue_link(number)}, closed {how}")
-                  if gone and not held(number, labels):
-                      unfinished.add(int(number))
-                      for label in gone:
-                          remove(number, label)
-                          record(number, labels, gone[:gone.index(label) + 1], None, cell(f"closed {how}"))
-                      unfinished.discard(int(number))
+                  set_status(number, labels, None, cell(f"closed {how}"), done=True)
                   so = (", with no commit or pull request behind it, so the work is done and no release here "
                         "ships it" if by_hand else ", so no pull request will finish it")
-                  finish(f"{issue_link(number)} closed {how}{so}: it loses {code(os.environ['REVIEW'])} and "
-                         f"{code(os.environ['PROGRESS'])}, and any other status label stays.", "It carries neither.")
+                  finish(f"{issue_link(number)} closed {how}{so}: it loses every status label, "
+                         f"{code(prefix + 'blocked')} and {code(prefix + 'on hold')} included.", "It carries none.")
               elif commit:
                   why = closed_by(number)
                   facts.append(f"- **Issue:** {issue_link(number)}, {why}")
