@@ -1269,8 +1269,11 @@ class Run:
         1,000 requests an hour and the job's ten minutes, so the post says it holds at least
         these instead."""
         commits = []
+        # Encoded, since a query reads a + as a space: a tag with build metadata, such as
+        # v1.0.0+build.5, would name no commit, and the post would list no change.
+        sha = urllib.parse.quote(ref, safe="")
         for page in range(1, pages + 1):
-            batch = self.maybe(f"repos/{self.repo}/commits?sha={ref}&per_page=100&page={page}")
+            batch = self.maybe(f"repos/{self.repo}/commits?sha={sha}&per_page=100&page={page}")
             commits += batch or []
             if batch is None:
                 return commits, True
