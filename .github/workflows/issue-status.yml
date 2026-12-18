@@ -43,7 +43,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request'
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
-      || (github.event_name == 'issues' && github.event.action == 'closed')
+      || (github.event_name == 'issues' && contains(fromJSON('["closed", "reopened"]'), github.event.action))
       || (github.event_name == 'release' && github.event.action == 'published')
       || (github.event_name == 'push' && github.ref_type == 'tag')
       || github.event_name == 'schedule'
@@ -385,6 +385,34 @@ jobs:
               unless = "" if wanted == os.environ["REVIEW"] else ", unless another pull request open for review closes it too"
               finish(f"{pull_link(pr)} {state}, so each open issue here that it closes takes {code(wanted)}{unless}.",
                      "Each one has it already." if issues else "It closes no open issue here.")
+
+          elif event == "issues" and action == "reopened":
+              # A reopened issue's work goes on, so no release waits to ship it, and the open pull requests
+              # that close it, if any, give it the status they would in the catch-up. The release label
+              # cannot hold on an open issue, so it goes under a hold too, and the hold keeps the rest.
+              number, release = int(os.environ["ISSUE_NUMBER"]), os.environ["RELEASE"]
+              wanted_for, labels_of = open_closers()
+              closing = ", ".join(pull_link(p["number"]) for p in pulls_of.get(number, [])) or "none"
+              facts.append(f"- **Issue:** {issue_link(number)}, reopened")
+              facts.append(f"- **Open pull requests closing it:** {closing}")
+              labels = labels_of[number] if number in wanted_for else json.loads(
+                  gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout)
+              hold = any(label in (f"{prefix}blocked", f"{prefix}on hold") for label in labels)
+              if release in labels and (hold or number not in wanted_for):
+                  unfinished.add(number)
+                  remove(number, release)
+                  record(number, labels, [release], None, "reopened")
+                  unfinished.discard(number)
+                  labels = [label for label in labels if label != release]
+              if number in wanted_for:
+                  # Without a hold, this takes the release label off with every other status label.
+                  set_status(number, labels, wanted_for[number], f"reopened; {because(number)}")
+              finish(f"{issue_link(number)} reopened, so its work goes on and no release waits to ship it: it loses "
+                     f"{code(release)}. While an open pull request closes it, it takes the status those pull requests "
+                     f"would set: {code(os.environ['REVIEW'])} while one is open for review, else "
+                     f"{code(os.environ['PROGRESS'])}.",
+                     "It has that status already." if number in wanted_for
+                     else f"No open pull request closes it, and it does not carry {code(release)}.")
 
           elif event == "issues":
               number, reason = os.environ["ISSUE_NUMBER"], os.environ["STATE_REASON"]
