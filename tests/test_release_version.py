@@ -2756,6 +2756,49 @@ def inputs_of(workflow):
 
 
 @needs_yq
+class ReleaseTagCaller(unittest.TestCase):
+    def test_a_tag_s_push_and_its_release_s_runs_never_replace_each_other(self):
+        # GitHub keeps one run of a group pending and cancels it when a newer one queues, so a
+        # caller that runs on more than one event keys its group on the event too.
+        out = subprocess.run(
+            [
+                "yq",
+                "--output-format=json",
+                ".concurrency",
+                str(WORKFLOWS / ".github-release-tag.yml"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        concurrency = json.loads(out)
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}",
+        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_a_tag_s_discussion_posts_jobs_go_one_at_a_time(self):
+        # Both events' runs can post for the tag, so the later job finds the earlier one's post.
+        out = subprocess.run(
+            [
+                "yq",
+                "--output-format=json",
+                '.jobs["discussion-posts"].concurrency',
+                str(WORKFLOWS / ".github-release-tag.yml"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        concurrency = json.loads(out)
+        self.assertEqual(
+            concurrency["group"], "${{ github.workflow }}-discussion-posts-${{ github.ref }}"
+        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+
+@needs_yq
 class NoReleaseTypes(unittest.TestCase):
     def test_the_check_and_the_preview_pass_one_no_release_types_input(self):
         """Release's input of the name defaults to Pull Request Triage's, and to the script's
