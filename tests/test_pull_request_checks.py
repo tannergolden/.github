@@ -4,6 +4,7 @@ Development into Experimental, whose squash commits hold only a title and traile
 that tries to start a workflow command of its own."""
 
 import re
+import time
 import unittest
 from pathlib import Path
 
@@ -196,6 +197,50 @@ class Validation(unittest.TestCase):
         # After the closing line too, where its last line would end the section.
         result = self.lint(described(closing=f"{CLOSING}\n\n{comment}"))
         self.assertEqual(result.code, 0, result.log)
+
+    def test_an_unclosed_comment_hides_the_rest(self):
+        # GitHub hides all that follows a '<!--' that starts a line and no '-->' closes, so a
+        # reader sees no closing line.
+        self.assert_fails(
+            described(closing="<!-- a note\nNot verified: a real release."),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
+    def test_a_body_of_unclosed_comment_openers_finishes_fast(self):
+        # Matched with a regular expression, each '<!--' read on to the end of the body for a
+        # '-->', so 10,000 of them took about two seconds. Each kind is read in one pass: at a
+        # line's start or inside a line, in a row or one a line.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                result = self.lint("Why.\n\n" + openers)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertLess(time.monotonic() - start, 1)
+
+    def test_an_opener_inside_a_line_that_nothing_closes_is_text(self):
+        # Inside a line, with no '-->' in its paragraph, a '<!--' is text, so GitHub shows the
+        # section after it.
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(table="- Unit tests pass.\n"),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
+    def test_an_opener_inside_a_line_closed_later_in_its_paragraph_is_a_comment(self):
+        # The comment runs on to the next line, so the closing line shows without it.
+        result = self.lint(described(closing=f"{CLOSING} <!-- a note\nthat runs on -->"))
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_an_opener_inside_a_line_closed_after_a_blank_line_is_text(self):
+        # A blank line ends its paragraph, so the '-->' under it closes nothing.
+        comment = "<!-- a note -->\n\n"
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(table="- Unit tests pass.\n", comment=comment),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
 
     def test_the_template_s_empty_skeleton_fails_until_filled_in(self):
         template = TEMPLATE.read_text(encoding="utf-8")
