@@ -1030,6 +1030,25 @@ class MonthlySummary(unittest.TestCase):
         run(fake, "schedule", {})
         self.assertEqual(fake.made("createDiscussion"), [])
 
+    def test_a_bot_shows_by_name_without_a_link_to_a_profile_it_lacks(self):
+        bot = self.bot(15, "chore(deps): 📦 bump x", ["type: chore"])
+        cases = [
+            ([pull(12, "feat: ✨ add a flag"), bot], "- Bump x (#15) by dependabot\\[bot\\], "),
+            ([bot], "These reached `Development`, all by dependabot\\[bot\\]. "),
+        ]
+        for merged, shown in cases:
+            with self.subTest(shown=shown):
+                fake = self.fake(merged)
+                fake.routes[f"repos/{REPO}/pulls"] = [dict(bot, created_at="2026-11-28T10:00:00Z")]
+                run(fake, "schedule", {}, POSTS="summary")
+                message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+                self.assertIn(shown, message)
+                self.assertIn(
+                    f"- [#15: Bump x]({SERVER}/{REPO}/pull/15) by dependabot\\[bot\\], open since",
+                    message,
+                )
+                self.assertNotIn(f"({SERVER}/dependabot", message)
+
     def test_a_new_summary_closes_the_one_before_it(self):
         fake = self.fake([pull(12, "feat: ✨ x")])
         marker = "<!-- discussion-posts: {} -->"
