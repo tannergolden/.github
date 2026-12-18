@@ -35,7 +35,7 @@ on:
         type: boolean
         required: false
         default: false
-      labels:
+      size-labels:
         description: >-
           The five size labels from smallest to largest, comma-separated. Each must already exist
           in the repository. Any other count, empty included, fails the job.
@@ -191,7 +191,7 @@ jobs:
           LARGE_AT: ${{ inputs.large-at }}
           EXTRA_LARGE_ABOVE: ${{ inputs.extra-large-above }}
           FAIL_ON_EXTRA_LARGE: ${{ inputs.fail-on-extra-large }}
-          LABELS: ${{ inputs.labels }}
+          LABELS: ${{ inputs.size-labels }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -253,8 +253,8 @@ jobs:
                   out.write("\n".join(lines) + "\n")
 
           if len(labels) != 5:
-              print("::error title=Pull request size::labels must name exactly five labels.")
-              summary("❌", "could not finish", f"The {code('labels')} input must name exactly five size labels, smallest to largest, "
+              print("::error title=Pull request size::size-labels must name exactly five labels.")
+              summary("❌", "could not finish", f"The {code('size-labels')} input must name exactly five size labels, smallest to largest, "
                       f"but it names {len(labels)}: {', '.join(code(l) for l in labels)}.")
               sys.exit(1)
           bounds = [int(float(os.environ[k])) for k in ("SMALL_AT", "MEDIUM_AT", "LARGE_AT", "EXTRA_LARGE_ABOVE")]
