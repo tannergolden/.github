@@ -39,6 +39,14 @@ on:
         type: boolean
         required: false
         default: true
+      no-release-types:
+        description: >-
+          Comma-separated title types that change nothing that ships, as Pull Request Triage's
+          input of this name sets: a commit with one, and no 'semver:' label, counts as no step.
+          Pass both the same list. Empty for none.
+        type: string
+        required: false
+        default: docs, test, ci
       shipped-paths:
         description: >-
           Newline-separated file patterns for what the repository ships, such as src/**. A commit
@@ -162,6 +170,7 @@ jobs:
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
           REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
           ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+          NO_RELEASE: ${{ inputs.no-release-types }}
           SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
