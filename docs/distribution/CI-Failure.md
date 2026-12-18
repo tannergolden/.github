@@ -122,7 +122,7 @@ repository lacks. Keep `long-lived-branches` in step with the branches the calle
 
 | Input                 | Type   | Default                                       | Description                                                                                          |
 | :-------------------- | :----- | :-------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| `label`               | string | `ci: failure`                                 | The label the tracking issue carries. It is added only if it already exists. Empty is not supported. |
+| `failure-label`       | string | `ci: failure`                                 | The label the tracking issue carries. It is added only if it already exists. Empty is not supported. |
 | `long-lived-branches` | string | `Experimental, Development, Preview, Release` | Comma-separated branches whose failures are tracked. Empty tracks none.                              |
 
 <!-- end of generated block -->
