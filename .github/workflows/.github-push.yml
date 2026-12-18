@@ -33,7 +33,6 @@ jobs:
       pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/content-checks.yml
     with:
-      check-external-links: false
       expected-license: none
 
   ci-failure:
