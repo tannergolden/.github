@@ -167,6 +167,13 @@ The rulesets require each check the default branch's workflows report on a pull 
   a string, number or boolean, or `include` entries where the job's name holds no matrix value,
   since GitHub does not say which of their values it writes.
 
+A check a ruleset requires beyond these, such as one the repository added, stays. The run says a
+pull request waits on it only where no job of a workflow that runs on pull requests reports it, a
+filtered workflow's jobs included. Where the run cannot know part of a check's name, it lets that
+part be anything: an expression in a job's name, the values in brackets after the name of a matrix
+job whose checks it cannot name or of a calling job with a matrix, and the job after
+`<calling job> /` for a workflow it does not read.
+
 [Setting & Changing The Rulesets][setting-rulesets] says which workflows the run leaves out, and
 what it keeps, corrects and removes in each ruleset.
 
