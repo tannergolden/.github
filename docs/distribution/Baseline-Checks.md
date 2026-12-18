@@ -249,7 +249,7 @@ that passes the token to a tool, and only when `zizmor-online` is on.
 
 | Job                | ID              | Asks for                                   |
 | :----------------- | :-------------- | :----------------------------------------- |
-| Gitleaks           | `secret-scan`   | `contents: read`: check out the repository |
+| Secret scan        | `secret-scan`   | `contents: read`: check out the repository |
 | Workflow lint      | `workflow-lint` | `contents: read`: check out the repository |
 | Repository hygiene | `hygiene`       | `contents: read`: check out the repository |
 
