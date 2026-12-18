@@ -114,6 +114,31 @@ class Breaking(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertIn("input 'a' changed its default from 10 to 20", notes[0])
 
+    def test_a_default_of_many_lines_is_pointed_out_by_the_lines_that_changed(self):
+        # A list can run to 70 lines, and the whole of both defaults would fill the warning.
+        lines = [f"phrase {n}" for n in range(70)]
+        old = workflow(inputs={"a": {"type": "string", "default": "\n".join(lines) + "\n"}})
+        edited = [*lines[:3], "new phrase", *lines[4:], "last phrase"]
+        new = workflow(inputs={"a": {"type": "string", "default": "\n".join(edited) + "\n"}})
+        found, notes = wi.compare(wi.interface(old), wi.interface(new))
+        self.assertEqual(found, [])
+        self.assertEqual(
+            notes,
+            [
+                "input 'a' changed its default, adding the lines 'new phrase' and 'last phrase', "
+                "and removing the line 'phrase 3': breaking if a caller that relied on it now fails"
+            ],
+        )
+        # Only the last line break gone: no line is added or removed.
+        new = workflow(inputs={"a": {"type": "string", "default": "\n".join(lines)}})
+        self.assertEqual(
+            wi.compare(wi.interface(old), wi.interface(new))[1],
+            [
+                "input 'a' changed only the line breaks of its default: breaking if a caller "
+                "that relied on it now fails"
+            ],
+        )
+
     def test_removing_an_output_breaks_and_adding_one_does_not(self):
         old = workflow(outputs={"a": {}, "b": {}})
         self.assertEqual(
