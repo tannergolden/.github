@@ -139,6 +139,37 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             },
         )
 
+    def test_a_yaml_value_behind_a_tag_is_refused_as_a_package_name(self):
+        # Prettier 3.10.2 reads a to e as a string, and loads the package it names: a tag makes a
+        # number a string, even a tag YAML does not know, as in e. A %TAG directive renames the
+        # tags, so f is refused whatever it holds. A tag inside the settings, as in g, or in a
+        # comment, as in h, leaves them settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc": "!!str 123\n",
+                "b/.prettierrc.yaml": "--- !!str 42\n",
+                "c/.prettierrc.yml": "&a !!str 7\n",
+                "d/.prettierrc": "--- !!str\n123\n",
+                "e/.prettierrc": "!x 123\n",
+                "f/.prettierrc.yaml": "%TAG !e! tag:example.com,2000:\n---\nsemi: false\n",
+                "g/.prettierrc": "semi: !!bool false\n",
+                "h/.prettierrc.yml": "# !!str 123\nsemi: false\n",
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        named = "names a shared configuration package"
+        self.assertEqual(
+            refused,
+            {
+                "a/.prettierrc": named,
+                "b/.prettierrc.yaml": named,
+                "c/.prettierrc.yml": named,
+                "d/.prettierrc": named,
+                "e/.prettierrc": named,
+                "f/.prettierrc.yaml": named,
+            },
+        )
+
 
 # What typos 1.53.0 printed, run as the step runs it, over a repository holding a misspelled file
 # name and a misspelled word, and over one whose typos configuration sets a correction to
