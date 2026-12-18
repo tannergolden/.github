@@ -25,6 +25,17 @@ def action_step(job, name):
     return next(s for s in json.loads(out)["jobs"][job]["steps"] if s.get("name") == name)
 
 
+def inputs():
+    """The inputs content-checks.yml takes, read with the yq GitHub's runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["on"]["workflow_call"]["inputs"]
+
+
 @needs_yq
 class SetUpNode(unittest.TestCase):
     def test_it_caches_nothing_whatever_package_json_names(self):
@@ -346,6 +357,49 @@ class CheckSpelling(unittest.TestCase):
                 ),
             ],
         )
+
+
+@needs_yq
+class CheckLinks(unittest.TestCase):
+    def setUp(self):
+        self.script, self.env = step("content-checks.yml", "prose-lint", "Check links")
+
+    def lychee_args(self, external):
+        """Runs the step over one file with EXTERNAL set to this, with stand-ins for lychee's
+        download (curl and tar do nothing, and sha256sum passes) and a lychee that writes each
+        argument it gets on a line of its own and passes; returns those arguments."""
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder, "runner-temp")
+            tools = {
+                Path(folder, "bin", "curl"): "exit 0\n",
+                Path(folder, "bin", "sha256sum"): "cat > /dev/null\n",
+                Path(folder, "bin", "tar"): "exit 0\n",
+                temp / "lychee" / "lychee": f'printf "%s\\n" "$@" > "{folder}/args"\n',
+            }
+            for path, body in tools.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+                path.chmod(0o755)
+            (temp / "files.bin").write_bytes(b"README.md\0")
+            env = {
+                **self.env,
+                "EXTERNAL": external,
+                "PATH": f"{folder}/bin{os.pathsep}{os.environ['PATH']}",
+                "RUNNER_TEMP": str(temp),
+            }
+            result = run(self.script, env)
+            self.assertEqual(result.code, 0, result.log)
+            return Path(folder, "args").read_text(encoding="utf-8").splitlines()
+
+    def test_a_caller_that_passes_nothing_checks_only_links_within_the_repository(self):
+        # A required check that fetched other sites would wait on them, so by default lychee runs
+        # offline. GitHub writes a boolean input into the step's env as true or false.
+        self.assertEqual(self.env["EXTERNAL"], "${{ inputs.check-external-links }}")
+        default = {True: "true", False: "false"}[inputs()["check-external-links"]["default"]]
+        self.assertIn("--offline", self.lychee_args(default))
+
+    def test_a_caller_that_passes_true_also_fetches_links_to_other_sites(self):
+        self.assertNotIn("--offline", self.lychee_args("true"))
 
 
 # A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step
