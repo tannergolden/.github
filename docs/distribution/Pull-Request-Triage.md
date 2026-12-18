@@ -71,15 +71,15 @@ reads, lines added plus lines removed, and leaves these files out:
   event, the job reads the attributes from its checkout, the pull request's merge into its base.
 - **A file deleted whole** is left out whatever it holds.
 
-The counted lines pick one of the five labels `labels` names, smallest first:
+The counted lines pick one of the five labels `size-labels` names, smallest first:
 
-| Counted lines                 | Label                  |
-| :---------------------------- | :--------------------- |
-| Fewer than `small-at`         | The first in `labels`  |
-| `small-at` or more            | The second             |
-| `medium-at` or more           | The third              |
-| `large-at` or more            | The fourth             |
-| More than `extra-large-above` | The fifth, extra large |
+| Counted lines                 | Label                      |
+| :---------------------------- | :------------------------- |
+| Fewer than `small-at`         | The first in `size-labels` |
+| `small-at` or more            | The second                 |
+| `medium-at` or more           | The third                  |
+| `large-at` or more            | The fourth                 |
+| More than `extra-large-above` | The fifth, extra large     |
 
 The job adds that label and removes any other size label the pull request carries. With
 `fail-on-extra-large` on, an extra large pull request fails the check, so it is split, as
