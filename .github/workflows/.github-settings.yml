@@ -6,8 +6,9 @@ name: ⚙️ Settings
 # to apply. Its mode can instead list or delete the rulesets it creates, and a run can be limited
 # to the repositories it names. Changing settings takes an administrator token, which GITHUB_TOKEN
 # can never be, so it reads one fine-grained token from the repository-settings environment, which
-# only the default branch may use. This repository's logs are public, so a private repository
-# appears in them only as a number, and the repositories input names one the same way.
+# only the default branch may use. This repository's logs are public, so the run names a private
+# repository only by a number, masks its owner/name, and counts the workflows, branches and checks
+# its notes would name. The repositories input shows in the log, so it names one the same way.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
