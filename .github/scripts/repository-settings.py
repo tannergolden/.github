@@ -1319,6 +1319,14 @@ class Repository:
             removed = sorted(
                 {r["type"] for r in have.get("rules", [])} - {r["type"] for r in merged["rules"]}
             )
+            if want["name"] == "Integration" and "code_scanning" in removed:
+                # Integration loses code scanning only where it is the run's own rule, for CodeQL
+                # alone, and CodeQL analyses no pull request, as in any private repository.
+                removed.remove("code_scanning")
+                self.note(
+                    "ruleset 'Integration' held code_scanning for CodeQL, which analyses none of "
+                    "the repository's pull requests, so the run removes it"
+                )
             if removed:
                 self.note(
                     f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection "
@@ -1636,8 +1644,9 @@ def desired_rulesets(checks, maintainers, codeql):
 def merge_ruleset(have, want, keep_reviews=False):
     """The wanted ruleset, keeping what the repository added: extra required checks, a higher
     approval count where approvals are required, and rules Branch Protection does not rule out.
-    With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
-    review settings the count decides as they are."""
+    A code scanning rule for CodeQL alone is the run's own, so it goes where the wanted ruleset
+    has none. With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule
+    keeps the review settings the count decides as they are."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1670,10 +1679,20 @@ def merge_ruleset(have, want, keep_reviews=False):
     rules += [
         r
         for r in have.get("rules", [])
-        if r["type"] not in wanted_types and ruled_out is not None and r["type"] not in ruled_out
+        if r["type"] not in wanted_types
+        and ruled_out is not None
+        and r["type"] not in ruled_out
+        and not codeql_alone(r)
     ]
     merged["rules"] = rules
     return merged
+
+
+def codeql_alone(rule):
+    """Whether RULE is code scanning by CodeQL alone, as the run sets it where CodeQL analyses
+    each pull request."""
+    tools = (rule.get("parameters") or {}).get("code_scanning_tools") or []
+    return rule["type"] == "code_scanning" and [t.get("tool") for t in tools] == ["CodeQL"]
 
 
 # An expression in a check's name, which GitHub fills in when the job runs.
