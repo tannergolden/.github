@@ -160,7 +160,7 @@ called job's name from this repository at the commit the call pins, as its
 So:
 
 - **A renamed calling job renames its checks.** A ruleset that requires the earlier name waits for
-  a check that never comes, until you rename the job back or remove the check.
+  a check that never comes, until the settings workflow's next apply removes it.
 - **A filtered trigger drops its checks.** A caller whose `pull_request` trigger filters by branch
   or path skips some pull requests, so no ruleset requires its checks.
 - **A pin can rename a check too.** A release that renames or moves a job is a breaking change, as
@@ -233,7 +233,7 @@ So:
 | :---------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
 | ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                      | Merge the pull request that adds them, then run the settings workflow again                                |
 | ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks`                                   | The caller skips some pull requests, so its check could wait forever                 | Run the caller on every pull request                                                                       |
-| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports`                           | A calling job was renamed or removed, or a pin moved to a release that renamed a job | Rename the calling job back, or remove the check from the ruleset                                          |
+| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports`                           | A calling job was removed, or the run could not name every check, so it removed none | Remove the check from the ruleset                                                                          |
 | A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant                  | Grant what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
 | Workflow lint fails on a `uses:` that pins `.github`                                                              | zizmor counts only a 40-character ID as a pin                                        | Let this repository's references through in `.github/zizmor.yml`, as [Pinning A Release][pinning] sets out |
 
