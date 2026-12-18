@@ -136,12 +136,12 @@ A calling job grants what the jobs of its workflow ask for, and the workflow can
 ## ✅ The Checks The Calls Report
 
 A called job reports its check as `<calling job> / <job name>`, such as
-`baseline-checks / Gitleaks`. So keep each calling job's ID and `name:` as this repository's
+`baseline-checks / Secret scan`. So keep each calling job's ID and `name:` as this repository's
 callers have them: the calling job's name is the first half of each check a ruleset requires.
 
 | Calling job           | Jobs whose checks the rulesets require                           | Jobs reported but not required                         |
 | :-------------------- | :--------------------------------------------------------------- | :----------------------------------------------------- |
-| `baseline-checks`     | Gitleaks, Workflow lint and Repository hygiene                   | None                                                   |
+| `baseline-checks`     | Secret scan, Workflow lint and Repository hygiene                | None                                                   |
 | `content-checks`      | Prose lint and License check                                     | Merge conflict, which sets a label                     |
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |

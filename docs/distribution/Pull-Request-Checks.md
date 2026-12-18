@@ -161,9 +161,9 @@ It checks every commit the pull request adds, merge commits included, except the
   branch in `long-lived-branches`. It leaves out each commit one of them holds, which was checked
   when it merged there. A branch the repository lacks holds none. A branch it cannot compare leaves
   its commits to be checked, and the job warns.
-- **Commits by an exempt login.** Each login in `commit-lint-exempt-authors` is left out, and its
-  pull request title has no length limit, though its form is still checked. The list is empty by
-  default.
+- **Commits by an exempt login.** Each login in `conventional-commits-exempt-authors` is left out,
+  and its pull request title has no length limit, though its form is still checked. The list is
+  empty by default.
 
 A merge commit is held to the standard like any other. So bring a branch up to date by a rebase,
 or by a merge whose message follows it. The message the **Update branch** button writes,

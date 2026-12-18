@@ -192,14 +192,20 @@ keeps the check's name, and [Checking The Interface](#-checking-the-interface) c
    old name with the new one: adding the new name alone leaves the pull request waiting. Never
    bypass the ruleset to land it, as [Setting & Changing The Rulesets][setting-rulesets] sets. Each
    other open pull request into the default branch then waits on the new name until a push runs its
-   checks again, such as **Update branch**. One into Experimental, which the ruleset also guards,
-   waits until Experimental holds the rename.
-3. **Swap it in the Preview and Release rulesets**, each right before the promotion that carries
+   checks again.
+3. **Carry the rename into Experimental right after.** The Integration ruleset guards Experimental
+   too, and no promotion reaches it, so each pull request into it reports only the old name and
+   waits on the new one. Merge into it a topic branch cut from it that holds the job's new `name:`,
+   with anything its own checks need beside it. Mark that pull request breaking, as in step 1:
+   Experimental's breaking-change check flags the old name too. Its merge holds the rename, so it
+   reports the new name and can pass, as can each one after it.
+4. **Swap it in the Preview and Release rulesets**, each right before the promotion that carries
    the rename into that branch merges. A promotion reports only the new name, and a pull request
    into a branch without the rename, such as a hotfix into Release, only the old one.
-4. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once the
+5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once the
    rename is on Release. It requires the default branch's names in every ruleset, so an earlier run
-   requires the new name in Preview and Release before they report it.
+   requires the new name in Preview and Release before they report it. An apply covers every
+   repository unless it names some, so name only those whose Release holds the rename.
 
 ---
 
