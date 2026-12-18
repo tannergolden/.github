@@ -210,7 +210,9 @@ It writes a note on these pull requests, and on no other:
 A pull request from a fork gets no note, whatever its branches. Dependabot's pull request into the
 development branch is a topic pull request, so it gets none either. With `prerelease-branch` and
 `release-branch` naming one branch, no pull request counts as a hotfix. With either empty, no pull
-request gets a note.
+request gets a note. On a pull request event, the job reads the branches from the event first. For
+a pull request that gets no note, it ends there, before it checks out the repository or looks for
+the script, and its summary says why.
 
 The job reads the version tags from the checkout, and which of them have a release through the API.
 The previous release is the highest version tag with a published release, candidates aside. A

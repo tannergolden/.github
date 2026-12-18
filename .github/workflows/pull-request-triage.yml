@@ -1078,7 +1078,68 @@ jobs:
       contents: read # read the version tags, the releases and the commits each promotion holds
       pull-requests: write # read each change's semver label, and write the version note
     steps:
+      - name: End early when the pull request gets no note
+        # A topic pull request, one from a fork and a closed one get no note. The event names the
+        # branches, so the job ends here for them, before the full checkout and the search for the
+        # script, with the summary the script would write. The schedule passes this step by.
+        if: github.event_name == 'pull_request'
+        id: gate
+        env:
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          STATE: ${{ github.event.pull_request.state }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          DEVELOPMENT_BRANCH: ${{ inputs.development-branch || github.event.repository.default_branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import os, re
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          repo, number = os.environ["REPOSITORY"], os.environ["NUMBER"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          development = os.environ["DEVELOPMENT_BRANCH"]
+          prerelease, release = os.environ["PRERELEASE_BRANCH"], os.environ["RELEASE_BRANCH"]
+          base, head, state = os.environ["BASE_REF"], os.environ["HEAD_REF"], os.environ["STATE"]
+          ours = os.environ["HEAD_REPOSITORY"] == repo
+          # A promotion or a hotfix, as kind_of() in release-version.py reads a pull request.
+          promotion = (base, head) in ((prerelease, development), (release, prerelease))
+          hotfix = base == release and head not in (development, prerelease, release) and release != prerelease
+          if not (prerelease and release):
+              line = "No pre-release or release branch is set, so no pull request gets a version note."
+              summary = ["### ➖ Release preview: version notes off", "", line]
+          elif ours and state == "open" and (promotion or hotfix):
+              summary = None
+          else:
+              line = f"#{number} is no open promotion or hotfix, so it gets no version note."
+              if not ours:
+                  why = "it comes from a fork, so it is a topic pull request"
+              elif state != "open":
+                  why = "it is not open"
+              else:
+                  why = f"it merges {code(head)} into {code(base)}, which is no promotion or hotfix"
+              link = f"[#{number}]({server}/{repo}/pull/{number})"
+              summary = [f"### ➖ Release preview: no note for #{number}", "", f"{link} gets no version note: {why}."]
+          if summary:
+              print(line)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(summary) + "\n")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("note=false\n")
+          PY
+
       - name: Check out the full history and tags
+        if: steps.gate.outputs.note != 'false'
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1087,6 +1148,7 @@ jobs:
           persist-credentials: false
 
       - name: Find the commit this workflow runs from
+        if: steps.gate.outputs.note != 'false'
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1152,6 +1214,7 @@ jobs:
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
+        if: steps.gate.outputs.note != 'false'
         id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1162,6 +1225,7 @@ jobs:
           persist-credentials: false
 
       - name: Write the version note
+        if: steps.gate.outputs.note != 'false'
         env:
           MODE: preview
           GH_TOKEN: ${{ github.token }}
