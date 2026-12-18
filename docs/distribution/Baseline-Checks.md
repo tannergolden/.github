@@ -54,7 +54,7 @@ and the settings it ran with. A list or table there stops at 50 entries, then sa
 ### Gitleaks
 
 The `secret-scan` job checks out the full history and installs Gitleaks, pinned and checked against
-its SHA-256. It reads only Git history, and refuses a repository that is not SHA-256, as
+its SHA-256. It reads only Git history, and scans a SHA-256 or a SHA-1 repository the same way, as
 [The Universal Rules][universal-rules] set. Gitleaks reads the configuration file
 `config-path` chooses, and `.gitleaksignore`, which lists findings that are not credentials. The
 scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
@@ -91,7 +91,6 @@ cannot list fails the scan. The job fails on:
 
 - A finding, with an error annotation at its file and line that names its rule and commit, and the
   entry that ignores it.
-- A repository that is not SHA-256.
 - A `config-path` that names a missing file.
 - A pull request whose copy of the configuration does not load, or that removes the file
   `config-path` names.
@@ -285,7 +284,6 @@ jobs:
 | :--------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `❌ Gitleaks: <n> leaks in <m> commits`                                                                                            | Gitleaks found a credential in a scanned commit, and each finding has an annotation                                               | Revoke each credential first, then remove it, as [When A Secret Leaks][leaks] sets out                                                                                               |
 | `If it is not a credential, add <file>:<rule>:<line> to .gitleaksignore`                                                           | The finding is a false positive or a test value                                                                                   | Add the entry, or put a value that recurs in an allowlist, as [Gitleaks](#gitleaks) sets out. A topic pull request reads both files from its base commit, so merge that change first |
-| `This repository is not SHA-256, which this workflow requires.`                                                                    | The repository uses SHA-1 object IDs                                                                                              | Use a SHA-256 repository, as [The Universal Rules][universal-rules] expect                                                                                                           |
 | `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                   |
 | `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                  |
 | `This pull request removes <path>, which config-path names, so once merged it would stop the scan of every pull request after it.` | The pull request deletes or moves the file the caller's `config-path` names                                                       | Keep the file. To move it, merge the new copy first, then the `config-path` change, then the removal                                                                                 |
