@@ -779,6 +779,49 @@ class BranchFlow(unittest.TestCase):
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
 
+    def test_experimental_is_promoted_only_while_it_is_the_default(self):
+        # Experimental is promoted once, as development starts, before Development becomes the
+        # default. In development and once completed, it holds spikes and is never promoted.
+        promotion = {"HEAD_REF": "Experimental", "BASE_REF": "Development"}
+        for default in ("Development", "Release"):
+            with self.subTest(default=default):
+                result = self.check(**promotion, DEFAULT_BRANCH=default)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    "#### Problems (1)\n\n- Experimental does not merge into Development once it "
+                    "is no longer the default branch: it is promoted only once, as development "
+                    "starts\n",
+                    result.summary,
+                )
+        result = self.check(**promotion, DEFAULT_BRANCH="Experimental")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Branch flow: `Experimental` into `Development`, a promotion\n\n"
+                "A promotion goes one tier up: Experimental into Development once, while it is the "
+                "default branch, as development starts; after that, Development into Preview and "
+                "Preview into Release.\n"
+            ),
+            result.summary,
+        )
+
+    def test_nothing_else_is_promoted_while_experimental_is_the_default(self):
+        # In the Experimental phase, work lands on Experimental and nothing is promoted until
+        # Experimental itself is, as development starts.
+        for head, base in (("Development", "Preview"), ("Preview", "Release")):
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH="Experimental")
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"#### Problems (1)\n\n- {head} does not merge into {base} while Experimental "
+                    "is the default branch: the one promotion before development starts is "
+                    "Experimental into Development\n",
+                    result.summary,
+                )
+                for default in ("Development", "Release"):
+                    result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH=default)
+                    self.assertEqual(result.code, 0, result.log)
+
     def test_the_topic_rule_names_each_place_once_whatever_the_default(self):
         # Experimental as the default takes spikes as the default branch, and Preview or Release
         # as the default still takes no topic branch, so neither is offered.
