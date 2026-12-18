@@ -220,7 +220,8 @@ the gist of a pull request, never a copy of its description, its diff or the rel
   the merge.
 - **The release notes** stay on the release page, which the post links. The post lists every change
   only when the release has no notes.
-- **A person** shows as a link to their profile, not a mention.
+- **A person** shows as a link to their profile, not a mention. A bot, such as `dependabot[bot]`,
+  has no profile at its name, so it shows by name, without a link.
 - **A title**, of an issue, a pull request or a milestone, shows with its Markdown escaped, so it
   can't add a link, an image or a tag.
 - **Text the post copies**, a lead, a Risk & Rollback point or a breaking-change footer, keeps its
