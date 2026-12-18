@@ -1085,7 +1085,9 @@ jobs:
       - name: End early when the pull request gets no note
         # A topic pull request, one from a fork and a closed one get no note. The event names the
         # branches, so the job ends here for them, before the full checkout and the search for the
-        # script, with the summary the script would write. The schedule passes this step by.
+        # script, with the summary the script would write. One whose base moved off the
+        # pre-release or release branch goes on, so the script can say its note no longer applies.
+        # The schedule passes this step by.
         if: github.event_name == 'pull_request'
         id: gate
         env:
@@ -1095,6 +1097,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          RETARGETED_FROM: ${{ github.event.changes.base.ref.from }}
           DEVELOPMENT_BRANCH: ${{ inputs.development-branch || github.event.repository.default_branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
           RELEASE_BRANCH: ${{ inputs.release-branch }}
@@ -1119,10 +1122,12 @@ jobs:
           # A promotion or a hotfix, as kind_of() in release-version.py reads a pull request.
           promotion = (base, head) in ((prerelease, development), (release, prerelease))
           hotfix = base == release and head not in (development, prerelease, release) and release != prerelease
+          # A base moved off either branch may leave a note that no longer applies.
+          moved = os.environ["RETARGETED_FROM"] in (prerelease, release)
           if not (prerelease and release):
               line = "No pre-release or release branch is set, so no pull request gets a version note."
               summary = ["### ➖ Release preview: version notes off", "", line]
-          elif ours and state == "open" and (promotion or hotfix):
+          elif ours and state == "open" and (promotion or hotfix or moved):
               summary = None
           else:
               line = f"#{number} is no open promotion or hotfix, so it gets no version note."

@@ -1287,7 +1287,7 @@ class ReleasePreviewGate(unittest.TestCase):
             WORKFLOW, "release-preview", "End early when the pull request gets no note"
         )
 
-    def gate(self, base, head, repo="owner/repo", state="open", prerelease="Preview"):
+    def gate(self, base, head, repo="owner/repo", state="open", prerelease="Preview", moved=""):
         env = {
             "REPOSITORY": "owner/repo",
             "NUMBER": "7",
@@ -1295,6 +1295,7 @@ class ReleasePreviewGate(unittest.TestCase):
             "BASE_REF": base,
             "HEAD_REF": head,
             "HEAD_REPOSITORY": repo,
+            "RETARGETED_FROM": moved,
             "DEVELOPMENT_BRANCH": "Development",
             "PRERELEASE_BRANCH": prerelease,
             "RELEASE_BRANCH": "Release",
@@ -1340,6 +1341,22 @@ class ReleasePreviewGate(unittest.TestCase):
                 self.assertEqual(
                     result.log, "#7 is no open promotion or hotfix, so it gets no version note.\n"
                 )
+
+    def test_a_base_moved_off_a_promotion_s_branch_goes_on_to_the_script(self):
+        # The script then edits a note the pull request had to say it no longer applies.
+        for moved in ("Release", "Preview"):
+            with self.subTest(moved=moved):
+                result = self.gate("Development", "fix/a", moved=moved)
+                self.assertEqual((result.code, result.outputs, result.summary), (0, "", ""))
+        # Off any other branch, or from a fork or once closed, it has no note to change.
+        for moved, repo, state in (
+            ("Experimental", "owner/repo", "open"),
+            ("Release", "fork/repo", "open"),
+            ("Release", "owner/repo", "closed"),
+        ):
+            with self.subTest(moved=moved, repo=repo, state=state):
+                result = self.gate("Development", "fix/a", repo, state, moved=moved)
+                self.assertEqual((result.code, result.outputs), (0, "note=false\n"))
 
     def test_with_notes_off_it_ends_the_job_for_every_pull_request(self):
         result = self.gate("Preview", "Development", prerelease="")

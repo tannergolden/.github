@@ -703,6 +703,8 @@ class Repository(unittest.TestCase):
         self.released = set()
         # Releases still drafts: the check's token lists them, and the preview's does not.
         self.drafts = set()
+        # The note each pull request carries, from every run of the preview so far.
+        self.posted = {}
         self.pulls = {}
         self.pulls_open = {}
         self.comments = {}
@@ -855,9 +857,12 @@ class Repository(unittest.TestCase):
 
         notes = {}
 
-        def post_note(repo, number, body):
-            notes[number] = body
-            return "added"
+        def post_note(repo, number, body, add=True):
+            # A note that no longer applies changes one there already, and adds none.
+            if not add and number not in self.posted:
+                return None
+            self.posted[number] = notes[number] = body
+            return "added" if add else "updated"
 
         stdout = io.StringIO()
         cwd = os.getcwd()
@@ -1331,6 +1336,54 @@ class Repository(unittest.TestCase):
             self.check["markdown"],
         )
 
+    def test_a_pull_request_whose_base_moved_says_its_note_no_longer_applies(self):
+        self.commit("feat(a): ✨ one")
+        self.git("branch", "fix/a", "Development")
+        self.pull(3, "fix/a", "Release", title="fix(a): 🐛 a")
+        _, notes = self.run_preview(3)
+        self.assertIn("### 🏷️ Next version: `v0.1.0`", notes[3])
+        # Moved to Development, it is a topic pull request.
+        self.pulls_open[3]["base"]["ref"] = "Development"
+        log, notes = self.run_preview(3)
+        self.assertEqual(
+            notes[3],
+            f"{rv.MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a "
+            "release: it merges `fix/a` into `Development`, which is no promotion or hotfix. The "
+            "version this note gave before no longer applies.\n",
+        )
+        self.assertIn("#3: its note no longer applies, and is updated.\n", log)
+        self.assertTrue(self.summary.startswith("### ➖ Release preview: no note for #3\n"))
+        self.assertIn("\n- **Earlier note:** updated to say it no longer applies\n", self.summary)
+        # One that never had a note gets none, and a closed one keeps its note.
+        self.git("branch", "feat/b", "Development")
+        self.pull(4, "feat/b", "Development", title="feat(b): ✨ b")
+        self.assertEqual(self.run_preview(4)[1], {})
+        self.pull(5, "Development", "Preview")
+        self.run_preview(5)
+        self.pulls_open[5]["state"] = "closed"
+        self.assertEqual(self.run_preview(5)[1], {})
+
+    def test_a_head_the_checkout_lacks_is_fetched_with_gh_s_credentials(self):
+        # The checkout keeps no credentials, which a private repository needs for the fetch.
+        self.commit("feat(a): ✨ one")
+        self.pull(2, "Development", "Preview")
+        self.pulls_open[2]["head"]["sha"] = "d" * 64
+        calls, real = [], subprocess.run
+
+        def recorded(args, *more, **options):
+            calls.append(args)
+            if args[1] == "cat-file":
+                options.setdefault("stderr", subprocess.DEVNULL)  # The head is meant to be missing.
+            return real(args, *more, **options)
+
+        with mock.patch.object(rv.subprocess, "run", side_effect=recorded):
+            log, notes = self.run_preview(2)
+        helper = "credential.helper=!gh auth git-credential"
+        fetch = ["git", "-c", "credential.helper=", "-c", helper, "fetch", "--quiet", "origin"]
+        self.assertEqual([c for c in calls if "fetch" in c], [[*fetch, "d" * 64]])
+        self.assertIn("#2: its head could not be fetched.", log)
+        self.assertEqual(notes, {})
+
     def test_with_no_release_branch_yet_a_candidate_lacks_no_hotfix(self):
         self.git("branch", "-D", "Release")
         self.commit("feat(a): ✨ one")
@@ -1665,22 +1718,50 @@ class PostNote(unittest.TestCase):
             outcome = rv.post_note("owner/repo", 3, body)
         return outcome, calls, stdout.getvalue()
 
-    def comment(self, id, body, type="Bot"):
-        return {"id": id, "body": body, "user": {"type": type}}
+    def comment(self, id, body, login=rv.BOT):
+        kind = "Bot" if login.endswith("[bot]") else "User"
+        return {"id": id, "body": body, "user": {"login": login, "type": kind}}
 
     def test_the_first_note_is_added(self):
-        outcome, calls, _ = self.post([self.comment(1, "looks good", "User")])
+        outcome, calls, _ = self.post([self.comment(1, "looks good", "ada")])
         self.assertEqual(outcome, "added")
         self.assertEqual(calls, [("POST", "repos/owner/repo/issues/3/comments", {"body": "new"})])
 
     def test_a_later_note_updates_the_bot_s_comment_and_no_one_else_s(self):
         comments = [
-            self.comment(1, f"quoting {rv.MARKER}", "User"),
+            self.comment(1, f"quoting {rv.MARKER}", "ada"),
             self.comment(2, f"{rv.MARKER}\nold"),
         ]
         outcome, calls, _ = self.post(comments)
         self.assertEqual(outcome, "updated")
         self.assertEqual(calls, [("PATCH", "repos/owner/repo/issues/comments/2", {"body": "new"})])
+
+    def test_another_app_s_comment_with_the_marker_is_not_the_note(self):
+        # The job's token writes as github-actions[bot]; another app's comment is not its own.
+        other = self.comment(1, f"{rv.MARKER}\nquoted", "some-app[bot]")
+        outcome, calls, _ = self.post([other])
+        self.assertEqual(outcome, "added")
+        self.assertEqual(calls, [("POST", "repos/owner/repo/issues/3/comments", {"body": "new"})])
+        outcome, calls, _ = self.post([other, self.comment(2, f"{rv.MARKER}\nold")])
+        self.assertEqual(outcome, "updated")
+        self.assertEqual(calls, [("PATCH", "repos/owner/repo/issues/comments/2", {"body": "new"})])
+
+    def test_a_note_that_no_longer_applies_is_updated_but_never_added(self):
+        with (
+            mock.patch.object(rv, "api", return_value=[self.comment(1, "looks good", "ada")]),
+            mock.patch.object(rv, "api_write") as write,
+        ):
+            self.assertIsNone(rv.post_note("owner/repo", 3, "gone", add=False))
+        write.assert_not_called()
+        comments = [self.comment(2, f"{rv.MARKER}\nold")]
+        with (
+            mock.patch.object(rv, "api", return_value=comments),
+            mock.patch.object(rv, "api_write") as write,
+        ):
+            self.assertEqual(rv.post_note("owner/repo", 3, "gone", add=False), "updated")
+        write.assert_called_once_with(
+            "PATCH", "repos/owner/repo/issues/comments/2", {"body": "gone"}
+        )
 
     def test_an_unchanged_note_is_left_alone(self):
         outcome, calls, _ = self.post([self.comment(2, f"{rv.MARKER}\nsame")], f"{rv.MARKER}\nsame")
@@ -1853,9 +1934,12 @@ class PreviewSummary(unittest.TestCase):
     """The run summary preview() writes: each promotion and hotfix pull request's version or why
     it has none, the release and changes behind it, and what became of its note."""
 
-    def summary(self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source=""):
+    def summary(
+        self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source="", retired=()
+    ):
         """The summary as preview() writes it, with the source step's entries, if any."""
         report = {"repo": "owner/repo", "branches": branches, "notes": notes, "others": others}
+        report["retired"] = retired
         with tempfile.TemporaryDirectory() as temp:
             if source:
                 Path(temp, "release-script-source").write_text(source)
@@ -2030,6 +2114,52 @@ class PreviewSummary(unittest.TestCase):
                     self.summary(others=[pull]),
                     f"### ➖ Release preview: no note for #4\n\n{lead} {why}.\n",
                 )
+
+    def test_an_earlier_note_that_no_longer_applies_says_what_became_of_it(self):
+        pull = {
+            "number": 4,
+            "state": "open",
+            "head": {"ref": "fix/a", "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "Development"},
+        }
+        link = "[#4](https://github.com/owner/repo/pull/4)"
+        url = "https://github.com/owner/repo/pull/4#issuecomment-99"
+        updated = {"pull": pull, "outcome": "updated", "noted": {"id": 99}}
+        self.assertEqual(
+            self.summary(others=[pull], retired=[updated]),
+            f"### ➖ Release preview: no note for #4\n\n{link} gets no version note: it merges "
+            "`fix/a` into `Development`, which is no promotion or hotfix.\n\n"
+            f"- **Earlier note:** [updated]({url}) to say it no longer applies\n",
+        )
+        same = {**updated, "outcome": "already up to date"}
+        self.assertIn(
+            f"- **Earlier note:** [up to date]({url}): it says it no longer applies\n",
+            self.summary(others=[pull], retired=[same]),
+        )
+        # One that could not be changed is one to look at, whichever heading the run takes.
+        failed = {
+            "pull": pull,
+            "outcome": "not written, since the write failed",
+            "noted": {"id": 99, "error": "gh: HTTP 502"},
+        }
+        summary = self.summary(others=[pull], retired=[failed])
+        self.assertTrue(summary.startswith("### ⚠️ Release preview: no note for #4\n"), summary)
+        self.assertIn(
+            "- **Earlier note:** not written, since the write failed: `gh: HTTP 502`; the "
+            f"[note there]({url}) stays as it was\n",
+            summary,
+        )
+        scheduled = self.summary(others=[pull], retired=[failed], number="")
+        self.assertTrue(scheduled.startswith("### ⚠️ Release preview: no open promotion"))
+        notes = [entry(5, propose("candidate", ["v1.0.0"]))]
+        scheduled = self.summary(notes, [pull], number="", retired=[failed])
+        self.assertTrue(scheduled.startswith("### ⚠️ Release preview: 1 version note\n"))
+        # On a schedule, the fact names the pull request it is on.
+        self.assertIn(
+            f"- **No note:** {link}, since none is an open promotion or hotfix\n"
+            f"- **Earlier note on {link}:** not written, since the write failed",
+            scheduled,
+        )
 
     def test_notes_turned_off_or_nothing_open_need_nothing(self):
         off = {**BRANCHES, "prerelease": ""}
