@@ -1,6 +1,7 @@
 """Title emoji: a title may lead its subject with any emoji, not only one Unicode files as a
 symbol. Keycaps such as 1️⃣, and ‼️, ℹ️ or ↔️, start with a digit, a punctuation mark, a letter
-or a math sign, and the check and the scripts that read titles take each of them."""
+or a math sign, and the check and the scripts that read titles take each of them. A title that ends
+at its emoji, as GitHub sends one it has trimmed, is told it has no subject."""
 
 import os
 import subprocess
@@ -84,6 +85,13 @@ class TitleCheck(unittest.TestCase):
                 done = self.lint(f"docs(readme): {word} explain the flag")
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn("has no emoji between the colon and the subject", done.stdout)
+
+    def test_an_emoji_with_no_subject_after_it_is_still_an_emoji(self):
+        # GitHub trims a pull request's title, so one that ends at its emoji has no space after it.
+        done = self.lint("docs(readme): ✨")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("title has no subject", done.stdout)
+        self.assertNotIn("has no emoji", done.stdout)
 
     def test_two_emoji_fail_as_two(self):
         for word in TWO_EMOJI:
