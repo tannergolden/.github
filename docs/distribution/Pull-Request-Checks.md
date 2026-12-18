@@ -64,7 +64,8 @@ author email, author login and parents. It applies [Sign-Off][sign-off] this way
 
 - **The sign-off is the last line.** The job sets aside any `Co-authored-by:` lines at the end of
   the message, in any letter case, and reads the line above them. A sign-off anywhere else fails,
-  and so does any other trailer below it.
+  and so does any other trailer below it. The error quotes the first line below the last sign-off
+  that is not a co-author's.
 - **It takes the form `Signed-off-by: Name <email>`.** A last line that starts `Signed-off-by:` in
   another form, such as one without its address, fails.
 - **It names the author.** The address in its angle brackets must be the commit's author email, in
@@ -292,7 +293,7 @@ or description by editing the pull request, and its checks run again.
 | :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `has no 'Signed-off-by:'; commit with -s`                                                               | The commit's message has no sign-off                                                                                            | Add the missing sign-off                                                                                                                        |
 | `has no 'Signed-off-by:'; merge with --signoff`                                                         | A merge commit's message has no sign-off                                                                                        | Add the missing sign-off. To merge again, use `git merge --signoff`                                                                             |
-| `'Signed-off-by:' is not at the end, beside the co-authors`                                             | A line other than `Co-authored-by:` follows the sign-off, or the last sign-off lacks a name or an address in angle brackets     | Move the sign-off to the end, beside any `Co-Authored-By:` lines, with a name and then the address in angle brackets                            |
+| `'Signed-off-by:' is not at the end, beside the co-authors: … follows it`                               | A line other than `Co-authored-by:` follows the sign-off, or the last sign-off lacks a name or an address in angle brackets     | Remove the quoted line if it links an agent's session, which [Co-Authors][co-authors] forbids. Otherwise move the sign-off below it             |
 | `its sign-off, '…', is not 'Signed-off-by: Name <email>'`                                               | The last line starts `Signed-off-by:` but is in another form, such as one without its address                                   | Write it as `Signed-off-by: Name <email>`, with the author's email                                                                              |
 | `the sign-off names …, not the author's email …`                                                        | The sign-off names an address other than the commit's author email                                                              | Sign off with the address the commit is authored with. For a bot that signs off with another address, pass its `login=email` in `bot-sign-offs` |
 | `The bot-sign-offs line '…' holds a comma, but each line is one pair. Write one pair a line.`           | A line of `bot-sign-offs` holds a comma: most likely two pairs, read as one, so the first bot's address takes in the rest       | Write one `login=email` pair a line                                                                                                             |
@@ -358,6 +359,7 @@ or description by editing the pull request, and its checks run again.
 [title]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-the-title
 [body]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-the-body
 [sign-off]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-sign-off
+[co-authors]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#co-authors
 [fixing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-fixing-a-commit
 [branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 [how-work-moves]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-how-work-moves
