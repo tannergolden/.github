@@ -171,7 +171,8 @@ class SignOff(unittest.TestCase):
             "| Commit | Problem |\n"
             "| --- | --- |\n"
             f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n"
-            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors |\n"
+            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`Reviewed-by: Bo <bo@example.com>` follows it |\n"
             f"| {link(3)} | the sign-off names `ada@example.com`, not the author's email "
             "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n"
             f"| {link(4)} | the sign-off names `bot@example.com`, not the author's email "
@@ -357,6 +358,25 @@ class SignOff(unittest.TestCase):
         )
         # The summary is read as Markdown reads it, a lone CR ending a line, so a forged heading
         # would start a line.
+        self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
+        assert_escaped(self, result.summary)
+
+    def test_the_line_after_a_sign_off_shows_as_code_on_one_line(self):
+        # The line below a sign-off is quoted, so it could carry a link, a tag, a cell's end or a
+        # line break that starts a heading: each shows as code, on one line.
+        commits = [
+            signed(1, f"Signed-off-by: Ada <ada@example.com>\n{HOSTILE}"),
+            signed(2, f"Signed-off-by: Ada <ada@example.com>\n{FORGED}"),
+        ]
+        result = self.check(commits, COMMITS="2")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"| {link(1)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`` x](https://evil.example)\\|<img src=x>@someone` `` follows it |\n"
+            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`[review](https://evil.example) # Forged heading` follows it |\n",
+            result.summary,
+        )
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
         assert_escaped(self, result.summary)
 

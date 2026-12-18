@@ -262,8 +262,18 @@ jobs:
                       problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
                       rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
                   elif anywhere:
-                      problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors")
-                      rows.append((c["sha"], "its `Signed-off-by:` is not at the end, beside the co-authors"))
+                      # The first line after the last sign-off that is not a co-author's: the one to
+                      # move above it, or to remove if it links an agent's session. A sign-off on the
+                      # message's first line, with only co-authors after it, has none.
+                      at = max(i for i, l in enumerate(lines) if l.startswith("Signed-off-by: "))
+                      after = next((l for l in lines[at + 1 :] if not co_author.match(l)), None)
+                      said = shown = ""
+                      if after == "":
+                          said = shown = ": a blank line follows it"
+                      elif after is not None:
+                          said, shown = f": '{after[:200]}' follows it", f": {code(after[:200])} follows it"
+                      problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors{said}")
+                      rows.append((c["sha"], f"its `Signed-off-by:` is not at the end, beside the co-authors{shown}"))
                   # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
                   elif c["parents"] > 1:
                       problems.append(f"{where}: has no 'Signed-off-by:'; merge with --signoff")
