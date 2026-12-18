@@ -271,14 +271,18 @@ jobs:
 
 
 class RemoveRulesets(unittest.TestCase):
-    def test_a_dry_run_lists_only_the_five_rulesets_the_run_creates(self):
+    """Remove the rulesets deletes the rulesets the run creates except Release tags, which shows
+    the next run that the repository was set up."""
+
+    def test_a_dry_run_lists_only_the_four_rulesets_it_removes(self):
         m = load(repositories="a", remove=True)
         account = Account(m, routes=remove_routes())
         code, summary, _ = run_main(m, account)
-        for name in OURS:
+        for name in set(OURS) - {"Release tags"}:
             self.assertIn(f"- Would delete ruleset '{name}'\n", summary)
+        self.assertNotIn("ruleset 'Release tags'", summary)
         self.assertNotIn("Mine", summary)
-        self.assertIn("Removing the rulesets this workflow creates", summary)
+        self.assertIn("Removing the rulesets this workflow creates, except Release tags", summary)
         self.assertNotIn("Set by hand", summary)
         self.assertEqual(account.fake.writes(), [])
         self.assertEqual(code, 0)
@@ -293,7 +297,7 @@ class RemoveRulesets(unittest.TestCase):
             [f"repos/{OWNER}/a", f"repos/{OWNER}/a/rulesets?includes_parents=false&per_page=100"],
         )
 
-    def test_applying_deletes_only_those_five(self):
+    def test_applying_deletes_only_those_four(self):
         m = load(repositories="a", remove=True, apply=True)
         account = Account(m, routes=remove_routes())
         code, summary, _ = run_main(m, account)
@@ -301,9 +305,9 @@ class RemoveRulesets(unittest.TestCase):
             path.rsplit("/", 1)[1]
             for path in (p for meth, p in account.fake.writes() if meth == "DELETE")
         )
-        self.assertEqual(deleted, ["1", "2", "3", "4", "5"])
+        self.assertEqual(deleted, ["1", "2", "3", "4"])
         self.assertEqual({meth for meth, _ in account.fake.writes()}, {"DELETE"})
-        self.assertEqual(summary.count("- Did delete ruleset"), 5)
+        self.assertEqual(summary.count("- Did delete ruleset"), 4)
         self.assertEqual(code, 0)
 
     def test_a_repository_with_none_of_them_says_so(self):
