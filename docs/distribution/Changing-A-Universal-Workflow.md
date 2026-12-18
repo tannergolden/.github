@@ -182,10 +182,15 @@ calling job grant more, which breaks each caller that does not.
 
 The `lint` job runs [`workflow-interface.py`](../../.github/scripts/workflow-interface.py) on every
 pull request here. It compares each universal workflow's inputs, outputs, secrets, the permissions
-its calling job must grant, and its job names on the base and on the head. It fails when a change
-could break a caller and the pull request does not say so. A changed default only warns.
+its calling job must grant, its job names, and the IDs of the jobs `CHECK_JOBS` names, on the base
+and on the head. It fails when a change could break a caller and the pull request does not say so.
+A changed default only warns.
 [The Breaking-Change Check](Versioning-&-Rollout.md#-the-breaking-change-check) lists each change it
 fails on, and why.
+
+A required job's ID is part of the interface, though no caller writes it: the settings workflow
+finds each check it requires by its job's ID, in the workflow file at each repository's pin. The
+check reads `CHECK_JOBS` from the base's `repository-settings.py`.
 
 A run that finds nothing prints
 `No reusable workflow changed in a way that could break a caller.` When the check flags a change:

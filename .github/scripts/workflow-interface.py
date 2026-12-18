@@ -4,21 +4,26 @@ breaking.
 
 The interface of a reusable workflow is what a calling job depends on: its inputs, outputs and
 secrets, the permissions the calling job must grant, and the names of its jobs, which name the
-checks a caller's rulesets require. A pull request says it is breaking with a '!' before the colon
-of its title or a 'BREAKING CHANGE:' footer in its description, as Conventional Commits sets, which
-Pull Request Labels turns into 'semver: major'. A line in the description's Validation section that
-starts with 'Not breaking:' and gives a reason passes a change the check would flag, such as
-renaming a job no caller requires, and the run lists what it passed. The description is read as
-GitHub shows it, by the description rule below, so a line in an HTML comment or a code fence
-counts for neither.
+checks a caller's rulesets require. It also holds the IDs of the jobs that CHECK_JOBS in
+repository-settings.py names: the settings workflow finds each check it requires by its job's ID,
+in the workflow file at a repository's pin.
+
+A pull request says it is breaking with a '!' before the colon of its title or a 'BREAKING CHANGE:'
+footer in its description, as Conventional Commits sets, which Pull Request Labels turns into
+'semver: major'. A line in the description's Validation section that starts with 'Not breaking:'
+and gives a reason passes a change the check would flag, such as renaming a job no caller requires,
+and the run lists what it passed. The description is read as GitHub shows it, by the description
+rule below, so a line in an HTML comment or a code fence counts for neither.
 
 A promotion, or the back-merge, runs with PROMOTION=true. It carries only changes that topic pull
 requests brought, and each was judged when it merged, so the run lists them and passes: judging
 them again would fail a pull request that has no branch of its own to take a fix.
 
-Reads the workflow files with git and the yq GitHub's runners carry; calls no API.
+Reads the workflow files with git and the yq GitHub's runners carry, and CHECK_JOBS from the base's
+repository-settings.py with git; calls no API.
 """
 
+import ast
 import json
 import os
 import re
@@ -31,6 +36,8 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 BREAKING_TITLE = re.compile(r"^[a-z]+(?:\([^()]*\))?!: \S")
 BREAKING_FOOTER = re.compile(r"^BREAKING CHANGE: \S", re.M)
 NOT_BREAKING = re.compile(r"^Not breaking: *(\S.*)$", re.M)
+# The settings script, whose CHECK_JOBS names the jobs each ruleset requires a check of.
+SETTINGS = ".github/scripts/repository-settings.py"
 
 
 def parse(text):
@@ -98,6 +105,8 @@ def interface(doc):
             )
             for job_id, job in jobs.items()
         },
+        # The settings workflow finds a job whose check a ruleset requires by its ID.
+        "jobs": set(jobs),
     }
 
 
@@ -105,8 +114,9 @@ def level_name(level):
     return next(name for name, value in LEVELS.items() if value == level)
 
 
-def compare(old, new):
-    """The changes from old to new that could break a caller, and the ones to point out."""
+def compare(old, new, required_jobs=()):
+    """The changes from old to new that could break a caller, and the ones to point out.
+    REQUIRED_JOBS holds the IDs of the jobs CHECK_JOBS names in the workflow."""
     breaking, notes = [], []
     if new is None:
         return ["it can no longer be called: its workflow_call trigger is gone"], notes
@@ -150,6 +160,14 @@ def compare(old, new):
             breaking.append(f"job '{name}' is removed or renamed, which renames its check")
         elif new["checks"][name] != matrix:
             breaking.append(f"job '{name}' changed its matrix, which renames its checks")
+    # A renamed ID keeps the check's name, but at each pin where the two differ the settings
+    # workflow finds no job by the ID CHECK_JOBS names, so a ruleset it creates there goes without
+    # the check. One that already requires it keeps it.
+    for job_id in sorted((set(required_jobs) & old["jobs"]) - new["jobs"]):
+        breaking.append(
+            f"job ID '{job_id}' is removed or renamed, and the settings workflow finds its "
+            "required check by that ID"
+        )
     return breaking, notes
 
 
@@ -306,15 +324,33 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
+def exists(base, path):
+    """Whether BASE holds PATH. A read that fails stops the check, as every git read here does,
+    rather than count the path as missing."""
+    return bool(git("ls-tree", "--full-tree", "--name-only", base, "--", path).strip())
+
+
+def check_jobs(text):
+    """CHECK_JOBS from TEXT, the settings script: {a workflow file's name without its extension:
+    the IDs of its jobs whose checks the rulesets require}. Read as written, never run."""
+    for node in ast.parse(text).body:
+        names = [getattr(target, "id", "") for target in getattr(node, "targets", [])]
+        if isinstance(node, ast.Assign) and names == ["CHECK_JOBS"]:
+            return {name: set(ids) for name, ids in ast.literal_eval(node.value).items()}
+    raise ValueError(f"{SETTINGS} sets no CHECK_JOBS")
+
+
 def changes(base, folder):
     """{workflow path: (breaking, notes)} for each workflow on base that callers can call."""
     found = {}
     git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")  # a base that is no commit fails
     # A base without the folder, such as a long-lived branch still at its empty first commit,
     # holds no workflow a caller could call, so no change can break one.
-    exists = subprocess.run(["git", "cat-file", "-e", f"{base}:{folder}"], capture_output=True)
-    if exists.returncode:
+    if not exists(base, folder):
         return found
+    # The jobs whose checks the base's settings script requires, by ID. It runs from the default
+    # branch, so whichever ID its CHECK_JOBS names, a pin that holds the other has no job by it.
+    required = check_jobs(git("show", f"{base}:{SETTINGS}")) if exists(base, SETTINGS) else {}
     for path in git("ls-tree", "--name-only", f"{base}:{folder}").split():
         if not path.endswith((".yml", ".yaml")):
             continue
@@ -327,7 +363,7 @@ def changes(base, folder):
         if not head.exists():
             found[full] = (["the workflow is removed or renamed"], [])
         else:
-            found[full] = compare(old, new)
+            found[full] = compare(old, new, required.get(Path(path).stem, ()))
     return found
 
 
