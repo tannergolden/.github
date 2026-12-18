@@ -372,6 +372,62 @@ class Maintainers(unittest.TestCase):
         )
 
 
+class CodeScanningRule(unittest.TestCase):
+    """A public repository's integration ruleset requires code scanning once CodeQL has found a
+    language, which default setup does in its first analysis, after the run that turns it on."""
+
+    NOTE = (
+        "CodeQL default setup has found no language yet, so Integration leaves out code scanning: "
+        "start another run once CodeQL's first analysis has finished (Branch Protection)"
+    )
+
+    def run_with(self, setup, files=None):
+        """The run, and the rule types of the integration ruleset it creates."""
+        m = load(apply=True)
+        routes = base_routes()
+        routes["code-scanning/default-setup"] = (200, setup)
+        fake = Fake(routes, files=files)
+        run = area(m, fake, repo(m), "rulesets")
+        integration = next(
+            body
+            for method, _, body in fake.calls
+            if method == "POST" and body.get("name") == "Integration"
+        )
+        return run, {rule["type"] for rule in integration["rules"]}
+
+    def test_default_setup_with_no_language_yet_says_to_run_again(self):
+        for setup in (
+            {"state": "configured", "languages": []},
+            {"state": "not-configured", "languages": []},
+        ):
+            with self.subTest(setup=setup):
+                run, rules = self.run_with(setup)
+                self.assertNotIn("code_scanning", rules)
+                self.assertIn(self.NOTE, run.notes)
+
+    def test_a_language_found_adds_the_rule_with_no_note(self):
+        run, rules = self.run_with({"state": "configured", "languages": ["python"]})
+        self.assertIn("code_scanning", rules)
+        self.assertNotIn(self.NOTE, run.notes)
+
+    @needs_yq
+    def test_a_codeql_workflow_off_pull_requests_waits_for_no_analysis(self):
+        # Default setup stays off beside the workflow, so no first analysis would add the rule.
+        codeql = """on: push
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: github/codeql-action/init@abc
+      - uses: github/codeql-action/analyze@abc
+"""
+        files = {f"{OWNER}/x/.github/workflows/codeql.yml@{DEFAULT_BRANCH}": codeql}
+        run, rules = self.run_with({"state": "not-configured", "languages": []}, files)
+        self.assertEqual(run.errors, [])
+        self.assertNotIn("code_scanning", rules)
+        self.assertNotIn(self.NOTE, run.notes)
+
+
 class Archiving(unittest.TestCase):
     """Branch Protection's archive steps disable some rulesets before Archived becomes the
     default branch."""

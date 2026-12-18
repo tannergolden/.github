@@ -95,7 +95,9 @@ only its label: the run reads the input from its event, which the runner does no
 never shows the name.
 
 - **Run it when you create a repository**, before its first pull request, and again whenever one of
-  the three standards changes.
+  the three standards changes. In a public repository that uses CodeQL default setup, run it once
+  more after CodeQL's first analysis has finished: until default setup has found a language, the
+  integration ruleset leaves out code scanning, and the summary says so.
 - **One run at a time.** A run started while another is going waits for it to finish.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
   repository creates its rulesets again.
@@ -225,6 +227,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
+| `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning         |
 
 ---
 
