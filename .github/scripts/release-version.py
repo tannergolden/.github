@@ -902,9 +902,14 @@ def verify_tag(seen):
     # on one branch every squash commit has a single parent.
     hotfix = len(parents) == 1 and release_branch != prerelease_branch
     tags, released = history.tags(leave_out=tag), history.released()
-    missing = history.missing_hotfixes(commit) if current.pre else ()
+    # Where candidates and releases share one branch, its later commits are no hotfixes, so a
+    # candidate behind its tip lacks none.
+    one_branch = release_branch == prerelease_branch
+    missing = history.missing_hotfixes(commit) if current.pre and not one_branch else ()
     seen.update(hotfix=hotfix, missing=list(missing))
-    if current.pre and not history.has_release_branch():
+    if current.pre and one_branch:
+        seen["one_branch"] = True
+    elif current.pre and not history.has_release_branch():
         seen["no_release_branch"] = True
 
     def changes_since(name):
@@ -1042,6 +1047,8 @@ def check_part(seen, outcome):
         missing, branch = seen["missing"], code(seen["release_branch"])
         if seen.get("no_release_branch"):
             held = no_release_branch(seen["release_branch"])
+        elif seen.get("one_branch"):
+            held = f"none to hold, since candidates and releases share {branch}"
         elif not missing:
             held = f"it holds every commit on {branch}"
         else:
