@@ -334,7 +334,7 @@ class WhoMayOpen(unittest.TestCase):
         m = load(apply=True)
         routes = base_routes()
         routes["rulesets"] = (502, {"message": "Server Error"})
-        routes["labels"] = (200, in_line_labels(m))
+        routes["labels"] = (200, in_line_labels())
         fake = Fake(routes)
         run = area(m, fake, repo(m, open_pull_requests=True))
         self.assertEqual(fake.writes(), [])
@@ -659,7 +659,7 @@ class WorkflowReads(unittest.TestCase):
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        routes["labels"] = (200, in_line_labels(m))
+        routes["labels"] = (200, in_line_labels())
         return routes
 
     def test_a_missing_workflows_folder_means_none(self):
@@ -744,7 +744,7 @@ def light_theme_contrast(color):
 class Labels(unittest.TestCase):
     def test_labels_in_line_change_nothing_whatever_the_color_case(self):
         m = load()
-        labels = in_line_labels(m)
+        labels = in_line_labels()
         for label in labels:
             label["color"] = label["color"].upper()
         routes = base_routes()
@@ -752,10 +752,12 @@ class Labels(unittest.TestCase):
         self.assertEqual(area(m, Fake(routes), repo(m), "labels").changes, [])
 
     def test_a_missing_label_is_created_and_a_different_one_updated(self):
+        # Each with its entry's name, color and description.
         m = load(apply=True)
-        labels = in_line_labels(m)
+        labels = in_line_labels()
         missing = labels.pop(0)
         wrong = labels[0]
+        entry = dict(wrong)
         wrong.update(name=wrong["name"].upper(), color="000000")
         routes = base_routes()
         routes["labels"] = (200, labels)
@@ -768,16 +770,46 @@ class Labels(unittest.TestCase):
                 f"Did update label '{wrong['name'].lower()}'",
             ],
         )
-        patch = next((p, b) for meth, p, b in fake.calls if meth == "PATCH")
         quoted = wrong["name"].replace(" ", "%20").replace(":", "%3A")
-        self.assertEqual(patch[0], f"repos/{OWNER}/x/labels/{quoted}")
-        self.assertEqual(patch[1]["new_name"], wrong["name"].lower())
+        self.assertEqual(
+            fake.writes(),
+            [("POST", f"repos/{OWNER}/x/labels"), ("PATCH", f"repos/{OWNER}/x/labels/{quoted}")],
+        )
+        self.assertEqual(
+            [body for method, _, body in fake.calls if method != "GET"],
+            [
+                missing,
+                {
+                    "new_name": entry["name"],
+                    "color": entry["color"],
+                    "description": entry["description"],
+                },
+            ],
+        )
+
+    def test_a_dry_run_says_what_it_would_create_and_update_and_writes_nothing(self):
+        m = load()
+        labels = in_line_labels()
+        missing = labels.pop(0)
+        labels[0]["color"] = "000000"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "labels")
+        self.assertEqual(
+            run.changes,
+            [
+                f"Would create label '{missing['name']}'",
+                f"Would update label '{labels[0]['name']}'",
+            ],
+        )
+        self.assertEqual(fake.writes(), [])
 
     def test_a_label_whose_name_differs_only_in_case_is_renamed_not_created(self):
         # The run matches it to its entry in any case, and its name's case alone is a difference
         # it sets right.
         m = load(apply=True)
-        labels = in_line_labels(m)
+        labels = in_line_labels()
         critical = next(label for label in labels if label["name"] == "priority: critical")
         critical["name"] = "Priority: Critical"
         routes = base_routes()
@@ -791,6 +823,23 @@ class Labels(unittest.TestCase):
         patch = next(body for method, _, body in fake.calls if method == "PATCH")
         self.assertEqual(patch["new_name"], "priority: critical")
 
+    def test_a_label_outside_the_shared_set_stays(self):
+        # A label the repository added for itself. The run creates and updates the shared labels,
+        # and never deletes one.
+        m = load(apply=True)
+        own = {
+            "name": "github_actions",
+            "color": "000000",
+            "description": "Pull requests that update GitHub Actions code",
+        }
+        routes = base_routes()
+        routes["labels"] = (200, in_line_labels() + [own])
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "labels")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(run.errors, [])
+        self.assertEqual(fake.writes(), [])
+
     def test_unreadable_labels_are_an_error(self):
         m = load()
         routes = base_routes()
@@ -799,11 +848,29 @@ class Labels(unittest.TestCase):
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
 
+    def test_the_other_areas_still_run_where_the_labels_cannot_be_read(self):
+        # A whole run reads and reports as it does where the labels are in line, the rulesets that
+        # come after the labels included, and the error is its only difference.
+        m = load()
+        readable = base_routes()
+        readable["labels"] = (200, in_line_labels())
+        unreadable = base_routes()
+        unreadable["labels"] = (403, {"message": "Forbidden"})
+        fine, failing = Fake(readable), Fake(unreadable)
+        in_line = area(m, fine, repo(m))
+        run = area(m, failing, repo(m))
+        self.assertEqual(in_line.errors, [])
+        self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+        self.assertIn("Would create ruleset 'Integration'", run.changes)
+        self.assertEqual(run.changes, in_line.changes)
+        self.assertEqual(run.notes, in_line.notes)
+        self.assertEqual(failing.calls, fine.calls)
+
     def test_github_s_question_label_is_described_by_what_adding_it_does(self):
         # GitHub's own text asks for more information, which would lead a triager to add the label
         # to an issue that lacks details, yet Discussion Posts points it to Q&A and closes it.
         m = load(apply=True)
-        labels = in_line_labels(m)
+        labels = in_line_labels()
         question = next(label for label in labels if label["name"] == "question")
         question["description"] = "Further information is requested"
         routes = base_routes()
@@ -819,7 +886,7 @@ class Labels(unittest.TestCase):
         # needs.
         self.assertLess(light_theme_contrast("f143ab"), 4.5)
         m = load()
-        labels = in_line_labels(m)
+        labels = in_line_labels()
         accessibility = next(label for label in labels if label["name"] == "accessibility")
         self.assertGreaterEqual(light_theme_contrast(accessibility["color"]), 4.5)
         accessibility["color"] = "f143ab"
