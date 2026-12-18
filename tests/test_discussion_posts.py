@@ -885,6 +885,77 @@ class ReleasePost(unittest.TestCase):
                 (made,) = fake.made("createDiscussion")
                 self.assertIn("It holds 3 changes", section(made["body"], "📢 Announcement"))
 
+    def test_the_post_compares_with_the_newest_of_the_earlier_releases(self):
+        # Two stable releases came before, listed oldest first: the post compares with the newer.
+        fake = self.fake()
+        older = {"tag_name": "v1.3.0", "published_at": "2026-10-01T09:00:00Z"}
+        fake.routes[f"repos/{REPO}/releases"].insert(1, older)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        announcement = section(update["body"], "📢 Announcement")
+        self.assertIn("It holds 2 changes since v1.4.0:", announcement)
+        self.assertIn(
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)", announcement
+        )
+        links = section(update["body"], "🔗 Links")
+        self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
+        self.assertNotIn("v1.3.0", update["body"])
+
+    def test_a_commit_counts_only_the_pull_request_whose_merge_made_it(self):
+        # A commit's pull requests can hold one whose merge made another commit: that one is not a
+        # change of this release.
+        fake = self.fake()
+        merged_elsewhere = pull(14, "feat(api): ✨ add a flag", sha="sha99")
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"].append(merged_elsewhere)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(
+            update["title"], "💥 v2.0.0 released: 1 breaking change and 1 security fix"
+        )
+        self.assertIn(
+            "It holds 2 changes since v1.4.0: 1 security fix and 1 feature.",
+            section(update["body"], "📢 Announcement"),
+        )
+        self.assertNotIn("#14", update["body"])
+
+    def test_each_sign_of_a_break_marks_a_breaking_change_on_its_own(self):
+        # The label, a ! after the type and a BREAKING CHANGE footer each mark one. #12 in the
+        # fake above carries all three.
+        footer = "## 🧾 Footers\n\nBREAKING CHANGE: the `c` input is gone."
+        changes = [
+            pull(51, "feat(api): ✨ drop the a input", ["semver: major"]),
+            pull(52, "feat(api)!: ✨ drop the b input"),
+            pull(53, "feat(api): ✨ drop the c input", body=footer),
+        ]
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": "x"}} for p in changes]
+        routes = {f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits}}
+        for change in changes:
+            routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [change]
+        fake = self.fake(extra_routes=routes)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(update["title"], "💥 v2.0.0 released: 3 breaking changes")
+        self.assertIn(
+            "**It breaks compatibility.** Drop the a input (#51), Drop the b input (#52) and Drop "
+            "the c input (#53) change how it works",
+            section(update["body"], "📢 Announcement"),
+        )
+
+    def test_a_release_post_a_run_started_is_filled_in_again_on_a_rerun(self):
+        # With no discussion linked to the release, a run that repeats finds the post an earlier
+        # run started and fills it in with what the release holds now, rather than only noting
+        # that it exists.
+        fake = self.fake(discussion_url=None)
+        run(fake, "release", self.event())
+        started = fake.discussions[-1]
+        retitled = "fix(api): 🔒 check the token's scopes"
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"][0]["title"] = retitled
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+        updates = fake.made("updateDiscussion")
+        self.assertEqual([u["id"] for u in updates], [started["id"]])
+        self.assertIn("**Check the token's scopes** (", updates[0]["body"])
+
 
 @needs_yq
 class PostsInput(unittest.TestCase):
@@ -892,6 +963,14 @@ class PostsInput(unittest.TestCase):
         fake = ReleasePost("run").fake()
         run(fake, "release", ReleasePost("run").event(), POSTS="summary,close")
         self.assertEqual(fake.mutations, [])
+
+    def test_the_posts_input_leaves_a_question_s_issue_as_it_is(self):
+        item = issue(5, "Why?", ["question"], "x")
+        fake = IssuePosts("run").fake(item)
+        labeled = IssuePosts("run").labeled(item, "question")
+        summary, _ = RunSummary("run").summary(fake, "issues", labeled, POSTS="release,summary")
+        self.assertEqual((fake.mutations, fake.writes), ([], []))
+        self.assertIn("The posts input leaves out questions, so the issue stays as it is.", summary)
 
     def test_an_unknown_post_fails_the_run(self):
         for gone in ("polls", "breaking", "policy", "help", "idea"):
@@ -1315,6 +1394,29 @@ class MonthlySummary(unittest.TestCase):
         fake = self.fake([pull(12, "feat: ✨ x")])
         self.on_day(8, fake)
         self.assertEqual(fake.mutations, [])
+
+    def test_the_help_list_holds_the_five_lowest_numbered_issues(self):
+        # The two labels' lists hold six issues between them, #5 under both, and a pull request,
+        # which is no issue to pick up.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        lists = {
+            "help%20wanted": [
+                issue(9, "Issue 9"),
+                issue(2, "A pull request", pull_request={}),
+                issue(5, "Issue 5"),
+            ],
+            "good%20first%20issue": [issue(n, f"Issue {n}") for n in (5, 7, 3, 4, 8)],
+        }
+        for label, items in lists.items():
+            fake.routes[f"repos/{REPO}/issues?labels={label}&state=open&per_page=10"] = items
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These issues would welcome a hand:\n\n"
+            + "\n".join(f"- [#{n}: Issue {n}]({SERVER}/{REPO}/issues/{n})" for n in (3, 4, 5, 7, 8))
+            + "\n\nEvery issue labeled",
+            message,
+        )
 
 
 class Sweep(unittest.TestCase):
