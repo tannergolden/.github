@@ -117,10 +117,18 @@ summary's **Rules** line shows what held on the run. It applies the standard thi
   less those characters, or to `max-pull-request-title-length` where that is lower. With the
   defaults, a pull request's title holds at most 65 characters up to pull request 999, and one
   fewer for each digit past three.
+- **The description** is read as GitHub shows it. HTML comments, such as the template's guidance,
+  are left out. A `<!--` that starts a line, after up to three spaces, hides all up to the next
+  `-->`, or all that follows when none comes, as GitHub hides it. One later in a line that its
+  line does not close hides up to a `-->` on a later line of its paragraph, and is text when there
+  is none. A line in a code fence is code: it is never a footer, a heading or a line Validation
+  reads, and a `<!--` in it hides nothing.
+  [Pull Request Triage](Pull-Request-Triage.md#type-and-semver-labels) and the
+  [breaking-change check](Versioning-&-Rollout.md#-the-breaking-change-check) read it the same way.
 - **A breaking change** needs both a `!` and a `BREAKING CHANGE:` footer. In a commit, the footer
   must sit in the last paragraph, where every line reads `Key: value`, as the first of those lines.
-  In the description, which is free-form until the squash merge, a line anywhere that starts
-  `BREAKING CHANGE:` counts. A key written `BREAKING-CHANGE:` fails.
+  In the description, which is free-form until the squash merge, a line anywhere outside a comment
+  or a code fence that starts `BREAKING CHANGE:` counts. A key written `BREAKING-CHANGE:` fails.
 - **A body** is what a commit holds between its title and its trailers, so a commit with only those
   has none. The description must not be empty.
 - **Validation** is the description's section headed `Validation`, with or without an emoji. It
@@ -130,13 +138,9 @@ summary's **Rules** line shows what held on the run. It applies the standard thi
   cell is written `\|`. Each Result starts with `Pass`, `Fail`, `Fixed`, `Pending`, `Skipped` or
   `Not run`, and any detail follows a colon: `Skipped` and `Not run` must give the reason there.
   Each Ran on is a commit ID of 7 to 64 hex characters, or `Head`. A `Not breaking:` line must be
-  a plain line, not a list item, since the breaking-change check reads only a line that starts
-  so. The section's last line must start `Not verified:`. HTML comments, such as the template's
-  guidance, are left out first. A `<!--` that starts a line, after up to three spaces, hides all
-  up to the next `-->`, or all that follows when none comes, as GitHub hides it. One later in a
-  line that its line does not close hides up to a `-->` on a later line of its paragraph, and is
-  text when there is none. A rule such as `---` under the closing line is left out too. The
-  section runs to the next heading of its level or higher.
+  a plain line in this section, not a list item, since the breaking-change check reads only such a
+  line. The section's last line must start `Not verified:`, and a rule such as `---` under it is
+  left out. The section runs to the next heading of its level or higher.
   A description with no Validation section is not checked, and `require-validation: false` turns
   the rule off.
 

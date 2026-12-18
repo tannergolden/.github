@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -453,6 +454,46 @@ class TitleSwaps(unittest.TestCase):
         result = run(self.script, env, routes)
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(changed(result), ({}, {}))
+
+
+@needs_yq
+class BreakingFooters(unittest.TestCase):
+    """A 'BREAKING CHANGE:' footer in the description takes 'semver: major', read as Pull Request
+    Checks reads it, so one in an HTML comment or a code fence counts for nothing."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def added(self, body):
+        result = run(self.script, {**LABEL_ENV, "BODY": body}, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        return changed(result)[0]["7"]
+
+    def test_a_footer_counts_only_where_a_reader_sees_it(self):
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.added(f"Why.\n\n{footer}"), {"type: bug", "semver: major"})
+        for body in (f"Why.\n\n<!--\n{footer}\n-->", f"Why.\n\n```text\n{footer}\n```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.added(body), {"type: bug", "semver: patch"})
+
+    def test_an_opener_inside_a_line_hides_a_footer_only_up_to_a_close_in_its_paragraph(self):
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        # With no '-->' after it, or one only past a blank line, which ends its paragraph, the
+        # '<!--' is text, and the footer shows.
+        for body in (f"Why `<!--` matters.\n\n{footer}", f"Why <!-- a note\n\n{footer}\n-->"):
+            with self.subTest(body=body):
+                self.assertEqual(self.added(body), {"type: bug", "semver: major"})
+        # A '-->' on a later line of its paragraph makes it a comment, which hides the footer.
+        hidden = f"Why <!-- a note\n{footer}\n-->"
+        self.assertEqual(self.added(hidden), {"type: bug", "semver: patch"})
+
+    def test_a_body_of_unclosed_comment_openers_labels_fast(self):
+        # Were each '<!--' to read ahead for its '-->', 10,000 of them would take seconds.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                self.assertEqual(self.added("Why.\n\n" + openers), {"type: bug", "semver: patch"})
+                self.assertLess(time.monotonic() - start, 1)
 
 
 SIZE_ENV = {
