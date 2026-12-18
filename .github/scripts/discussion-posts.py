@@ -616,15 +616,15 @@ def for_readers(risk):
 
 
 def human_date(stamp):
-    """An ISO date or time as a reader says it, such as December 13, 2026."""
+    """An ISO date or time as a reader says it, such as 13 December 2026."""
     day = datetime.date.fromisoformat(stamp[:10])
-    return f"{calendar.month_name[day.month]} {day.day}, {day.year}"
+    return f"{day.day} {calendar.month_name[day.month]} {day.year}"
 
 
 def day_of(stamp):
-    """An ISO date or time as a day within its month, such as December 13."""
+    """An ISO date or time as a day within its month, such as 13 December."""
     day = datetime.date.fromisoformat(stamp[:10])
-    return f"{calendar.month_name[day.month]} {day.day}"
+    return f"{day.day} {calendar.month_name[day.month]}"
 
 
 def plural(count, word, many=None):
@@ -1696,7 +1696,7 @@ class Run:
             counts.append(plural(len(releases), "release"))
         counts.append(plural(len(merged), "change") + " merged")
         message = [
-            f"Here's what happened in `{self.name}` in {month} ({start:%B} 1 to {last.day}): "
+            f"Here's what happened in `{self.name}` in {month} (1 to {last.day} {start:%B}): "
             f"{listed(counts)}, with "
             f"{plural(len(opened), 'issue')} opened and {len(closed)} closed. This post sums it "
             "up for anyone who wasn't following along."

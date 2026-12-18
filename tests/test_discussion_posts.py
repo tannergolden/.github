@@ -491,7 +491,7 @@ class ReleasePost(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         self.assertTrue(
             announcement.startswith(
-                "**v2.0.0** of `x` is out, published on December 1, 2026. It holds 2 changes "
+                "**v2.0.0** of `x` is out, published on 1 December 2026. It holds 2 changes "
                 "since v1.4.0: 1 feature and 1 security fix."
             )
         )
@@ -501,7 +501,7 @@ class ReleasePost(unittest.TestCase):
         self.assertNotIn("What's Changed", announcement)
         self.assertNotIn("What changed", announcement)
         self.assertEqual(
-            section(body, "📅 When It Takes Effect"), "Now: it was published on December 1, 2026."
+            section(body, "📅 When It Takes Effect"), "Now: it was published on 1 December 2026."
         )
         action = section(body, "✅ Action Needed")
         self.assertIn("- The `token` input is now `app-token`; rename it in each caller.", action)
@@ -916,7 +916,7 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("#### 🔀 Changes merged (2)", message)
         self.assertIn("- Add a flag (#12)", message)
         self.assertIn(
-            "in November 2026 (November 1 to 30): 1 release and 2 changes merged, with 4 issues "
+            "in November 2026 (1 to 30 November): 1 release and 2 changes merged, with 4 issues "
             "opened and 2 closed",
             message,
         )
@@ -1302,6 +1302,10 @@ class Helpers(unittest.TestCase):
         self.assertIn("risk & rollback", found)
         self.assertTrue(found["summary"].startswith("Renames"))
 
+    def test_a_date_reads_day_month_year_as_document_styling_sets(self):
+        self.assertEqual(posts.human_date("2026-12-06T09:00:00Z"), "6 December 2026")
+        self.assertEqual(posts.day_of("2026-12-13"), "13 December")
+
     def test_a_title_shows_as_words_and_each_mention_in_it_is_broken(self):
         # The title that showed a post adding what a title wrote: a mention and an image, and a
         # bracket that closed the link the title stood in.
@@ -1637,7 +1641,7 @@ class PostDetails(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         self.assertIn(
             "#### 📊 At a glance\n\n"
-            "- Published December 1, 2026, 30 days after v1.4.0 (November 1, 2026)\n"
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)\n"
             "- 2 pull requests from 2 people\n"
             "- 14 commits, 2 files changed: 105 lines added and 20 removed\n"
             "- 1 file to download, listed under Links",
@@ -1710,7 +1714,7 @@ class PostDetails(unittest.TestCase):
             message,
         )
         self.assertIn(
-            "- Add a flag (#12) by [person12](https://github.com/person12), November 20", message
+            "- Add a flag (#12) by [person12](https://github.com/person12), 20 November", message
         )
         self.assertIn(
             "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
@@ -1729,11 +1733,11 @@ class PostDetails(unittest.TestCase):
         )
         self.assertIn(
             f"**🔃 Pull requests open (1)**\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
-            "[person50](https://github.com/person50), open since November 28, 2026",
+            "[person50](https://github.com/person50), open since 28 November 2026",
             message,
         )
         self.assertIn(
-            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due December 20, 2026",
+            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due 20 December 2026",
             message,
         )
         self.assertNotIn("Saves and shares search filters", message)
@@ -1910,7 +1914,7 @@ class AddsValue(unittest.TestCase):
             "v1.4.0; the rest ship in a later release.",
             message,
         )
-        self.assertIn("- Add a flag (#12), November 20", message)
+        self.assertIn("- Add a flag (#12), 20 November", message)
         self.assertNotIn(") by [solo]", message)
         links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
         self.assertIn("is%3Amerged+base%3ADevelopment+merged%3A", links)
@@ -1923,7 +1927,7 @@ class AddsValue(unittest.TestCase):
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
             f"No release this month: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
-            "published October 3, 2026.",
+            "published 3 October 2026.",
             message,
         )
 
