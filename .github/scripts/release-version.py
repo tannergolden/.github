@@ -7,9 +7,12 @@ that merged each commit since the previous release. It then fails with the reaso
 breaks a rule, or writes the version, the previous release and the step between them to the step's
 outputs.
 
-A tag with a release, draft or published, has passed this check. A tag without one was refused,
-or its release was deleted: it sets no version to follow, but its number stays taken while the tag
-exists, so the next tag moves past it, as a wrong tag is answered with the next version.
+A tag with a published release, or a draft with notes, has passed this check: the release job
+writes notes into each draft it makes or fills in, and a build's draft has none until the job fills
+it in. Any other tag was refused, or its release was deleted: it sets no version to follow, but its
+number stays taken while the tag exists, so the next tag moves past it, as a wrong tag is answered
+with the next version. The check cannot tell who wrote a draft's notes, so a draft given notes by
+hand counts too.
 """
 
 import fnmatch
@@ -372,8 +375,9 @@ def propose(
         "changes": [],
         "hold": None,
         "problem": None,
-        # A tag whose release is a draft, which the release check counts, or a tag the check
-        # refused: Release preview's token lists no draft, so it cannot tell the two apart.
+        # A tag whose release is a draft with notes, which the release check counts, or a tag the
+        # check refused, with no release or a build's draft with none: Release preview's token
+        # lists no draft, so it cannot tell the two apart.
         "unpublished": anchor if anchor is not None and anchor not in released else None,
         "top": max(tags, key=lambda n: precedence(tags[n]), default=None),
         "waits": None,
@@ -441,7 +445,7 @@ def propose(
             )
         except Refused as refusal:
             proposal["problem"] = str(refusal)
-    # The check counts a draft release, which the preview cannot see, so the version waits while
+    # The check counts a draft with notes, which the preview cannot see, so the version waits while
     # one of these tags has no release the preview can see. Released, the highest version tag,
     # candidates aside, is the previous release the changes are measured from, and the highest of
     # all is one a release must reach and a candidate must rise above. A candidate that ranks
@@ -471,8 +475,8 @@ def propose(
             role = f"the latest candidate of v{text(core)}"
         # The version the note would give were the tag refused, named when it steps past the tag
         # and no other tag with no release the preview can see ranks above the previous release,
-        # or, with no previous release, when there is no other such tag: a draft among them could
-        # still refuse it.
+        # or, with no previous release, when there is no other such tag: a draft with notes among
+        # them could still refuse it.
         doubt = [n for n in tags if n != waits and n not in released]
         alone = all(
             base is not None and precedence(tags[n]) < precedence(tags[base]) for n in doubt
@@ -498,10 +502,10 @@ def waiting(waits, role, past):
     keep = f", or keep it and tag {past}, the next version past it" if past else ""
     return (
         f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
-        "release, and the job that writes this note cannot see drafts, so it cannot tell which "
-        f"version Release Tag would accept. If the release of {waits} is a draft, publish it. If "
-        f"Release Tag refused {waits}, delete the tag{keep}. The next run then brings this note "
-        "up to date."
+        "release once it has notes, as each draft it makes or fills in has, and the job that "
+        "writes this note cannot see drafts, so it cannot tell which version Release Tag would "
+        f"accept. If the release of {waits} is a draft with notes, publish it. If Release Tag "
+        f"refused {waits}, delete the tag{keep}. The next run then brings this note up to date."
     )
 
 
@@ -731,7 +735,14 @@ class History:
         return found
 
     def released(self):
-        return {r["tag_name"] for r in api(f"repos/{self.repo}/releases?per_page=100")}
+        """The tags whose release counts: a published one, or a draft with notes, as each draft
+        the release job makes or fills in has. A build's draft has none until the job fills it in,
+        so one left by a refused tag counts as no release."""
+        return {
+            r["tag_name"]
+            for r in api(f"repos/{self.repo}/releases?per_page=100")
+            if not r.get("draft") or r.get("body")
+        }
 
     def same_tree(self, rev, other):
         return git("rev-parse", f"{rev}^{{tree}}") == git("rev-parse", f"{other}^{{tree}}")

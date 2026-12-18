@@ -61,9 +61,9 @@ the job takes the one from the other repository, and the summary names the one i
 run that names none, or more than one it cannot choose between, fails before it checks anything.
 
 The version check reads the repository's version tags and their commits from the checkout. Through
-the API, it reads which tags have a GitHub release, draft or published, the tag's signature, and
-the labels of the pull request that merged each commit since the previous release. It holds the tag
-to these rules, in this order, and refuses it at the first one it breaks:
+the API, it reads which tags have a GitHub release, published or a draft with notes, the tag's
+signature, and the labels of the pull request that merged each commit since the previous release.
+It holds the tag to these rules, in this order, and refuses it at the first one it breaks:
 
 - **The name is a version.** The tag is `v` and a Semantic Versioning 2.0.0 version, such as
   `v1.4.0`. A pre-release must be a release candidate, `-rc.N` with N from 1, and is refused where
@@ -124,9 +124,12 @@ The step a tag needs comes from its changes:
   ships is no release. Otherwise the version must move from the previous release by at least that
   step, and may move further.
 
-A tag with a release, draft or published, has passed this check. A tag without one, such as one
-this job refused, sets no version to measure from. It still holds its number while it exists: the
-next version steps past it, and the next candidate counts on from it.
+A tag with a published release, or a draft with notes, has passed this check: the job writes notes
+into each draft it makes or fills in. A tag without one, such as one this job refused, sets no
+version to measure from, even where a build drafted its release, since that draft has no notes
+until the job fills them in. It still holds its number while it exists: the next version steps
+past it, and the next candidate counts on from it. The check cannot tell who wrote a draft's notes,
+so a draft given notes by hand counts too.
 
 The check's reads through the API are tried again after 10 seconds, then after 30, to ride out a
 brief outage. A `4xx` answer is not tried again, since it would come back the same. A read that

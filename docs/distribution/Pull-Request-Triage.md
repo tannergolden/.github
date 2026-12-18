@@ -271,8 +271,9 @@ release.
   another event, such as a push, follows before it ends. A note whose new base is neither of the two
   then stays: run the cancelled run again, since its event still holds the base change, or delete
   the note.
-- **A tag with no published release holds the note.** The release check counts a draft release, but
-  the job cannot see one, so it cannot tell a draft from a tag the check refused. The note gives no
+- **A tag with no published release holds the note.** The release check counts a draft release once
+  it has notes, as each draft it makes or fills in has, but the job cannot see one, so it cannot
+  tell such a draft from a tag the check refused, even one with a build's draft. The note gives no
   version while one of these tags has no published release: the highest version tag, the highest
   once candidates are set aside, and the latest candidate of the version a release or hotfix makes.
   A promotion into `prerelease-branch` does not wait on the highest version tag when that ranks
@@ -283,8 +284,8 @@ release.
   gives, so it holds nothing. The note says to publish the draft, or for a refused tag, to delete
   it. It also offers to keep the tag and tag the next version past it, which it names, when there is
   one and no other tag with no published release ranks above the previous release, or, with no
-  previous release, when there is no other such tag at all, since a draft among them could refuse
-  that version too.
+  previous release, when there is no other such tag at all, since a draft with notes among them
+  could refuse that version too.
 - **On the schedule**, it reads every open pull request into `prerelease-branch` or
   `release-branch`, and brings the note of each promotion and hotfix up to date.
 - **A failed read is tried again** after 10 seconds, then after 30, to ride out a brief outage. A
@@ -421,7 +422,7 @@ jobs:
 | `No version yet`                                                                                                                                                     | No version passes the release check, and the note says why                                                                          | Do what the note says, then let the next run bring it up to date                                                                                                    |
 | `A hotfix is a patch release, but this change calls for a <step> one. …`                                                                                             | The hotfix's labels or title call for more than a patch                                                                             | Make the change on the development branch, and release it with the next promotion                                                                                   |
 | `The pre-release branch holds changes <tag> was not validated with. …`                                                                                               | The pre-release branch moved on from the last candidate released for this version                                                   | Tag the candidate the note names on the pre-release branch, and validate it before this merges                                                                      |
-| `<tag> is the highest version tag, but it has no published release. …`, `… candidates aside, but …` or `<tag> is the latest candidate of v<version>, but …`          | The tag's release is a draft, which the job cannot see, or the release check refused the tag                                        | Publish the draft. For a refused tag, delete it, or keep it and tag the version the note names, if it names one. The next run brings the note up to date            |
+| `<tag> is the highest version tag, but it has no published release. …`, `… candidates aside, but …` or `<tag> is the latest candidate of v<version>, but …`          | The tag's release is a draft with notes, which the job cannot see, or the release check refused the tag                             | Publish the draft. For a refused tag, delete it, or keep it and tag the version the note names, if it names one. The next run brings the note up to date            |
 | `#<n>: its head could not be fetched.`                                                                                                                               | The pull request's head was not in the checkout, and fetching it failed, so it got no note                                          | Run the job again                                                                                                                                                   |
 | `not written, since the token cannot comment: <error>`                                                                                                               | GitHub refused the comment with a `403` that is no rate limit, so the job left a notice and passed                                  | Check that the calling job grants `pull-requests: write`, then run the job again. The note there stays as it was                                                    |
 | `#<n>: the note could not be written: <error>`                                                                                                                       | Writing the note failed another way, such as on a server error, a rate limit or a note too long                                     | Run the job again. The note there stays as it was                                                                                                                   |
