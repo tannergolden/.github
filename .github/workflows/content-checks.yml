@@ -283,13 +283,23 @@ jobs:
 
           def yaml_kind(text):
               """Whether a YAML document holds a mapping, a string or something else, read from where
-              its value starts, past comments, the document marker, tags and anchors. A value that
-              starts as no mapping does, such as an alias, counts as a string."""
+              its value starts, past comments, the document marker and anchors. A tag makes a number
+              or a boolean a string, as !!str 123 and even an unknown !x 123 do, and a %TAG directive
+              renames the tags, so a value with a tag before it, or any value in a file with a %TAG
+              directive, counts as a string. So does a value that starts as no mapping does, such as
+              an alias."""
               lines = text.lstrip("\ufeff").splitlines()
+              if any(line.startswith("%TAG") for line in lines):
+                  return "string"
+              tagged = False
               for number, line in enumerate(lines):
-                  rest = re.sub(r"^(---(?=\s|$))?\s*([!&]\S*\s*)*", "", line.strip())
+                  start = re.match(r"(---(?=\s|$))?\s*((?:[!&]\S*\s*)*)", line.strip())
+                  tagged = tagged or any(token[0] == "!" for token in start[2].split())
+                  rest = line.strip()[start.end():]
                   if not rest or rest[0] in "#%" or rest == "...":
                       continue
+                  if tagged:
+                      return "string"
                   if rest[0] == "{" or re.match(r"\?(\s|$)", rest):
                       return "mapping"
                   if rest[0] == "[" or re.match(r"-(\s|$)", rest):
@@ -304,7 +314,7 @@ jobs:
                       return "mapping"
                   more = [l.strip() for l in lines[number + 1:] if l.strip() and l.strip()[0] != "#"]
                   return "other" if yaml_plain.fullmatch(" ".join([plain] + more)) else "string"
-              return "other"
+              return "string" if tagged else "other"
 
           def prettier_string(name, text):
               """Whether a .prettierrc file holds only a string, read in the format its name gives."""
