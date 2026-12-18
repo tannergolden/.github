@@ -86,7 +86,10 @@ environment allows, so no pull request's run can read it.
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
-public run page. A name the run cannot find stops it before it reads or changes anything.
+public run page. A name the run cannot find stops it before it reads or changes anything, and the
+error repeats that name. So does a private repository named by its own name, but its error gives
+only its label: the run reads the input from its event, which the runner does not print, so the log
+never shows the name.
 
 - **Run it when you create a repository**, before its first pull request, and again whenever one of
   the three standards changes.
@@ -184,6 +187,7 @@ This repository's run logs are public, so the summary and the log name a private
 | A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                       |
 | `❌ could not read it (…)`                                                      | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again              |
 | `The repositories input names none of the account's repositories`               | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label |
+| `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place   |
 | `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |

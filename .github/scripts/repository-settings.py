@@ -2,16 +2,18 @@
 
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels,
-reports what differs, and, when APPLY is true, changes it. REPOSITORIES limits a run to the
-repositories it names, and REMOVE_RULESETS deletes the rulesets it creates instead. Run by the
-Settings workflow.
+reports what differs, and, when APPLY is true, changes it. The workflow's repositories input
+limits a run to the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates
+instead. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
 public. A private repository's notes count the workflows, branches and checks they mean rather
 than name them, and its number takes the place of its name wherever a note or an error repeats
 it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides a masked
 value wherever it appears, even inside other words, so a short name masked alone would leave gaps
-across the whole log that show what it is.
+across the whole log that show what it is. The repositories input comes from the event file, not
+the step's env: block, which the runner prints before anything is masked, and a private repository
+named there by its own name stops the run.
 """
 
 import base64
@@ -23,16 +25,27 @@ import subprocess
 import sys
 import urllib.parse
 
+
+def dispatch_input(name):
+    """An input of the run, from the event file GITHUB_EVENT_PATH names, or empty without one. A
+    step's env: block would carry it too, but the runner prints that block in the public log before
+    the script can mask anything."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as event:
+        return str((json.load(event).get("inputs") or {}).get(name) or "")
+
+
 OWNER = os.environ["OWNER"]
 DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
 # Delete the rulesets the run creates, and read or change nothing else.
 REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
-# Only these repositories, by name or by the summary's "private repository N"; empty is every one.
+# Only these repositories: a public one by its name, alone or after its owner's, and a private one
+# only by the summary's "private repository N", since the log is public. Empty is every one.
 REPOSITORIES = [
-    entry.strip()
-    for entry in re.split(r"[,\n]", os.environ.get("REPOSITORIES", ""))
-    if entry.strip()
+    entry.strip() for entry in re.split(r"[,\n]", dispatch_input("repositories")) if entry.strip()
 ]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
@@ -1419,11 +1432,25 @@ def main():
 
     total = len(repos)
     if REPOSITORIES:
-        # A private repository may be named by its number, which keeps its name off the run page.
+        wanted = {entry.lower() for entry in REPOSITORIES}
+        # A private repository is named by its number, which keeps its name off the public log. One
+        # named by its own name stops the run, and the error gives only its number.
+        by_name = [
+            label(r)
+            for r in sorted(repos, key=lambda r: r["id"])
+            if r["private"] and wanted & {r["full_name"].lower(), r["name"].lower()}
+        ]
+        if by_name:
+            which = ", ".join(by_name)
+            sys.exit(
+                f"::error title=Repository settings::The repositories input names {which} by "
+                "name, and the public log must never show a private repository's name. Write "
+                f"{which} instead. Nothing was read or changed."
+            )
+
         def names(repo):
             return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
 
-        wanted = {entry.lower() for entry in REPOSITORIES}
         unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
         if unknown:
             sys.exit(
