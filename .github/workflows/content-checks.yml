@@ -278,7 +278,8 @@ jobs:
           # not read as null, a boolean or a number. In JSON5, each comment before the value is read
           # to its end and never given back, so a quote inside one counts for nothing, and a long
           # run of slashes or comments is read once rather than once for each way to split it.
-          json5_string = re.compile(r"""(?:\s+|//[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+["']""")
+          # JSON5 reads U+FEFF as white space anywhere in the file, where Python's \s does not.
+          json5_string = re.compile(r"""(?:[\s\ufeff]+|//[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+["']""")
           yaml_plain = re.compile(r"~|null|Null|NULL|true|True|TRUE|false|False|FALSE|[-+]?[0-9]+|0o[0-7]+"
                                   r"|0x[0-9a-fA-F]+|[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?"
                                   r"|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)")

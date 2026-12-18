@@ -207,6 +207,25 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
         self.assertEqual(refused, {"b/.prettierrc.json5": "names a shared configuration package"})
         self.assertEqual(result.code, 1, result.log)
 
+    def test_a_byte_order_mark_inside_json5_is_white_space(self):
+        # JSON5 reads U+FEFF as white space anywhere, not only at the start of the file, so b holds
+        # only a package name, as does c, after a no-break space. a is settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "\ufeff/* c */\ufeff\ufeff{semi: false}\n",
+                "b/.prettierrc.json5": "// c\n\ufeff'@acme/prettier-config'\n",
+                "c/.prettierrc.json5": "\u00a0'@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(
+            refused,
+            {
+                "b/.prettierrc.json5": "names a shared configuration package",
+                "c/.prettierrc.json5": "names a shared configuration package",
+            },
+        )
+        self.assertEqual(result.code, 1, result.log)
+
     def test_long_runs_of_json5_comments_are_read_in_one_pass(self):
         # Read once for each way to split it into comments, a run of 40 slashes took 8.7 seconds,
         # each slash more about 1.6 times as long, and 22 empty block comments half a second,
