@@ -130,7 +130,8 @@ reads `upkeep only` in their place, and one that holds no change ends at `releas
 
 A person who publishes a release can link a discussion to it. The job then fills in that
 discussion, its title included, rather than start a second. Where the job's token can't edit it,
-the job posts the release post as a reply under it, without the form's checkboxes, and only once.
+the job posts the release post as a reply under it, without the form's checkboxes, and only once:
+a run that repeats finds the reply among the discussion's 100 oldest or 100 newest comments.
 
 **On a pushed tag**, the job posts the tag's release the same way, when the
 [Release](../distribution/Release.md) workflow published it at once. A release that run's

@@ -1151,12 +1151,17 @@ class Run:
         url = release.get("discussion_url")
         if url:
             owner, name = self.repo.split("/")
+            # The oldest and the newest comments, where a reply the workflow made shows. The job
+            # runs as the release is published, so the reply is mostly among the oldest, but a
+            # re-run after a failed run can make it after others have commented. A reply with 100
+            # or more comments on each side goes unseen.
             discussion = self.api.graphql(
                 """query($owner: String!, $name: String!, $number: Int!) {
                   repository(owner: $owner, name: $name) {
                     discussion(number: $number) {
                       id number url viewerCanUpdate
-                      comments(first: 100) { nodes { body author { login } } }
+                      oldest: comments(first: 100) { nodes { body author { login } } }
+                      newest: comments(last: 100) { nodes { body author { login } } }
                     }
                   }
                 }""",
@@ -1240,9 +1245,14 @@ class Run:
 
     def reply_to_release(self, discussion, body, key):
         """Post the release post, composed as a reply, on a discussion the workflow can't edit,
-        once: a reply counts only if the workflow's own account wrote it."""
+        unless the discussion's 100 oldest or 100 newest comments hold the reply already. A reply
+        counts only if the workflow's own account wrote it."""
         marker = MARKER.format(kind="release", key=key)
-        replies = ((discussion.get("comments") or {}).get("nodes")) or []
+        replies = [
+            reply
+            for end in ("oldest", "newest")
+            for reply in ((discussion.get(end) or {}).get("nodes") or [])
+        ]
         mine = [reply for reply in replies if self.wrote(reply.get("author"))]
         if any(marker in (reply.get("body") or "") for reply in mine):
             print(f"The release post {key} is a reply on {discussion['url']} already.")

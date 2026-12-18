@@ -147,6 +147,15 @@ class FakeGitHub:
             return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         if "discussion(number" in query:
             found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
+            # Each comments field the query asks for, under its alias, as GitHub gives it: so
+            # many first or last.
+            asked = re.findall(r"(?:(\w+): )?comments\((first|last): (\d+)\)", query)
+            if found and asked and "comments" in found:
+                nodes = found["comments"]["nodes"]
+                found = {key: value for key, value in found.items() if key != "comments"}
+                for alias, end, count in asked:
+                    some = nodes[: int(count)] if end == "first" else nodes[-int(count) :]
+                    found[alias or "comments"] = {"nodes": some}
             return {"repository": {"discussion": found}}
         if "states: [OPEN]" in query:
             nodes = [d for d in self.discussions if not d.get("closed")]
@@ -714,6 +723,30 @@ class ReleasePost(unittest.TestCase):
         fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [posted]})
         run(fake, "release", self.event())
         self.assertEqual(fake.mutations, [])
+
+    def test_a_release_reply_after_100_comments_is_not_made_twice(self):
+        # A re-run after a failed run can reply after people have commented: a run that repeats
+        # finds the reply among the 100 newest comments.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [someone] * 120 + [posted] + [someone] * 30
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
+
+    def test_a_release_reply_before_100_comments_is_not_made_twice(self):
+        # The job runs as the release is published, so its reply mostly comes before anyone
+        # comments: a run that repeats finds it among the 100 oldest, however many follow it.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [posted] + [someone] * 150
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
 
     def test_a_marker_counts_only_in_the_workflow_s_own_reply(self):
         # Someone's comment that copies the marker doesn't stand in for the release post.
