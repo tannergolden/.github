@@ -9,7 +9,7 @@ name: CI Failure
 on:
   workflow_call:
     inputs:
-      label:
+      failure-label:
         description: >-
           The label the tracking issue carries. It is added only if it already exists. Empty is
           not supported.
@@ -47,7 +47,7 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
           SERVER: ${{ github.server_url }}
-          LABEL: ${{ inputs.label }}
+          LABEL: ${{ inputs.failure-label }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
