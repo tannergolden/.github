@@ -2878,5 +2878,45 @@ class NoReleaseTypes(unittest.TestCase):
                 self.assertEqual((listed["type"], listed["default"]), ("string", rv.NO_RELEASE))
 
 
+def resolved(expression, values):
+    """An env value written ${{ a || b || ... }}, as GitHub reads it: the first operand that is
+    not empty."""
+    operands = expression.removeprefix("${{").removesuffix("}}").split("||")
+    return next((values[name.strip()] for name in operands if values[name.strip()]), "")
+
+
+@needs_yq
+class TagBranches(unittest.TestCase):
+    def test_the_check_and_the_preview_default_to_the_same_branches(self):
+        """A caller that passes neither branch gets the same two from Release and from Pull
+        Request Triage: Release and Preview, where Releases & Versioning puts every tag."""
+        for workflow in ("release.yml", "pull-request-triage.yml"):
+            with self.subTest(workflow=workflow):
+                listed = inputs_of(workflow)
+                defaults = (
+                    listed["release-branch"]["default"],
+                    listed["prerelease-branch"]["default"],
+                )
+                self.assertEqual(defaults, ("Release", "Preview"))
+
+    def test_an_empty_branch_falls_back_to_the_release_branch_then_the_default_branch(self):
+        # A repository that tags on its default branch alone passes both empty.
+        _, env = step("release.yml", "release", "Verify the tag")
+        defaults = {name: spec.get("default") for name, spec in inputs_of("release.yml").items()}
+        for passed, branches in (
+            ({}, ("Release", "Preview")),
+            ({"release-branch": "", "prerelease-branch": ""}, ("main", "main")),
+            ({"prerelease-branch": ""}, ("Release", "Release")),
+            ({"release-branch": "Stable"}, ("Stable", "Preview")),
+        ):
+            with self.subTest(passed=passed):
+                values = {f"inputs.{name}": value for name, value in {**defaults, **passed}.items()}
+                values["github.event.repository.default_branch"] = "main"
+                found = tuple(
+                    resolved(env[name], values) for name in ("RELEASE_BRANCH", "PRERELEASE_BRANCH")
+                )
+                self.assertEqual(found, branches)
+
+
 if __name__ == "__main__":
     unittest.main()
