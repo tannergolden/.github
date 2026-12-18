@@ -68,11 +68,15 @@ A pull request the check flags passes in one of three ways, and the run lists ea
 - **It says it is breaking**, with a `!` before the colon of its title or a `BREAKING CHANGE:`
   footer in its description, as [Conventional Commits][conventional] marks one. Pull Request Triage
   then labels it `semver: major`.
-- **It says why no caller breaks**, with a line in its description that starts `Not breaking:` and
-  gives the reason, such as a renamed job that no ruleset requires. [Validation][pr-validation] asks
-  for that line.
+- **It says why no caller breaks**, with a line in its description's Validation section that starts
+  `Not breaking:` and gives the reason, such as a renamed job that no ruleset requires.
+  [Validation][pr-validation] asks for that line.
 - **It is a promotion**, or the back-merge, from one long-lived branch of this repository to
   another. Each change in it was judged on the topic pull request that brought it.
+
+The check reads the description as
+[Pull Request Checks](Pull-Request-Checks.md#conventional-commits) does, so a footer or a
+`Not breaking:` line in an HTML comment or a code fence counts for nothing.
 
 A topic pull request runs the base's copy of the script, so a pull request that edits the script
 cannot loosen the check on itself. A promotion runs the copy it carries.
