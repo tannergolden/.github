@@ -35,6 +35,7 @@ ENV = {
     "PREFIX": "status: ",
 }
 CLOSED = {"EVENT": "issues", "ACTION": "closed", "ISSUE_NUMBER": "5", "STATE_REASON": "completed"}
+REOPENED = {**CLOSED, "ACTION": "reopened", "STATE_REASON": "reopened"}
 SWEEP = {"EVENT": "schedule", "ACTION": ""}
 # Every label exists, every label change goes through, and no open issue is in review.
 LABELS = route(r"^repos/owner/repo/labels/", {})
@@ -516,6 +517,55 @@ class IssueStatus(unittest.TestCase):
                     result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
                 )
                 self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
+
+    def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
+        cases = {
+            "none": (answer(), "none | reopened |"),
+            link("pull", 13): (
+                answer(open_pulls=[pull(13, ref(5, RELEASE))]),
+                f"`status: needs review` | reopened; {link('pull', 13)} is open for review |",
+            ),
+        }
+        for closing, (found, change) in cases.items():
+            with self.subTest(closing):
+                labels = issue_labels(5, RELEASE, "type: bug")
+                result = self.status([found, labels, LABELS, *WRITES], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        "### ✅ Issue status: 1 issue updated\n\n"
+                        f"{link('issues', 5)} reopened, so its work goes on and no release waits "
+                        "to ship it: it loses `status: awaiting release`. While an open pull "
+                        "request closes it, it takes the status those pull requests would set: "
+                        "`status: needs review` while one is open for review, else "
+                        "`status: in progress`.\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn(
+                    f"- **Event:** `issues`, `reopened`\n- **Issue:** {link('issues', 5)}, "
+                    f"reopened\n- **Open pull requests closing it:** {closing}\n",
+                    result.summary,
+                )
+                self.assertIn(
+                    f"| {link('issues', 5)} | `status: awaiting release` | {change}", result.summary
+                )
+
+    def test_a_reopened_issue_with_nothing_to_change_says_why(self):
+        cases = {
+            "No open pull request closes it, and it does not carry `status: awaiting release`.": [],
+            "It has that status already.": [pull(13, ref(5, REVIEW))],
+        }
+        for quiet, open_pulls in cases.items():
+            with self.subTest(quiet):
+                found = [answer(open_pulls=open_pulls), issue_labels(5, "type: bug")]
+                result = self.status([*found, LABELS, *WRITES], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual([call for call in result.calls if "-X" in call], [])
+                self.assertTrue(
+                    result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+                )
+                self.assertIn(f"else `status: in progress`. {quiet}\n", result.summary)
 
     def tagged(self, shipped):
         """A repository whose tag v1.0.0 holds one fix and not a later one, and one closed issue

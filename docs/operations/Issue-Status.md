@@ -63,6 +63,7 @@ which a caller can change through the inputs below.
 | An issue closed as completed by hand, with no commit or pull request                  | Takes off `status: needs review` and `status: in progress`, since the work is done and no release here ships it, and leaves any other status label |
 | An issue closed as completed any other way                                            | Changes nothing, since no release here ships the change: a project's workflow, or a change from another repository, closed it                      |
 | An issue closed for any other reason, such as not planned or a duplicate              | Takes off `status: needs review` and `status: in progress`, since no pull request will finish it, and leaves any other status label                |
+| An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would   |
 | A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                              |
 | A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                   |
 | The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                            |
@@ -77,7 +78,8 @@ has nothing to change, it passes, marked ➖, and its summary says why. It works
   closes.
 - **A person's hold stands until the work is done.** An issue marked `status: blocked` or
   `status: on hold` keeps its status labels as they are, and the summary lists it under
-  **Kept by hand**. The one exception is a change merged here closing it. The work is then done, so
+  **Kept by hand**. A reopen still takes `status: awaiting release` off, since no release waits to
+  ship an open issue. Only a change merged here closing it ends the hold. The work is then done, so
   it takes `status: awaiting release` in place of every other status label, the hold included.
 - **Only a change made here waits for a release here.** An issue's closing commit is the merge
   commit of the pull request, or the commit, that closed it. An issue that a change from another
@@ -137,10 +139,11 @@ It fails, marked ❌, when:
 label, ⚠️ that a label was missing, ➖ that it changed none, and ❌ that it failed. A line below says
 what the event asks for, and why nothing changed when nothing did. Then come the event and what the
 run read, such as the pull request and how many open issues here it closes. On a release, these
-lines count the closed issues carrying `status: awaiting release`, and those the release ships.
-Then, where they apply:
+lines count the closed issues carrying `status: awaiting release`, and those the release ships. On
+a reopened issue, they name the open pull requests that close it. Then, where they apply:
 
-- **Kept by hand** lists each issue a hold kept as it was.
+- **Kept by hand** lists each issue a hold kept as it was, but for `status: awaiting release`,
+  which a reopen takes off.
 - **Missing label** names each label the repository lacks, and the issues left without it.
 - **Changes** is a table of each issue whose labels changed, from what to what, and why: the pull
   request, commit or release behind it.
@@ -240,7 +243,7 @@ jobs:
 | `Checking out the history failed, so no issue's status was changed; that step's log says why.`                                             | On a full release or a tag push, the Check out the history step failed, so the job changed no label                            | Read that step's log, fix the cause, and run the job again                                                                                                                          |
 | `This run's token is read-only, as for a fork, so the issues' labels stay.`                                                                | A pull request from a fork started the run, and its token cannot set a label. The job passes                                   | Nothing: the daily catch-up sets the status of the issues it closes while it is open                                                                                                |
 | `It closes no open issue here.`                                                                                                            | The pull request names no open issue in this repository as one it closes                                                       | Add a keyword for each issue it closes to its description, such as `Closes: #123`, as [The Title & Body][title-body] sets. The next event on it, or the catch-up, sets their status |
-| `Kept by hand: <issues>: a person marked each one, so its status labels stay`                                                              | Each issue listed carries `status: blocked` or `status: on hold`, so the job left its status labels as they were               | Take the mark off once the work resumes. The next event, or the catch-up, then sets its status                                                                                      |
+| `Kept by hand: <issues>: a person marked each one, so its status labels stay`                                                              | Each carries `status: blocked` or `status: on hold`, so the job kept every status label except the release label on a reopen   | Take the mark off once the work resumes. The next event, or the catch-up, then sets its status                                                                                      |
 | `not closed by a change here, labels kept`                                                                                                 | The issue closed as completed, but by a project's workflow or by a change from another repository, which no release here ships | Take off any status label that no longer holds, as [Status & Lifecycle][status-lifecycle] sets. The job leaves them to you                                                          |
 | `no published release yet, labels kept`                                                                                                    | A version tag was pushed, and its release is a draft, or there is none                                                         | Publish the release, as [Cutting A Release](../distribution/Versioning-&-Rollout.md#-cutting-a-release) sets out, which runs the job again                                          |
 | `a prerelease, labels kept`                                                                                                                | The release is a prerelease, which ships nothing                                                                               | Nothing: the full release that holds the fix takes the label off                                                                                                                    |
