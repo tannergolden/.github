@@ -1311,8 +1311,9 @@ class Repository:
         """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull
         requests, or default setup once it has found a language. None when default setup cannot be
         read, which an error says."""
+        advanced = self.advanced_codeql()
         for path, wf in self.default_branch_workflows():
-            if path in self.advanced_codeql():
+            if path in advanced:
                 on = wf.get("on", wf.get(True))
                 if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
                     return True
@@ -1326,7 +1327,17 @@ class Repository:
                 f"{status} {message(setup)}"
             )
             return None
-        return setup.get("state") == "configured" and bool(setup.get("languages"))
+        if setup.get("state") == "configured" and setup.get("languages"):
+            return True
+        if not advanced:
+            # Default setup finds the languages in its first analysis, after this run, so only a
+            # later run can add the rule.
+            self.note(
+                "CodeQL default setup has found no language yet, so Integration leaves out code "
+                "scanning: start another run once CodeQL's first analysis has finished (Branch "
+                "Protection)"
+            )
+        return False
 
     def run(self):
         # Actions comes before security, since CodeQL default setup needs Actions on.
