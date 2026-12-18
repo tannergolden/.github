@@ -1986,6 +1986,30 @@ class AddsValue(unittest.TestCase):
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
 
+    def test_a_first_release_tagged_with_build_metadata_reads_its_history(self):
+        # A query reads a + as a space, so the tag goes into the history read encoded. Read as
+        # "v2.0.0 build.5", the tag named no commit, and the post listed no change.
+        release = ReleasePost("run")
+        fake = release.fake()
+        tag = "v2.0.0+build.5"
+        fake.routes[f"repos/{REPO}/releases/9"]["tag_name"] = tag
+        fake.routes[f"repos/{REPO}/releases"] = [
+            {"tag_name": tag, "published_at": "2026-12-01T09:00:00Z"}
+        ]
+        fake.routes[f"repos/{REPO}/commits?sha=v2.0.0%2Bbuild.5&per_page=100&page=1"] = [
+            {"sha": "sha20", "commit": {"message": "chore(promotion): 🚀 promote"}},
+            {"sha": "sha13", "commit": {"message": "fix(api): 🐛 x\n\nWhy."}},
+        ]
+        run(fake, "release", release.event())
+        announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+        self.assertIn(
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
+            announcement,
+        )
+        self.assertIn(
+            "#### 📊 At a glance\n\n- 2 pull requests from 2 people\n- 2 commits", announcement
+        )
+
     def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
         # The first release's history is read up to five pages of 100 commits. When it goes on
         # past them, or a page fails to read, the counts are of the commits read, not the total.
