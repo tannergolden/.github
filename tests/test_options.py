@@ -136,7 +136,7 @@ class Summary(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["rulesets"] = (200, in_line_rulesets())
-        routes["labels"] = (200, in_line_labels(m))
+        routes["labels"] = (200, in_line_labels())
         code, summary, _ = run_main(m, Account(m, names=("a",), private=(), routes=routes))
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
         # The fake repository has no workflows, so this note is the one line left.
