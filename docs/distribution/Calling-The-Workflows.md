@@ -256,17 +256,23 @@ request that adds the callers, or before it:
 
 ## 🔍 Checking The Result
 
-1. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
+1. **Run** the ⚙️ Settings workflow in this repository before the pull request that adds the
+   callers, with **Repositories** naming the repository and **Mode** on **Report what differs**, as
+   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out.
+2. **Read** its summary for what it would change. Applying the settings turns on GitHub's rule that
+   every action be pinned to a full commit SHA, so first pin the actions in the repository's own
+   workflows. Then run it again with **Apply the settings**. A report changes nothing, so only this
+   run creates the labels the callers' jobs set, such as the size labels, before the first pull
+   request needs them. Until the callers reach the default branch, it may warn that the rulesets
+   leave the status checks rule out.
+3. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
    its checks show each check of the 🔀 Pull Request caller, named as the table above shows. Only
    the `ci-failure / CI failure` check of a workflow of the repository's own shows as skipped.
-2. **Merge** it once every check passes.
-3. **Run** the ⚙️ Settings workflow in this repository, with **Repositories** naming the repository
-   and **Mode** on **Report what differs**, as
-   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out. It reads the
-   callers from the default branch, so run it after the merge.
-4. **Read** its summary for each ruleset it would create or update, then run it again with
-   **Apply the settings**.
-5. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
+4. **Merge** it once every check passes.
+5. **Run** the settings workflow again, on **Report what differs** and then on
+   **Apply the settings**. It reads the callers from the default branch, so after the merge, its
+   rulesets require the checks the table above lists.
+6. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
    **Actions** tab, to see the daily sweeps pass before their first scheduled run.
 
 ---
