@@ -848,6 +848,14 @@ jobs:
               rule = "back-merge" if (head, base) == ("Release", "Development") else "promotion"
               if (head, base) not in promotions:
                   problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and only Release merges back, into Development")
+              # Experimental is promoted once, as development starts, while it is still the default
+              # branch. Nothing else is promoted before then, and Experimental never is after.
+              elif rule == "promotion" and head == "Experimental" and default != "Experimental":
+                  problems.append("Experimental does not merge into Development once it is no longer the default branch: "
+                                  "it is promoted only once, as development starts")
+              elif rule == "promotion" and head != "Experimental" and default == "Experimental":
+                  problems.append(f"{head} does not merge into {base} while Experimental is the default branch: "
+                                  "the one promotion before development starts is Experimental into Development")
           else:
               if os.environ["PR_AUTHOR"] in tools:
                   m = re.match(r"^(?P<type>[a-z]+)/", head)
@@ -878,8 +886,8 @@ jobs:
 
           rules = {
               "Archived": "Archived takes no pull requests.",
-              "promotion": "A promotion goes one tier up: Experimental into Development, Development into Preview, "
-                           "Preview into Release.",
+              "promotion": "A promotion goes one tier up: Experimental into Development once, while it is the default "
+                           "branch, as development starts; after that, Development into Preview and Preview into Release.",
               "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
               "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
               "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
