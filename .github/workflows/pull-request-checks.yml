@@ -528,10 +528,12 @@ jobs:
               elif scope is not None and not scope_form.match(scope):
                   found.append(f"scope '{scope}' is not a kebab-case noun")
               subject = m.group("subject")
+              # GitHub trims a pull request's title, so an emoji with no subject after it comes
+              # without its space, as the only word.
               words = subject.split(" ", 1)
-              count = emoji_count(words[0]) if len(words) == 2 else 0
+              count = emoji_count(words[0])
               if count:
-                  subject = words[1]
+                  subject = words[1] if len(words) == 2 else ""
               if require_emoji and emoji and count > 1:
                   found.append(f"has {count} emoji between the colon and the subject, not one")
               elif require_emoji and emoji and not count:
