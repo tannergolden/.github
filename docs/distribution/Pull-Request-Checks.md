@@ -77,8 +77,7 @@ It checks every commit the pull request adds, merge commits included, except the
   empty by default, so bots sign off like people.
 - **A promotion's commits.** When the head branch is one of `long-lived-branches`, in the same
   repository as the base, the job passes without reading a commit. Its commits were checked when
-  they merged. The default list takes in `Release`, so the back-merge counts as one. A fork's
-  branch of the same name is no promotion, and its commits are checked.
+  they merged. A fork's branch of the same name is no promotion, and its commits are checked.
 
 A merge commit needs its sign-off too: add it with `git merge --signoff`, since `-s` there picks a
 merge strategy.
@@ -155,12 +154,13 @@ summary's **Rules** line shows what held on the run. It applies the standard thi
 It checks every commit the pull request adds, merge commits included, except these:
 
 - **A promotion's commits.** When the head branch is one of `long-lived-branches`, in the same
-  repository, the job checks only the title and description. The default list takes in `Release`,
-  so the back-merge counts as one.
+  repository, the job checks only the title and description.
 - **Commits already on another long-lived branch.** The job compares the base with each other
   branch in `long-lived-branches`. It leaves out each commit one of them holds, which was checked
   when it merged there. A branch the repository lacks holds none. A branch it cannot compare leaves
-  its commits to be checked, and the job warns.
+  its commits to be checked, and the job warns. So a back-merge, from a
+  `chore/back-merge-<x>-<y>-<z>` branch, has the commits it brings from `Release` left out, and
+  its own, such as its merge commit, checked.
 - **Commits by an exempt login.** Each login in `conventional-commits-exempt-authors` is left out,
   and its pull request title has no length limit, though its form is still checked. The list is
   empty by default.
@@ -195,18 +195,20 @@ It follows the long-lived branches Branching Strategy & Workflow names: `Experim
 list gives neither their order nor their roles. The first rule that applies, in this order, judges
 the pull request, and the summary names it:
 
-| Rule           | Applies when                                                                | Passes when                                                                                                                                                                              |
-| :------------- | :-------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Archived`     | The base is `Archived`                                                      | Never: `Archived` takes no pull requests                                                                                                                                                 |
-| `back-merge`   | The head is `Release` in the same repository, and the base is `Development` | Always                                                                                                                                                                                   |
-| `promotion`    | The head is any other long-lived branch in the same repository              | It goes one tier up: `Experimental` into `Development` while `Experimental` is the default branch, or `Development` into `Preview` or `Preview` into `Release` while it is not           |
-| `hotfix`       | The head starts with `hotfix/`                                              | The base is `Release`                                                                                                                                                                    |
-| `topic branch` | Any other head, a fork's included                                           | The base is the default branch, `Experimental`, or a branch that is not long-lived, such as the topic branch it stacks on. Never `Preview` or `Release`, whichever branch is the default |
+| Rule           | Applies when                                                      | Passes when                                                                                                                                                                              |
+| :------------- | :---------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Archived`     | The base is `Archived`                                            | Never: `Archived` takes no pull requests                                                                                                                                                 |
+| `back-merge`   | The head is `chore/back-merge-<x>-<y>-<z>` in the same repository | The base is `Development`                                                                                                                                                                |
+| `promotion`    | The head is a long-lived branch in the same repository            | It goes one tier up: `Experimental` into `Development` while `Experimental` is the default branch, or `Development` into `Preview` or `Preview` into `Release` while it is not           |
+| `hotfix`       | The head starts with `hotfix/`                                    | The base is `Release`                                                                                                                                                                    |
+| `topic branch` | Any other head, a fork's included                                 | The base is the default branch, `Experimental`, or a branch that is not long-lived, such as the topic branch it stacks on. Never `Preview` or `Release`, whichever branch is the default |
 
 It checks the names too:
 
 - **A topic or hotfix branch** is named `<type>/<topic>`: a type from `types`, or `hotfix`, then
   lowercase words or digits joined by hyphens.
+- **A back-merge branch** is named after the hotfix it brings back, with hyphens for the dots of
+  its version: `chore/back-merge-1-4-1` for `v1.4.1`. The name passes whatever `types` holds.
 - **A tool's branch** needs only to start with a type from `types` and a `/`, in lowercase. The rest
   holds the dependency's name and version. The tools are the logins in `tool-branch-authors`, which
   holds `dependabot[bot]` by default.
@@ -348,8 +350,9 @@ or description by editing the pull request, and its checks run again.
 | `'…' must start with '<type>/' and be in lowercase; set the tool's branch name prefix`                  | A tool in `tool-branch-authors` named the branch without a type, or with a capital                                                   | Set the tool's branch name prefix, as [Dependency Management][dependency-management] sets for Dependabot                                                                                                                      |
 | `'…' differs from a long-lived branch's name only in letter case`                                       | The head or the base takes a long-lived branch's name in other letter case                                                           | Name a topic branch `<type>/<topic>`, and target a long-lived branch by its exact name                                                                                                                                        |
 | `a hotfix branch merges into Release, not …`                                                            | A `hotfix/` branch targets a branch other than `Release`                                                                             | Change the base to `Release`, or move work that can wait to a `<type>/<topic>` branch                                                                                                                                         |
+| `a back-merge branch merges into Development, not …`                                                    | A `chore/back-merge-<x>-<y>-<z>` branch of the same repository targets a branch other than `Development`                             | Change the base to `Development`                                                                                                                                                                                              |
 | `a topic branch merges into …, or stacks on another topic branch, never into …`                         | A topic branch targets `Preview` or `Release`, even as the default branch, or `Development` while another branch is the default      | Change the base to a branch the message names. Put a fix for `Release` that cannot wait for the next promotion on a `hotfix/<topic>` branch                                                                                   |
-| `… does not merge into …: a promotion goes one tier up, and only Release merges back, into Development` | A long-lived branch targets a branch other than the tier above it                                                                    | Change the base to the tier above, as [How Work Moves][how-work-moves] sets out                                                                                                                                               |
+| `… does not merge into …: a promotion goes one tier up, and Release comes back into Development only …` | A long-lived branch targets a branch other than the tier above it, such as `Release` targeting `Development`                         | Change the base to the tier above, as [How Work Moves][how-work-moves] sets out. Bring a hotfix back into `Development` on a `chore/back-merge-<x>-<y>-<z>` branch, as [Hotfixes][hotfixes] sets out                          |
 | `Experimental does not merge into Development once it is no longer the default branch: …`               | `Experimental` targets `Development` after development started, when it holds spikes                                                 | Close it. Carry an idea proved on `Experimental` to `Development` on a topic branch cut from `Development`                                                                                                                    |
 | `… does not merge into … while Experimental is the default branch: …`                                   | A promotion other than `Experimental` into `Development`, while `Experimental` is the default branch                                 | Close it. When development starts, promote `Experimental` into `Development` first, as [The Default Branch By Phase][phases] sets out                                                                                         |
 | `Archived takes no pull requests`                                                                       | The base is `Archived`                                                                                                               | Close the pull request                                                                                                                                                                                                        |
@@ -380,6 +383,7 @@ or description by editing the pull request, and its checks run again.
 [branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 [how-work-moves]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-how-work-moves
 [phases]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-the-default-branch-by-phase
+[hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
 [naming]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#naming
 [pull-requests]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md
 [sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request

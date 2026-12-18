@@ -971,9 +971,13 @@ jobs:
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
           tools = {a.strip() for a in os.environ["TOOLS"].split(",") if a.strip()}
           long_lived = ["Experimental", "Development", "Preview", "Release", "Archived"]
-          # The promotions and the back-merge, each one tier up except the back-merge.
+          # The promotions, each one tier up.
           promotions = {("Experimental", "Development"), ("Development", "Preview"),
-                        ("Preview", "Release"), ("Release", "Development")}
+                        ("Preview", "Release")}
+          # The back-merge brings Release down into Development on a branch cut from Development and
+          # named after the hotfix's version, with hyphens for its dots: chore/back-merge-1-4-1 for
+          # v1.4.1. No pull request comes from Release itself.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           topic = re.compile(r"^(?P<type>[a-z]+)/[a-z0-9]+(?:-[a-z0-9]+)*$")
           problems = []
 
@@ -1007,16 +1011,22 @@ jobs:
           if base == "Archived":
               rule = "Archived"
               problems.append("Archived takes no pull requests")
+          elif back_merge.fullmatch(head) and same:
+              # A fork's branch of the same name is a topic branch.
+              rule = "back-merge"
+              if base != "Development":
+                  problems.append(f"a back-merge branch merges into Development, not {base}")
           elif head in long_lived and same:
-              rule = "back-merge" if (head, base) == ("Release", "Development") else "promotion"
+              rule = "promotion"
               if (head, base) not in promotions:
-                  problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and only Release merges back, into Development")
+                  problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and Release comes back "
+                                  "into Development only on a chore/back-merge-<x>-<y>-<z> branch")
               # Experimental is promoted once, as development starts, while it is still the default
               # branch. Nothing else is promoted before then, and Experimental never is after.
-              elif rule == "promotion" and head == "Experimental" and default != "Experimental":
+              elif head == "Experimental" and default != "Experimental":
                   problems.append("Experimental does not merge into Development once it is no longer the default branch: "
                                   "it is promoted only once, as development starts")
-              elif rule == "promotion" and head != "Experimental" and default == "Experimental":
+              elif head != "Experimental" and default == "Experimental":
                   problems.append(f"{head} does not merge into {base} while Experimental is the default branch: "
                                   "the one promotion before development starts is Experimental into Development")
           else:
@@ -1051,7 +1061,8 @@ jobs:
               "Archived": "Archived takes no pull requests.",
               "promotion": "A promotion goes one tier up: Experimental into Development once, while it is the default "
                            "branch, as development starts; after that, Development into Preview and Preview into Release.",
-              "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
+              "back-merge": "The back-merge is the one path back down: a branch named `chore/back-merge-<x>-<y>-<z>`, after the "
+                            "hotfix's version, brings Release into Development, and merges nowhere else.",
               "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
               "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
                               "branch it stacks on; never into Preview or Release"
