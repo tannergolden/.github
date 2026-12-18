@@ -176,6 +176,42 @@ calling job grant more, which breaks each caller that does not.
    workflow's jobs ask for, and the workflow can only lower it.
 4. **Run the breaking-change check** to see whether the change could break a caller.
 
+### Raising A Pinned Tool
+
+Dependabot moves the actions the workflows pin, but not the tools their steps download, nor the
+Node.js major that Content Checks sets up. Check those by hand once a month, as
+[Version Updates][version-updates] in Dependency Management sets for the pins no Dependabot entry
+moves. Raise a tool that is behind in a `build` pull request of its own:
+
+1. **Wait out the cooldown.** Take a release only once it is seven days old, the cooldown
+   [`dependabot.yml`](../../.github/dependabot.yml) sets for the actions. Read its notes for a
+   change in what the tool reports or in the settings it reads.
+2. **Take its checksum from the publisher**, so the pin matches what the publisher released rather
+   than what reached you:
+
+   | Tool                 | Published on    | Checksum to pin                                                                             |
+   | :------------------- | :-------------- | :------------------------------------------------------------------------------------------ |
+   | Gitleaks, actionlint | GitHub releases | The archive's line in the checksums file on the release                                     |
+   | lychee               | GitHub releases | The `.sha256` file beside the archive on the release                                        |
+   | zizmor, typos, ruff  | PyPI            | The SHA-256 PyPI lists for the `manylinux` `x86_64` wheel, which pip installs on the runner |
+   | Prettier             | npm             | The tarball's SHA-256, once the tarball matches the SHA-512 npm lists as `dist.integrity`   |
+   | markdownlint-cli2    | Docker Hub      | The digest of the tag's multi-platform image, not of one platform's                         |
+
+3. **Change the version and its checksum together**, where step 1 of
+   [Running The Checks Locally](#-running-the-checks-locally) says the tool is pinned. Gitleaks,
+   which the local checks leave out, is pinned in the Install Gitleaks step of
+   `baseline-checks.yml`.
+4. **Update the tests that capture the tool's output.** They name the release whose output they
+   hold, so `grep -rnF '<old version>' tests/` finds them. Run the raised release as its step runs
+   it, and make each test hold what it prints and its version.
+5. **Run every check** as [Running The Checks Locally](#-running-the-checks-locally) sets out, with
+   the raised release installed. A test that still fails points to a step that must change with
+   the tool.
+
+The Set up Node.js step of `content-checks.yml` names only a major, in `node-version`. Each run
+takes a release of that line, so a patch release needs no change. Move it to the next long-term
+support line before the one it names leaves support.
+
 ---
 
 ## ✅ Checking The Interface
@@ -288,6 +324,7 @@ one.
 [changing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-changing-a-universal-workflow
 [conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
 [breaking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-breaking-changes
+[version-updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
 [pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 
 ---
