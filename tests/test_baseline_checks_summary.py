@@ -1136,6 +1136,14 @@ class RepositoryHygiene(unittest.TestCase):
             self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
         self.repo.git("commit", "-q", "-m", "chore: change")
 
+    def problems(self, result):
+        """The problems a run annotated, as (file, message), in the order it found them."""
+        return re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+
     def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
         head = self.repo.commit(GOOD)
         result = self.check()
@@ -1226,13 +1234,8 @@ class RepositoryHygiene(unittest.TestCase):
         self.store_as_is({"notes.txt": b"a\r\nb\r\n"})
         result = self.check()
         self.assertEqual(result.code, 1, result.log)
-        found = re.findall(
-            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
-            result.log,
-            re.MULTILINE,
-        )
         crlf = "is stored with CRLF line endings; text files are stored with LF"
-        self.assertEqual(found, [("notes.txt", crlf)])
+        self.assertEqual(self.problems(result), [("notes.txt", crlf)])
         self.assertTrue(
             result.summary.startswith("### ❌ Repository hygiene: 1 problem in 1 file\n")
         )
@@ -1266,18 +1269,89 @@ class RepositoryHygiene(unittest.TestCase):
         )
         result = self.check()
         self.assertEqual(result.code, 1, result.log)
-        found = re.findall(
-            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
-            result.log,
-            re.MULTILINE,
-        )
         readme = "a README belongs at the root; GitHub would show this one in place of the root's"
-        self.assertEqual(found, [(".github/README.md", readme), (".github/readme", readme)])
+        self.assertEqual(
+            self.problems(result), [(".github/README.md", readme), (".github/readme", readme)]
+        )
         self.assertIn(
             "| `.github/README.md` |  | a README belongs at the root; GitHub would show this one "
             "in place of the root's |\n",
             result.summary,
         )
+
+    def test_a_codeowners_in_dot_github_or_docs_fails(self):
+        # GitHub reads the first CODEOWNERS it finds in .github/, the root, then docs/, so one in
+        # .github/ takes the root's place, and one in docs/ is never read.
+        owners = "* @owner\n"
+        self.repo.commit(
+            {**GOOD, "CODEOWNERS": owners, ".github/CODEOWNERS": owners, "docs/CODEOWNERS": owners}
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        placed = (
+            "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"
+        )
+        self.assertEqual(
+            self.problems(result), [(".github/CODEOWNERS", placed), ("docs/CODEOWNERS", placed)]
+        )
+
+    def test_a_tracked_file_an_ignore_rule_matches_fails(self):
+        # Git keeps tracking a file added before its ignore rule, or added with --force. A file a
+        # ! rule takes back out of the ignore rules passes.
+        self.repo.commit({**GOOD, ".gitignore": "*.log\n!keep.log\n", "keep.log": "kept\n"})
+        (self.repo.path / "debug.log").write_text("debug\n", encoding="utf-8")
+        self.repo.git("add", "--force", "debug.log")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.problems(result), [("debug.log", "is tracked although an ignore rule matches it")]
+        )
+
+    def test_an_allowed_committed_glob_keeps_a_file_never_committed_matches(self):
+        # A never-committed glob matches at any depth, and an allowed-committed glob takes a file
+        # back out, such as the committed .env.example that names each variable.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".env": "TOKEN=x\n",
+                ".env.example": "TOKEN=\n",
+                "app/.env.local": "TOKEN=x\n",
+                "app/.env.example": "TOKEN=\n",
+            }
+        )
+        result = self.check(NEVER="**/.env*", ALLOWED="**/.env.example")
+        self.assertEqual(result.code, 1, result.log)
+        never = (
+            "is never committed: dependency folders, local environment and OS files stay out of Git"
+        )
+        self.assertEqual(self.problems(result), [(".env", never), ("app/.env.local", never)])
+
+    def test_a_file_git_lfs_holds_is_measured_by_its_pointer(self):
+        # Git LFS keeps a file's content outside Git, which holds a small pointer in its place, so
+        # the size limit reads the pointer, even where the checkout fetched the content. A file Git
+        # holds itself over the limit still fails.
+        attributes = "* text=auto eol=lf\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "big.txt": "x" * 2000})
+        pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 5000\n"
+        self.store_as_is({"video.bin": pointer.encode()})
+        (self.repo.path / "video.bin").write_bytes(b"\0" * 5000)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        over = (
+            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it"
+        )
+        self.assertEqual(self.problems(result), [("big.txt", over)])
+
+    def test_a_text_file_stored_with_mixed_line_endings_fails(self):
+        # A text file committed before it was renormalized can hold CRLF on some lines and LF on
+        # others.
+        self.repo.commit(GOOD)
+        self.store_as_is({"notes.txt": b"a\r\nb\nc\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        mixed = "is stored with MIXED line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", mixed)])
 
     def test_editorconfig_problems_point_at_the_line_to_change(self):
         # A wrong value is shown at its own line, a missing root at the section it goes before,
