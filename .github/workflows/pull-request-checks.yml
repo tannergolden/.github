@@ -25,10 +25,10 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions. Empty for none. A promotion's
-          commits were checked when they merged, so Sign-off passes it and Commit Lint checks only
-          its title and description. Commit Lint also leaves out any commit already on one of these
-          branches. Branch Flow follows the branches Branching Strategy & Workflow names, whatever
-          this lists.
+          commits were checked when they merged, so Sign-off passes it and Conventional commits
+          checks only its title and description. Conventional commits also leaves out any commit
+          already on one of these branches. Branch flow follows the branches Branching Strategy &
+          Workflow names, whatever this lists.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -83,7 +83,7 @@ on:
         type: boolean
         required: false
         default: true
-      commit-lint-exempt-authors:
+      conventional-commits-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
           longer. Empty, the default, leaves out none: bots follow the same rules as people, and
@@ -312,7 +312,7 @@ jobs:
           sys.exit(1 if problems else 0)
           PY
 
-  commit-lint:
+  conventional-commits:
     name: Conventional commits
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -342,7 +342,7 @@ jobs:
           MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
           REQUIRE_BODY: ${{ inputs.require-body }}
           REQUIRE_VALIDATION: ${{ inputs.require-validation }}
-          EXEMPT: ${{ inputs.commit-lint-exempt-authors }}
+          EXEMPT: ${{ inputs.conventional-commits-exempt-authors }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
@@ -371,7 +371,7 @@ jobs:
           if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
             # The API lists at most 250 commits of a pull request.
             if [ "$COMMITS" -gt 250 ]; then
-              echo "::error title=Commit lint::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+              echo "::error title=Conventional commits::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
               UNREAD=too-many
             elif ! list_commits '.[] | {sha, message: .commit.message, login: (.author.login // "")}'; then
               # As in Sign-off: gh's message prints with workflow commands stopped, under a
@@ -394,7 +394,7 @@ jobs:
                 cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
               elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
                 cat "${RUNNER_TEMP}/branch.err" >&2
-                echo "::warning title=Commit lint::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+                echo "::warning title=Conventional commits::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
                 echo "$branch" >> "${RUNNER_TEMP}/uncompared.txt"
               fi
             done
@@ -900,7 +900,7 @@ jobs:
               print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
 
           for p in problems:
-              print(f"::error title=Commit lint::{escaped(p)}")
+              print(f"::error title=Conventional commits::{escaped(p)}")
           if unread == "promotion":
               scope = "none: a promotion's commits were checked when they merged"
           else:
