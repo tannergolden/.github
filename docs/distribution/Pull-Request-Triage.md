@@ -243,9 +243,10 @@ request merged, when a shipped file it changes made it a patch. It says so inste
 first release. With no release published but a version tag in place, candidates aside, it says the
 next version steps past that tag instead, since it is no first version. With only candidates tagged,
 and the note waiting on one with no published release, it says the first version waits on that
-candidate.
-[Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the rest of cutting the
-release.
+candidate. A commit's subject shows in the list with its Markdown escaped and each mention broken by
+a zero-width space, and in the hold as code, so it cannot add a link, a tag, a mention or a comment
+to the note. [Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the rest of
+cutting the release.
 
 - **One note per pull request.** The note is a comment marked `<!-- release-version-note -->`. Each
   run edits the comment a bot left with that marker, leaves it alone when nothing changed, and adds
