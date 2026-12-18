@@ -686,6 +686,25 @@ class IssueStatus(unittest.TestCase):
                 )
                 self.assertIn("- **Tag:** `v1.0.0`", result.summary)
 
+    def test_an_empty_release_label_changes_nothing_on_a_release_and_says_so(self):
+        events = {
+            "Release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "Tag": {"EVENT": "push", "ACTION": ""},
+        }
+        for shown, env in events.items():
+            with self.subTest(shown):
+                result = self.status([], RELEASE="", TAG="v1.0.0", **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        "### ➖ Issue status: no release label, labels kept\n\nThe `release-label` "
+                        "input is empty, so no issue waits for a release, and no status label "
+                        "changes.\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn(f"- **{shown}:** `v1.0.0`", result.summary)
+
     def test_a_tag_push_whose_release_cannot_be_read_fails_and_says_so(self):
         failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
         result = self.status([failed], EVENT="push", ACTION="", TAG="v1.0.0")

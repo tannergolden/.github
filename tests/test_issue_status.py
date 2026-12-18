@@ -429,6 +429,21 @@ class IssueStatus(unittest.TestCase):
         path = "repos/owner/repo/releases/tags/v1.2.0"
         self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
 
+    def test_an_empty_release_label_ends_a_release_run_before_any_call(self):
+        # An empty label filter would list every closed issue, and read what closed each one.
+        events = {
+            "release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "tag push": TAG_PUSH,
+        }
+        for event, env in events.items():
+            with self.subTest(event):
+                published = route(r"/releases/tags/", {"draft": False, "prerelease": False})
+                closed = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+                result = self.status([published, closed, graphql()], **{**env, "RELEASE": ""})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.calls, [])
+                self.assertIn("release-label is empty", result.log)
+
     def test_the_job_and_its_checkout_run_on_a_version_tag_push(self):
         job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
         checkout = next(s for s in job["steps"] if s.get("name") == "Check out the history")

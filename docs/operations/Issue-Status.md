@@ -68,6 +68,7 @@ which a caller can change through the inputs below.
 | An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would |
 | A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                            |
 | A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                 |
+| A release published or a tag pushed, with `release-label` empty                       | Changes nothing: no issue waits for a release                                                                                                    |
 | The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                          |
 
 On any other event or action, such as a push to a branch, the job is skipped. Where it acts but
@@ -103,7 +104,8 @@ checks out the history. The job then lists the closed issues carrying `status: a
 and finds the commit that closed each one. It asks Git whether the release's tag holds that commit.
 Each issue whose closing commit the tag holds loses every status label, unless a hold keeps it.
 Any other keeps its label for a later release. A prerelease ships nothing, so the job changes
-nothing on one.
+nothing on one. With `release-label` empty, no issue waits for a release, so the job ends before it
+lists any issue, and changes nothing.
 
 **A pushed version tag can stand in for its release.** When the
 [Release](../distribution/Release.md) workflow publishes a release at once, as its tag is
@@ -174,7 +176,7 @@ configuration file.
 | :--------------- | :----- | :------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
 | `review-label`   | string | `status: needs review`     | The label of an issue whose pull request is open and waiting for review. Empty is not supported.                          |
 | `progress-label` | string | `status: in progress`      | The label of an issue someone is working on. Empty sets none.                                                             |
-| `release-label`  | string | `status: awaiting release` | The label of a closed issue whose fix merged but has not shipped. Empty is not supported.                                 |
+| `release-label`  | string | `status: awaiting release` | The label of a closed issue whose fix merged but has not shipped. Empty sets none, and a release then changes no label.   |
 | `status-prefix`  | string | `'status: '`               | The prefix every status label shares; an issue carries one at a time. Empty fails the job, since every label would count. |
 
 <!-- end of generated block -->
@@ -251,6 +253,7 @@ jobs:
 | `not closed by a change here, labels kept`                                                                                                 | The issue closed as completed, but by a project's workflow or by a change from another repository, which no release here ships | Take off any status label that no longer holds, as [Status & Lifecycle][status-lifecycle] sets. The job leaves them to you                                                          |
 | `no published release yet, labels kept`                                                                                                    | A version tag was pushed, and its release is a draft, or there is none                                                         | Publish the release, as [Cutting A Release](../distribution/Versioning-&-Rollout.md#-cutting-a-release) sets out, which runs the job again                                          |
 | `a prerelease, labels kept`                                                                                                                | The release is a prerelease, which ships nothing                                                                               | Nothing: the full release that holds the fix takes the label off                                                                                                                    |
+| `no release label, labels kept`                                                                                                            | The caller passed an empty `release-label`, so no issue waits for a release, and the job changed no label                      | Nothing, if the repository marks no issue as awaiting a release. Else pass that label, or leave `release-label` out for `status: awaiting release`                                  |
 | `Shipped in it: <k> of them, by their closing commit`, and an issue still carries `status: awaiting release`                               | The tag does not hold the commit that closed that issue, as for a fix merged after the tag                                     | Wait for a release that holds the fix, which takes the label off                                                                                                                    |
 | The job shows as skipped                                                                                                                   | The caller ran it on an event or action it does not act on, such as a pull request's `synchronize`                             | Call it only on the events [The Jobs](#-the-jobs) lists, as the callers in [Callers](../references/Callers.md) do                                                                   |
 

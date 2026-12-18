@@ -22,8 +22,8 @@ on:
         default: 'status: in progress'
       release-label:
         description: >-
-          The label of a closed issue whose fix merged but has not shipped. Empty is not
-          supported.
+          The label of a closed issue whose fix merged but has not shipped. Empty sets none, and
+          a release then changes no label.
         type: string
         required: false
         default: 'status: awaiting release'
@@ -458,6 +458,14 @@ jobs:
           elif event in ("release", "push"):
               tag, label = os.environ["TAG"], os.environ["RELEASE"]
               facts.append(f"- **{'Release' if event == 'release' else 'Tag'}:** {code(tag)}")
+              if not label:
+                  # No issue carries an empty label, and an empty filter would list every closed issue, with a
+                  # query for each, so the run ends here.
+                  print("release-label is empty, so no issue waits for a release, and no status label changes.")
+                  summary("➖", "no release label, labels kept",
+                          "The `release-label` input is empty, so no issue waits for a release, and no status label "
+                          "changes.")
+                  sys.exit(0)
               if event == "push":
                   # A version tag pushed: the release workflow may have published its release at once, which
                   # starts no release run, so this run does what one would.
