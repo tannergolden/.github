@@ -145,7 +145,18 @@ plain or quoted, judges its ref itself:
   finding on it.
 - **A release's version tag**, such as `v1.0.0`, or a candidate's, such as `v1.0.0-rc.4`, passes
   too, since only the owner can move one.
-- **Any other ref** keeps zizmor's findings.
+- **Any other ref**, such as a branch, fails with an `unpinned-uses` error of the step's own, even
+  where the repository's zizmor configuration or an ignore comment lets it through. For this, the
+  step also reads each job's or step's `uses:` of the owner's `.github` itself, in each `.yml` or
+  `.yaml` file in `.github/workflows/` and each `action.yml` or `action.yaml`, and its error takes
+  the place of zizmor's finding on the same `uses:`.
+
+The step reads such a `uses:` written in block style, with its value on the same line after a space
+or a tab, plain or quoted. A branch call written another way, as in flow style
+(`call: {uses: <value>}`), as an alias (`uses: *w`), with an anchor or tag before the value, with
+the value on a later line, or after a lone carriage return, fails on zizmor's finding alone, so it
+passes where an ignore comment or a policy in the repository's zizmor configuration lets zizmor pass
+it.
 
 Another owner's `.github`, like any other repository, gets zizmor's findings as they are.
 
@@ -156,6 +167,10 @@ which the summary flags with ⚠️, and which alone does not fail the job. The 
 
 - An actionlint error.
 - A zizmor finding at or above `zizmor-min-severity`.
+- A `uses:` of the owner's `.github`, written as the step reads it, at a ref that is not a full
+  commit ID or a release tag.
+- A workflow or action file the step cannot read, such as one that is not UTF-8 text, since the
+  file could hold such a `uses:`.
 - A `zizmor-persona` or `zizmor-min-severity` value the input does not take, which stops the step
   before zizmor runs.
 - A tool, or the install, stopping before it finishes. zizmor counts as stopped when its output is
@@ -306,6 +321,8 @@ jobs:
 | `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow, or shellcheck, which it runs, found a problem in a `run:` script     | Fix each error at the file and line its annotation gives. To keep a shellcheck finding on purpose, ignore it as [Workflow Lint](#workflow-lint) sets out                                   |
 | `actionlint found problems, so zizmor, which runs after it, did not run.`                                                          | zizmor runs only once actionlint passes                                                                                           | Fix actionlint's errors first; the next run shows zizmor's findings                                                                                                                        |
 | `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives                                                                                                                                 |
+| `<repository> is called at <ref>, not at a full commit ID or a release tag`                                                        | A `uses:` of the owner's `.github` names a branch, or another ref that can move                                                   | Pin a release, as [Pinning A Release][pinning] sets out                                                                                                                                    |
+| `The Run zizmor step could not read <file>, so it could not check the file's calls to the owner's .github: <error>`                | A workflow or action file is not UTF-8 text, or the step could not open it                                                        | Save the file as UTF-8 text, or fix what the quoted error names                                                                                                                            |
 | `zizmor-persona must be regular, pedantic or auditor.` or `zizmor-min-severity must be informational, low, medium or high.`        | The caller passes a value the input does not take                                                                                 | Pass a value the message lists, or leave the input out                                                                                                                                     |
 | `zizmor could not read <file>, so it did not audit that workflow`                                                                  | zizmor skipped a workflow it could not read, which alone does not fail the job                                                    | Read zizmor's warning in the step's log, which says why                                                                                                                                    |
 | `actionlint stopped: <error>` or `zizmor stopped: <error>`                                                                         | The tool stopped before it finished, and the summary quotes its error                                                             | Fix what the quoted line names                                                                                                                                                             |

@@ -1074,6 +1074,22 @@ class WorkflowLint(unittest.TestCase):
         self.assertEqual(runs["ZIZMOR"].code, 3)
         self.assertIn("zizmor stopped: `error: no inputs collected`", summary)
 
+    def test_a_file_the_zizmor_step_cannot_read_stops_it_and_the_summary_says_so(self):
+        # The zizmor step reads each workflow itself, for calls to .github, so it stops on one that
+        # is not UTF-8 even where zizmor finishes.
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "The Run zizmor step could not read `.github/workflows/latin-1.yml`, so it could not "
+            "check the file's calls to the owner's `.github`: `'utf-8' codec can't decode byte "
+            "0xe9 in position 2: invalid continuation byte`\n",
+            summary,
+        )
+        self.assertNotIn("zizmor stopped", summary)
+
     def test_a_step_that_stops_before_it_saves_its_results_could_not_finish(self):
         temp = Path(tempfile.mkdtemp(dir=self.folder))
         # A file where the steps keep their results stops the first one before it saves any.
