@@ -32,6 +32,9 @@ RANK = {"none": 0, "patch": 1, "minor": 2, "major": 3}
 FIRST = ((0, 1, 0), (1, 0, 0))
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: ", re.M)
+# An @ that can start a mention. GitHub starts none after a letter or a digit, as in an email
+# address.
+MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=\S)")
 # The title types that change nothing that ships where NO_RELEASE is not set, the default of the
 # no-release-types input of Pull Request Triage and of Release.
 NO_RELEASE = "docs, test, ci"
@@ -505,6 +508,14 @@ def plain(value):
     return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
 
 
+def unmentioned(value):
+    """value with a zero-width space after each @ that can start a mention, so the mention links
+    and notifies nobody. GitHub finds mentions in a comment as it renders, once Markdown has
+    dropped any backslash before the @, so escaping the @ alone is not enough. discussion-posts.py
+    holds the same, since each script stands alone."""
+    return MENTION.sub("@\u200b", value)
+
+
 def logged(*lines):
     """Lines that hold outside text, such as a commit's subject, for the log. The runner reads a
     line that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
@@ -524,12 +535,14 @@ def note(proposal, branches):
     target = branches["prerelease"] if kind == "candidate" else branches["release"]
     lines = [MARKER]
     if proposal["hold"]:
+        # A commit's subject is outside text: as inline code, it adds no link, image, mention or
+        # HTML comment.
         first = proposal["hold"][0]
         lines += [
             "### ⏸️ Hold: merge the hotfix back first",
             "",
             f"`{branches['release']}` has {len(proposal['hold'])} commit(s) this pull request "
-            f"lacks, such as `{first}`. Merge `{branches['release']}` back into "
+            f"lacks, such as {code(first)}. Merge `{branches['release']}` back into "
             f"`{branches['development']}` by pull request, then promote it, so no release "
             "loses the fix.",
         ]
@@ -601,7 +614,9 @@ def note(proposal, branches):
             size, source = bump_of(item)
             title = item.message.strip().split("\n", 1)[0]
             number = f"#{item.number} " if item.number else ""
-            lines.append(f"| {number}{cell(title)} | {size}, by its {source} |")
+            # As plain words, with each mention broken, the subject adds no link, image, mention
+            # or HTML comment, and stays in its cell.
+            lines.append(f"| {number}{plain(unmentioned(title))} | {size}, by its {source} |")
     return "\n".join(lines) + "\n"
 
 
