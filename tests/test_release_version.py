@@ -131,6 +131,20 @@ class Order(unittest.TestCase):
         with self.assertRaisesRegex(rv.Refused, "not above v0.2.0"):
             check("v0.2.0-rc.3", ["v0.1.0", "v0.2.0-rc.1", "v0.2.0"])
 
+    def test_a_released_version_is_never_reused(self):
+        # Build metadata leaves the version the same, so a tag released with it, from before the
+        # check refused it, ranks equal to the version alone: equal is not above.
+        with self.assertRaises(rv.Refused) as refused:
+            check("v1.2.0", ["v1.1.0", "v1.2.0+build.1"])
+        self.assertEqual(
+            str(refused.exception),
+            "v1.2.0 is not above v1.2.0+build.1, which is released already. A version only grows, "
+            "and is never reused.",
+        )
+        # A tag with build metadata of its own is refused for that first.
+        with self.assertRaisesRegex(rv.Refused, "v1.2.0\\+build.2 holds build metadata"):
+            check("v1.2.0+build.2", ["v1.1.0", "v1.2.0"])
+
     def test_a_hotfix_may_sit_below_a_later_version_s_released_candidate(self):
         existing = ["v1.2.0", "v1.3.0-rc.1"]
         self.assertEqual(check("v1.2.1", existing, hotfix=True)["previous-tag"], "v1.2.0")
