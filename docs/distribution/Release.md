@@ -146,7 +146,11 @@ Once the tag passes, the job looks for a GitHub release on the tag:
   release's target. The target is informational: GitHub creates the tag from a target only when
   the tag does not exist yet, and here the tag, pushed first, sets the code the release holds.
 - **The caller's build drafted one with no notes.** The build made the draft before the tag existed,
-  and the job fills in its notes.
+  and the job fills in its notes. GitHub refuses the job's token where the draft's target adds or
+  changes a file under `.github/workflows/` compared with the default branch, since no
+  `GITHUB_TOKEN` may change workflows. The call then fails with `Not Found (HTTP 404)` or
+  `Resource not accessible by integration (HTTP 403)`, and the draft has no notes until a person
+  fills them in. Until then, the version check counts the tag as one with no release.
 - **The release has notes, or is published.** The job leaves it as it is, and the log says
   `The release for <tag> already has notes or is published, so it is left as it is: <url>`.
 
@@ -308,6 +312,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `The command <command> failed: <error>`                                                                                                                                            | A command the check ran failed, such as a Git command, or a read through the API that failed on each try                                     | For a `403` or `404` from the API, check that the calling job grants what [Permissions](#-permissions) shows. Otherwise run the job again                   |
 | `It stopped on an error: <error>` or `The version check stopped without a result; the step's log says why.`                                                                        | The check stopped before it could finish, on an error other than a failed command                                                            | Read the log of the step that verifies the tag, fix the cause, and run the job again                                                                        |
 | `<tag> passed its check, but its release could not be drafted.`                                                                                                                    | Creating the release, or filling in its notes, failed. The summary quotes the call's error                                                   | Read the error and fix its cause, then run the job again                                                                                                    |
+| `<tag> passed its check, but its release could not be drafted.`, with `Not Found (HTTP 404)` or `Resource not accessible by integration (HTTP 403)` from filling in its notes      | The build's draft targets a commit whose workflow files differ from the default branch's, and GitHub lets no `GITHUB_TOKEN` change it        | Set the draft's Previous tag to the previous release, or a first release's first released candidate, generate the notes and save, or use a person's token   |
 
 ---
 
