@@ -170,8 +170,9 @@ phase.
 This repository's run logs are public, so the summary and the log name a private repository only as
 `private repository` and a number, such as `private repository 2`:
 
-- **Its notes count what they would name.** Where a public repository's note names a workflow file,
-  branches or checks, a private repository's says `a workflow`, `2 branches` or `1 check`.
+- **Its lines count what they would name.** Where a public repository's line names a workflow file,
+  branches, checks or the outside actions and reusable workflows it allows, a private repository's
+  says `a workflow`, `2 branches`, `1 check` or `2 outside actions`.
 - **Its number stands in for its name** wherever a note or an error holds it, alone or as
   `owner/name`, as GitHub's answers sometimes do.
 - **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked

@@ -585,8 +585,9 @@ class Labels(unittest.TestCase):
 
 
 class PrivateNames(unittest.TestCase):
-    """A run's notes and errors reach its public log and summary, so a private repository's never
-    hold its name, and count its workflows, branches and checks rather than name them."""
+    """A run's notes, errors and changes reach its public summary, and its notes and errors its log
+    too, so a private repository's never hold its name, and count its workflows, branches, checks
+    and outside actions rather than name them."""
 
     def setUp(self):
         self.m = load()
@@ -692,6 +693,31 @@ class PrivateNames(unittest.TestCase):
         )
         named = [n for n in run.notes if "deploy-staging" in n or "e2e" in n]
         self.assertEqual(named, [])
+
+    @needs_yq
+    def test_its_allowed_actions_line_names_only_the_owner_s_pattern(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}"
+        uses = (
+            "on: push\njobs:\n  build:\n    runs-on: x\n    steps:\n"
+            "      - uses: other/action@abc\n"
+        )
+        for have, said in (
+            ([], f"{OWNER}/* and 1 outside action"),
+            ([f"{OWNER}/*", "other/action@*"], "the list as it is"),
+        ):
+            with self.subTest(have=have):
+                routes = base_routes()
+                routes["actions/permissions/selected-actions"] = (
+                    200,
+                    {
+                        "github_owned_allowed": False,
+                        "verified_allowed": False,
+                        "patterns_allowed": have,
+                    },
+                )
+                run = self.private(routes, files={workflow: uses})
+                run.selected_actions(True)
+                self.assertEqual(run.changes, [f"Would allow GitHub's actions, plus {said}"])
 
 
 if __name__ == "__main__":
