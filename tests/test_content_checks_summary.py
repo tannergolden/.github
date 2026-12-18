@@ -943,6 +943,11 @@ class LicenseCheck(unittest.TestCase):
     def test_no_license_fails_and_a_failed_call_is_named(self):
         result = self.check()
         self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::GitHub detects no license file; the repository's license "
+            "is MIT.\n",
+            result.log,
+        )
         self.assertTrue(result.summary.startswith("### ❌ License check: no license, not `MIT`\n"))
         self.assertIn(
             "GitHub detects no license file, but the repository's license is `MIT`.", result.summary
@@ -950,6 +955,13 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn("- **GitHub detects:** no license file\n", result.summary)
         result = self.check(error="gh: Server Error (HTTP 502)", REF="c" * 40)
         self.assertEqual(result.code, 1)
+        # The annotation names the failed call, as the summary does.
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502)), "
+            "which this check counts as no license; the repository's license is MIT.\n",
+            result.log,
+        )
+        self.assertNotIn("GitHub detects no license file", result.log)
         self.assertIn(
             "The license call failed with `gh: Server Error (HTTP 502)`, which this check counts "
             "as no license, but the repository's license is `MIT`.",
@@ -958,6 +970,15 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn(
             f"- **Checked:** [`{'c' * 12}`](https://github.com/owner/repo/commit/{'c' * 40})",
             result.summary,
+        )
+        # An error over two lines stays on the annotation's one line, its % escaped.
+        result = self.check(error="gh: Server Error (HTTP 502)\n100% down\n")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502) "
+            "100%25 down), which this check counts as no license; the repository's license is "
+            "MIT.\n",
+            result.log,
         )
 
     def test_no_license_passes_when_the_readme_says_so(self):
