@@ -168,11 +168,12 @@ security fix.
   and leaves a notice, and the scheduled run makes them. A pull request from Dependabot is labeled
   at once.
 - **On the schedule**, it labels every open pull request, a fork's included, and every one merged
-  since the latest full release. So the next release's notes sort them all. It reads a merged pull
-  request's issues only when its description names one after a closing keyword, such as `closes`.
-  With no full release yet, every merged pull request counts. When the latest full release cannot
-  be read, the job warns and labels only the open ones. With pull requests turned off in the
-  repository, it passes and says there are none to label.
+  since the date of the latest full release's commit. So the next release's notes sort them all,
+  one merged after that commit but before the release was published included. It reads a merged
+  pull request's issues only when its description names one after a closing keyword, such as
+  `closes`. With no full release yet, every merged pull request counts. When the latest full
+  release or its commit cannot be read, the job warns and labels only the open ones. With pull
+  requests turned off in the repository, it passes and says there are none to label.
 
 The 🔀 Pull Request caller also runs on an edit and on a label change, as
 [Calling The Universal Workflows][calling] sets. So a retitle, or `type: deprecation` added by hand,
@@ -369,7 +370,7 @@ jobs:
 | `The files #<n> changes could not be read, so it is taken to ship one.`                                                                                              | Reading the files of a pull request with a `no-release-types` title failed, so it took `semver: patch`                              | Run the job again, or leave it to the scheduled run, which reads them again                                                                                         |
 | `The issues #<n> closes could not be read, so it takes no label from them.`                                                                                          | The query for the issues the pull request closes failed                                                                             | Run the job again, or leave it to the scheduled run, which reads them again                                                                                         |
 | `The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. …`                                                             | Dependabot alerts are off, or the calling job does not grant `vulnerability-alerts: read`                                           | Turn on Dependabot alerts, and grant `vulnerability-alerts: read` as the calling job below does                                                                     |
-| `The latest release could not be read, so merged pull requests were not labeled.`                                                                                    | GitHub answered the read of the latest full release with an error other than a `404`                                                | Run the job again. Until a run reads it, only the open pull requests are labeled                                                                                    |
+| `The latest release could not be read, so merged pull requests were not labeled.` or `The latest release's commit could not be read, …`                              | GitHub answered the read of the latest full release with an error other than a `404`, or the read of its commit with any error      | Run the job again. Until a run reads both, only the open pull requests are labeled                                                                                  |
 | `The call <call> failed: <error>`                                                                                                                                    | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
 | `git check-attr failed: <error>`                                                                                                                                     | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
 | `Checking out the repository failed, so no pull request was sized; the step's log says why.` or `<step> failed, so no version was worked out and no note written; …` | A checkout failed, so the job's main step never ran                                                                                 | Read that step's log for the cause                                                                                                                                  |
