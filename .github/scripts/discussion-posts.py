@@ -1666,9 +1666,11 @@ class Run:
             return
         posted = self.find(category, "summary", key)
         if posted:
-            # A later run in the catch-up days: the month is summed up already.
+            # A later run in the catch-up days: the month is summed up already. The run that
+            # posted it may have stopped before it closed the summaries before it.
             print(f"The {month} summary is posted already: {posted['url']}")
             self.notes.append(f"The {month} summary is posted already: {self.link(posted)}.")
+            self.take_over(posted, month, key)
             return
         if not self.form(self.slug_for("summary")):
             # Nor without a form to post it with, as that warning says.
@@ -1934,17 +1936,21 @@ class Run:
         # date and place, and not the promises the form asks of a person posting.
         made, new = self.create("summary", key, f"🗓️ {month}: {listed(counts)}", values, fitted=True)
         if new:
-            # One summary stays open at a time: the new one takes over from any before it.
-            for node, kind, earlier in self.automated():
-                if kind == "summary" and earlier != key:
-                    self.close(
-                        node,
-                        "OUTDATED",
-                        f"The summary for {month} is up, so this one is closing: {made['url']}. "
-                        "Everything in it still stands.",
-                        f"the summary post {code(earlier)}, which the {month} summary, "
-                        f"{self.link(made)}, takes over from",
-                    )
+            self.take_over(made, month, key)
+
+    def take_over(self, summary, month, key):
+        """Close each earlier summary still open, after a note that links SUMMARY, the one for
+        MONTH: one summary stays open at a time, and the newest takes over from any before it."""
+        for node, kind, earlier in self.automated():
+            if kind == "summary" and earlier != key:
+                self.close(
+                    node,
+                    "OUTDATED",
+                    f"The summary for {month} is up, so this one is closing: {summary['url']}. "
+                    "Everything in it still stands.",
+                    f"the summary post {code(earlier)}, which the {month} summary, "
+                    f"{self.link(summary)}, takes over from",
+                )
 
     def automated(self):
         """Each open automated post, with the kind and key its marker names: a discussion that
