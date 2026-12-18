@@ -86,9 +86,11 @@ An empty `waiting-label`, or one of only spaces, fails the job before any call, 
 `Author answered`. With no label to go by, no item can be told apart as waiting on its author, and
 [Stale](#stale) would act on every quiet item, so Stale fails on it too.
 
-A call that GitHub answers with an error stops the job, and fails it. The one exception is a 404
-from the lookup of the triage label, which means the label is missing. Each change is noted as its
-call goes through, so the summary still shows what the run changed before it stopped.
+A call that GitHub answers with an error stops the job, and fails it. The exceptions are two 404s.
+One from the lookup of the triage label means the label is missing. One from taking a label off
+means it is gone already, as when a person took it off after the run listed the item: the job goes
+on, and the **Handed back** table says `<label> was gone already`. Each change is noted as its call
+goes through, so the summary still shows what the run changed before it stopped.
 
 Its summary's heading gives the outcome, such as how many items went back to triage. The summary
 names the waiting and triage labels it used, and counts the items it checked, answered and left
