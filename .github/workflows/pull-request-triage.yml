@@ -1006,10 +1006,22 @@ jobs:
               # The next release's notes sort every pull request merged since the latest release, so
               # label those too, catching any merged before a run could write its labels.
               latest = gh(f"repos/{repo}/releases/latest", check=False)
+              unread = "the latest release"  # what could not be read, when since is None
               if latest.returncode == 0:
-                  release = json.loads(latest.stdout)
-                  since = release["published_at"]
-                  counted_from = f"{code(release.get('tag_name') or 'untitled')}, published {code(since)}"
+                  tag = json.loads(latest.stdout)["tag_name"]
+                  # The release holds no pull request merged after its tag's commit was made, so
+                  # the count starts at that commit's date. The release's created_at and
+                  # published_at can be hours later: for an annotated tag, created_at is when the
+                  # tag was made.
+                  commit = gh(f"repos/{repo}/commits/{quote(tag)}", check=False)
+                  if commit.returncode == 0:
+                      since = json.loads(commit.stdout)["commit"]["committer"]["date"]
+                      counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+                  else:
+                      since, unread = None, "the latest release's commit"
+                      warn("The latest release's commit could not be read, so merged pull requests were not labeled.",
+                           "The latest release's commit could not be read, so merged pull requests were not labeled.")
+                      counted_from = f"{code(tag)}, whose commit could not be read, so no merged pull request was labeled"
               elif "404" in latest.stderr:
                   since = ""  # no release yet: every merged pull request goes in the first one
                   counted_from = "none yet, so every merged pull request counts"
@@ -1037,20 +1049,20 @@ jobs:
               facts = [(f"{kind.capitalize()}", f"{len(rows[key])}, {sum(1 for r in rows[key] if r['changed'])} changed")
                        for key, kind in (("open", "open pull requests"), ("merged", "merged since the latest release"))]
               if since is None:
-                  facts[1] = ("Merged since the latest release", "not checked, since the latest release could not be read")
+                  facts[1] = ("Merged since the latest release", f"not checked, since {unread} could not be read")
               facts.append(("Latest release", counted_from))
               if not checked:
                   summary("⚠️" if warnings else "➖", "no pull request to label",
                           "No pull request is open, and none merged since the latest release, so there is none to label."
-                          if since is not None else "No pull request is open, and the merged ones were not checked, since the "
-                          "latest release could not be read.", facts)
+                          if since is not None else "No pull request is open, and the merged ones were not checked, since "
+                          f"{unread} could not be read.", facts)
               else:
                   summary("⚠️" if missing or warnings else "✅", f"checked {len(checked)} {'pull request' if len(checked) == 1 else 'pull requests'}, "
                           f"{changed} changed{', a label missing' if missing else ''}",
                           "Labeled each open pull request, and each merged since the latest release, by its title, the issues it closes "
                           "and, for Dependabot, the alerts it fixes, so the next release's notes sort them all." if since is not None
                           else "Labeled each open pull request by its title, the issues it closes and, for Dependabot, the alerts it "
-                          "fixes. It labeled no merged pull request, since the latest release could not be read.", facts)
+                          f"fixes. It labeled no merged pull request, since {unread} could not be read.", facts)
           PY
 
   release-preview:
