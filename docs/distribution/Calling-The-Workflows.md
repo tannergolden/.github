@@ -64,9 +64,10 @@ event. Copy each from this repository's caller of the same name:
 3. **Copy** each calling job with its ID, its `name:`, and any `needs:` and `if:`, such as the
    `if: always()` that runs `ci-failure` after a failed check. Take its `permissions:` and `uses:`
    from the steps below.
-4. **Leave out** the `test` and `lint` jobs of the 🔀 Pull Request caller. They run steps of their
-   own for this repository; another repository runs its own `lint`, `test` and `build` from a
-   workflow of its own, as [Lint, Test & Build][lint-test-build] sets out.
+4. **Leave out** [`.github-integration.yml`](../../.github/workflows/.github-integration.yml),
+   which runs this repository's own `lint` and `test`. Another repository runs its own `lint`,
+   `test` and `build` from a workflow of its own, as [Lint, Test & Build][lint-test-build] sets
+   out.
 5. **End** each workflow of the repository's own that runs on a push to a long-lived branch, such as
    the one that runs its `lint`, `test` and `build`, with a `ci-failure` job that calls
    [CI Failure](CI-Failure.md), as [Continuous Integration & Delivery][ci-tracking] sets out. The
