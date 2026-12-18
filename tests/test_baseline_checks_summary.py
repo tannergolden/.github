@@ -1126,6 +1126,16 @@ class RepositoryHygiene(unittest.TestCase):
     def check(self, cwd=None, **env):
         return run(self.script, {**HYGIENE, **env}, cwd=cwd or self.repo.path)
 
+    def store_as_is(self, files):
+        """Commits files with their bytes as they are, as Git holds a file committed before the
+        attributes that would convert it, until it is renormalized."""
+        for name, content in files.items():
+            (self.repo.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo.path / name).write_bytes(content)
+            blob = self.repo.git("hash-object", "-w", "--no-filters", name)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+
     def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
         head = self.repo.commit(GOOD)
         result = self.check()
@@ -1199,6 +1209,46 @@ class RepositoryHygiene(unittest.TestCase):
             "| `notes.txt` |  | is stored with CRLF line endings; text files are stored with "
             "LF |\n",
             result.summary,
+        )
+
+    def test_a_file_whose_attributes_unset_text_keeps_its_line_endings(self):
+        # binary unsets text, as -text does, so Git stores the file's bytes as they are, CRLF or
+        # mixed, and renormalizing would change nothing. A text file stored with CRLF still fails.
+        attributes = "* text=auto eol=lf\n*.svg binary\n*.csv -text\n"
+        self.repo.commit(
+            {
+                **GOOD,
+                ".gitattributes": attributes,
+                "logo.svg": "<svg>\r\n</svg>\r\n",
+                "data.csv": "a,b\r\nc,d\n",
+            }
+        )
+        self.store_as_is({"notes.txt": b"a\r\nb\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        found = re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+        crlf = "is stored with CRLF line endings; text files are stored with LF"
+        self.assertEqual(found, [("notes.txt", crlf)])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 1 problem in 1 file\n")
+        )
+
+    def test_a_file_whose_attributes_set_eol_crlf_may_be_stored_with_crlf(self):
+        # A file that must keep CRLF takes text eol=crlf, which Git stores with LF. One that Git
+        # still stores with CRLF, from before its rule came, passes too.
+        attributes = "* text=auto eol=lf\n*.bat text eol=crlf\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "run.bat": "@echo off\r\n"})
+        self.store_as_is({"old.bat": b"@echo off\r\n"})
+        stored = self.repo.git("ls-files", "--eol", "run.bat", "old.bat").splitlines()
+        self.assertEqual([line.split()[0] for line in stored], ["i/crlf", "i/lf"], stored)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Repository hygiene: no problems in 6 files\n")
         )
 
     def test_editorconfig_problems_point_at_the_line_to_change(self):

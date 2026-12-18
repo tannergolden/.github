@@ -1070,10 +1070,12 @@ jobs:
                   problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it"))
 
           # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
+          # The rule is for text files: attributes that unset text, as binary does, list as -text,
+          # and Git then stores the file's bytes as they are, so renormalizing would change nothing.
           for entry in filter(None, git("ls-files", "-z", "--eol").split("\0")):
               info, path = entry.split("\t", 1)
               index_eol, _, attrs = info.split()[0], None, info.partition("attr/")[2]
-              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs:
+              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs and attrs.split() != ["-text"]:
                   problems.append((path, 0, f"is stored with {index_eol[2:].upper()} line endings; text files are stored with LF"))
 
           def esc(value):
