@@ -209,6 +209,9 @@ COUNTED = {
 }
 # How each kind of automated post closes, read by the daily sweep.
 TIMED = ("release", "summary")
+# The most changed files GitHub lists in a comparison of two commits. A release with this many may
+# have more, whose files and lines go unlisted.
+COMPARE_FILES = 300
 
 
 def warn(message):
@@ -1366,7 +1369,14 @@ class Run:
             )
         if compare.get("total_commits"):
             files = compare.get("files")
-            if files:
+            if len(files or []) >= COMPARE_FILES:
+                # The files GitHub lists are a floor, and the lines of the rest unknown, so the
+                # count says so and the lines are left out.
+                glance.append(
+                    f"{plural(compare['total_commits'], 'commit')}, at least "
+                    f"{plural(len(files), 'file')} changed"
+                )
+            elif files:
                 added = sum(f.get("additions") or 0 for f in files)
                 removed = sum(f.get("deletions") or 0 for f in files)
                 glance.append(

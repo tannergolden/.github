@@ -1821,6 +1821,24 @@ class PostDetails(unittest.TestCase):
             f"- Downloads:\n  - [x.zip]({SERVER}/x.zip) (2.4 MB)", section(body, "🔗 Links")
         )
 
+    def test_a_release_with_as_many_files_as_github_lists_says_at_least_that_many(self):
+        # GitHub lists at most 300 of a comparison's changed files, so at 300 there may be more:
+        # the post says at least 300, and leaves out the lines, which it can't count for the rest.
+        for count, said in (
+            (299, "- 400 commits, 299 files changed: 299 lines added and 598 removed\n"),
+            (300, "- 400 commits, at least 300 files changed\n"),
+        ):
+            with self.subTest(files=count):
+                release = ReleasePost("run")
+                fake = release.fake()
+                fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"].update(
+                    total_commits=400, files=[{"additions": 1, "deletions": 2}] * count
+                )
+                run(fake, "release", release.event())
+                announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+                self.assertIn(said, announcement)
+                self.assertEqual(announcement.count("lines added"), int(count < 300))
+
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
         newcomer = pull(13, "fix(api): 🐛 fix it", ["type: bug"])

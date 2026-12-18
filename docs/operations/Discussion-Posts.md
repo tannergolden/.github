@@ -104,7 +104,8 @@ merged since the previous published release that is not a pre-release. A promoti
 `type: release`, stands for the pull requests it carries, which the job finds from its commits. A
 first release has no release before it, so the job reads the commits up to its tag, up to five pages
 of 100. Where the history runs on past them, or a page fails to read, the post says it holds at
-least what it counted.
+least what it counted. GitHub lists at most 300 of the files a comparison changes, so a release
+with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
 
 A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries
