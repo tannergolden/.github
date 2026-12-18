@@ -421,6 +421,29 @@ class BreakingChange(unittest.TestCase):
                     ],
                 )
 
+    def test_a_wrapped_footer_is_named_as_wrapped(self):
+        # It was taken for no footer: named as missing beside a '!', and passed with no '!'.
+        footers = f"BREAKING CHANGE: the foo input is\n  renamed to bar\n{TRAILERS}"
+        wrapped = (
+            "Commit eeeeeeeeeeee: has a line among its footers that is not 'Key: value'; each "
+            "footer and trailer must be one line: 'renamed to bar'"
+        )
+        message = f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+        self.assertEqual(self.errors(message=message), [wrapped])
+        message = f"feat(checks): ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+        self.assertEqual(
+            self.errors(message=message),
+            [
+                wrapped,
+                "Commit eeeeeeeeeeee: has a 'BREAKING CHANGE:' footer but no '!' before the colon",
+            ],
+        )
+        # Footers are no body, so a commit that holds only those has none.
+        message = f"feat(checks)!: ✅ try a spike\n\n{footers}"
+        self.assertEqual(
+            self.errors(message=message), [wrapped, "Commit eeeeeeeeeeee: has no body saying why"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
