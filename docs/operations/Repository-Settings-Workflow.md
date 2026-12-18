@@ -84,8 +84,8 @@ environment allows, so no pull request's run can read it.
 | :-------------------------- | :---------------- | :------------------------------------------------------------------- |
 | Report what differs         | Every area below  | Nothing: the summary says what applying would change                 |
 | Apply the settings          | Every area below  | Whatever differs, and the summary says what it did                   |
-| List the rulesets to remove | Only the rulesets | Nothing: the summary lists which of its rulesets each repository has |
-| Remove the rulesets         | Only the rulesets | Deletes the rulesets it creates, found by name, and no other ruleset |
+| List the rulesets to remove | Only the rulesets | Nothing: the summary lists the rulesets a removal would delete       |
+| Remove the rulesets         | Only the rulesets | Deletes the rulesets it creates, all but Release tags, found by name |
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
@@ -100,7 +100,9 @@ never shows the name.
   integration ruleset leaves out code scanning, and the summary says so.
 - **One run at a time.** A run started while another is going waits for it to finish.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
-  repository creates its rulesets again.
+  repository creates its rulesets again. The removal leaves Release tags, which guards only version
+  tags, so that run can still tell the repository was set up, and leaves who may open issues and
+  pull requests as the owner set it. A removal deletes no ruleset of the repository's own.
 
 ---
 

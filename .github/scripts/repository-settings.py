@@ -3,8 +3,8 @@
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels,
 reports what differs, and, when APPLY is true, changes it. The workflow's repositories input
-limits a run to the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates
-instead. Run by the Settings workflow.
+limits a run to the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates,
+except Release tags, instead. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
 public. A private repository's notes count the workflows, branches and checks they mean rather
@@ -76,6 +76,9 @@ RULED_OUT = {
 # The rulesets the owner disables before archiving, which a run leaves as they are once Archived
 # is the default branch.
 ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
+# The ruleset Remove the rulesets leaves, which guards only version tags. It shows the next run
+# that an earlier one set the repository up, so that run keeps an opening the owner made by hand.
+SET_UP_MARKER = "Release tags"
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
@@ -1358,12 +1361,13 @@ class Repository:
                 )
 
     def remove_rulesets(self):
-        """Delete the rulesets the run creates, by name, and leave a repository's own ones."""
+        """Delete the rulesets the run creates, by name, and leave a repository's own ones. Release
+        tags stays, so set_up_before() still finds a ruleset of the run's."""
         status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
         if status != 200:
             self.error(f"could not read rulesets: {status} {message(listed)}")
             return
-        ours = {r["name"] for r in desired_rulesets([], 1, False)}
+        ours = {r["name"] for r in desired_rulesets([], 1, False)} - {SET_UP_MARKER}
         for item in listed:
             if item.get("name") in ours:
                 self.change(
@@ -1819,7 +1823,8 @@ def main():
     out.write(f"## Repository settings\n\n{mode}.\n\n")
     if REMOVE_RULESETS:
         out.write(
-            "Removing the rulesets this workflow creates: no other setting is read or changed.\n\n"
+            f"Removing the rulesets this workflow creates, except {SET_UP_MARKER}, which shows the "
+            "next run that the repository was set up: no other setting is read or changed.\n\n"
         )
     if REPOSITORIES:
         out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")

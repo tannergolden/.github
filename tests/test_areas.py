@@ -362,6 +362,26 @@ class WhoMayOpen(unittest.TestCase):
             run.notes,
         )
 
+    def test_after_remove_the_rulesets_an_opening_by_hand_stays_open(self):
+        # The removal leaves Release tags, which shows the next run that the repository was set up.
+        m = load(apply=True)
+        saved = in_line_rulesets(m)
+        routes = base_routes()
+        routes["rulesets"] = (200, saved)
+        removal = Fake(routes)
+        area(m, removal, repo(m), "remove_rulesets")
+        deleted = {
+            path.rsplit("/", 1)[1] for method, path in removal.writes() if method == "DELETE"
+        }
+        routes["rulesets"] = (200, [r for r in saved if str(r["id"]) not in deleted])
+        run = area(m, Fake(routes), repo(m, open_pull_requests=True), "features_and_merging")
+        self.assertEqual(run.changes, [])
+        self.assertIn(
+            "lets everyone open pull requests, as set by hand, so the run leaves it "
+            "(Repository Settings)",
+            run.notes,
+        )
+
     def test_a_ruleset_of_the_repository_s_own_does_not_count_as_set_up(self):
         m = load()
         routes = base_routes()
