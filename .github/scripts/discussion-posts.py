@@ -212,6 +212,9 @@ TIMED = ("release", "summary")
 # The most changed files GitHub lists in a comparison of two commits. A release with this many may
 # have more, whose files and lines go unlisted.
 COMPARE_FILES = 300
+# The pages of 100 open discussions a run reads to find its own posts. Past them, a post goes
+# unread, and the run warns.
+OPEN_PAGES = 10
 
 
 def warn(message):
@@ -766,6 +769,8 @@ class Run:
         self.skipped = []
         self.warnings = []
         self.notes = []
+        # Whether the run has warned that more discussions are open than it reads.
+        self._read_in_part = False
         self._me = None
         self._info = None
         self._categories = None
@@ -1978,10 +1983,11 @@ class Run:
     def automated(self):
         """Each open automated post, with the kind and key its marker names: a discussion that
         carries a marker and that the workflow's own account wrote, or, for a release post, that
-        the release the marker names links to."""
+        the release the marker names links to. It reads OPEN_PAGES pages of open discussions, and
+        warns when more are open, since a post among the rest goes unread."""
         owner, name = self.repo.split("/")
         cursor, nodes = None, []
-        for _ in range(10):
+        for _ in range(OPEN_PAGES):
             data = self.api.graphql(
                 """query($owner: String!, $name: String!, $after: String) {
                   repository(owner: $owner, name: $name) {
@@ -2005,12 +2011,30 @@ class Run:
             if not data["pageInfo"]["hasNextPage"]:
                 break
             cursor = data["pageInfo"]["endCursor"]
+        else:
+            self.read_in_part()
         found = []
         for node in nodes:
             marker = MARKER_RE.search(node["body"])
             if marker and (self.wrote(node.get("author")) or self.linked(node, marker)):
                 found.append((node, marker.group("kind"), marker.group("key")))
         return found
+
+    def read_in_part(self):
+        """Warn that the last page read of open discussions has more after it, once: a summary's
+        takeover and the sweep each read them."""
+        if self._read_in_part:
+            return
+        self._read_in_part = True
+        read = f"{OPEN_PAGES * 100:,}"
+        warn(
+            f"More than {read} discussions are open, and the run reads only {read}, so any of "
+            "its posts among the rest stays open."
+        )
+        self.warnings.append(
+            f"More than {read} discussions are open, and the run read only {read}, so any of "
+            "its posts among the rest stayed open."
+        )
 
     def linked(self, node, marker):
         """Whether the release a release post's MARKER names links to NODE. A release published

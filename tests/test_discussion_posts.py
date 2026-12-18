@@ -158,15 +158,12 @@ class FakeGitHub:
                     found[alias or "comments"] = {"nodes": some}
             return {"repository": {"discussion": found}}
         if "states: [OPEN]" in query:
+            # In the order the test gives them, 100 to a page, as GitHub answers.
             nodes = [d for d in self.discussions if not d.get("closed")]
-            return {
-                "repository": {
-                    "discussions": {
-                        "pageInfo": {"hasNextPage": False, "endCursor": None},
-                        "nodes": nodes,
-                    }
-                }
-            }
+            start = int(variables.get("after") or 0)
+            more = start + 100 < len(nodes)
+            page = {"hasNextPage": more, "endCursor": str(start + 100) if more else None}
+            return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         raise AssertionError(f"unexpected query: {query}")
 
     def made(self, name):
@@ -1401,6 +1398,42 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(
             [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
+        )
+
+    def test_past_ten_pages_of_open_discussions_the_run_warns_once_that_it_read_only_some(self):
+        # GitHub gives 100 open discussions to a page, and the run reads ten. A post on the fifth
+        # closes, and one past the tenth stays open, so the run warns, once, though the month's
+        # takeover and the sweep each read the pages.
+        old = "2026-10-01T00:00:00Z"
+        posted = self.node(1, "summary", "2026-11", "2026-12-01T00:00:00Z", category="C_gen")
+        chatter = [
+            {"id": f"D_{n}", "number": n, "url": f"u{n}", "body": "Hi", "author": {"login": "a"}}
+            for n in range(1000, 1998)
+        ]
+        fake = FakeGitHub(
+            discussions=[
+                posted,
+                *chatter[:498],
+                self.node(2, "release", "v1.0.0", old),
+                *chatter[498:],
+                self.node(3, "release", "v0.9.0", old),
+            ]
+        )
+        job, out = run(fake, "schedule", {}, now=NOW.replace(day=3))
+        self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
+        self.assertEqual(
+            [line for line in out.split("\n") if line.startswith("::warning")],
+            [
+                "::warning title=Discussion posts::More than 1,000 discussions are open, and the "
+                "run reads only 1,000, so any of its posts among the rest stays open."
+            ],
+        )
+        self.assertEqual(
+            job.warnings,
+            [
+                "More than 1,000 discussions are open, and the run read only 1,000, so any of its "
+                "posts among the rest stayed open."
+            ],
         )
 
 
