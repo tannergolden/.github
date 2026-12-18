@@ -472,6 +472,8 @@ class Repository:
         self.workflows = None  # the default branch's workflows, once read
         self.workflows_read = False
         self.set_up = None  # whether an earlier run set the repository up
+        self.ruleset_answer = None  # GitHub's answer to the list of rulesets, once asked
+        self.reviews_unknown = False  # whether the maintainers could not be counted
         self.actions_on = None  # whether Actions is on, once the Actions area has run
         # Pull requests open to everyone take them from anyone's fork.
         self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
@@ -622,13 +624,20 @@ class Repository:
         self.discussions()
         self.issue_creation()
 
-    def set_up_before(self):
-        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
-        they cannot be read."""
-        if self.set_up is None:
-            status, listed = self.api.get(
+    def listed_rulesets(self):
+        """GitHub's answer to the list of the repository's own rulesets, as status and body, asked
+        once, so set_up_before() and rulesets() decide from the same answer."""
+        if self.ruleset_answer is None:
+            self.ruleset_answer = self.api.get(
                 f"{self.path}/rulesets?includes_parents=false&per_page=100"
             )
+        return self.ruleset_answer
+
+    def set_up_before(self):
+        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
+        they cannot be read, which rulesets() reports."""
+        if self.set_up is None:
+            status, listed = self.listed_rulesets()
             if status != 200 or not isinstance(listed, list):
                 return None
             ours = {r["name"] for r in desired_rulesets([], 1, False)}
@@ -1022,13 +1031,32 @@ class Repository:
     # -- rulesets --------------------------------------------------------------------------------
 
     def maintainers(self):
-        try:
-            people = self.api.pages(f"{self.path}/collaborators?affiliation=all")
-        except RuntimeError as error:
-            self.note(
-                f"could not count maintainers, so reviews stay as one maintainer needs: {error}"
+        """How many people can push, and so review each other's changes. Where GitHub refuses the
+        list with 403 or 404, the count is unknown: a ruleset the run creates gets one maintainer's
+        reviews, an existing one keeps its own, and a note says so. Any other failure is an error,
+        and None, so the rulesets stay as they are."""
+        people, page = [], 1
+        while True:
+            status, data = self.api.get(
+                f"{self.path}/collaborators?affiliation=all&per_page=100&page={page}"
             )
-            return 1
+            if status in (403, 404):
+                self.reviews_unknown = True
+                self.note(
+                    f"could not count maintainers ({status} {message(data)}), so a ruleset the run "
+                    "creates gets one maintainer's reviews and the existing ones keep theirs"
+                )
+                return 1
+            if status != 200 or not isinstance(data, list):
+                self.error(
+                    "could not count maintainers, so the rulesets stay as they are: "
+                    f"{status} {message(data)}"
+                )
+                return None
+            people += data
+            if len(data) < 100:
+                break
+            page += 1
         return sum(
             1
             for p in people
@@ -1103,33 +1131,63 @@ class Repository:
         return sorted(checks)
 
     def rulesets(self):
-        status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
-        if status != 200:
+        # A failed read is never taken for a missing ruleset, which the run would create again.
+        # Only two answers mean something here, a private repository's 403 for the list and a 404
+        # for one ruleset, and any other failure leaves every ruleset as it is.
+        status, listed = self.listed_rulesets()
+        if status == 403 and not self.public:
+            # GitHub Free gives a personal account's private repository no rulesets.
             self.note(
                 f"could not read rulesets ({status} {message(listed)}); a private repository needs "
                 "GitHub Pro for them, and follows Branch Protection without enforcement"
             )
+            return
+        unread = "could not read rulesets, so they stay as they are"
+        if status != 200 or not isinstance(listed, list):
+            self.error(f"{unread}: {status} {message(listed)}")
             return
         existing = {}
         for item in listed:
             status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
             if status == 200:
                 existing[full["name"]] = full
+            elif status != 404:  # a 404 is one deleted since the list, so missing
+                # A private repository's own rulesets are its own, so its error names none.
+                which = f"'{item.get('name')}'" if self.public else "one of them"
+                self.error(f"{unread}: {status} {message(full)} for {which}")
+                return
         # GitHub lists a branch a ruleset covers as protected too, so ask each one for its classic
-        # protection, which answers 404 where only rulesets hold it.
+        # protection, which answers 404 where only rulesets hold it. Nothing is written from these
+        # reads, so one that fails is a note, never taken for no classic protection.
         status, protected = self.api.get(f"{self.path}/branches?protected=true&per_page=100")
-        classic = []
-        for branch in protected if status == 200 else []:
+        if status != 200 or not isinstance(protected, list):
+            self.note(
+                f"could not check for classic branch protection ({status} {message(protected)})"
+            )
+            protected = []
+        classic, unchecked, answer = [], [], None
+        for branch in protected:
             quoted = urllib.parse.quote(branch["name"], safe="")
-            if self.api.get(f"{self.path}/branches/{quoted}/protection")[0] == 200:
+            held, data = self.api.get(f"{self.path}/branches/{quoted}/protection")
+            if held == 200:
                 classic.append(branch["name"])
+            elif held != 404:
+                unchecked.append(branch["name"])
+                answer = answer or f"{held} {message(data)}"
         if classic:
             self.note(
                 "classic branch protection still holds "
                 + self.named(classic, "branch", "branches")
                 + ": convert it to a ruleset, then delete it (Branch Protection)"
             )
+        if unchecked:
+            self.note(
+                f"could not check {self.named(unchecked, 'branch', 'branches')} for classic branch "
+                f"protection ({answer})"
+            )
         maintainers = self.maintainers()
+        if maintainers is None:
+            return  # an error says the maintainers could not be counted
         checks = self.required_checks()
         if checks is None:
             return  # an error names the workflow that could not be read
@@ -1139,6 +1197,8 @@ class Repository:
                 "the status checks rule out"
             )
         codeql = self.public and self.codeql_languages()
+        if codeql is None:
+            return  # an error says CodeQL default setup could not be read
         archiving = self.repo["default_branch"] == "Archived"
         signatures_noted = False
         for want in desired_rulesets(checks, maintainers, codeql):
@@ -1170,7 +1230,7 @@ class Repository:
                     want,
                 )
                 continue
-            merged = merge_ruleset(have, want)
+            merged = merge_ruleset(have, want, keep_reviews=self.reviews_unknown)
             removed = sorted(
                 {r["type"] for r in have.get("rules", [])} - {r["type"] for r in merged["rules"]}
             )
@@ -1221,14 +1281,24 @@ class Repository:
 
     def codeql_languages(self):
         """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull
-        requests, or default setup once it has found a language."""
+        requests, or default setup once it has found a language. None when default setup cannot be
+        read, which an error says."""
         for path, wf in self.default_branch_workflows():
             if path in self.advanced_codeql():
                 on = wf.get("on", wf.get(True))
                 if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
                     return True
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
-        return status == 200 and setup.get("state") == "configured" and bool(setup.get("languages"))
+        if status != 200:
+            # Only a public repository asks, and there GitHub always gives default setup, so any
+            # other answer leaves it unknown whether the integration ruleset should require code
+            # scanning.
+            self.error(
+                "could not read CodeQL default setup, so the rulesets stay as they are: "
+                f"{status} {message(setup)}"
+            )
+            return None
+        return setup.get("state") == "configured" and bool(setup.get("languages"))
 
     def run(self):
         # Actions comes before security, since CodeQL default setup needs Actions on.
@@ -1389,9 +1459,11 @@ def desired_rulesets(checks, maintainers, codeql):
     ]
 
 
-def merge_ruleset(have, want):
+def merge_ruleset(have, want, keep_reviews=False):
     """The wanted ruleset, keeping what the repository added: extra required checks, a higher
-    approval count where approvals are required, and rules Branch Protection does not rule out."""
+    approval count where approvals are required, and rules Branch Protection does not rule out.
+    With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
+    review settings the count decides as they are."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1402,7 +1474,16 @@ def merge_ruleset(have, want):
             for c in old["parameters"].get("required_status_checks", []):
                 if c["context"] not in names:
                     rule["parameters"]["required_status_checks"].append(c)
-        if rule["type"] == "pull_request" and old:
+        if rule["type"] == "pull_request" and old and keep_reviews:
+            kept = old.get("parameters") or {}
+            for key in (
+                "required_approving_review_count",
+                "require_code_owner_review",
+                "require_last_push_approval",
+            ):
+                if key in kept:
+                    rule["parameters"][key] = kept[key]
+        elif rule["type"] == "pull_request" and old:
             count = (old.get("parameters") or {}).get("required_approving_review_count") or 0
             if (
                 rule["parameters"]["required_approving_review_count"]

@@ -277,6 +277,19 @@ class WhoMayOpen(unittest.TestCase):
         self.assertEqual(run.changes, [])
         self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
 
+    def test_a_failed_list_of_rulesets_keeps_an_opening_and_fails_the_run_once(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["rulesets"] = (502, {"message": "Server Error"})
+        routes["labels"] = (200, in_line_labels(m))
+        fake = Fake(routes)
+        run = area(m, fake, repo(m, open_pull_requests=True))
+        self.assertEqual(fake.writes(), [])
+        self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
+        self.assertEqual(
+            run.errors, ["could not read rulesets, so they stay as they are: 502 Server Error"]
+        )
+
     def test_the_first_run_limits_issues_to_collaborators(self):
         m = load(apply=True)
         fake = Fake(graphql=self.issues_open_to_all())
