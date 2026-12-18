@@ -234,6 +234,10 @@ copies each `area:` label from the issues a pull request closes, through `inheri
 [GitHub Defaults & Community][defaults] holds GitHub's own labels and a few more. Dependabot adds
 `dependencies` itself, as [Who Applies Which][who-applies] says; nothing here sets it.
 
+The settings workflow describes `question` by what adding it does, in place of GitHub's
+`Further information is requested`, since Discussion Posts points the issue to Q&A and closes it:
+an issue that lacks details takes `status: needs info` instead.
+
 | Label              | Set by | Removed by | Read by                                                                                                                                                       |
 | :----------------- | :----- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `accessibility`    | None   | None       | None                                                                                                                                                          |
