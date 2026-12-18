@@ -46,7 +46,7 @@ carry.
   sets out.
 - **Every script is tested and linted on each pull request.** The `test` job of
   [`.github-pull-request.yml`](../../.github/workflows/.github-pull-request.yml) runs every test in
-  `tests/` when a script, test, workflow, discussion form or page changes. Its `lint` job checks
+  `tests/` when a script, test, workflow, form or page changes. Its `lint` job checks
   `.github/scripts` and `tests` with ruff.
 
 ---
