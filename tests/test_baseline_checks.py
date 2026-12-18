@@ -402,6 +402,26 @@ class WorkflowLintPins(unittest.TestCase):
         self.assertNotIn("::error", result.log)
         self.assertEqual(kept, [])
 
+    def test_a_release_tag_of_the_owner_s_dot_github_passes(self):
+        # A release is v<major>.<minor>.<patch>, and a candidate adds -rc.<n>, as Releases &
+        # Versioning sets and release-version.py checks.
+        lines = self.calls(f"{CALLED}@v1.0.0", f"{CALLED}@v1.0.0-rc.4", f"{CALLED}@v10.20.300")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_a_tag_that_is_not_a_release_still_fails(self):
+        refs = ["v1", "v1.0", "1.0.0", "V1.0.0", "v01.0.0", "v1.0.0-beta.1", "v1.0.0-rc.0"]
+        lines = self.calls(*(f"{CALLED}@{ref}" for ref in refs))
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        annotated = re.findall(
+            r"^::error file=[^,]+,line=(\d+),title=unpinned-uses::", result.log, re.M
+        )
+        self.assertEqual(list(map(int, annotated)), lines)
+        self.assertEqual([f["line"] for f in kept], lines)
+
     def test_another_owner_s_dot_github_keeps_zizmor_s_finding(self):
         lines = self.calls(f"someone/.github/.github/workflows/baseline-checks.yml@{SHA256}")
         result, kept = self.lint(flagged=lines)
