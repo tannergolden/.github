@@ -362,6 +362,71 @@ class CIFailure(unittest.TestCase):
                 self.assertTrue(result.called("GET", listed), result.calls)
                 self.assertIn("#3: added this failed run.", result.log)
 
+    def test_the_issue_opens_with_its_title_body_and_label(self):
+        """The create call sends the title the next run looks for, the body, and the label when it
+        exists, which the next run's search asks for. Without the label, it sends none."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        body = (
+            f"body=Push failed on `Development` at {ENV['SHA']}, in [this run]({RUN}).\n\n"
+            "The jobs that failed:\n\n- `baseline-checks / Gitleaks`\n\n"
+            "A failed check on a long-lived branch comes before any other work: whoever merged the "
+            "change fixes it or reverts it. This issue closes when the branch passes again.\n"
+        )
+        cases = {
+            "labeled": ([], [f"title={TITLE}", body, "labels[]=ci: failure"]),
+            "label missing": ([MISSING], [f"title={TITLE}", body]),
+        }
+        for case, (routes, sent) in cases.items():
+            with self.subTest(case):
+                result = self.track([failed], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(fields(result, "POST", "repos/owner/repo/issues"), [sent])
+
+    def test_two_tracking_issues_get_one_comment_on_a_failure_and_both_close_on_a_pass(self):
+        """A failure adds itself to the first issue listed alone. A pass comments on each issue,
+        then closes it as completed, not as not planned, which would say it was never worth
+        fixing."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        with self.subTest("failed"):
+            result = self.track([failed], issues=[issue(3), issue(4)])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues/3/comments")), 1)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues"), [])
+        with self.subTest("passed"):
+            result = self.track([PASSED], issues=[issue(3), issue(4)])
+            self.assertEqual(result.code, 0, result.log)
+            passes = (
+                f"body=Push passes again on `Development` at {ENV['SHA']}, in [this run]({RUN})."
+            )
+            for number in (3, 4):
+                path = f"repos/owner/repo/issues/{number}"
+                self.assertEqual(fields(result, "POST", f"{path}/comments"), [[passes]])
+                self.assertEqual(
+                    fields(result, "PATCH", path), [["state=closed", "state_reason=completed"]]
+                )
+            self.assertIn("#3: closed, since the branch passes again.", result.log)
+            self.assertIn("#4: closed, since the branch passes again.", result.log)
+
+    def test_a_pull_request_with_the_tracking_issue_s_title_is_left_alone(self):
+        """The issues API lists pull requests too, so one the bot opened with the tracking issue's
+        title is neither commented on nor closed."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        pull = {
+            **issue(4),
+            "pull_request": {"url": "https://api.github.com/repos/owner/repo/pulls/4"},
+        }
+        with self.subTest("failed"):
+            result = self.track([failed], issues=[pull])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues")), 1)
+        with self.subTest("passed"):
+            result = self.track([PASSED], issues=[pull])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(fields(result, "PATCH", "repos/owner/repo/issues/4"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
