@@ -1,6 +1,7 @@
 """What the default branch's workflow files decide: the checks rulesets require, whether CodeQL runs
 as a workflow, and which outside actions are allowed."""
 
+import ast
 import importlib.util
 import json
 import re
@@ -21,6 +22,8 @@ from fake_api import (
     needs_yq,
     repo,
 )
+
+import fake_gh
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 # The breaking-change check, whose interface() reports what a calling job must grant a workflow.
@@ -937,6 +940,103 @@ class CallerGrants(unittest.TestCase):
 
 # This repository's own lint and test, run as a workflow of its own.
 INTEGRATION = WORKFLOWS / ".github-integration.yml"
+TESTS = Path(__file__).resolve().parent
+# A part of a path that a test builds as it runs, such as the name of a file it picks.
+ANY = "*"
+
+
+def paths_the_tests_read():
+    """Each path outside tests/ that a module in tests/ builds from its own file, as
+    Path(__file__).resolve().parents[1] / ".github" / "release.yml" builds .github/release.yml:
+    directly, or through a name that module, or one it imports from, binds to such a path. A part
+    that is no string, such as a file the test picks as it runs, ends the path at its folder, and a
+    folder comes back ending in a slash. A path the scan cannot name below the root, such as one a
+    script's constant holds, it passes over."""
+    trees = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in TESTS.glob("*.py")}
+    # Each module's top-level names: the expression bound to each, or the module and name it
+    # imports.
+    bound = {module: {} for module in trees}
+    for module, tree in trees.items():
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        bound[module][target.id] = node.value
+            elif isinstance(node, ast.ImportFrom) and node.module in trees:
+                for alias in node.names:
+                    bound[module][alias.asname or alias.name] = (node.module, alias.name)
+
+    def named(module, name, seen):
+        """The parts of the path NAME is bound to in MODULE, or in the module it comes from."""
+        value = bound.get(module, {}).get(name)
+        if value is None or (module, name) in seen:
+            return None
+        seen = seen | {(module, name)}
+        if isinstance(value, tuple):
+            return named(*value, seen)
+        return parts(module, value, seen)
+
+    def up(found, levels):
+        """The folder LEVELS up from the path FOUND, or None above the root."""
+        if found is None or found[-1:] == [ANY]:
+            return found
+        return found[:-levels] if len(found) >= levels else None
+
+    def parts(module, node, seen=frozenset()):
+        """The parts, from the root, of the path NODE builds, or None when it builds none."""
+        if isinstance(node, ast.Call) and not node.keywords:
+            arguments = [ast.unparse(argument) for argument in node.args]
+            if ast.unparse(node.func) == "Path" and arguments == ["__file__"]:
+                return ["tests", f"{module}.py"]
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "resolve":
+                return None if arguments else parts(module, node.func.value, seen)
+            return None
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            return up(parts(module, node.value, seen), 1)
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "parents"
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, int)
+        ):
+            return up(parts(module, node.value.value, seen), node.slice.value + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            found = parts(module, node.left, seen)
+            if found is None or found[-1:] == [ANY]:
+                return found
+            right = node.right
+            if isinstance(right, ast.Constant) and isinstance(right.value, str):
+                return found + [part for part in right.value.split("/") if part]
+            return found + [ANY]
+        if isinstance(node, ast.Name):
+            return named(module, node.id, seen)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in trees:
+                return named(node.value.id, node.attr, seen)
+        return None
+
+    found = set()
+    for module, tree in trees.items():
+        # The left side of a longer path is only part of the path a test reads.
+        inner = {
+            id(node.left)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Div):
+                continue
+            path = None if id(node) in inner else parts(module, node)
+            if not path or path[0] in ("tests", ANY):
+                continue
+            if path[-1] == ANY:
+                found.add("/".join(path[:-1]) + "/")
+            elif TESTS.parent.joinpath(*path).is_dir():
+                found.add("/".join(path) + "/")
+            else:
+                found.add("/".join(path))
+    return found
 
 
 @needs_yq
@@ -944,6 +1044,8 @@ class OwnIntegration(unittest.TestCase):
     """This repository's lint and test run on every pull request and every push to a long-lived
     branch, as Continuous Integration & Delivery sets, from Integration: a caller holds only
     calling jobs, as Universal Workflows sets."""
+
+    GATE = "Look for a change to a file the tests read"
 
     def test_a_caller_holds_only_calling_jobs(self):
         checked = 0
@@ -1028,6 +1130,22 @@ class OwnIntegration(unittest.TestCase):
             outputs = Context(changed=Context(outputs=Context(run=found)))
             with self.subTest(run=found):
                 self.assertIs(runs(tests.get("if"), pull_request, steps=outputs), expected)
+
+    def test_the_filter_names_every_path_the_tests_read(self):
+        """A pull request that changes only a file the tests read still runs them, so a change to
+        the pull request template or release.yml is checked against the tests that read it."""
+        found = paths_the_tests_read()
+        self.assertTrue(found, "found no path the tests read")
+        script, _ = fake_gh.step(".github-integration.yml", "test", self.GATE)
+        env = {"GH_TOKEN": "token", "REPOSITORY": DOT_GITHUB, "NUMBER": "7"}
+        for path in sorted(found):
+            # A folder stands for any file in it.
+            changed = f"{path}file" if path.endswith("/") else path
+            routes = [fake_gh.route(r"/pulls/7/files\?", [{"filename": changed}])]
+            with self.subTest(path=path):
+                result = fake_gh.run(script, env, routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("run=true", result.outputs.splitlines())
 
 
 @needs_yq
