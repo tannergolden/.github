@@ -31,8 +31,8 @@ versions of the workflows it changes. Another repository calls them at a release
 [Pinning A Release][pinning] sets out, and each workflow's page shows the calling job to copy.
 
 - **A check is named for its calling job.** A called job reports as `<calling job> / <job name>`,
-  such as `baseline-checks / Gitleaks`, so the calling job's name is the first half of each check a
-  ruleset requires.
+  such as `baseline-checks / Secret scan`, so the calling job's name is the first half of each check
+  a ruleset requires.
 - **A calling job grants what its workflow's jobs ask for**, and the workflow can only lower it. The
   reason beside each permission is the comment beside it in the caller.
 - **The tables below come from the caller files**, between markers that `tests/doc_blocks.py`

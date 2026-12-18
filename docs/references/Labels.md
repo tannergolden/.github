@@ -155,9 +155,9 @@ A reopen still takes `status: awaiting release` off, as no release waits to ship
 
 [Continuous Integration][ci] holds the label of the issue that tracks a failing workflow.
 
-| Label         | Set by                                                                                                                               | Removed by | Read by                                      |
-| :------------ | :----------------------------------------------------------------------------------------------------------------------------------- | :--------- | :------------------------------------------- |
-| `ci: failure` | [CI Failure][ci-failure], through `label`, on the issue it opens at the first failed `push` run on a branch in `long-lived-branches` | None       | [CI Failure][ci-failure], to find that issue |
+| Label         | Set by                                                                                                                                       | Removed by | Read by                                      |
+| :------------ | :------------------------------------------------------------------------------------------------------------------------------------------- | :--------- | :------------------------------------------- |
+| `ci: failure` | [CI Failure][ci-failure], through `failure-label`, on the issue it opens at the first failed `push` run on a branch in `long-lived-branches` | None       | [CI Failure][ci-failure], to find that issue |
 
 CI Failure finds its open issue by its title among the issues it opened, and lists only the issues
 with the label when the label exists. It closes the issue at the first passing run with the label
@@ -166,8 +166,9 @@ still on, unless only a re-run passes at a commit that failed.
 ### Size
 
 [Size][size-labels] holds the size of a pull request. Size label gives each pull request one, from
-the lines a person reads, through `labels`, and takes off any other size label as it does. It runs
-on the pull request's own event, and daily for every open pull request. A promotion is not sized.
+the lines a person reads, through `size-labels`, and takes off any other size label as it does. It
+runs on the pull request's own event, and daily for every open pull request. A promotion is not
+sized.
 
 | Label               | Set by             | Removed by                                   | Read by |
 | :------------------ | :----------------- | :------------------------------------------- | :------ |
