@@ -153,12 +153,13 @@ it.
 
 [Continuous Integration][ci] holds the label of the issue that tracks a failing workflow.
 
-| Label         | Set by                                                                                                                               | Removed by | Read by |
-| :------------ | :----------------------------------------------------------------------------------------------------------------------------------- | :--------- | :------ |
-| `ci: failure` | [CI Failure][ci-failure], through `label`, on the issue it opens at the first failed `push` run on a branch in `long-lived-branches` | None       | None    |
+| Label         | Set by                                                                                                                               | Removed by | Read by                                      |
+| :------------ | :----------------------------------------------------------------------------------------------------------------------------------- | :--------- | :------------------------------------------- |
+| `ci: failure` | [CI Failure][ci-failure], through `label`, on the issue it opens at the first failed `push` run on a branch in `long-lived-branches` | None       | [CI Failure][ci-failure], to find that issue |
 
-CI Failure finds its open issue by title, not by label, and closes it at the first passing run with
-the label still on.
+CI Failure finds its open issue by its title among the issues it opened, and lists only the issues
+with the label when the label exists. It closes the issue at the first passing run with the label
+still on.
 
 ### Size
 
