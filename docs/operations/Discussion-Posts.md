@@ -107,9 +107,9 @@ of 100. Where the history runs on past them, or a page fails to read, the post s
 least what it counted. GitHub lists at most 300 of the files a comparison changes, so a release
 with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
 
-A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
+A pull request breaks compatibility when it carries `semver: major`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries
-`deprecation-label`, and fixes a vulnerability when it carries `type: security`. The post fills
+`type: deprecation`, and fixes a vulnerability when it carries `type: security`. The post fills
 each field of the form by its id:
 
 | Field          | What the release post puts there                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -284,8 +284,6 @@ post instead of an input: the repository's own, or else its owner's, as
 | `announcements-category` | string | `announcements`                | The slug of the category for release posts.                                                                                                                              |
 | `general-category`       | string | `general`                      | The slug of the category for the monthly summary.                                                                                                                        |
 | `questions-category`     | string | `q-a`                          | The slug of the category a question asked as an issue is pointed to.                                                                                                     |
-| `breaking-label`         | string | `semver: major`                | The label of a pull request that breaks compatibility, for the release post. Empty for none.                                                                             |
-| `deprecation-label`      | string | `type: deprecation`            | The label of a pull request that deprecates or removes something, for the release post. Empty for none.                                                                  |
 | `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty uses the default.                                                                |
 | `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue. Empty for none.                                                                                     |
 | `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes.                                                                                     |

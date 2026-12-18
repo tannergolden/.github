@@ -1306,11 +1306,8 @@ class Run:
         previous = previous_release["tag_name"] if previous_release else None
         published = release.get("published_at") or self.now.isoformat()
         breaking = [p for p in pulls if self.is_breaking(p)]
-        deprecations = [
-            p
-            for p in pulls
-            if self.env.get("DEPRECATION_LABEL", "type: deprecation") in labels_of(p)
-        ]
+        # The labels by the names Pull Request Triage gives them and the release notes group by.
+        deprecations = [p for p in pulls if "type: deprecation" in labels_of(p)]
         security = [p for p in pulls if "type: security" in labels_of(p)]
         notes = footers(*messages, *(p.get("body") or "" for p in pulls))
         groups = grouped(pulls)
@@ -1523,7 +1520,7 @@ class Run:
     def is_breaking(self, pull):
         match = HEADER.match(pull.get("title", ""))
         return (
-            self.env.get("BREAKING_LABEL", "semver: major") in labels_of(pull)
+            "semver: major" in labels_of(pull)
             or bool(match and match.group("bang"))
             or bool(footers(pull.get("body") or ""))
         )
