@@ -35,7 +35,7 @@ keeps a file of its own, as [Grouping Shared Jobs By Event][grouping] sets out. 
 
 It acts on pull request, issue and release events, on a pushed version tag, and on the schedule.
 In this repository, [🔔 Tracking](../../.github/workflows/.github-tracking.yml) calls it when an
-issue closes, and when a pull request opens, reopens, turns ready or draft, or closes.
+issue closes or reopens, and when a pull request opens, reopens, turns ready or draft, or closes.
 [🏷️ Release Tag](../../.github/workflows/.github-release-tag.yml) calls it on a pushed version tag
 and a published release, after its release job.
 [⏰ Schedule](../../.github/workflows/.github-schedule.yml) calls it daily, and when a person runs it

@@ -455,6 +455,17 @@ class IssueStatus(unittest.TestCase):
                 self.assertTrue(runs(job.get("if"), github))
         self.assertEqual(granted("release-tag"), granted("tracking"))
 
+    def test_tracking_runs_it_when_an_issue_closes_or_reopens(self):
+        path = WORKFLOWS / ".github-tracking.yml"
+        workflow = read(path)
+        self.assertEqual(
+            workflow["jobs"]["issue-status"]["uses"], "./.github/workflows/issue-status.yml"
+        )
+        started = {
+            (github.event_name, github.event.action) for _, github in events([(path, workflow)])
+        }
+        self.assertLessEqual({("issues", "closed"), ("issues", "reopened")}, started)
+
 
 if __name__ == "__main__":
     unittest.main()
