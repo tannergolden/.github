@@ -1707,7 +1707,7 @@ class PostDetails(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            "#### 📊 In numbers\n\n| | November | October |\n| --- | ---: | ---: |\n"
+            "#### 📊 In numbers\n\n| Count | November | October |\n| --- | ---: | ---: |\n"
             "| Releases | 1 | 0 |\n| Changes merged | 2 | 5 |\n| Issues opened | 1 | 3 |\n"
             "| Issues closed | 0 | 0 |\n| Commits to `Development` | 9 | 4 |\n"
             "| Discussions started | 2 | 0 |",
