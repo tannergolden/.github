@@ -155,10 +155,12 @@ The rulesets require each check the default branch's workflows report on a pull 
   has a matrix, whose values GitHub writes into each name in a form its docs do not give: then it
   requires none of the call's checks and says so. Where it cannot read that file, it reports an
   error and leaves the rulesets as they are.
-- **The repository's own `lint`, `test` and `build` jobs.** A job with a matrix reports a check for
-  each combination of its matrix, which the run works out from its lists and its `exclude` and
-  `include` entries, as GitHub does. Where the job's name holds a matrix value, such as
-  `${{ matrix.check }}`, each check takes the name with the value filled in, and the run requires
+- **The repository's own `lint`, `test` and `build` jobs.** A job reports under its `name:`, or its
+  ID where it has none. Where a job whose ID is `lint`, `test` or `build` reports under another
+  name, such as `Lint`, the run requires none of its checks and says so. A job with a matrix reports
+  a check for each combination of its matrix, which the run works out from its lists and its
+  `exclude` and `include` entries, as GitHub does. Where the job's name holds a matrix value, such
+  as `${{ matrix.check }}`, each check takes the name with the value filled in, and the run requires
   each that comes out as `lint`, `test` or `build`. Any other name gets the combination's values
   after it in brackets, such as `test (3.12, ubuntu-24.04)`. Where the run cannot name a job's
   checks, it requires none of them and says so: for a matrix from an expression, a value other than
@@ -236,6 +238,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ could not check … for classic branch protection (…)`                        | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                       |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
 | `⚠️ … has a matrix whose checks the run cannot name, …`                         | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them    |
+| `⚠️ …, so no ruleset requires it: name it after its ID, …`                      | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it           |
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
 | `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning         |
