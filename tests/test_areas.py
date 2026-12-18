@@ -13,6 +13,7 @@ from unittest import mock
 from fake_api import (
     DEFAULT_BRANCH,
     DOT_GITHUB,
+    MERGE_OPTIONS,
     OWNER,
     Fake,
     area,
@@ -48,7 +49,7 @@ class Applying(unittest.TestCase):
         routes = base_routes()
         routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "security")
+        run = area(m, fake, repo(), "security")
         self.assertEqual(run.changes, ["Would turn on Dependabot alerts and the dependency graph"])
         self.assertEqual(fake.writes(), [])
 
@@ -57,7 +58,7 @@ class Applying(unittest.TestCase):
         routes = base_routes()
         routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "security")
+        run = area(m, fake, repo(), "security")
         self.assertEqual(run.changes, ["Did turn on Dependabot alerts and the dependency graph"])
         self.assertEqual(fake.writes(), [("PUT", f"repos/{OWNER}/x/vulnerability-alerts")])
 
@@ -68,7 +69,7 @@ class Applying(unittest.TestCase):
         fake = Fake(
             routes, write_failures={("PUT", "vulnerability-alerts"): (403, {"message": "Nope"})}
         )
-        run = area(m, fake, repo(m), "security")
+        run = area(m, fake, repo(), "security")
         self.assertEqual(run.changes, [])
         self.assertEqual(
             run.errors, ["turn on Dependabot alerts and the dependency graph: 403 Nope"]
@@ -88,7 +89,7 @@ class Applying(unittest.TestCase):
             },
         )
         fake = Fake(write_failures={("PATCH", f"repos/{OWNER}/x"): refused})
-        run = area(m, fake, repo(m, delete_branch_on_merge=False), "features_and_merging")
+        run = area(m, fake, repo(delete_branch_on_merge=False), "features_and_merging")
         self.assertEqual(
             run.errors,
             [
@@ -106,7 +107,7 @@ class Applying(unittest.TestCase):
 
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
-        run = m.Repository(Fake(), repo(m), "x")
+        run = m.Repository(Fake(), repo(), "x")
         with mock.patch.object(run, "security", side_effect=KeyError("boom"), create=True):
             run.security.__name__ = "security"
             run.run()
@@ -118,13 +119,19 @@ class FeaturesAndMerging(unittest.TestCase):
     # git's answer for a wiki with no pages, and for a private wiki the token cannot read.
     NO_WIKI = SimpleNamespace(returncode=128, stdout="", stderr="remote: Repository not found.")
 
+    def test_the_merge_options_are_those_repository_settings_sets(self):
+        # Written out in fake_api, and held by every repository the tests give the run, so a change
+        # to any of them fails here, and in each test of a repository in line, before an owner's
+        # run applies it everywhere.
+        self.assertEqual(load().MERGE, MERGE_OPTIONS)
+
     def test_settings_that_differ_are_set_in_one_call(self):
         m = load(apply=True)
         fake = Fake()
         area(
             m,
             fake,
-            repo(m, allow_rebase_merge=True, delete_branch_on_merge=False),
+            repo(allow_rebase_merge=True, delete_branch_on_merge=False),
             "features_and_merging",
         )
         patches = [
@@ -141,7 +148,6 @@ class FeaturesAndMerging(unittest.TestCase):
             m,
             fake,
             repo(
-                m,
                 allow_merge_commit=False,
                 merge_commit_title="MERGE_MESSAGE",
                 merge_commit_message="PR_TITLE",
@@ -172,7 +178,7 @@ class FeaturesAndMerging(unittest.TestCase):
     def test_a_message_alone_goes_with_its_title_in_one_call(self):
         m = load(apply=True)
         fake = Fake()
-        area(m, fake, repo(m, squash_merge_commit_message="PR_BODY"), "features_and_merging")
+        area(m, fake, repo(squash_merge_commit_message="PR_BODY"), "features_and_merging")
         patches = [
             body
             for method, path, body in fake.calls
@@ -186,7 +192,7 @@ class FeaturesAndMerging(unittest.TestCase):
     def test_a_title_alone_goes_with_its_message(self):
         m = load(apply=True)
         fake = Fake()
-        area(m, fake, repo(m, merge_commit_title="MERGE_MESSAGE"), "features_and_merging")
+        area(m, fake, repo(merge_commit_title="MERGE_MESSAGE"), "features_and_merging")
         patches = [
             body
             for method, path, body in fake.calls
@@ -198,7 +204,7 @@ class FeaturesAndMerging(unittest.TestCase):
 
     def test_a_setting_github_did_not_return_is_set_with_a_note(self):
         m = load()
-        data = repo(m)
+        data = repo()
         del data["web_commit_signoff_required"]
         run = area(m, Fake(), data, "features_and_merging")
         self.assertEqual(run.changes, ["Would set web_commit_signoff_required = true"])
@@ -206,16 +212,16 @@ class FeaturesAndMerging(unittest.TestCase):
 
     def test_secret_scanning_is_turned_on_only_where_public(self):
         m = load()
-        public = repo(m, security_and_analysis={})
+        public = repo(security_and_analysis={})
         run = area(m, Fake(), public, "features_and_merging")
         self.assertEqual(run.changes, ["Would set security_and_analysis = enabled"])
-        private = repo(m, public=False)
+        private = repo(public=False)
         self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
 
     def test_projects_with_none_the_token_sees_stay_on_with_a_note(self):
         # A fine-grained token cannot see the projects a personal account owns, so 0 proves nothing.
         m = load()
-        run = area(m, Fake(), repo(m, has_projects=True), "features_and_merging")
+        run = area(m, Fake(), repo(has_projects=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertEqual(
             run.notes,
@@ -228,7 +234,7 @@ class FeaturesAndMerging(unittest.TestCase):
     def test_a_linked_project_turns_projects_on(self):
         m = load()
         count = {"data": {"repository": {"projectsV2": {"totalCount": 1}}}}
-        run = area(m, Fake(graphql={"projectsV2": (200, count)}), repo(m), "features_and_merging")
+        run = area(m, Fake(graphql={"projectsV2": (200, count)}), repo(), "features_and_merging")
         self.assertEqual(run.changes, ["Would set has_projects = true"])
         self.assertEqual(run.notes, [])
 
@@ -245,7 +251,7 @@ class FeaturesAndMerging(unittest.TestCase):
         runs = {}
         with mock.patch.object(m.subprocess, "run", side_effect=git):
             for name in answers:
-                data = repo(m, public=False, has_wiki=True, full_name=f"{OWNER}/{name}", name=name)
+                data = repo(public=False, has_wiki=True, full_name=f"{OWNER}/{name}", name=name)
                 runs[name] = area(m, Fake(), data, "features_and_merging")
         self.assertEqual(runs["quince"].changes, [])
         self.assertEqual(
@@ -263,14 +269,14 @@ class FeaturesAndMerging(unittest.TestCase):
     def test_a_public_wiki_git_cannot_find_has_no_pages(self):
         m = load()
         with mock.patch.object(m.subprocess, "run", return_value=self.NO_WIKI):
-            run = area(m, Fake(), repo(m, has_wiki=True), "features_and_merging")
+            run = area(m, Fake(), repo(has_wiki=True), "features_and_merging")
         self.assertEqual(run.changes, ["Would set has_wiki = false"])
         self.assertEqual(run.notes, [])
 
     def test_a_failed_projects_count_leaves_projects_as_they_are(self):
         m = load()
         fake = Fake(graphql={"projectsV2": (200, {"errors": [{"message": "no"}]})})
-        r = m.Repository(fake, repo(m), "x")
+        r = m.Repository(fake, repo(), "x")
         self.assertEqual(r.uses_features(), {"wiki": False})
         self.assertTrue(r.notes[0].startswith("could not count its projects"), r.notes)
 
@@ -281,7 +287,7 @@ class FeaturesAndMerging(unittest.TestCase):
             mock.patch.dict("os.environ", {"GH_TOKEN": "not-a-real-token"}),
             mock.patch.object(m.subprocess, "run", return_value=answer) as git,
         ):
-            found = m.Repository(Fake(), repo(m, has_wiki=True), "x").uses_features()
+            found = m.Repository(Fake(), repo(has_wiki=True), "x").uses_features()
         self.assertIs(found["wiki"], False)  # a wiki with no pages has no branches
         args, kwargs = git.call_args
         self.assertEqual(
@@ -304,7 +310,7 @@ class WhoMayOpen(unittest.TestCase):
 
     def test_the_first_run_limits_pull_requests_to_collaborators(self):
         m = load()
-        run = area(m, Fake(), repo(m, open_pull_requests=True), "features_and_merging")
+        run = area(m, Fake(), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(
             run.changes, ['Would set pull_request_creation_policy = "collaborators_only"']
         )
@@ -314,7 +320,7 @@ class WhoMayOpen(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["rulesets"] = ruleset_listing("Integration")
-        run = area(m, Fake(routes), repo(m, open_pull_requests=True), "features_and_merging")
+        run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
             "lets everyone open pull requests, as set by hand, so the run leaves it "
@@ -326,7 +332,7 @@ class WhoMayOpen(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["rulesets"] = (403, {"message": "Forbidden"})
-        run = area(m, Fake(routes), repo(m, open_pull_requests=True), "features_and_merging")
+        run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
 
@@ -336,7 +342,7 @@ class WhoMayOpen(unittest.TestCase):
         routes["rulesets"] = (502, {"message": "Server Error"})
         routes["labels"] = (200, in_line_labels())
         fake = Fake(routes)
-        run = area(m, fake, repo(m, open_pull_requests=True))
+        run = area(m, fake, repo(open_pull_requests=True))
         self.assertEqual(fake.writes(), [])
         self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
         self.assertEqual(
@@ -346,7 +352,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_the_first_run_limits_issues_to_collaborators(self):
         m = load(apply=True)
         fake = Fake(graphql=self.issues_open_to_all())
-        run = area(m, fake, repo(m), "issue_creation")
+        run = area(m, fake, repo(), "issue_creation")
         self.assertEqual(run.changes, ["Did let only collaborators open issues"])
         self.assertEqual(len(fake.mutations()), 1)
         self.assertIn("issueCreationPolicy: COLLABORATORS_ONLY", fake.mutations()[0])
@@ -355,7 +361,7 @@ class WhoMayOpen(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["rulesets"] = ruleset_listing("Mine", "Release")
-        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(m), "issue_creation")
+        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, [])
         self.assertIn(
             "lets everyone open issues, as set by hand, so the run leaves it (Repository Settings)",
@@ -369,12 +375,12 @@ class WhoMayOpen(unittest.TestCase):
         routes = base_routes()
         routes["rulesets"] = (200, saved)
         removal = Fake(routes)
-        area(m, removal, repo(m), "remove_rulesets")
+        area(m, removal, repo(), "remove_rulesets")
         deleted = {
             path.rsplit("/", 1)[1] for method, path in removal.writes() if method == "DELETE"
         }
         routes["rulesets"] = (200, [r for r in saved if str(r["id"]) not in deleted])
-        run = area(m, Fake(routes), repo(m, open_pull_requests=True), "features_and_merging")
+        run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
             "lets everyone open pull requests, as set by hand, so the run leaves it "
@@ -386,13 +392,13 @@ class WhoMayOpen(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["rulesets"] = ruleset_listing("Mine")
-        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(m), "issue_creation")
+        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, ["Would let only collaborators open issues"])
 
     def test_an_unreadable_issue_policy_is_left_with_a_note(self):
         m = load()
         fake = Fake(graphql={"issueCreationPolicy": (502, {"message": "Bad gateway"})})
-        run = area(m, fake, repo(m), "issue_creation")
+        run = area(m, fake, repo(), "issue_creation")
         self.assertEqual(run.changes, [])
         self.assertTrue(run.notes[0].startswith("could not read who may open issues"), run.notes)
 
@@ -402,14 +408,14 @@ class Discussions(unittest.TestCase):
         m = load()
         for full_name in (f"{OWNER}/x", DOT_GITHUB):
             name = full_name.split("/")[1]
-            data = repo(m, full_name=full_name, name=name, has_discussions=False)
+            data = repo(full_name=full_name, name=name, has_discussions=False)
             run = area(m, Fake(), data, "features_and_merging")
             self.assertIn("Would set has_discussions = true", run.changes)
 
     def test_a_repository_that_has_them_is_left_as_it_is_and_not_counted(self):
         m = load()
         fake = Fake()
-        run = area(m, fake, repo(m), "features_and_merging")
+        run = area(m, fake, repo(), "features_and_merging")
         self.assertFalse(any("has_discussions" in change for change in run.changes))
         queries = [body["query"] for _, path, body in fake.calls if path == "graphql"]
         self.assertFalse(any("discussions" in query for query in queries))
@@ -417,7 +423,7 @@ class Discussions(unittest.TestCase):
     def test_applying_uses_the_graphql_mutation(self):
         m = load(apply=True)
         fake = Fake()
-        run = area(m, fake, repo(m, has_discussions=False), "features_and_merging")
+        run = area(m, fake, repo(has_discussions=False), "features_and_merging")
         self.assertIn("Did set has_discussions = true", run.changes)
         self.assertTrue(any("hasDiscussionsEnabled" in q for q in fake.mutations()))
 
@@ -428,7 +434,7 @@ class Security(unittest.TestCase):
         routes = base_routes()
         routes["automated-security-fixes"] = (200, {"enabled": False})
         routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
-        run = area(m, Fake(routes), repo(m), "security")
+        run = area(m, Fake(routes), repo(), "security")
         self.assertEqual(
             run.changes,
             [
@@ -441,7 +447,7 @@ class Security(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["immutable-releases"] = (200, {"enabled": True, "enforced_by_owner": False})
-        run = area(m, Fake(routes), repo(m), "security")
+        run = area(m, Fake(routes), repo(), "security")
         self.assertEqual(run.changes, ["Would turn off release immutability"])
 
     def test_applying_turns_release_immutability_off_with_a_delete(self):
@@ -449,7 +455,7 @@ class Security(unittest.TestCase):
         routes = base_routes()
         routes["immutable-releases"] = (200, {"enabled": True, "enforced_by_owner": False})
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "security")
+        run = area(m, fake, repo(), "security")
         self.assertEqual(run.changes, ["Did turn off release immutability"])
         self.assertEqual(
             [call for call in fake.writes() if call[1].endswith("/immutable-releases")],
@@ -463,7 +469,7 @@ class Security(unittest.TestCase):
                 routes = base_routes()
                 routes["immutable-releases"] = answer
                 fake = Fake(routes)
-                run = area(m, fake, repo(m), "security")
+                run = area(m, fake, repo(), "security")
                 self.assertEqual(run.changes, [])
                 self.assertEqual(fake.writes(), [])
 
@@ -471,7 +477,7 @@ class Security(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["immutable-releases"] = (500, {"message": "x"})
-        run = area(m, Fake(routes), repo(m), "security")
+        run = area(m, Fake(routes), repo(), "security")
         self.assertEqual(run.changes, [])
         self.assertIn("could not read release immutability", run.notes)
 
@@ -481,7 +487,7 @@ class Security(unittest.TestCase):
         routes["private-vulnerability-reporting"] = (404, {"message": "Not Found"})
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m, public=False), "security")
+        run = area(m, fake, repo(public=False), "security")
         self.assertEqual(run.changes, [])
         self.assertFalse(
             any(
@@ -496,12 +502,12 @@ class CodeScanning(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        run = area(m, Fake(routes), repo(m), "code_scanning")
+        run = area(m, Fake(routes), repo(), "code_scanning")
         self.assertEqual(run.changes, ["Would turn on CodeQL default setup"])
 
     def test_open_pull_requests_get_the_fork_note(self):
         m = load()
-        run = area(m, Fake(), repo(m, open_pull_requests=True), "code_scanning")
+        run = area(m, Fake(), repo(open_pull_requests=True), "code_scanning")
         self.assertEqual(len(run.notes), 1)
         self.assertTrue(
             run.notes[0].startswith(
@@ -511,7 +517,7 @@ class CodeScanning(unittest.TestCase):
 
     def test_collaborator_only_pull_requests_get_no_fork_note(self):
         m = load()
-        self.assertEqual(area(m, Fake(), repo(m), "code_scanning").notes, [])
+        self.assertEqual(area(m, Fake(), repo(), "code_scanning").notes, [])
 
     def test_actions_turned_on_comes_before_default_setup(self):
         m = load(apply=True)
@@ -519,7 +525,7 @@ class CodeScanning(unittest.TestCase):
         routes["actions/permissions"] = (200, {"enabled": False})
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         fake = Fake(routes)
-        run = m.Repository(fake, repo(m), "x")
+        run = m.Repository(fake, repo(), "x")
         run.run()
         writes = [(method, path) for method, path, _ in fake.calls if method != "GET"]
         self.assertLess(
@@ -537,7 +543,7 @@ class CodeScanning(unittest.TestCase):
             routes,
             write_failures={("PUT", "actions/permissions"): (409, {"message": "Disabled"})},
         )
-        run = m.Repository(fake, repo(m), "x")
+        run = m.Repository(fake, repo(), "x")
         run.run()
         self.assertFalse(any(v != "GET" and "code-scanning" in path for v, path, _ in fake.calls))
         self.assertIn(
@@ -550,7 +556,7 @@ class CodeScanning(unittest.TestCase):
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": False})
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        run = m.Repository(Fake(routes), repo(m), "x")
+        run = m.Repository(Fake(routes), repo(), "x")
         run.run()
         self.assertIn("Would turn on CodeQL default setup", run.changes)
 
@@ -558,7 +564,7 @@ class CodeScanning(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["code-scanning/default-setup"] = (403, {"message": "Forbidden"})
-        run = area(m, Fake(routes), repo(m), "code_scanning")
+        run = area(m, Fake(routes), repo(), "code_scanning")
         self.assertEqual(run.changes, [])
         self.assertEqual(run.notes, ["could not read CodeQL default setup: 403 Forbidden"])
 
@@ -566,7 +572,7 @@ class CodeScanning(unittest.TestCase):
 class Actions(unittest.TestCase):
     def test_a_repository_in_line_changes_nothing(self):
         m = load()
-        run = area(m, Fake(), repo(m), "actions")
+        run = area(m, Fake(), repo(), "actions")
         self.assertEqual((run.changes, run.notes, run.errors), ([], [], []))
 
     def test_unreadable_reads_are_notes_and_retention_is_held(self):
@@ -575,7 +581,7 @@ class Actions(unittest.TestCase):
         routes["actions/permissions/workflow"] = (403, {"message": "Forbidden"})
         routes["actions/permissions/fork-pr-contributor-approval"] = (500, {"message": "x"})
         routes["actions/permissions/artifact-and-log-retention"] = (200, {"days": 30})
-        run = area(m, Fake(routes), repo(m), "actions")
+        run = area(m, Fake(routes), repo(), "actions")
         self.assertIn("could not read the workflow token's permissions: 403 Forbidden", run.notes)
         self.assertIn("could not read who needs approval to run workflows: 500 x", run.notes)
         self.assertEqual(
@@ -596,7 +602,7 @@ class Actions(unittest.TestCase):
                 ]
             },
         )
-        run = area(m, Fake(routes), repo(m), "actions")
+        run = area(m, Fake(routes), repo(), "actions")
         self.assertEqual(
             run.notes,
             [
@@ -610,7 +616,7 @@ class Actions(unittest.TestCase):
         routes = base_routes()
         routes["actions/permissions/selected-actions"] = (500, {"message": "x"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "actions")
+        run = area(m, fake, repo(), "actions")
         self.assertIn(
             "could not read the allowed actions, so they stay as they are: 500 x", run.errors
         )
@@ -621,7 +627,7 @@ class Actions(unittest.TestCase):
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
         fake = Fake(routes)
-        area(m, fake, repo(m), "actions")
+        area(m, fake, repo(), "actions")
         puts = {p.rsplit("/", 1)[1]: b for meth, p, b in fake.calls if meth == "PUT"}
         self.assertEqual(
             puts["permissions"],
@@ -639,7 +645,7 @@ class Actions(unittest.TestCase):
     def test_a_private_repository_skips_fork_approval_and_policies(self):
         m = load()
         fake = Fake()
-        area(m, fake, repo(m, public=False), "actions")
+        area(m, fake, repo(public=False), "actions")
         read = [p for _, p, _ in fake.calls]
         self.assertFalse(
             any("fork-pr-contributor-approval" in p or "actions/policies" in p for p in read)
@@ -667,7 +673,7 @@ class WorkflowReads(unittest.TestCase):
         routes = self.routes(m)
         routes["contents/.github/workflows"] = (404, {"message": "Not Found"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m))
+        run = area(m, fake, repo())
         self.assertEqual(run.errors, [])
         self.assertEqual(
             {path.split("/x/", 1)[1] for _, path in fake.writes()},
@@ -684,7 +690,7 @@ class WorkflowReads(unittest.TestCase):
         routes = self.routes(m)
         routes["contents/.github/workflows"] = (502, {"message": "Server Error"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m))
+        run = area(m, fake, repo())
         self.assertEqual(fake.writes(), [])
         self.assertEqual(
             run.errors,
@@ -698,7 +704,7 @@ class WorkflowReads(unittest.TestCase):
         routes["contents/.github/workflows"] = (200, listed)
         routes["contents/.github/workflows/ci.yml"] = (502, {"message": "Server Error"})
         fake = Fake(routes)
-        run = area(m, fake, repo(m))
+        run = area(m, fake, repo())
         self.assertEqual(fake.writes(), [])
         self.assertEqual(
             run.errors,
@@ -717,7 +723,7 @@ class WorkflowReads(unittest.TestCase):
             tempfile.TemporaryDirectory() as folder,
             mock.patch.dict(os.environ, {"PATH": refusing_yq(folder, refused)}),
         ):
-            run = area(m, fake, repo(m))
+            run = area(m, fake, repo())
         self.assertEqual(fake.writes(), [])
         self.assertEqual(
             run.errors,
@@ -749,7 +755,7 @@ class Labels(unittest.TestCase):
             label["color"] = label["color"].upper()
         routes = base_routes()
         routes["labels"] = (200, labels)
-        self.assertEqual(area(m, Fake(routes), repo(m), "labels").changes, [])
+        self.assertEqual(area(m, Fake(routes), repo(), "labels").changes, [])
 
     def test_a_missing_label_is_created_and_a_different_one_updated(self):
         # Each with its entry's name, color and description.
@@ -762,7 +768,7 @@ class Labels(unittest.TestCase):
         routes = base_routes()
         routes["labels"] = (200, labels)
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "labels")
+        run = area(m, fake, repo(), "labels")
         self.assertEqual(
             run.changes,
             [
@@ -795,7 +801,7 @@ class Labels(unittest.TestCase):
         routes = base_routes()
         routes["labels"] = (200, labels)
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "labels")
+        run = area(m, fake, repo(), "labels")
         self.assertEqual(
             run.changes,
             [
@@ -815,7 +821,7 @@ class Labels(unittest.TestCase):
         routes = base_routes()
         routes["labels"] = (200, labels)
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "labels")
+        run = area(m, fake, repo(), "labels")
         self.assertEqual(run.changes, ["Did update label 'priority: critical'"])
         self.assertEqual(
             fake.writes(), [("PATCH", f"repos/{OWNER}/x/labels/Priority%3A%20Critical")]
@@ -835,7 +841,7 @@ class Labels(unittest.TestCase):
         routes = base_routes()
         routes["labels"] = (200, in_line_labels() + [own])
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "labels")
+        run = area(m, fake, repo(), "labels")
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, [])
         self.assertEqual(fake.writes(), [])
@@ -844,7 +850,7 @@ class Labels(unittest.TestCase):
         m = load()
         routes = base_routes()
         routes["labels"] = (403, {"message": "Forbidden"})
-        run = area(m, Fake(routes), repo(m), "labels")
+        run = area(m, Fake(routes), repo(), "labels")
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
 
@@ -857,8 +863,8 @@ class Labels(unittest.TestCase):
         unreadable = base_routes()
         unreadable["labels"] = (403, {"message": "Forbidden"})
         fine, failing = Fake(readable), Fake(unreadable)
-        in_line = area(m, fine, repo(m))
-        run = area(m, failing, repo(m))
+        in_line = area(m, fine, repo())
+        run = area(m, failing, repo())
         self.assertEqual(in_line.errors, [])
         self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
         self.assertIn("Would create ruleset 'Integration'", run.changes)
@@ -876,7 +882,7 @@ class Labels(unittest.TestCase):
         routes = base_routes()
         routes["labels"] = (200, labels)
         fake = Fake(routes)
-        run = area(m, fake, repo(m), "labels")
+        run = area(m, fake, repo(), "labels")
         self.assertEqual(run.changes, ["Did update label 'question'"])
         patch = next(body for method, _, body in fake.calls if method == "PATCH")
         self.assertIn("points to Q&A and closes", patch["description"])
@@ -892,7 +898,7 @@ class Labels(unittest.TestCase):
         accessibility["color"] = "f143ab"
         routes = base_routes()
         routes["labels"] = (200, labels)
-        run = area(m, Fake(routes), repo(m), "labels")
+        run = area(m, Fake(routes), repo(), "labels")
         self.assertEqual(run.changes, ["Would update label 'accessibility'"])
 
 
@@ -905,7 +911,7 @@ class PrivateNames(unittest.TestCase):
         self.m = load()
 
     def private(self, routes=None, files=None):
-        data = repo(self.m, public=False, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
+        data = repo(public=False, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
         return self.m.Repository(Fake(routes, files=files), data, "private repository 3")
 
     def test_an_error_that_repeats_its_name_gives_its_number(self):
@@ -952,7 +958,7 @@ class PrivateNames(unittest.TestCase):
         message = f"Could not resolve to a Repository with the name '{OWNER}/hollow-quince'."
         routes = base_routes()
         routes["actions/permissions"] = (404, {"message": message})
-        data = repo(self.m, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
+        data = repo(full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
         run = area(self.m, Fake(routes), data, "actions")
         self.assertEqual(run.errors, [f"could not read the Actions permissions: 404 {message}"])
 

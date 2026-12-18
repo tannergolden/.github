@@ -69,7 +69,7 @@ class RequiredChecks(unittest.TestCase):
         self.m = load()
 
     def checks(self, workflows, **repo_fields):
-        run = self.m.Repository(Fake(files=workflows), repo(self.m, **repo_fields), "x")
+        run = self.m.Repository(Fake(files=workflows), repo(**repo_fields), "x")
         return run.required_checks(), run.notes
 
     def test_a_shared_check_is_named_as_the_caller_reports_it(self):
@@ -897,7 +897,7 @@ class CodeQLWorkflow(unittest.TestCase):
         run = area(
             self.m,
             Fake(files=files(codeql=CODEQL)),
-            repo(self.m),
+            repo(),
             "code_scanning",
         )
         self.assertEqual(
@@ -912,20 +912,20 @@ class CodeQLWorkflow(unittest.TestCase):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         fake = Fake(routes, files=files(codeql=CODEQL))
-        run = area(self.m, fake, repo(self.m, open_pull_requests=True), "code_scanning")
+        run = area(self.m, fake, repo(open_pull_requests=True), "code_scanning")
         self.assertEqual((run.changes, run.notes), ([], []))
 
     def test_a_codeql_workflow_on_pull_requests_earns_the_code_scanning_rule(self):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
-        run = self.m.Repository(Fake(routes, files=files(codeql=CODEQL)), repo(self.m), "x")
+        run = self.m.Repository(Fake(routes, files=files(codeql=CODEQL)), repo(), "x")
         self.assertIs(run.codeql_languages(), True)
 
     def test_uploading_another_tool_s_results_is_not_codeql(self):
         run = area(
             self.m,
             Fake(files=files(scan=UPLOAD_ONLY)),
-            repo(self.m),
+            repo(),
             "code_scanning",
         )
         self.assertEqual(run.changes, [])
@@ -941,7 +941,7 @@ class DefaultSetupLanguages(unittest.TestCase):
     def languages(self, setup):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, setup)
-        return self.m.Repository(Fake(routes), repo(self.m), "x").codeql_languages()
+        return self.m.Repository(Fake(routes), repo(), "x").codeql_languages()
 
     def test_configured_with_a_language(self):
         self.assertIs(self.languages({"state": "configured", "languages": ["python"]}), True)
@@ -969,7 +969,7 @@ jobs:
       - uses: ./local-action
       - uses: docker://alpine:3
 """
-        run = area(m, Fake(files=files(reuse=reuse)), repo(m), "actions")
+        run = area(m, Fake(files=files(reuse=reuse)), repo(), "actions")
         self.assertEqual(
             run.changes,
             [
