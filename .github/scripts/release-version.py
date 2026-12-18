@@ -201,6 +201,8 @@ def verify(
     hotfix=False,
     missing_hotfixes=(),
     same_tree=lambda name: True,
+    holds=lambda name: True,
+    upstream=lambda: True,
     changes_since=lambda name: [],
 ):
     """Check tag against every other version tag in the repository.
@@ -209,8 +211,10 @@ def verify(
     release. hotfix says the tag's commit has a single parent on the release branch, the squash
     commit of a hotfix rather than the merge of a promotion. missing_hotfixes lists the commits on
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
-    tree matches tag name's, and changes_since(name) gives the Changes from tag name to the tag.
-    Returns the outputs, or raises Refused."""
+    tree matches tag name's, holds(name) whether the tag's commit holds the commit tag name sits
+    on, upstream() whether the pre-release branch, or the default branch where it is not the
+    release branch, holds the tag's commit, and changes_since(name) gives the Changes from tag
+    name to the tag. Returns the outputs, or raises Refused."""
     current = check_name(tag, allow_prerelease)
     if current.pre is not None:
         if missing_hotfixes:
@@ -233,6 +237,32 @@ def verify(
                 f"{tag} is not above {name}, which is released already. "
                 "A version only grows, and is never reused."
             )
+
+    # A release holds its version's last released candidate: its code, and its commit, as a
+    # promotion's merge commit does. A squash or a rebase copies the code alone, onto a commit
+    # with a single parent, as a hotfix's is, so the commit is checked before the rule for
+    # hotfixes, whose advice would pass the squash. A hotfix changes the code, so the code is
+    # checked after that rule.
+    candidates = [
+        n
+        for n, v in others.items()
+        if current.pre is None and v.core == current.core and v.candidate and n in released
+    ]
+    last = max(candidates, key=lambda n: others[n].candidate, default=None)
+    has_code = last is not None and same_tree(last)
+    if has_code and not holds(last):
+        raise Refused(
+            f"{tag} does not hold the commit {last} was tagged on, as when its promotion was "
+            "squashed or rebased. Promote with a merge commit, and tag that merge commit."
+        )
+    # With no stable release yet there is no release to hotfix, so a release on a commit with a
+    # single parent came from the pre-release branch or the default branch, which then holds it.
+    # A refused stable tag left in place has no release, so the next tag is still the first.
+    if base is None and current.pre is None and hotfix and not upstream():
+        raise Refused(
+            f"{tag} would be the first release, but its commit has a single parent, as a squashed "
+            "or rebased promotion leaves. Promote with a merge commit, and tag that merge commit."
+        )
 
     if anchor is None:
         if current.core not in FIRST:
@@ -267,17 +297,11 @@ def verify(
                 f"{tag} is not the next candidate for {text(current.core)}: tag "
                 f"v{text(current.core)}-rc.{expected}."
             )
-    else:
-        candidates = [
-            n for n, v in others.items() if v.core == current.core and v.candidate and n in released
-        ]
-        if candidates:
-            last = max(candidates, key=lambda n: others[n].candidate)
-            if not same_tree(last):
-                raise Refused(
-                    f"{tag} does not hold the code {last} was validated with. Tag a new "
-                    "candidate from the pre-release branch, and release that."
-                )
+    elif last is not None and not has_code:
+        raise Refused(
+            f"{tag} does not hold the code {last} was validated with. Tag a new "
+            "candidate from the pre-release branch, and release that."
+        )
 
     outputs = {"version": tag[1:], "previous-tag": base or "", "bump": "first"}
     if base is None:
@@ -551,11 +575,19 @@ def note(proposal, branches):
         return "\n".join(lines) + "\n"
     if proposal["tag"]:
         tag = proposal["tag"]
+        # A squash or a rebase leaves the release branch without the commits the candidates sit
+        # on, and Release Tag refuses a release that does not hold its last candidate's.
+        how = (
+            " Merge it with a merge commit: choose Create a merge commit from the merge "
+            "button's menu."
+            if kind == "release"
+            else ""
+        )
         lines += [
             f"### 🏷️ Next version: `{tag}`",
             "",
-            f"{WHAT[kind]}. Once it merges, tag the commit it leaves on `{target}` and push the "
-            "tag; 🏷️ Release Tag checks it and drafts the release.",
+            f"{WHAT[kind]}.{how} Once it merges, tag the commit it leaves on `{target}` and push "
+            "the tag; 🏷️ Release Tag checks it and drafts the release.",
             "",
             "```bash",
             f"git switch {target}",
@@ -705,6 +737,35 @@ class History:
     def same_tree(self, rev, other):
         return git("rev-parse", f"{rev}^{{tree}}") == git("rev-parse", f"{other}^{{tree}}")
 
+    def holds(self, commit, name):
+        """Whether commit holds the commit tag name sits on. git exits 1 for one it does not hold,
+        and any other failure is raised as git() raises it."""
+        command = ["git", "merge-base", "--is-ancestor", f"{name}^{{commit}}", commit]
+        found = subprocess.run(command, capture_output=True, text=True)
+        if found.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(
+                found.returncode, command, found.stdout, found.stderr
+            )
+        return found.returncode == 0
+
+    def on_branch(self, commit, branch):
+        """Whether branch, as the remote has it, holds commit. A branch the remote lacks holds
+        nothing. git exits 1 for a ref it cannot find and for a commit the branch does not hold,
+        and any other failure is raised as git() raises it."""
+        ref = f"refs/remotes/origin/{branch}"
+        for command in (
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            ["git", "merge-base", "--is-ancestor", commit, ref],
+        ):
+            found = subprocess.run(command, capture_output=True, text=True)
+            if found.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(
+                    found.returncode, command, found.stdout, found.stderr
+                )
+            if found.returncode:
+                return False
+        return True
+
     def has_release_branch(self):
         """Whether the release branch exists, which a repository makes no earlier than its first
         release. git exits 1 for a ref it cannot find, and any other failure, such as a checkout
@@ -782,6 +843,7 @@ def verify_tag(seen):
     repo = os.environ["REPOSITORY"]
     release_branch = os.environ["RELEASE_BRANCH"]
     prerelease_branch = os.environ["PRERELEASE_BRANCH"]
+    default_branch = os.environ.get("DEFAULT_BRANCH", "")
     shipped = shipped_paths()
     # Each line is one pattern, so a comma most likely joins two, which as one line match no
     # file. A line holds no line break, and a workflow command's message turns %25 back into %,
@@ -860,6 +922,14 @@ def verify_tag(seen):
             hotfix=hotfix,
             missing_hotfixes=missing,
             same_tree=lambda name: history.same_tree(tag, name),
+            holds=lambda name: history.holds(commit, name),
+            # The release branch holds every tag on it, so where it is the default branch, that
+            # branch shows nothing of where a release came from.
+            upstream=lambda: any(
+                history.on_branch(commit, name)
+                for name in (prerelease_branch, default_branch)
+                if name and name != release_branch
+            ),
             changes_since=changes_since,
         )
     except Refused as refusal:
