@@ -152,6 +152,31 @@ class CIFailureSummary(unittest.TestCase):
         self.assertTrue(result.summary.startswith("### ✅ CI failure: `Development` passes\n"))
         self.assertIn(f"Closed {ISSUE_5}, since the branch passes again.", result.summary)
 
+    def test_a_pass_only_on_a_rerun_leaves_the_issue_open_and_says_why(self):
+        failure = {
+            "body": (
+                f"It failed again at {SHA}, in "
+                "[this run](https://github.com/owner/repo/actions/runs/1)."
+            ),
+            "user": TRACKING["user"],
+        }
+        found = [
+            route(r"actions/runs/1/attempts/2/jobs", [{"jobs": [*PASSED, ITSELF]}]),
+            *routes(PASSED, issues=[TRACKING], comments=[failure]),
+        ]
+        result = self.track(found, RUN_ATTEMPT="2")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "issues/5"))
+        self.assertTrue(
+            result.summary.startswith("### 🔁 CI failure: `Development` passes only on a re-run\n")
+        )
+        self.assertIn(
+            f"Left {ISSUE_5} open: `Development` failed at this commit before, and passes only on "
+            "attempt 2 of this run, so a check may be flaky.",
+            result.summary,
+        )
+        self.assertIn("- **Run attempt:** 2", result.summary)
+
     def test_a_passing_run_with_nothing_open_says_so(self):
         result = self.track(routes(PASSED))
         self.assertIn(

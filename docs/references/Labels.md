@@ -159,7 +159,7 @@ it.
 
 CI Failure finds its open issue by its title among the issues it opened, and lists only the issues
 with the label when the label exists. It closes the issue at the first passing run with the label
-still on.
+still on, unless only a re-run passes at a commit that failed.
 
 ### Size
 
