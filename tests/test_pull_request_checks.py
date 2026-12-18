@@ -188,6 +188,41 @@ class Validation(unittest.TestCase):
             "Ran on",
         )
 
+    def test_each_heading_github_renders_is_read(self):
+        # Any run of emoji, a colon, a closing run of '#', or an underline of '-'.
+        for heading in (
+            "## Validation:",
+            "## ✅ 🧪 Validation",
+            "## :white_check_mark: Validation",
+            "  ### Validation ###",
+            "Validation\n----------",
+        ):
+            with self.subTest(heading=heading):
+                self.assert_fails(
+                    described(table="- Unit tests pass.\n", heading=heading),
+                    "the Validation section has no table; add one with the columns Check, Result "
+                    "and Ran on",
+                )
+        # An underline of '=' makes a level 1 heading.
+        self.assert_fails(
+            "Why.\n\nValidation\n==========\n\n- Unit tests pass.\n\nNot verified: nothing.\n",
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
+    def test_bold_text_or_another_heading_is_not_the_section(self):
+        # '**Validation**' is bold text, and '### Input validation' heads some other section. A
+        # paragraph of two lines makes one heading of both, and a list item takes no underline.
+        for heading in (
+            "**Validation**",
+            "### Input validation",
+            "Why.\nValidation\n---",
+            "- Validation\n---",
+        ):
+            with self.subTest(heading=heading):
+                result = self.lint(described(table="- Unit tests pass.\n", heading=heading))
+                self.assertEqual(result.code, 0, result.log)
+
     def test_the_template_s_comment_is_left_out(self):
         template = TEMPLATE.read_text(encoding="utf-8")
         section = template.split("## ✅ Validation", 1)[1].split("\n## ", 1)[0]
@@ -370,12 +405,40 @@ class Validation(unittest.TestCase):
             result = self.lint(described(closing=f"{CLOSING}\n\n{rule}"))
             self.assertEqual(result.code, 0, result.log)
 
+    def test_a_rule_right_under_the_closing_line_makes_it_a_heading(self):
+        # With no blank line above it, '---' underlines the paragraph, which GitHub renders as a
+        # heading that ends the section.
+        self.assert_fails(
+            described(closing=f"{CLOSING}\n---"),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
     def test_a_section_that_does_not_end_with_not_verified_fails(self):
         self.assert_fails(
             described(closing="- Not verified: a real release."),
             "the Validation section does not end with a plain 'Not verified:' line; end it with "
             "one naming what nobody checked, or 'Not verified: nothing.': "
             "'- Not verified: a real release.'",
+        )
+
+
+@needs_yq
+class EmptyDescription(unittest.TestCase):
+    def test_a_description_of_only_comments_is_empty(self):
+        # GitHub hides each comment, so the record the squash commit links to shows nothing.
+        script, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, WITH_BODY)))]
+        body = "<!-- Why it changes. -->\n\n<!--\nThe template's guidance.\n-->\n"
+        result = run(script, {**LINT, "COMMITS": "1", "BODY": body}, routes)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error title=Commit lint::Pull request: the description is empty, and it is the "
+            "record the squash commit links to\n",
+            result.log,
         )
 
 

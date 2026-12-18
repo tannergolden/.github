@@ -693,25 +693,60 @@ jobs:
 
           # The description rule's Validation sections. pull-request-checks.yml and workflow-interface.py
           # each hold this block word for word, and test_workflow_interface.py fails when a copy differs.
-          HEADING = re.compile(r"^(#{1,6})\s")
-          VALIDATION_HEADING = re.compile(r"^#{1,6}\s+(?:\S+\s+)?Validation\s*$", re.I)
+          ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t](.*))?$")
+          UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+          RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+          # A list item, a quote, a table row or an HTML tag: it and the lines after it, up to a blank one,
+          # are no paragraph an underline could make a heading.
+          BLOCK = re.compile(r"^ {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))")
+          # A Validation heading's text: the word, after any run of emoji, such as '✅ 🧪' or
+          # ':white_check_mark:', and before any colon.
+          VALIDATION = re.compile(r"(?:(?:[^\w\s]|:\w[\w+-]*:)+\s+)*Validation\s*:?", re.I)
+
+
+          def headings(lines):
+              """Each heading among LINES, as description_lines() gives them, as GitHub renders one: its
+              first line, the line after it, its level and its text. A line that starts with one to six '#'
+              is one, and so is a paragraph underlined with '=' for level 1 or '-' for level 2. A line in a
+              code fence is never one."""
+              found, start, carried = [], None, False
+              for i, (line, fenced) in enumerate(lines):
+                  atx = None if fenced else ATX.match(line)
+                  if fenced or atx or not line.strip():
+                      start, carried = None, False
+                      if atx:
+                          # A run of '#' that ends the line after a space closes it, and is no part of it.
+                          text = (atx.group(2) or "").strip(" \t")
+                          bare = text.rstrip("#")
+                          text = bare.rstrip(" \t") if not bare or bare[-1] in " \t" else text
+                          found.append((i, i + 1, len(atx.group(1)), text))
+                  elif start is not None and UNDERLINE.match(line):
+                      text = " ".join(part.strip(" \t") for part, _ in lines[start:i])
+                      found.append((start, i + 1, 1 if line.strip()[0] == "=" else 2, text))
+                      start = None
+                  elif RULE.match(line):
+                      start, carried = None, False
+                  elif BLOCK.match(line):
+                      start, carried = None, True
+                  elif start is None and not carried and not line.startswith(("    ", "\t")):
+                      # Four spaces of indent start a code block, not a paragraph.
+                      start = i
+              return found
 
 
           def validation_sections(lines):
               """The lines of each Validation section among LINES, as description_lines() gives them: those
-              after its heading, which may carry an emoji, up to the next heading of its level or higher. A
-              line in a code fence is never a heading."""
-              sections = []
-              for start, (line, fenced) in enumerate(lines):
-                  if fenced or not VALIDATION_HEADING.match(line):
+              after its heading up to the next heading of its level or higher."""
+              found, sections = headings(lines), []
+              for n, (_, after, level, text) in enumerate(found):
+                  if not VALIDATION.fullmatch(text):
                       continue
-                  level, end = len(HEADING.match(line).group(1)), len(lines)
-                  for i in range(start + 1, len(lines)):
-                      m = HEADING.match(lines[i][0])
-                      if m and not lines[i][1] and len(m.group(1)) <= level:
-                          end = i
+                  end = len(lines)
+                  for j in range(n + 1, len(found)):
+                      if found[j][2] <= level:
+                          end = found[j][0]
                           break
-                  sections.append(lines[start + 1 : end])
+                  sections.append(lines[after:end])
               return sections
 
 
@@ -827,7 +862,8 @@ jobs:
               problem("Pull request", "Title", f"title {item}", item)
           for item in check_breaking(m, description_text(body), strict=False):
               problem("Pull request", "Description", item)
-          if require_body and not body.strip():
+          # Empty as GitHub shows it: a description of only HTML comments shows nothing.
+          if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
           if require_validation:
               for item in check_validation(body):
