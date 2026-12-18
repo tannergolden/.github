@@ -447,6 +447,25 @@ jobs:
           for file in "${files[@]}"; do
             args+=(":${file}")
           done
+          # Docker Hub can refuse a pull for a while, so the image is pulled before markdownlint
+          # runs, up to three times, 30 seconds apart. The log's copy keeps the last failure for the
+          # summary step, and a status of pull tells it the image never arrived.
+          pulled=false
+          for try in 1 2 3; do
+            if docker pull --quiet "$IMAGE" > "${part}/markdownlint.log" 2>&1; then
+              pulled=true
+              break
+            fi
+            echo "Pull ${try} of 3 failed:"
+            cat "${part}/markdownlint.log"
+            if [ "$try" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          if [ "$pulled" = false ]; then
+            echo pull > "${part}/markdownlint.status"
+            exit 1
+          fi
           # The log shows what markdownlint prints, and the summary step reads it from the copy.
           status=0
           docker run "${docker_args[@]}" "$IMAGE" "${args[@]}" 2>&1 | tee "${part}/markdownlint.log" || status=$?
@@ -714,12 +733,12 @@ jobs:
               found = [n for n in names if os.path.isfile(n)]
               return f"{listing(found)} at the root" if found else "none at the root"
 
-          def stopped(step, log, status):
-              """Why a tool could not finish: its exit code and what it said, without the banners and
-              stack frames around it."""
+          def stopped(step, log, status, why=None):
+              """Why a tool could not finish: its exit code, or WHY when the step says what went wrong,
+              and what it said, without the banners and stack frames around it."""
               said = " ".join(line.strip() for line in (log or "").splitlines() if line.strip() and not
                               re.match(r"\s+at |markdownlint-cli2 v|(Finding|Linting|Summary): |Checking formatting", line))
-              where = f"Its step, {names[step]}, stopped with exit code {status}"
+              where = f"Its step, {names[step]}, {why or f'stopped with exit code {status}'}"
               return f"{where}: {code(said[:300])}." if said else f"{where}; the step's log says why."
 
           sections = []
@@ -771,10 +790,12 @@ jobs:
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
                   "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
+          # The step leaves pull as its status when Docker could not pull markdownlint's image.
+          why = "could not pull markdownlint-cli2's image in three tries" if status == "pull" else None
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Rule", "code"), ("Message", "text")),
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
-              error=stopped("markdownlint", log, status))
+              error=stopped("markdownlint", log, status, why))
 
           # Prettier names each file it would change, and each it cannot parse with the reason.
           log, status, rows, known = read("prettier.log"), (read("prettier.status") or "").strip(), [], set(files)
