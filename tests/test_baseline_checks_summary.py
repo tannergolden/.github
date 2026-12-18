@@ -260,7 +260,9 @@ class Gitleaks(unittest.TestCase):
         self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 2 leaks in 2 commits\n"))
         self.assertIn(
             "Revoke each credential first, then remove it from the history. If one is not a "
-            "credential, add the fingerprint its annotation gives to `.gitleaksignore`.",
+            "credential, add the entry its annotation gives to `.gitleaksignore`: it names no "
+            "commit, so it can still match after a squash merge or a rebase. For a value that "
+            "recurs, add an allowlist to the Gitleaks configuration instead.",
             result.summary,
         )
         commit = f"[`{'c' * 12}`]({SERVER}/owner/repo/commit/{'c' * 64})"
@@ -272,10 +274,12 @@ class Gitleaks(unittest.TestCase):
         )
         for private in ("Ada Example", "ada@example.com", "REDACTED", "feat: add the settings"):
             self.assertNotIn(private, result.summary)
-        # The annotations stay as they were.
+        # Each annotation gives the entry that ignores its finding, which names no commit.
         self.assertIn(
             "::error file=app/.env,line=3,title=Secret scan::test-marker in commit cccccccccccc. "
-            "Revoke the credential first, then remove it.",
+            "Revoke the credential first, then remove it. If it is not a credential, add "
+            "app/.env:test-marker:3 to .gitleaksignore; for a value that recurs, add an allowlist "
+            "to the Gitleaks configuration instead.\n",
             result.log,
         )
 
