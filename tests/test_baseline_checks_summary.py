@@ -1251,6 +1251,34 @@ class RepositoryHygiene(unittest.TestCase):
             result.summary.startswith("### ✅ Repository hygiene: no problems in 6 files\n")
         )
 
+    def test_a_readme_directly_in_dot_github_fails(self):
+        # GitHub shows the first README it finds in .github/, the root, then docs/, in any case and
+        # with any extension or none, so one directly in .github/ shows in place of the root's. One
+        # in docs/ shows only when the root has none, and one deeper in .github/ never shows.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".github/README.md": "# Repository\n",
+                ".github/readme": "Repository\n",
+                ".github/ISSUE_TEMPLATE/README.md": "# Forms\n",
+                "docs/README.md": "# Documentation\n",
+            }
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        found = re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+        readme = "a README belongs at the root; GitHub would show this one in place of the root's"
+        self.assertEqual(found, [(".github/README.md", readme), (".github/readme", readme)])
+        self.assertIn(
+            "| `.github/README.md` |  | a README belongs at the root; GitHub would show this one "
+            "in place of the root's |\n",
+            result.summary,
+        )
+
     def test_editorconfig_problems_point_at_the_line_to_change(self):
         # A wrong value is shown at its own line, a missing root at the section it goes before,
         # and a missing [*] key at that section, or at no line when the file has none.

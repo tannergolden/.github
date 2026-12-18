@@ -1020,6 +1020,14 @@ jobs:
               if path in tracked:
                   problems.append((path, 0, "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"))
 
+          # README: GitHub shows the first it finds in .github/, the root, then docs/, named README in
+          # any case, with any extension or none. So one directly in .github/ shows in place of the
+          # root's, while one in docs/ shows only when the root has none.
+          for path in sorted(tracked):
+              folder, _, name = path.rpartition("/")
+              if folder == ".github" and os.path.splitext(name)[0].lower() == "readme":
+                  problems.append((path, 0, "a README belongs at the root; GitHub would show this one in place of the root's"))
+
           if ".gitattributes" in tracked:
               rules = [(n, l.strip()) for n, l in enumerate(open(".gitattributes", encoding="utf-8"), 1)
                        if l.strip() and not l.lstrip().startswith("#")]

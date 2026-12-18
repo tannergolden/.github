@@ -164,6 +164,9 @@ error annotation on its file, and on its line where the check knows it. The job 
 
 - A file `required-files` lists that the root lacks.
 - A `CODEOWNERS` in `.github/` or `docs/`.
+- A README directly in `.github/`, named `README` in any case, with any extension or none, which
+  GitHub would show in place of the root's. One in `docs/` passes, since GitHub shows it only when
+  the root has none.
 - A `.gitattributes` whose first rule, past comments and blank lines, is not `* text=auto eol=lf`.
 - An `.editorconfig` without `root = true` before its first section, or whose `[*]` section lacks
   `charset = utf-8`, `end_of_line = lf`, `insert_final_newline = true` or
@@ -290,6 +293,7 @@ jobs:
 | `The <input> line '<line>' holds a comma, but each line is one <entry>. Write one <entry> a line.`                                 | A `required-files`, `never-committed` or `allowed-committed` line holds a comma: most likely two entries, read as one             | Write one entry a line. A name or glob that holds a comma on purpose matches as written                                                                                              |
 | `<file> is missing from the repository's root`                                                                                     | `required-files` lists a file the commit does not hold at its root                                                                | Add the file at the root, as [What Every Repository Holds][holds] lists                                                                                                              |
 | `CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it`                                             | A `CODEOWNERS` sits in `.github/` or `docs/`                                                                                      | Keep one `CODEOWNERS`, at the root, as [Code Owners][code-owners] sets out                                                                                                           |
+| `a README belongs at the root; GitHub would show this one in place of the root's`                                                  | A file named `README`, in any case and with any extension or none, sits directly in `.github/`                                    | Keep the README at the root, and move or remove this one, as [The README][readme] sets out                                                                                           |
 | `the first rule must be '* text=auto eol=lf'`                                                                                      | Another rule comes first in `.gitattributes`                                                                                      | Make `* text=auto eol=lf` the first rule, as [Line Endings & File Types][line-endings] sets out                                                                                      |
 | `it needs 'root = true' before its first section` or `its [*] section needs '<key> = <value>'`                                     | `.editorconfig` lacks a line that [Editor Settings][editor-settings] gives every repository                                       | Add the line the message quotes                                                                                                                                                      |
 | `is tracked although an ignore rule matches it`                                                                                    | Git tracks a file that an ignore rule matches                                                                                     | Untrack it with `git rm --cached <path>`, or re-include it with a `!` rule, as [When Something Slips Through][slips] sets out                                                        |
@@ -324,6 +328,7 @@ jobs:
 [runners]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#runners-caches--provenance
 [hygiene]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md
 [holds]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[readme]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-readme
 [line-endings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#line-endings--file-types
 [editor-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#editor-settings
 [code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners
