@@ -1451,6 +1451,15 @@ class MonthlySummary(unittest.TestCase):
             message,
         )
 
+    def test_an_empty_help_list_names_no_label_and_leaves_out_how_to_take_part(self):
+        # Empty means none, as with question-label, not the default list: no issue is read for
+        # it, and the summary has no section on taking part.
+        fake = rich(self.fake([pull(12, "feat: ✨ x")]))
+        run(fake, "schedule", {}, POSTS="summary", HELP_LABELS="")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertNotIn("How to take part", message)
+        self.assertEqual([path for path in fake.reads if "/issues?labels=" in path], [])
+
 
 class Sweep(unittest.TestCase):
     def node(self, number, kind, key, created, comments=(), **extra):

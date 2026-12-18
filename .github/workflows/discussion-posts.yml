@@ -33,7 +33,7 @@ on:
       help-labels:
         description: >-
           Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty
-          uses the default.
+          for none.
         type: string
         required: false
         default: 'help wanted,good first issue'
