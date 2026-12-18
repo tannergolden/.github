@@ -781,6 +781,59 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("no discussion category 'announcements'", out)
 
+    def promoted(self, first=False):
+        """A fake release of three changes, #31 to #33, that two promotions brought, as Development
+        reaches Release through Preview. Each promotion's commits hold the changes, the second's
+        the first's merge too, and GitHub lists both promotions among each change's pull
+        requests. The release compares with v1.4.0, or as the FIRST release reads its history."""
+        fake = self.fake(discussion_url=None)
+        changes = [pull(n, f"fix(api): 🐛 change {n}") for n in (31, 32, 33)]
+        to_preview = pull(40, "chore(promotion): 🚀 promote to Preview", ["type: release"])
+        to_release = pull(41, "chore(promotion): 🚀 promote to Release", ["type: release"])
+        shas = ["sha31", "sha32", "sha33"]
+        commits = [{"sha": sha, "commit": {"message": "x"}} for sha in [*shas, "sha40", "sha41"]]
+        fake.routes.update(
+            {
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
+                f"repos/{REPO}/pulls/40/commits": [{"sha": sha} for sha in shas],
+                f"repos/{REPO}/pulls/41/commits": [{"sha": sha} for sha in [*shas, "sha40"]],
+                f"repos/{REPO}/commits/sha40/pulls": [to_preview, to_release],
+                f"repos/{REPO}/commits/sha41/pulls": [to_release],
+            }
+        )
+        for change in changes:
+            fake.routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [
+                change,
+                to_preview,
+                to_release,
+            ]
+        if first:
+            fake.routes[f"repos/{REPO}/releases"] = [
+                {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+            ]
+            fake.routes[f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1"] = commits[::-1]
+        return fake
+
+    def test_each_commit_s_pull_requests_are_looked_up_once(self):
+        # A release that two promotions brought reaches each change's commit three times: in the
+        # release's own commits and in each promotion's. Each commit is looked up once, and each
+        # promotion's commits read once, whether the release compares with the one before or, as
+        # the first, reads its history.
+        for first in (False, True):
+            with self.subTest(first_release=first):
+                fake = self.promoted(first)
+                run(fake, "release", self.event())
+                looked_up = [
+                    p for p in fake.reads if re.fullmatch(r"repos/.+/commits/\w+/pulls", p)
+                ]
+                self.assertEqual(
+                    sorted(looked_up),
+                    [f"repos/{REPO}/commits/sha{n}/pulls" for n in (31, 32, 33, 40, 41)],
+                )
+                self.assertEqual(len(fake.reads), len(set(fake.reads)), fake.reads)
+                (made,) = fake.made("createDiscussion")
+                self.assertIn("It holds 3 changes", section(made["body"], "📢 Announcement"))
+
 
 @needs_yq
 class PostsInput(unittest.TestCase):
