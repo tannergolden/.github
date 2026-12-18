@@ -77,7 +77,10 @@ environment allows, so no pull request's run can read it.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
    is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
-4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
+4. Read the run's summary. A `Would remove` line names required checks applying would take out of
+   a ruleset, since no job reports them in a run that counts for a pull request, as
+   [Required Checks](#required-checks) sets out. When the summary says what you expect, run it
+   again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                        | Reads             | Changes                                                              |
