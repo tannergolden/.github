@@ -75,7 +75,7 @@ def answer(closes=(), open_pulls=(), closer=None):
         },
         "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
-    return route(r"^graphql$", {"data": {"repository": repository}})
+    return route(r"^graphql$", {"data": {"repository": repository}}, method="POST")
 
 
 def merged(number, oid, repository="owner/repo"):
@@ -768,7 +768,14 @@ class IssueStatus(unittest.TestCase):
         self.assertNotIn(f"| {link('issues', 6)}", result.summary)
 
     def test_a_failed_query_names_the_graphql_call(self):
-        found = [route(r"^graphql$", status=1, stderr="gh: Could not resolve to a PullRequest")]
+        found = [
+            route(
+                r"^graphql$",
+                method="POST",
+                status=1,
+                stderr="gh: Could not resolve to a PullRequest",
+            )
+        ]
         result = self.status(found)
         self.assertEqual(result.code, 1)
         self.assertIn(
@@ -777,7 +784,7 @@ class IssueStatus(unittest.TestCase):
         )
 
     def test_an_unexpected_answer_still_leaves_a_summary(self):
-        found = [route(r"^graphql$", {"data": {"repository": {"issue": None}}})]
+        found = [route(r"^graphql$", {"data": {"repository": {"issue": None}}}, method="POST")]
         result = self.status(found, **CLOSED)
         self.assertEqual(result.code, 1)
         self.assertIn("### ❌ Issue status: could not finish", result.summary)

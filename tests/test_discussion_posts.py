@@ -3403,7 +3403,9 @@ class RunStart(unittest.TestCase):
         )
 
     def test_a_failed_call_is_named_in_the_log_and_the_summary(self):
-        found = fake_gh.route(r"^graphql$", status=1, stderr="gh: Bad credentials (HTTP 401)")
+        found = fake_gh.route(
+            r"^graphql$", method="POST", status=1, stderr="gh: Bad credentials (HTTP 401)"
+        )
         result = self.script([found], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
@@ -3419,7 +3421,7 @@ class RunStart(unittest.TestCase):
 
     def test_a_graphql_error_is_annotated_in_the_log_and_named_in_the_summary(self):
         said = {"errors": [{"message": "Something went wrong\n::warning::injected 100%"}]}
-        result = self.script([fake_gh.route(r"^graphql$", said)], POSTS="close")
+        result = self.script([fake_gh.route(r"^graphql$", said, method="POST")], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
             "::error title=Discussion posts::A GraphQL call failed: Something went wrong%0A"
@@ -3434,7 +3436,9 @@ class RunStart(unittest.TestCase):
         )
 
     def test_an_unexpected_error_is_annotated_and_keeps_its_traceback(self):
-        result = self.script([fake_gh.route(r"^graphql$", "not JSON")], POSTS="close")
+        result = self.script(
+            [fake_gh.route(r"^graphql$", "not JSON", method="POST")], POSTS="close"
+        )
         self.assertEqual(result.code, 1)
         self.assertIn("::error title=Discussion posts::It stopped on JSONDecodeError: ", result.log)
         self.assertIn("Traceback", result.log)
@@ -3473,7 +3477,7 @@ class StepRuns(unittest.TestCase):
         found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
         repository = {"id": "R_1", "discussionCategories": {"nodes": []}, "discussions": found}
         answer = {"data": {"viewer": {"login": VIEWER}, "repository": repository}}
-        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)])
+        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer, method="POST")])
 
     def test_the_sweep_counts_a_reply_as_activity(self):
         # A reply two days old, under a comment from 60 days ago, keeps its post open.
@@ -3508,7 +3512,7 @@ class StepRuns(unittest.TestCase):
             }
         }
         routes = [
-            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^graphql$", answer, method="POST"),
             fake_gh.route(r"^repos/tannergolden/x/issues/5$", [now]),
             fake_gh.route(r"^repos/tannergolden/x/issues/5/comments\?", [list(comments)]),
             fake_gh.route(r"^repos/tannergolden/x/issues/5/comments$", {}, method="POST"),
@@ -3581,7 +3585,7 @@ class StepRuns(unittest.TestCase):
         forms = r"^repos/tannergolden/\.github/contents/\.github/DISCUSSION_TEMPLATE/"
         commit = {"sha": "s1", "commit": {"message": "fix: 🐛 x"}}
         routes = [
-            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^graphql$", answer, method="POST"),
             fake_gh.route(rf"{x}/releases/tags/v2\.0\.0$", release),
             fake_gh.route(rf"{x}/releases/9$", [release]),
             fake_gh.route(rf"{x}/releases$", [[release]]),

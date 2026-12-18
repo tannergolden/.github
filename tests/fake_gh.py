@@ -27,7 +27,11 @@ with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(args + body) + "\n")
 if args and args[0] == "api":
     args = args[1:]
-method = args[args.index("-X") + 1] if "-X" in args else "GET"
+# gh takes the method after -X or --method. Without one, it sends POST where the call sends a body
+# with --input or adds a parameter with -f, -F, --raw-field or --field, and GET otherwise.
+named = next((args[n + 1] for n, a in enumerate(args[:-1]) if a in ("-X", "--method")), None)
+sends = {"--input", "-f", "-F", "--raw-field", "--field"} & set(args)
+method = named or ("POST" if sends else "GET")
 path = next((a for a in args if re.match(r"(repos/|graphql$|search/|user$)", a)), "")
 flag = next((a for a in args if a in ("--jq", "-q")), None)
 
@@ -124,6 +128,13 @@ def step(workflow, job, name):
     return found["run"], found.get("env", {})
 
 
+def method_of(args):
+    """The method gh sends for a call given ARGS after gh api, as the fake gh reads it."""
+    named = next((args[n + 1] for n, a in enumerate(args[:-1]) if a in ("-X", "--method")), None)
+    sends = {"--input", "-f", "-F", "--raw-field", "--field"} & set(args)
+    return named or ("POST" if sends else "GET")
+
+
 def route(path, stdout="", method="GET", status=0, stderr="", times=None):
     """One answer of the fake gh: a regular expression the call's path must match. With TIMES, it
     answers only the first TIMES calls that match."""
@@ -164,8 +175,7 @@ class Run:
         """Whether the step made a call with this method to a path holding this text."""
         for args in self.calls:
             args = args[1:] if args and args[0] == "api" else args
-            verb = args[args.index("-X") + 1] if "-X" in args else "GET"
-            if verb == method and any(fragment in a for a in args):
+            if method_of(args) == method and any(fragment in a for a in args):
                 return True
         return False
 
