@@ -312,6 +312,22 @@ class AuthorAnswered(unittest.TestCase):
             "- **Triage label:** none set, so an answered issue takes none", result.summary
         )
 
+    def test_an_empty_waiting_label_fails_and_says_why(self):
+        result = self.answered(answered_routes([item(12)]), WAITING="")
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(result.calls, [])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Author answered: no waiting label\n"), result.summary
+        )
+        self.assertIn(
+            "The `waiting-label` input is empty, so no item can be told apart as waiting on its "
+            "author, and nothing was checked or changed. Leave the input out, or pass the label an "
+            "item waiting on its author carries, `status: needs info` by default.",
+            result.summary,
+        )
+        self.assertIn("- **Waiting label:** none set\n", result.summary)
+        self.assertNotIn("- **Checked:**", result.summary)
+
     def test_a_failed_call_fails_the_job_and_keeps_what_was_done(self):
         found = [
             route(r"/issues\?state=open&labels=", [[item(12), item(13)]]),
@@ -546,6 +562,21 @@ class Stale(unittest.TestCase):
         self.assertIn(
             "actions/stale did not run, so nothing was marked stale or closed.", result.summary
         )
+
+    def test_an_empty_waiting_label_says_the_job_stopped_before_the_action(self):
+        # The check before the action failed on the empty label, so the action was skipped.
+        result = self.stale(OUTCOME="skipped", WAITING="")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Stale: no waiting label\n"), result.summary
+        )
+        self.assertIn(
+            "The `waiting-label` input is empty, and actions/stale reads an empty `only-labels` as "
+            "no filter, so it would warn about and close every quiet item. The job stopped before "
+            "the action ran, so nothing was marked stale or closed.",
+            result.summary,
+        )
+        self.assertIn("- **Waiting label:** none set\n", result.summary)
 
     def test_a_long_list_is_cut_and_the_log_lists_every_item(self):
         result = self.stale(staled=[(n, f"Item {n}") for n in range(1, 56)])

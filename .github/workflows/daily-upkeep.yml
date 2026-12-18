@@ -12,7 +12,7 @@ on:
       waiting-label:
         description: >-
           The label an item waiting on its author carries. Only items carrying it can go stale.
-          Empty is not supported, since Stale would then act on any quiet item.
+          Empty fails Author answered and Stale, since Stale would otherwise act on any quiet item.
         type: string
         required: false
         default: 'status: needs info'
@@ -123,7 +123,8 @@ jobs:
               # went back to triage or stayed.
               also = f", with {code(stale)}" if stale else ""
               lines = [f"### {icon} Author answered: {outcome}", "", lead, "",
-                       f"- **Waiting label:** {code(waiting)}, taken off an item once its author answers{also}"]
+                       f"- **Waiting label:** {code(waiting)}, taken off an item once its author answers{also}"
+                       if waiting.strip() else "- **Waiting label:** none set"]
               if not triage:
                   lines.append("- **Triage label:** none set, so an answered issue takes none")
               elif triage_exists is False:
@@ -196,6 +197,17 @@ jobs:
 
           def quote(label):
               return urllib.parse.quote(label, safe="")
+
+          # With no waiting label, no item can be told apart as waiting on its author, and Stale, which reads
+          # the same input, would act on every quiet item. So the job fails before any call, as Stale does.
+          if not waiting.strip():
+              print("::error title=Author answered::waiting-label must not be empty: with no label to go by, Stale would "
+                    "warn about and close every quiet item.")
+              summary("❌", "no waiting label",
+                      "The `waiting-label` input is empty, so no item can be told apart as waiting on its author, and "
+                      "nothing was checked or changed. Leave the input out, or pass the label an item waiting on its "
+                      "author carries, `status: needs info` by default.")
+              sys.exit(1)
 
           # The items waiting on their author are listed through the issues API, and GitHub does not
           # document what it answers with issues turned off, so the job stops before it asks.
@@ -292,6 +304,18 @@ jobs:
       issues: write # label, comment on and close stale issues
       pull-requests: write # label, comment on and close stale pull requests
     steps:
+      - name: Check the waiting label
+        env:
+          WAITING: ${{ inputs.waiting-label }}
+        run: |
+          # actions/stale trims its inputs, and reads an empty only-labels as no filter at all, so
+          # with no waiting label it would warn about and close every quiet item, not only those
+          # waiting on their author. Failing here skips the action.
+          if [ -z "${WAITING//[[:space:]]/}" ]; then
+            echo "::error title=Stale::waiting-label must not be empty: with no label to go by, Stale would warn about and close every quiet item."
+            exit 1
+          fi
+
       - name: Warn about and close stale items
         id: stale
         uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
@@ -386,7 +410,13 @@ jobs:
               return lines
 
           staled, closed = listed("STALED"), listed("CLOSED")
-          if os.environ["OUTCOME"] == "failure":
+          if not waiting.strip():
+              # The step before the action failed, so the action was skipped.
+              icon, outcome = "❌", "no waiting label"
+              lead = ("The `waiting-label` input is empty, and actions/stale reads an empty `only-labels` as no "
+                      "filter, so it would warn about and close every quiet item. The job stopped before the action "
+                      "ran, so nothing was marked stale or closed.")
+          elif os.environ["OUTCOME"] == "failure":
               icon, outcome = "❌", "could not finish"
               lead = ("actions/stale stopped on an error before it reported what it marked or closed. The log of its "
                       "step, Warn about and close stale items, holds the error and each item it reached first.")
@@ -403,7 +433,8 @@ jobs:
               lead = (f"actions/stale found no item carrying {code(waiting)} quiet long enough to mark stale or "
                       "close, among those it checked.")
           lines = [f"### {icon} Stale: {outcome}", "", lead, "",
-                   f"- **Waiting label:** {code(waiting)}: only an item carrying it can go stale",
+                   f"- **Waiting label:** {code(waiting)}: only an item carrying it can go stale" if waiting.strip()
+                   else "- **Waiting label:** none set",
                    "- **Stale after:** never: actions/stale marks no item stale itself" if never("DAYS_BEFORE_STALE") else
                    f"- **Stale after:** {number('DAYS_BEFORE_STALE')} days without activity, marked {code(stale)} with a comment",
                    "- **Closed after:** never: a stale item stays open" if never("DAYS_BEFORE_CLOSE") else
