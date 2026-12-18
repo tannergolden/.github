@@ -716,6 +716,12 @@ jobs:
               start = " Start the review here." if first else ""
               return bullet(f"{lead} {what}{start}" if lead else f"{what}{start}")
 
+          def is_validation(heading):
+              # Whether fill() lays a section out as Validation, with its table of checks: one whose
+              # heading holds "valid" or "test", once Footers, Summary and Linked Work take theirs.
+              h = heading.lower()
+              return not re.search(r"footer|summary|link", h) and bool(re.search(r"valid|test", h))
+
           def fill(heading, content, f):
               h, bot = heading.lower(), f["bot"]
               if "summary" in h:
@@ -742,7 +748,7 @@ jobs:
                       verbs = " and ".join(w for k, w in (("refs", "relates to"), ("closes", "closes")) if k in kinds)
                       return f"Footers names the issues it {verbs}."
                   return f"None: {bot} opened it from its configuration, not from an issue or discussion."
-              if "valid" in h or "test" in h:
+              if is_validation(heading):
                   # Laid out as Pull Requests & Code Reviews sets Validation, which Conventional
                   # commits checks, with only what this workflow knows: which checks run on the head
                   # commit, not their results, which change after it writes. So each is Pending, in
@@ -887,6 +893,7 @@ jobs:
               sys.exit(0)
           parts = re.split(r"(?m)^(## .*)$", template_text)
           headings = [parts[i].strip() for i in range(1, len(parts), 2)]
+          tabled = [h for h in headings if is_validation(h)]  # each laid out with a table of checks
           now = datetime.now(timezone.utc)
           failed = []  # the pull requests whose description GitHub refused
           lost = []  # the pull requests whose bot's notes the run could not find, so their layout stays
@@ -902,18 +909,27 @@ jobs:
               body = (pr.get("body") or "").replace("\r\n", "\n")
               bot = names.get(login.removesuffix("[bot]"), login.removesuffix("[bot]"))
               above = below = ""  # what a person wrote outside the layout, kept as it is
-              again = marker in body  # for the summary: laid out before, so laid out again now
+              again = None  # for the summary: why a layout from before is laid out again
               if marker in body:
-                  if f"{marker}{sha}. -->" in body:
-                      print(f"#{pr['number']}: laid out already at {sha[:12]}, so it stays.")
-                      rows.append((pr, "left alone", f"Left alone: laid out already at its latest commit, `{sha[:12]}`"))
-                      continue  # laid out, and nothing has been pushed since
-                  # New commits: lay it out again from the bot's own notes, between the markers. A
-                  # layout from before the end marker runs to the end of the description.
+                  # Laid out again from the bot's own notes, between the markers. A layout from
+                  # before the end marker runs to the end of the description.
                   start = body.find(marker)
                   end = body.find(end_marker, start)
                   end = len(body) if end < 0 else end
-                  notes = bot_notes(body[start:end], bot)
+                  layout = body[start:end]
+                  if f"{marker}{sha}. -->" not in body:
+                      again = "its head commit changed"
+                  elif (any(h in layout for h in tabled)
+                        and not re.search(r"(?mi)^\|\s*check\s*\|\s*result\s*\|\s*ran on\s*\|", layout)):
+                      # A layout from before Validation took its table lists the checks as bullets,
+                      # which Conventional commits fails, so it is laid out again at the same commit.
+                      print(f"#{pr['number']}: its Validation section has no table, so it is laid out again.")
+                      again = "its Validation section had no table"
+                  else:
+                      print(f"#{pr['number']}: laid out already at {sha[:12]}, so it stays.")
+                      rows.append((pr, "left alone", f"Left alone: laid out already at its latest commit, `{sha[:12]}`"))
+                      continue  # laid out, and nothing has been pushed since
+                  notes = bot_notes(layout, bot)
                   if notes is None:
                       # Laid out again, the description would lose the notes, so it stays for a person.
                       lost.append(pr["number"])
@@ -1001,7 +1017,7 @@ jobs:
                   continue
               done.append(pr["number"])
               print(f"#{pr['number']}: laid out in the template.")
-              result = ["Laid out again, since its head commit changed" if again else "Laid out in the template"]
+              result = [f"Laid out again, since {again}" if again else "Laid out in the template"]
               if above.strip() or below.strip():
                   result.append("keeping the text a person wrote above or below it")
               if cut:

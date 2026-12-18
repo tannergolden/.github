@@ -443,6 +443,40 @@ class LaidOutAgain(unittest.TestCase):
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
 
+    def test_a_layout_at_its_head_commit_stays(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        result = self.lay_out(dependabot_pull(5, first, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: laid out already at aaaaaaaaaaaa, so it stays.", result.log)
+
+    def test_a_layout_from_before_the_validation_table_is_laid_out_again(self):
+        # Laid out at its head commit, but with the checks as bullets, as before the table.
+        old = (
+            f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nBumps it.\n\n## ✅ Validation\n\n"
+            "- This check runs against it on this pull request, and its checks list shows each "
+            "result: `lint`.\n\nNot verified: whatever these checks do not cover.\n\n"
+            f"<details>\n<summary>Dependabot's notes</summary>\n\n{DEPENDABOT_BODY}\n\n</details>\n"
+        )
+        result = self.lay_out(dependabot_pull(5, old, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "#5: its Validation section has no table, so it is laid out again.", result.log
+        )
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'a' * 64}. -->"), again[:200])
+        self.assertIn("\n| Check | Result | Ran on |\n", again)
+        self.assertNotIn("- This check runs", again)
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+        # Conventional commits fails the old description and passes the new one.
+        lint, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
+        for body, code in ((old, 1), (again, 0)):
+            checked = run(lint, {**LINT, "COMMITS": "1", "BODY": body}, commits)
+            self.assertEqual(checked.code, code, checked.log)
+
     def test_the_notes_are_found_by_their_comment_whatever_the_fold_s_summary_says(self):
         first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
         self.assertIn(f"<summary>Dependabot's notes</summary>\n\n{NOTES}", first)
