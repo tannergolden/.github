@@ -47,8 +47,9 @@ carry.
 - **Every script is tested and linted on each pull request and each push to a long-lived
   branch.** The `test` job of
   [`.github-integration.yml`](../../.github/workflows/.github-integration.yml) runs every test in
-  `tests/`: on a pull request when a script, test, workflow, form or page changes, and on every
-  push. Its `lint` job checks `.github/scripts` and `tests` with ruff.
+  `tests/`: on a pull request when a script, test, workflow, form, page, the pull request template
+  or `.github/release.yml` changes, and on every push. Its `lint` job checks `.github/scripts` and
+  `tests` with ruff.
 
 ---
 
