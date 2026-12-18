@@ -26,6 +26,7 @@ repository-settings.py with git; calls no API.
 """
 
 import ast
+import difflib
 import json
 import os
 import re
@@ -117,6 +118,36 @@ def level_name(level):
     return next(name for name, value in LEVELS.items() if value == level)
 
 
+def quoted_lines(lines):
+    """LINES quoted as a list in words: 'a', or 'a' and 'b', or 'a', 'b' and 'c'."""
+    shown = [repr(line) for line in lines]
+    return f"{', '.join(shown[:-1])} and {shown[-1]}" if len(shown) > 1 else shown[0]
+
+
+def default_change(old, new):
+    """How an input's default changed, in words. A default of more than one line, such as a list,
+    gives only the lines added and removed: the whole of both would fill the warning."""
+    both = isinstance(old, str) and isinstance(new, str)
+    before, after = (old.splitlines(), new.splitlines()) if both else ([], [])
+    if len(before) < 2 and len(after) < 2:
+        return f"changed its default from {old!r} to {new!r}"
+    added, removed = [], []
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, start, end, new_start, new_end in matcher.get_opcodes():
+        if tag in ("replace", "delete"):
+            removed += before[start:end]
+        if tag in ("replace", "insert"):
+            added += after[new_start:new_end]
+    if not added and not removed:
+        return "changed only the line breaks of its default"
+    parts = []
+    if added:
+        parts.append(f"adding the line{'s' * (len(added) > 1)} {quoted_lines(added)}")
+    if removed:
+        parts.append(f"removing the line{'s' * (len(removed) > 1)} {quoted_lines(removed)}")
+    return "changed its default, " + ", and ".join(parts)
+
+
 def compare(old, new, required_jobs=()):
     """The changes from old to new that could break a caller, and the ones to point out.
     REQUIRED_JOBS holds the IDs of the jobs CHECK_JOBS names in the workflow."""
@@ -134,8 +165,8 @@ def compare(old, new, required_jobs=()):
             breaking.append(f"input '{name}' changed type from {spec['type']} to {now['type']}")
         if now["default"] != spec["default"]:
             notes.append(
-                f"input '{name}' changed its default from {spec['default']!r} to "
-                f"{now['default']!r}: breaking if a caller that relied on it now fails"
+                f"input '{name}' {default_change(spec['default'], now['default'])}: breaking if a "
+                "caller that relied on it now fails"
             )
     for name, spec in new["inputs"].items():
         if name not in old["inputs"] and spec["required"]:
