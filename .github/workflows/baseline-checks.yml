@@ -1,10 +1,10 @@
 name: Baseline Checks
 
-# The shared jobs a caller runs on every pull request, push and the daily schedule: Gitleaks scans
-# the commits for credentials, Workflow lint checks the workflows, and Repository hygiene checks
-# the files every repository holds. They share one file so the Actions list stays short, and each
-# keeps its own permissions and inputs. docs/distribution/Baseline-Checks.md sets out how each one
-# works.
+# The shared jobs a caller runs on every pull request, push and the daily schedule: Secret scan runs
+# Gitleaks over the commits to find credentials, Workflow lint checks the workflows, and Repository
+# hygiene checks the files every repository holds. They share one file so the Actions list stays
+# short, and each keeps its own permissions and inputs. docs/distribution/Baseline-Checks.md sets
+# out how each one works.
 
 on:
   workflow_call:
@@ -99,7 +99,7 @@ permissions: {}
 
 jobs:
   secret-scan:
-    name: Gitleaks
+    name: Secret scan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
