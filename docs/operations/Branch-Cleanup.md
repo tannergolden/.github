@@ -52,7 +52,11 @@ repository's open pull requests and the commit the branch points to. It writes n
 deletion and its run summary.
 
 Every closed pull request runs the job, merged or not, so its check passes rather than shows as
-skipped. On any other event, the job is skipped.
+skipped. The exception is a close made with a workflow run's own token, which starts no run. That
+is how the Stale job of [Daily Upkeep](Daily-Upkeep.md#stale) closes a pull request that waited on
+its author, so its branch stays, as [Keeping Branches Clean][keeping] allows for a pull request
+closed as stale. Its author can reopen the pull request and carry on. On any other event, the job
+is skipped.
 
 The step works through these rules in order, and the first that applies ends the job. Each leaves
 the branch where it is, and names its outcome in the summary's heading:
