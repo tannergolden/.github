@@ -805,7 +805,10 @@ class Run:
             return None
 
     def who(self, user):
-        """A link to a person's profile. A link, not an @mention, so nobody is notified."""
+        """A link to a person's profile. A link, not an @mention, so nobody is notified. A bot, such
+        as dependabot[bot], has no profile at its name, so it shows by name, without a link."""
+        if not self.is_person(user):
+            return text(user["login"])
         return f"[{user['login']}]({self.server}/{user['login']})"
 
     def link(self, discussion):
