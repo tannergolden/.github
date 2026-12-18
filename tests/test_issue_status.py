@@ -74,7 +74,7 @@ def graphql(closes=(), open_pulls=(), closer=None):
         },
         "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
-    return route(r"^graphql$", {"data": {"repository": repository}})
+    return route(r"^graphql$", {"data": {"repository": repository}}, method="POST")
 
 
 def listed(number, *labels):
@@ -149,7 +149,7 @@ class IssueStatus(unittest.TestCase):
             "repository": {"nameWithOwner": "owner/repo"},
         }
         timeline = {"issue": {"timelineItems": {"nodes": [{"closer": merged}]}}}
-        closed = route(r"^graphql$", {"data": {"repository": timeline}})
+        closed = route(r"^graphql$", {"data": {"repository": timeline}}, method="POST")
         for marked in ("status: blocked", "status: on hold"):
             with self.subTest(marked):
                 labels = issue_labels(7, marked, REVIEW, "type: bug")

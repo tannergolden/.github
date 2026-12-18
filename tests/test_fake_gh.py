@@ -1,6 +1,6 @@
 """The fake gh the step tests run with: a call with --jq prints what gh would print from the JSON
-the API sends, so each step's jq filter runs in its tests. What it prints follows gh 2.89.0, which
-answered the same calls from a local server."""
+the API sends, so each step's jq filter runs in its tests, and a call takes the method gh sends.
+What it prints follows gh 2.89.0, which answered the same calls from a local server."""
 
 import json
 import shlex
@@ -82,6 +82,32 @@ class Jq(unittest.TestCase):
         result = call("repos/owner/repo/x", answer='[1, "<x>"]\n')
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(result.summary, '[1, "<x>"]\n')
+
+
+class Method(unittest.TestCase):
+    """gh sends the method after -X or --method. Without one, it sends POST where the call adds a
+    parameter or sends a body with --input, and GET otherwise, so a route must name the method
+    the real call sends."""
+
+    def test_a_call_takes_the_method_gh_sends(self):
+        rest = "repos/owner/repo/x"
+        for args, method in (
+            ((rest,), "GET"),
+            ((rest, "--input", "-"), "POST"),
+            (("graphql", "-f", "query={ viewer { login } }"), "POST"),
+            ((rest, "-F", "count=2"), "POST"),
+            ((rest, "--raw-field", "name=x"), "POST"),
+            ((rest, "--field", "count=2"), "POST"),
+            (("-X", "PATCH", rest, "-f", "name=x"), "PATCH"),
+            (("--method", "GET", rest, "-f", "q=x"), "GET"),
+        ):
+            with self.subTest(args=args):
+                # The route answers only the method gh sends, and the fake fails any other call.
+                answer = route(r"^(repos/owner/repo/x|graphql)$", "{}", method=method)
+                result = run(f"gh api {shlex.join(args)}", {}, [answer])
+                self.assertEqual(result.code, 0, result.log)
+                path = "graphql" if "graphql" in args else rest
+                self.assertTrue(result.called(method, path), result.calls)
 
 
 if __name__ == "__main__":
