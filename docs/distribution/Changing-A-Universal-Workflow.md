@@ -192,6 +192,11 @@ A required job's ID is part of the interface, though no caller writes it: the se
 finds each check it requires by its job's ID, in the workflow file at each repository's pin. The
 check reads `CHECK_JOBS` from the base's `repository-settings.py`.
 
+The check compares an input only by its type, whether it is required, and its default. A change in
+how the workflow reads an input, such as a list now split at newlines rather than commas, breaks a
+call that passes the old form, and the check cannot see it: mark it breaking yourself, as step 2
+below sets.
+
 A run that finds nothing prints
 `No reusable workflow changed in a way that could break a caller.` When the check flags a change:
 

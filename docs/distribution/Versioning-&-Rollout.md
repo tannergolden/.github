@@ -48,9 +48,9 @@ The `lint` job of every pull request into this repository runs
 [`workflow-interface.py`](../../.github/scripts/workflow-interface.py). It compares each universal
 workflow on the pull request's base with the same file on its head, and fails when a change could
 break a caller and the pull request does not say it is breaking. What it compares is what a calling
-job depends on:
+job depends on. It fails on each change below but the last, which it cannot see:
 
-| It fails when                                                         | Since                                                                                             |
+| A caller breaks when                                                  | Since                                                                                             |
 | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
 | A workflow is removed or renamed, or can no longer be called          | Every call to it fails                                                                            |
 | An input or secret is removed or renamed, or becomes required         | A call that passes it, or leaves it out, fails                                                    |
@@ -60,6 +60,7 @@ job depends on:
 | The calling job must grant a permission it did not, or a higher level | The call fails until each caller grants it                                                        |
 | A job is removed or renamed, or its matrix changes                    | Its check is renamed, and a ruleset that requires the old name waits for a check that never comes |
 | A job ID that `CHECK_JOBS` names is removed or renamed                | The settings workflow finds each check to require by its job's ID, and skips one it cannot find   |
+| An input is read another way, such as a list now split at newlines    | A value in the old form fails, or now means something else                                        |
 
 A changed default fails nothing. The run warns instead, since the change breaks only a caller that
 relied on the old default.
