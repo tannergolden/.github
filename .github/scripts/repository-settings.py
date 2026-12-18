@@ -1628,11 +1628,13 @@ def main():
         def names(repo):
             return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
 
+        # Only the names that match nothing, since the input can hold others that match.
         unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
         if unknown:
             sys.exit(
-                "::error title=Repository settings::The repositories input names none of the "
-                f"account's repositories: {', '.join(unknown)}. Nothing was read or changed."
+                "::error title=Repository settings::The repositories input names "
+                f"{', '.join(unknown)}, which no repository of the account matches. Nothing was "
+                "read or changed."
             )
         repos = [r for r in repos if names(r) & wanted]
 

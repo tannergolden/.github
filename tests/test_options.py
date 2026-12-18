@@ -68,9 +68,12 @@ class Scope(unittest.TestCase):
         m = load(repositories=f"{OWNER}/a, nope")
         account = Account(m)
         code, summary, _ = run_main(m, account)
-        self.assertIsInstance(code, str)
-        self.assertIn("names none of the account's repositories: nope.", code)
-        self.assertIn("Nothing was read or changed", code)
+        # The input names a repository too, so the error names only the entry that matches none.
+        self.assertEqual(
+            code,
+            "::error title=Repository settings::The repositories input names nope, which no "
+            "repository of the account matches. Nothing was read or changed.",
+        )
         self.assertFalse(any(path.startswith("repos/") for _, path, _ in account.fake.calls))
         self.assertEqual(summary, "")
 
