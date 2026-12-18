@@ -440,6 +440,55 @@ class StepsLeaveTheirParts(unittest.TestCase):
         self.assertTrue(summary.startswith("### ✅ Release: published `v1.2.0-rc.1`\n"))
         self.assertIn(f"[`v1.2.0-rc.1`]({url}), published, marked as a pre-release", summary)
 
+    def test_the_draft_step_s_gh_calls_are_pinned(self):
+        # A new release comes from the tag already pushed, never a tag gh would make.
+        result = self.draft(route(r"/releases\?per_page=100", []), route(r"^$", f"{URL}\n"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.calls[-1],
+            ["release", "create", "v1.2.0", "--repo", "owner/repo", "--verify-tag"]
+            + ["--title", "v1.2.0", "--generate-notes", "--notes-start-tag", "v1.1.0", "--draft"],
+        )
+        # A build's draft gets notes from the same start, then the notes written into it.
+        result = self.draft(
+            route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.2.0")]),
+            route(r"/releases/generate-notes$", {"name": "v1.2.0", "body": "notes"}, method="POST"),
+            route(r"/releases/5$", "{}", method="PATCH"),
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.calls[1:],
+            [
+                ["api", "-X", "POST", "repos/owner/repo/releases/generate-notes"]
+                + ["-f", "tag_name=v1.2.0", "-f", "previous_tag_name=v1.1.0", "--jq", ".body"],
+                ["api", "-X", "PATCH", "repos/owner/repo/releases/5"]
+                + ["-F", f"body=@{self.runner}/notes.md"],
+            ],
+        )
+
+    def test_a_published_release_with_no_notes_is_left_alone(self):
+        # Only a draft with no notes is the build's to fill in.
+        published = listed_release(5, URL, "v1.2.0", draft=False, body="")
+        result = self.draft(route(r"/releases\?per_page=100", [published]))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("POST", "generate-notes"))
+        self.assertFalse(result.called("PATCH", "releases/5"))
+        recorded = Path(self.runner, "release-draft").read_text(encoding="utf-8")
+        self.assertEqual(recorded, record("kept", draft="false"))
+
+    def test_a_hyphen_in_build_metadata_marks_no_pre_release(self):
+        # The check refuses build metadata before this step runs; the step still reads the
+        # version alone, before the +.
+        result = self.draft(
+            route(r"/releases\?per_page=100", []),
+            route(r"^$", f"{URL}\n"),
+            TAG="v1.2.0+build-5",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("--prerelease", result.calls[-1])
+        recorded = Path(self.runner, "release-draft").read_text(encoding="utf-8")
+        self.assertIn("prerelease=false\n", recorded)
+
     def test_a_first_release_s_notes_start_where_the_check_says(self):
         result = self.draft(
             route(r"/releases\?per_page=100", []),
