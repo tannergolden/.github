@@ -931,6 +931,28 @@ class BotPullRequests(unittest.TestCase):
             result.summary,
         )
 
+    def test_notes_that_cannot_be_found_leave_it_for_a_person(self):
+        # A layout whose fold has neither the comment that opens the notes nor its summary.
+        fold = "\n\n<details>\n<summary>Notes</summary>\n\nBumps a.\n\n</details>\n"
+        result = self.lay_out(bot_routes([pull(5, body=MARKER.format(sha(1)) + fold), pull(6)]))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertTrue(result.called("PATCH", "pulls/6"), result.calls)
+        heading = "### ⚠️ Bot pull requests: notes not found in 1, 1 laid out\n"
+        self.assertTrue(result.summary.startswith(heading), result.summary)
+        self.assertIn(
+            "The run could not find the bot's notes in "
+            "[#5](https://github.com/owner/repo/pull/5), since the fold that holds them has "
+            "neither the comment that opens them nor the summary the layout gave it. It keeps the "
+            "description it had, rather than lose the notes.",
+            result.summary,
+        )
+        self.assertIn(
+            "| Left alone: the bot's notes cannot be found, since its fold holds neither the "
+            "comment that opens them nor the summary `Dependabot's notes` |",
+            result.summary,
+        )
+
     def test_notes_cut_to_fit_are_said(self):
         lines = "\n".join(f"- Change {i:03}: " + "x" * 60 for i in range(870))
         result = self.lay_out(bot_routes([pull(5, body=f"Bumps a.\n\n{lines}")]))
