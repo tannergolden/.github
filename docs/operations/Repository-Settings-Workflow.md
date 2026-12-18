@@ -123,7 +123,10 @@ and the rest still run, and a repository that fails never stops the others.
 Where a setting depends on the repository, the run reads it from the repository:
 
 - **Wiki and projects** stay on where the repository uses them: a wiki with pages, or any project.
-  Where the run cannot tell, it leaves the setting and says so.
+  Where the run cannot tell, it leaves the setting and says so. The token cannot see the projects
+  the account owns, so the run turns projects on where it sees one linked, but never off. `git`
+  answers the same for a private wiki with no pages as for one the token cannot read, so the run
+  turns a private wiki off only once it has read another private wiki earlier in the run.
 - **Who may open issues and pull requests.** The first run on a repository limits both to
   collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
   opening to everyone as the owner's, made by hand, and leaves it with a note.
@@ -210,6 +213,8 @@ This repository's run logs are public, so the summary and the log name a private
 | `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place   |
 | `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
+| `⚠️ projects stay on, since the token cannot see …`                             | A fine-grained token cannot see the projects a personal account owns   | Turn projects off by hand if no project is linked to the repository             |
+| `⚠️ the wiki stays on, since git answers 'not found' both for …`                | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                    |
 | `❌ could not read …, so the allowed actions, CodeQL default setup and …`       | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed  |
 | `❌ could not read … from tannergolden/.github at …`                            | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to a commit of `.github` that holds the workflow  |
 | `❌ could not read rulesets, so they stay as they are`                          | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                           |

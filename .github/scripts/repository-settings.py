@@ -459,6 +459,10 @@ def message(data):
 class Repository:
     """One repository's run: what it reads, what differs, and what changed."""
 
+    # Whether the token has read a private repository's wiki earlier in the run, which shows that
+    # it reads private wikis.
+    reads_private_wikis = False
+
     def __init__(self, api, repo, label):
         self.api, self.repo, self.label = api, repo, label
         self.path = f"repos/{repo['full_name']}"
@@ -664,7 +668,8 @@ class Repository:
         return True
 
     def uses_features(self):
-        """Whether the repository uses its wiki and projects; None where unknown."""
+        """Whether the repository uses its wiki and projects; None where unknown. Projects read
+        only as used or unknown, since the token may not see a project that is linked."""
         found = {}
         owner, name = self.repo["full_name"].split("/", 1)
         try:
@@ -674,9 +679,20 @@ class Repository:
                 owner=owner,
                 name=name,
             )["repository"]
-            found["projects"] = data["projectsV2"]["totalCount"] > 0
+            linked = data["projectsV2"]["totalCount"] > 0
         except (RuntimeError, KeyError, TypeError) as error:
             self.note(f"could not count its projects, so the setting stays as it is: {error}")
+        else:
+            # Every repository here is a personal account's, and a fine-grained token cannot see the
+            # projects such an account owns, so a count of 0 can leave out a linked project. Only a
+            # project the token sees changes the setting.
+            if linked:
+                found["projects"] = True
+            elif self.repo.get("has_projects"):
+                self.note(
+                    "projects stay on, since the token cannot see the projects the account owns: "
+                    "turn them off by hand if none is linked (Repository Settings)"
+                )
         if self.repo.get("has_wiki"):
             # A wiki with no pages has no Git repository behind it.
             url = f"https://github.com/{self.repo['full_name']}.wiki.git"
@@ -700,8 +716,20 @@ class Repository:
             )
             if r.returncode == 0:
                 found["wiki"] = bool(r.stdout.strip())
+                if not self.public:
+                    Repository.reads_private_wikis = True
             elif "not found" in r.stderr.lower():
-                found["wiki"] = False
+                # git answers so for a wiki with no pages, and also for a private wiki the token
+                # cannot read. Anyone can read a public wiki, and the token reaches every repository
+                # alike, so once it has read one private wiki, the answer means no pages.
+                if self.public or Repository.reads_private_wikis:
+                    found["wiki"] = False
+                else:
+                    self.note(
+                        "the wiki stays on, since git answers 'not found' both for a wiki with no "
+                        "pages and for one the token cannot read: turn it off by hand if it has no "
+                        "pages (Repository Settings)"
+                    )
             else:
                 self.note("could not read its wiki, so the wiki setting stays as it is")
         else:
