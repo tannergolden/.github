@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1248,6 +1249,23 @@ class Sweep(unittest.TestCase):
         )
 
 
+@contextlib.contextmanager
+def within(seconds):
+    """Fails the block if it runs longer than SECONDS. Python checks for signals while a regular
+    expression runs, so the alarm stops one that would run for hours."""
+
+    def late(signum, frame):
+        raise AssertionError(f"took longer than {seconds} seconds")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 class Helpers(unittest.TestCase):
     def test_subject_drops_the_type_scope_emoji_and_number(self):
         self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
@@ -1264,6 +1282,79 @@ class Helpers(unittest.TestCase):
         found = posts.sections(PULL_BODY)
         self.assertIn("risk & rollback", found)
         self.assertTrue(found["summary"].startswith("Renames"))
+
+    def test_a_title_shows_as_words_and_each_mention_in_it_is_broken(self):
+        # The title that showed a post adding what a title wrote: a mention and an image, and a
+        # bracket that closed the link the title stood in.
+        self.assertEqual(
+            posts.plain("fix] @alice ![x](https://t.example/p.png) [see"),
+            "fix\\] \\@\u200balice \\!\\[x\\]\\(https://t\\.example/p\\.png\\) \\[see",
+        )
+        # An @ after a letter or a digit starts no mention, so an email address stays whole.
+        self.assertEqual(posts.plain("from a@b.example"), "from a\\@b\\.example")
+
+    def test_copied_text_keeps_its_markdown_but_no_mention_or_tag(self):
+        self.assertEqual(
+            posts.prose(
+                "Thanks @alice, &#64;bob and @&#97;l: <img src=x> but **bold**, [a link](u), "
+                "`<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+                "```html\n<kept>\n```"
+            ),
+            "Thanks @\u200balice, @\u200bbob and @\u200b&#97;l: &lt;img src=x> but **bold**, "
+            "[a link](u), `<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+            "```html\n<kept>\n```",
+        )
+
+    def test_copied_code_and_addresses_stay_as_written(self):
+        # GitHub finds no mention in code or in an address, and a hidden character there would
+        # break a command or a link someone copies out of the post.
+        for written in (
+            "Run `npm install @scope/pkg`, not `&#64;scope`, first.",
+            "- Pin it:\n\n  ```sh\n  npm install @scope/pkg\n  ```",
+            "See [`@scope/pkg`](https://www.npmjs.com/package/@scope/pkg 'npm').",
+            "See <https://example.com/@name>.",
+            "See https://example.com/@name and www.example.com/@name.",
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(posts.prose(written), written)
+        # A mention in plain text, or in a link's text, is still broken.
+        self.assertEqual(
+            posts.prose("Thanks @alice for [@alice's fix](https://example.com/@alice)."),
+            "Thanks @\u200balice for [@\u200balice's fix](https://example.com/@alice).",
+        )
+
+    def test_code_or_an_address_github_may_read_as_text_gets_its_mentions_broken(self):
+        for written in (
+            # A code span can run on to the next line, so these backticks pair differently.
+            "`a\nb` @alice `c`",
+            # A | splits a table's cell, even in code or a link.
+            "| a | b |\n| - | - |\n| `x|@alice` | [y](z|@alice) |",
+            # A fenced code block ends with the list item it is in.
+            "- a\n  ```\n  b\n- @alice\n  ```",
+            # Four spaces make indented code, not a fence.
+            "    ```\n@alice",
+            # A link can't hold a link, and a bracket that opens none starts none.
+            "[<https://example.com>](@alice) and x](@alice)",
+            # Emphasis splits a web address before GitHub links it.
+            "https://example.com/_a_/@alice",
+        ):
+            with self.subTest(written=written):
+                self.assertNotIn("@alice", posts.prose(written))
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs an alarm to stop a slow run")
+    def test_a_long_or_crafted_line_is_read_in_seconds(self):
+        # A pull request's description can hold any of these. A pattern that could split a line
+        # more than one way, or read a run of backticks again for each backtick in it, took from
+        # 7 seconds to hours on one of them, and the post waited for it.
+        for written in (
+            "-  " * 40 + "x",
+            "1.   " * 30 + "x",
+            "`" * 30000 + "a" * 30000 + "`",
+            "x" + "`" * 30000 + "a" * 30000,
+            "-" * 60000 + "x",
+        ):
+            with self.subTest(written=written[:10]), within(seconds=2):
+                self.assertEqual(posts.prose(written), written)
 
 
 class TrialFindings(unittest.TestCase):
@@ -1823,6 +1914,121 @@ class Wording(unittest.TestCase):
         self.assertEqual(posts.more(10, 13, "issue"), "\n\nAnd 3 more issues.")
         self.assertEqual(posts.more(5, 6, "file"), "\n\nAnd 1 more file.")
         self.assertEqual(posts.more(5, 5, "file"), "")
+
+
+@needs_yq
+class OutsideText(unittest.TestCase):
+    """Anyone can title an issue or a pull request, and write its description: a post shows a title
+    as words, and keeps the Markdown of text it copies, but neither can add a tag or a mention."""
+
+    # HOSTILE as a post shows it in a title, after its first letter: every mark escaped, and a
+    # zero-width space after the @, so the mention links and notifies nobody.
+    SHOWN = "\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\`"
+
+    def check(self, body):
+        """BODY holds no link to HOSTILE's address, no tag and no mention from it."""
+        self.assertNotIn("evil.example", body)
+        self.assertNotIn("@someone", body)
+        self.assertIsNone(re.search(r"(?<!\\)<img", body), body)
+
+    def test_every_title_in_a_release_post_shows_as_words(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        # A release with no notes, so the post lists every change too.
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = ""
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, f"feat(api)!: ✨ {HOSTILE}", ["semver: major"])
+        ]
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [
+            pull(13, f"feat(api): ✨ {HOSTILE}", ["type: deprecation"])
+        ]
+        run(fake, "release", release.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        self.check(body)
+        announcement = section(body, "📢 Announcement")
+        for shown in (
+            f"**It breaks compatibility.** X{self.SHOWN} (#12) changes how it works",
+            f"**It deprecates something.** X{self.SHOWN} (#13) still works",
+            f"#### 💥 Breaking changes\n\n**X{self.SHOWN}** ([#12]({SERVER}/{REPO}/pull/12))",
+            f"#### ⚠️ Deprecations\n\n**X{self.SHOWN}** ([#13]({SERVER}/{REPO}/pull/13))",
+            f"- X{self.SHOWN} ([#12]({SERVER}/{REPO}/pull/12))",
+            f"- X{self.SHOWN} ([#13]({SERVER}/{REPO}/pull/13))",
+        ):
+            self.assertIn(shown, announcement)
+        action = section(body, "✅ Action Needed")
+        self.assertIn(f"- X{self.SHOWN} (#12) breaks compatibility: its description", action)
+        self.assertIn(f"deprecates before the next major release: X{self.SHOWN}.", action)
+
+    def test_text_a_release_post_copies_keeps_its_markdown_but_no_mention_or_tag(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        body = (
+            "## 📝 Summary\n\n"
+            "Renames `token` for @someone, as &#64;someone asked, <img src=x> and `<kept>`.\n\n"
+            "## 💥 Risk & Rollback\n\n"
+            "- Every caller <b>breaks</b> until @someone renames `<input>`.\n\n"
+            "## 🧾 Footers\n\n"
+            "BREAKING CHANGE: ask @someone, not <img src=x>, about `token`.\n"
+        )
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], body)
+        ]
+        run(fake, "release", release.event())
+        posted = fake.made("updateDiscussion")[0]["body"]
+        self.assertIn(
+            "Renames `token` for @\u200bsomeone, as @\u200bsomeone asked, &lt;img src=x> and "
+            "`<kept>`.",
+            section(posted, "📢 Announcement"),
+        )
+        self.assertIn(
+            "From #12:\n\n- Every caller &lt;b>breaks&lt;/b> until @\u200bsomeone renames "
+            "`<input>`.",
+            section(posted, "👥 Who It Affects"),
+        )
+        self.assertIn(
+            "- Ask @\u200bsomeone, not &lt;img src=x>, about `token`.",
+            section(posted, "✅ Action Needed"),
+        )
+        self.check(posted)
+        self.assertNotIn("<b>", posted)
+
+    def test_every_title_and_milestone_in_a_summary_shows_as_words(self):
+        summary = MonthlySummary("run")
+        fake = rich(summary.fake([pull(12, f"feat: ✨ {HOSTILE}")]))
+        q = f"search/issues?q=repo:{REPO}"
+        fake.routes.update(
+            {
+                f"{q}+updated:{summary.SPAN}&sort=comments&order=desc&per_page=3": {
+                    "items": [issue(30, HOSTILE, comments=8)]
+                },
+                f"repos/{REPO}/pulls": [
+                    dict(pull(50, f"feat: ✨ {HOSTILE}"), created_at="2026-11-28T10:00:00Z")
+                ],
+                f"repos/{REPO}/milestones": [
+                    {
+                        "title": HOSTILE,
+                        "html_url": f"{SERVER}/{REPO}/milestone/1",
+                        "open_issues": 1,
+                        "closed_issues": 0,
+                    }
+                ],
+                f"repos/{REPO}/issues?labels=help%20wanted&state=open&per_page=10": [
+                    issue(3, HOSTILE)
+                ],
+            }
+        )
+        run(fake, "schedule", {}, POSTS="summary")
+        body = fake.made("createDiscussion")[0]["body"]
+        self.check(body)
+        message = section(body, "💬 Message")
+        for shown in (
+            f"- X{self.SHOWN} (#12), ",
+            f"- [#30: x{self.SHOWN}]({SERVER}/{REPO}/issues/30): 8 comments",
+            f"- [#50: X{self.SHOWN}]({SERVER}/{REPO}/pull/50) by ",
+            f"- [x{self.SHOWN}]({SERVER}/{REPO}/milestone/1): 0 of 1 issues closed",
+            f"- [#3: x{self.SHOWN}]({SERVER}/{REPO}/issues/3)",
+        ):
+            self.assertIn(shown, message)
 
 
 # An issue or a post's discussion, linked as the run's summary links it.
