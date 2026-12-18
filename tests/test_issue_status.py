@@ -288,23 +288,34 @@ class IssueStatus(unittest.TestCase):
                         result.summary,
                     )
 
-    def test_an_issue_closed_as_a_duplicate_keeps_any_other_status(self):
-        labels = issue_labels(7, "status: needs triage", "type: bug")
-        result = self.status([labels], EVENT="issues", ACTION="closed", STATE_REASON="duplicate")
-        self.assertEqual(result.code, 0, result.log)
-        self.assertFalse(any("DELETE" in args for args in result.calls))
+    def test_an_issue_closed_without_a_merge_loses_every_status_label(self):
+        others = ("status: needs triage", "status: ready", "status: needs info", "status: stale")
+        # Closed as completed with no closer behind it, the issue was closed by hand.
+        for reason in ("not_planned", "duplicate", "completed"):
+            with self.subTest(reason):
+                labels = issue_labels(7, *others, "type: bug")
+                result = self.status(
+                    [graphql(), labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                )
+                self.assertEqual(result.code, 0, result.log)
+                for label in others:
+                    self.assertTrue(removed(result, 7, label), label)
+                self.assertFalse(removed(result, 7, "type: bug"))
+                self.assertFalse(any("POST" in args for args in result.calls))
 
-    def test_a_blocked_or_on_hold_issue_closed_as_not_planned_keeps_its_labels(self):
-        for reason in ("not_planned", "duplicate"):
+    def test_a_blocked_or_on_hold_issue_closed_without_a_merge_loses_its_labels_too(self):
+        # Closing the issue ends its work, so a hold no longer keeps its status labels.
+        for reason in ("not_planned", "duplicate", "completed"):
             for marked in ("status: blocked", "status: on hold"):
                 with self.subTest(reason=reason, marked=marked):
                     labels = issue_labels(7, marked, PROGRESS)
                     result = self.status(
-                        [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                        [graphql(), labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
                     )
                     self.assertEqual(result.code, 0, result.log)
-                    self.assertFalse(any("DELETE" in args for args in result.calls))
-                    self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
+                    self.assertTrue(removed(result, 7, marked))
+                    self.assertTrue(removed(result, 7, PROGRESS))
+                    self.assertNotIn(f"#7 is marked '{marked}' by hand", result.log)
 
     def test_only_a_change_merged_here_awaits_a_release_here(self):
         closers = {
