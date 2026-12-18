@@ -94,9 +94,10 @@ The repository's own files and the inputs change each check:
   checks. An empty `banned-phrases` turns the phrase check off.
 
 Each tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos
-and lychee downloads by SHA-256. The job reads text files, fetches the links they hold, and changes
-nothing in the repository. It runs the same way on a push, on a promotion, and on a pull request
-from a fork or from Dependabot.
+and lychee downloads by SHA-256. Docker Hub can refuse a pull for a while, so the job pulls the
+image up to three times, 30 seconds apart, before markdownlint runs. The job reads text files,
+fetches the links they hold, and changes nothing in the repository. It runs the same way on a push,
+on a promotion, and on a pull request from a fork or from Dependabot.
 
 Its run summary opens with the result, such as `Prose lint: 3 problems in 2 files`. It then counts
 the files by extension, gives the `include` and `exclude` globs, and lists the files in a collapsed
@@ -267,6 +268,7 @@ jobs:
 | `'<phrase>': say it plainly.`                                                                                                     | The line holds a phrase from `banned-phrases`, outside code                                                                                                            | Say it in plain words; to name the phrase itself, put it in inline code                                                            |
 | `<step> failed, so no check ran; its log says why.`                                                                               | Check out, Set up Node.js or List the files failed                                                                                                                     | Read that step's log for the cause                                                                                                 |
 | `Its step, <step>, stopped with exit code <n>: …` or `Its step, <step>, failed before it finished; …`                             | A tool could not run, or its step failed before the tool ran                                                                                                           | Fix the cause the summary quotes, or the step's log gives, such as a broken configuration file                                     |
+| `Its step, Run markdownlint, could not pull markdownlint-cli2's image in three tries: …`                                          | Docker Hub refused or failed each of the three pulls, so markdownlint and the checks after it did not run                                                              | Run the job again later; the summary quotes Docker's last error                                                                    |
 | `Prose lint: include matches no file` or `No tracked file matches the include globs, so no file was checked.`                     | No tracked file matches any glob in `include`, such as a mistyped one, so the job checked nothing, and passes                                                          | Correct the globs the summary lists, one to a line                                                                                 |
 | `The <input> line '<line>' holds a comma, but each line is one glob. Write one glob a line.`                                      | A line of `include` or `exclude` holds a comma: most likely two globs, read as one that matches no file                                                                | Write one glob a line. A glob that holds a comma on purpose matches as written                                                     |
 | `Prose lint: no files to check`                                                                                                   | `exclude` leaves out every file `include` matches, or `include` names no glob, and the job passes                                                                      | Check the globs the summary lists, if files should have been checked                                                               |
