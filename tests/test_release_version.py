@@ -253,26 +253,37 @@ class Bump(unittest.TestCase):
             self.assertEqual(rv.bump_of(rv.Change("ci(x): 👷 a")), ("patch", "title"))
             with self.assertRaises(rv.Refused) as refused:
                 check("v1.2.1", ["v1.2.0"], changes_since=titles("chore(x): 🧹 a"))
-            self.assertIn("(1 commit(s), each chore or docs, or labelled", str(refused.exception))
+            self.assertIn("(1 commit(s), each chore or docs, or labeled", str(refused.exception))
         unshipped = [rv.Change("docs(x): 📚 a", ("semver: none",))]
         with mock.patch.dict(os.environ, {"NO_RELEASE": ""}):
             self.assertEqual(rv.bump_of(rv.Change("docs(x): 📚 a")), ("patch", "title"))
             with self.assertRaises(rv.Refused) as refused:
                 check("v1.2.1", ["v1.2.0"], changes_since=lambda name: unshipped)
-            self.assertIn("(1 commit(s), each labelled 'semver: none')", str(refused.exception))
+            self.assertIn("(1 commit(s), each labeled 'semver: none')", str(refused.exception))
         with mock.patch.dict(os.environ):
             os.environ.pop("NO_RELEASE", None)
             self.assertEqual(rv.no_release_types(), ("docs", "test", "ci"))
             with self.assertRaises(rv.Refused) as refused:
                 check("v1.2.1", ["v1.2.0"], changes_since=titles("ci(x): 👷 a"))
-            self.assertIn("each docs, test or ci, or labelled", str(refused.exception))
+            self.assertIn("each docs, test or ci, or labeled", str(refused.exception))
 
     def test_nothing_that_ships_is_nothing_to_release(self):
         for tag in ("v1.2.1", "v1.3.0-rc.1"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "nothing to release"):
-                check(tag, ["v1.2.0"], changes_since=titles("docs(x): 📚 a", "ci(x): 👷 b"))
-        with self.assertRaisesRegex(rv.Refused, "Nothing since v1.2.0 changes what ships"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.2.0"], changes_since=titles("docs(x): 📚 a", "ci(x): 👷 b"))
+                self.assertEqual(
+                    str(refused.exception),
+                    "Nothing since v1.2.0 changes what ships (2 commit(s), each docs, test or ci, "
+                    "or labeled 'semver: none'), so there is nothing to release.",
+                )
+        # With no commit since, merges aside, there is no change to describe.
+        with self.assertRaises(rv.Refused) as refused:
             check("v1.2.1", ["v1.2.0"], changes_since=lambda name: [])
+        self.assertEqual(
+            str(refused.exception),
+            "v1.2.1 holds no commit since v1.2.0, merges aside, so there is nothing to release.",
+        )
 
     def test_the_commits_are_read_from_the_last_release(self):
         seen = []
@@ -966,7 +977,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             "::error title=Release::Nothing since v1.0.0 changes what ships (1 commit(s), each "
-            "chore, 50%25 or a b, or labelled 'semver: none'), so there is nothing to release.\n",
+            "chore, 50%25 or a b, or labeled 'semver: none'), so there is nothing to release.\n",
             log,
         )
         code, log, outputs = self.run_main("v1.0.1-rc.1")

@@ -283,9 +283,13 @@ def verify(
 
     changes = changes_since(base)
     required = required_bump(changes, stable[base])
+    if not changes:
+        raise Refused(
+            f"{tag} holds no commit since {base}, merges aside, so there is nothing to release."
+        )
     if required == "none":
         types = either(no_release_types())
-        each = f"{types}, or labelled" if types else "labelled"
+        each = f"{types}, or labeled" if types else "labeled"
         raise Refused(
             f"Nothing since {base} changes what ships ({len(changes)} commit(s), each {each} "
             "'semver: none'), so there is nothing to release."
