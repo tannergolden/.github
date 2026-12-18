@@ -112,8 +112,10 @@ repository, they run as follows:
    [🏷️ Release Tag](../../.github/workflows/.github-release-tag.yml) checks the tag and drafts a
    pre-release with its notes.
 3. **Publish** the draft once its notes read right. A candidate starts no post in Discussions.
-4. **Promote** `Preview` into `Release` by pull request, then tag its merge commit with the release
-   version, such as `v1.2.0`. 🏷️ Release Tag checks it and drafts the release.
+4. **Promote** `Preview` into `Release` by pull request, with a merge commit: choose Create a merge
+   commit from the merge button's menu. Then tag that merge commit with the release version, such
+   as `v1.2.0`. 🏷️ Release Tag checks it and drafts the release. It refuses a release whose commit
+   does not hold the last candidate's, as after a squash or a rebase.
 5. **Publish** the release. The discussion posts workflow then announces it in Announcements, and
    the issue status workflow takes `status: awaiting release` off each issue it ships.
 
