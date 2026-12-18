@@ -137,8 +137,10 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **Who may open issues and pull requests.** The first run on a repository limits both to
   collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
   opening to everyone as the owner's, made by hand, and leaves it with a note.
-- **Outside actions** that the default branch's workflows already use are allowed by name, so
-  applying the settings never blocks a workflow the repository already runs.
+- **Outside actions** that the default branch's workflows already use are allowed by name, so the
+  list of allowed actions blocks no workflow the repository already runs. The run also requires
+  every action to be pinned to a full commit SHA, so a workflow that uses an action by tag stops
+  until it is pinned.
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
   the two never run side by side, and the workflow is the choice someone made.
 
