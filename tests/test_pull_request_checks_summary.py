@@ -776,7 +776,12 @@ class BranchFlow(unittest.TestCase):
     def test_each_path_names_the_rule_it_follows(self):
         cases = [
             ("Development", "Preview", "promotion", "A promotion goes one tier up"),
-            ("Release", "Development", "back-merge", "The back-merge is the one path back down"),
+            (
+                "chore/back-merge-1-4-1",
+                "Development",
+                "back-merge",
+                "The back-merge is the one path back down",
+            ),
             ("hotfix/token-expiry", "Release", "hotfix", "A hotfix branch, named"),
             ("feat/spike", "Experimental", "topic branch", "A topic branch, named"),
         ]
@@ -805,7 +810,8 @@ class BranchFlow(unittest.TestCase):
                 {"HEAD_REF": "Preview", "BASE_REF": "Development"},
                 "1 problem, `Preview` into `Development`",
                 "- Preview does not merge into Development: a promotion goes one tier up, and "
-                "only Release merges back, into Development",
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
             ),
             (
                 {"HEAD_REF": "Development", "SAME_REPOSITORY": "false", "BASE_REF": "Development"},
@@ -830,6 +836,40 @@ class BranchFlow(unittest.TestCase):
                 self.assertIn("::error title=Branch flow::", result.log)
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
+
+    def test_the_back_merge_comes_from_its_own_branch_into_development(self):
+        # Release comes back down on a branch cut from Development and named after the hotfix's
+        # version, whatever the types list holds; Release itself merges into no other branch.
+        cases = [
+            (
+                {"HEAD_REF": "Release", "BASE_REF": "Development"},
+                "promotion",
+                "- Release does not merge into Development: a promotion goes one tier up, and "
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
+            ),
+            (
+                {"HEAD_REF": "chore/back-merge-1-4-1", "BASE_REF": "Preview"},
+                "back-merge",
+                "- a back\\-merge branch merges into Development, not Preview",
+            ),
+        ]
+        for env, rule, row in cases:
+            with self.subTest(head=env["HEAD_REF"]):
+                result = self.check(**env)
+                self.assertEqual(result.code, 1)
+                self.assertIn(f"- **Rule:** {rule}\n", result.summary)
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # A fork's branch of that name, or a name that is not the version's three numbers, is a
+        # topic branch.
+        for env in (
+            {"HEAD_REF": "chore/back-merge-1-4-1", "SAME_REPOSITORY": "false"},
+            {"HEAD_REF": "chore/back-merge-1-4"},
+        ):
+            with self.subTest(env=env):
+                result = self.check(**env, TYPES="chore, fix")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("- **Rule:** topic branch\n", result.summary)
 
     def test_experimental_is_promoted_only_while_it_is_the_default(self):
         # Experimental is promoted once, as development starts, before Development becomes the
