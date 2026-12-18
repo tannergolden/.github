@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, route, run, step
 
 WORKFLOW = "content-checks.yml"
 
@@ -82,9 +82,25 @@ LYCHEE_ERRORS = (
     "* [404] <https://example.com/gone> (at 7:1) | Rejected status code: 404 Not Found\n"
 )
 LYCHEE_BROKEN = "[ERROR] Error while loading config: Cannot load configuration file: lychee.toml\n"
+# An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
+PULL_REFUSED = (
+    'Error response from daemon: Get "https://registry-1.docker.io/v2/": denied: Just a moment...\n'
+)
 
 FAKE_DOCKER = """
 import os, sys
+# Each call's command, pull or run, goes to DOCKER_LOG when the test names one.
+log = os.environ.get("DOCKER_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as out:
+        out.write(sys.argv[1] + "\\n")
+if sys.argv[1] == "pull":
+    # The first DOCKER_PULL_FAILURES pulls fail, as when Docker Hub refuses them for a while.
+    pulls = open(log, encoding="utf-8").read().split().count("pull") if log else 1
+    if pulls <= int(os.environ.get("DOCKER_PULL_FAILURES", "0")):
+        sys.stderr.write(os.environ.get("DOCKER_PULL_ERR", ""))
+        sys.exit(1)
+    sys.exit(0)
 sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
 sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
 sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
@@ -164,7 +180,7 @@ class ProseLintJob:
         self.folder = tempfile.TemporaryDirectory()
         root = Path(self.folder.name)
         self.repo, self.temp, self.bin = root / "repo", root / "temp", root / "bin"
-        self.typos = root / "typos"
+        self.typos, self.docker = root / "typos", root / "docker.log"
         for folder in (self.repo, self.temp, self.bin, self.typos):
             folder.mkdir()
         for name, body in files.items():
@@ -177,6 +193,7 @@ class ProseLintJob:
         tools = {
             self.bin / "docker": f"#!{sys.executable}\n{FAKE_DOCKER}",
             self.bin / "python3": f"#!/bin/bash\n{FAKE_PYTHON}",
+            self.bin / "sleep": f"#!{sys.executable}\n{FAKE_SLEEP}",
             self.temp / "typos" / "bin" / "pip": "#!/bin/bash\nexit 0\n",
             self.temp / "typos" / "bin" / "typos": f"#!/bin/bash\n{FAKE_TYPOS}",
         }
@@ -239,14 +256,17 @@ class ProseLintJob:
         prettier=(0, PRETTIER_PASS),
         spelling=(0, "", ""),
         links=(0, None, ""),
+        pull=(0, ""),
     ):
-        """Runs the job; each tool's part is its exit code and what it printed. Returns the
+        """Runs the job; each tool's part is its exit code and what it printed, and the image
+        pull's is how many pulls fail before one works and what each failure printed. Returns the
         summary step's run."""
         self.real("files", "List the files", INCLUDE=self.inputs["INCLUDE"], **self.only("EXCLUDE"))
         found = self.steps["files"]["outputs"].get("count", "0") != "0"
         self.real("config", "Refuse configuration that runs code", found, **self.only("CONFIG"))
         _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
         status, out, err = markdownlint
+        failures, refused = pull
         self.real(
             "markdownlint",
             "Run markdownlint",
@@ -256,6 +276,9 @@ class ProseLintJob:
             DOCKER_STATUS=status,
             DOCKER_OUT=out,
             DOCKER_ERR=err,
+            DOCKER_LOG=self.docker,
+            DOCKER_PULL_FAILURES=failures,
+            DOCKER_PULL_ERR=refused,
         )
         status, log = prettier
         self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, found)
@@ -406,6 +429,34 @@ class ProseLint(unittest.TestCase):
         self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
         self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
         self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+
+    def test_a_refused_image_pull_is_tried_again(self):
+        # Docker Hub refuses the first two pulls and lets the third through.
+        job = self.job()
+        summary = job.run(pull=(2, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 0, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull", "run"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertIn(f"Pull 2 of 3 failed:\n{PULL_REFUSED}", markdownlint.log)
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+
+    def test_an_image_that_cannot_be_pulled_stops_the_checks_and_says_so(self):
+        job = self.job()
+        summary = job.run(pull=(3, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 1, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertEqual((job.temp / "prose-lint" / "markdownlint.status").read_text(), "pull\n")
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "#### ❌ markdownlint: could not finish\n\nIts step, Run markdownlint, could not pull "
+            "markdownlint-cli2's image in three tries: `Error response from daemon: Get "
+            '"https://registry-1.docker.io/v2/": denied: Just a moment...`.',
+            summary,
+        )
+        self.assertIn("#### ➖ Prettier: not run", summary)
 
     def test_markdownlint_warnings_alone_pass_with_a_warning(self):
         warning = "README.md:3 warning MD009/no-trailing-spaces Trailing spaces\n"
