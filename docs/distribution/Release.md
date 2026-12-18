@@ -262,7 +262,7 @@ request gets, as [Pull Requests From Forks][forks] sets out.
 ## 📞 Calling It
 
 A repository calls it from its 🏷️ Release Tag caller, `release-tag.yml`, on each pushed version tag,
-at a release's commit, as [Pinning A Release][pinning] sets out. This is the calling job, and its
+at a release's version tag, as [Pinning A Release][pinning] says. This is the calling job, and its
 name is the first half of the job's check name, `release / Release`. It needs no input where tags
 sit on `Release` and `Preview`, as [Tags][tags] sets: `release-branch` and `prerelease-branch`
 default to them, as Pull Request Triage's inputs of those names do. A repository that passes
@@ -295,7 +295,7 @@ jobs:
       actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the release, as a draft or published, or fill in a draft's notes
       pull-requests: read # read the semver label of each pull request the release holds
-    uses: tannergolden/.github/.github/workflows/release.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/release.yml@<version>
 ```
 
 <!-- end of generated block -->

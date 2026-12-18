@@ -215,7 +215,7 @@ labels the issues Dependabot's pull request closes as for any other.
 ## 📞 Calling It
 
 A repository calls it from its 🔔 Tracking, 🏷️ Release Tag and ⏰ Schedule callers, on the events
-[Callers](../references/Callers.md) shows. Each calls it at a release's commit, as
+[Callers](../references/Callers.md) shows. Each calls it at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its name is
 the first half of the check's name: `issue-status`, then the job's own, `Issue status`. In
 🏷️ Release Tag, the calling job also lists `release` under `needs:`, so it runs after the release
@@ -231,7 +231,7 @@ jobs:
       contents: read # read the commit that closed an issue, and the history a release holds
       issues: write # set each issue's status label
       pull-requests: read # read the issues a pull request closes
-    uses: tannergolden/.github/.github/workflows/issue-status.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/issue-status.yml@<version>
 ```
 
 <!-- end of generated block -->

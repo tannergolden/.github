@@ -154,7 +154,7 @@ it.
 
 ## 📞 Calling It
 
-A repository calls it from its 📤 Push caller, `push.yml`, at a release's commit, as
+A repository calls it from its 📤 Push caller, `push.yml`, at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its name is
 the first half of the check's name, `ci-failure / CI failure`:
 
@@ -167,7 +167,7 @@ jobs:
     permissions:
       actions: read # read the results of this run's other jobs
       issues: write # open, comment on and close the tracking issue
-    uses: tannergolden/.github/.github/workflows/ci-failure.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/ci-failure.yml@<version>
 ```
 
 <!-- end of generated block -->
