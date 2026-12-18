@@ -236,7 +236,9 @@ copies each `area:` label from the issues a pull request closes, through `inheri
 
 The settings workflow describes `question` by what adding it does, in place of GitHub's
 `Further information is requested`, since Discussion Posts points the issue to Q&A and closes it:
-an issue that lacks details takes `status: needs info` instead.
+an issue that lacks details takes `status: needs info` instead. It also darkens `accessibility`
+from GitHub's `#f143ab` to `#c21c7a`, since GitHub's light theme writes the label's name in white,
+which reads at 3.43:1 on the first, under the 4.5:1 that text needs, and at 5.61:1 on the second.
 
 | Label              | Set by | Removed by | Read by                                                                                                                                                       |
 | :----------------- | :----- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |

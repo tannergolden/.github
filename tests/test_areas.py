@@ -728,6 +728,19 @@ class WorkflowReads(unittest.TestCase):
         )
 
 
+def light_theme_contrast(color):
+    """The contrast of a label's name with its color in GitHub's light theme, which writes the name
+    in white on a color whose perceived lightness is under 0.453 and in black on any other, as
+    Primer's IssueLabelToken does, with luminance and contrast as WCAG defines them."""
+    r, g, b = (int(color[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b))
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lightness < 0.453:
+        return 1.05 / (luminance + 0.05)
+    return (luminance + 0.05) / 0.05
+
+
 class Labels(unittest.TestCase):
     def test_labels_in_line_change_nothing_whatever_the_color_case(self):
         m = load()
@@ -782,6 +795,20 @@ class Labels(unittest.TestCase):
         self.assertEqual(run.changes, ["Did update label 'question'"])
         patch = next(body for method, _, body in fake.calls if method == "PATCH")
         self.assertIn("points to Q&A and closes", patch["description"])
+
+    def test_github_s_accessibility_pink_is_darkened_until_its_name_reads_at_4_5_to_1(self):
+        # On GitHub's own pink, the label's white name reads at 3.43:1, under the 4.5:1 that text
+        # needs.
+        self.assertLess(light_theme_contrast("f143ab"), 4.5)
+        m = load()
+        labels = in_line_labels(m)
+        accessibility = next(label for label in labels if label["name"] == "accessibility")
+        self.assertGreaterEqual(light_theme_contrast(accessibility["color"]), 4.5)
+        accessibility["color"] = "f143ab"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        run = area(m, Fake(routes), repo(m), "labels")
+        self.assertEqual(run.changes, ["Would update label 'accessibility'"])
 
 
 class PrivateNames(unittest.TestCase):
