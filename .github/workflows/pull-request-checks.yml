@@ -64,8 +64,9 @@ on:
         default: 72
       max-pull-request-title-length:
         description: >-
-          The longest a pull request title may be. The squash merge adds ' (#123)', and the result
-          must fit in max-title-length.
+          The longest a pull request title may be. The squash merge adds ' (#<number>)', so the
+          title is also held to max-title-length less that suffix, whichever is lower: with the
+          defaults, 65 characters up to pull request 999, and one fewer for each digit past three.
         type: number
         required: false
         default: 65
@@ -403,7 +404,9 @@ jobs:
           require_emoji = os.environ["REQUIRE_EMOJI"] == "true"
           emoji_exempt = {a.strip() for a in os.environ["EMOJI_EXEMPT"].split(",") if a.strip()}
           max_length = int(float(os.environ["MAX_LENGTH"]))
-          max_pr_length = int(float(os.environ["MAX_PR_LENGTH"]))
+          # The squash merge adds ' (#<number>)' to the title, and the commit it makes is held to
+          # max_length, so each digit the number gains takes one more character from the title.
+          pr_length = min(int(float(os.environ["MAX_PR_LENGTH"])), max_length - len(f" (#{number})"))
           require_body = os.environ["REQUIRE_BODY"] == "true"
           require_validation = os.environ["REQUIRE_VALIDATION"] == "true"
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
@@ -695,7 +698,7 @@ jobs:
           title = os.environ["TITLE"]
           body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
           pr_exempt = os.environ["PR_AUTHOR"] in exempt
-          found, m = check_title(title, None if pr_exempt else max_pr_length)
+          found, m = check_title(title, None if pr_exempt else pr_length)
           for item in found:
               problem("Pull request", "Title", f"title {item}", item)
           for item in check_breaking(m, body, strict=False):
@@ -751,7 +754,7 @@ jobs:
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
                    f"validation table {'required' if require_validation else 'off'}",
-                   f"titles at most {max_length} characters, a pull request's at most {max_pr_length}"]
+                   f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
           exempt_shown = ", ".join(code(a) for a in sorted(exempt))
           facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
                    f"- **Description:** {plural(description_problems, 'problem') if description_problems else 'passes'}",

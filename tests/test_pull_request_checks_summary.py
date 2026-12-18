@@ -460,6 +460,27 @@ class ConventionalCommits(unittest.TestCase):
             result.log,
         )
 
+    def test_a_longer_number_leaves_the_title_less_room(self):
+        # The squash merge adds ' (#<number>)' to the title, and the commit it makes holds at most
+        # 72 characters: up to pull request 999 that leaves the 65 the input sets, and from 1000,
+        # one fewer.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock"
+        self.assertEqual(len(title), 65)
+        for number, room in (("999", 65), ("1000", 64)):
+            with self.subTest(number=number):
+                commits = route(rf"pulls/{number}/commits", listed(commit(1)))
+                result = run(self.script, {**LINT_ENV, "NUMBER": number, "TITLE": title}, [commits])
+                self.assertEqual(result.code, 0 if room == 65 else 1, result.log)
+                self.assertIn(
+                    f"titles at most 72 characters, a pull request's at most {room}\n",
+                    result.summary,
+                )
+        self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
+        self.assertIn(
+            "::error title=Commit lint::Pull request: title is 65 characters; the most is 64\n",
+            result.log,
+        )
+
     def test_a_promotion_checks_only_its_title_and_description(self):
         result = self.check(HEAD_REF="Development", TITLE="chore(promotion): 🚀 promote")
         self.assertEqual((result.code, result.calls), (1, []))
