@@ -1,7 +1,8 @@
 name: CI Failure
 
 # Tracks a workflow failing on a long-lived branch in one issue labeled 'ci: failure': the first
-# failed run opens it, each later failure adds the run to it, and the first passing run closes it.
+# failed run opens it, each later failure adds the run to it, and the first passing run closes it,
+# unless only a re-run passes at a commit that failed, which leaves it open as possibly flaky.
 # The caller runs it as its last job, after every other job with 'if: always()', on a push.
 # docs/distribution/CI-Failure.md sets out how it works.
 
@@ -192,6 +193,15 @@ jobs:
               texts = [issue.get("body"), *(c.get("body") for page in comments for c in page)]
               return any(f"({run_url})" in (text or "") for text in texts)
 
+          def failed_at_this_commit(issue):
+              """Whether the issue, or a comment the bot wrote on it, names this commit as one that
+              failed, as the issue's body and each later failure's comment do. Anyone can comment on
+              an issue, so no one else's comment counts."""
+              comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
+              own = [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+              return (f"failed on {code(branch)} at {sha}," in (issue.get("body") or "")
+                      or any(f"It failed again at {sha}," in text for text in own))
+
           if failed:
               names = "\n".join(f"- {code(name)}" for name in failed)
               if tracking:
@@ -222,6 +232,22 @@ jobs:
                   lead = f"Opened [#{number}]({server}/{repo}/issues/{number}) to track the failure{labeled}."
               summary("⚠️", head, lead)
           else:
+              # A re-run diagnoses a failed check, never fixes it. When a commit the issue names as
+              # failed passes only on a re-run, a check may be flaky, so the issue stays open.
+              attempt = int(os.environ["RUN_ATTEMPT"])
+              if attempt > 1 and any(failed_at_this_commit(issue) for issue in tracking):
+                  kept = []
+                  for issue in tracking:
+                      gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
+                         "-f", f"body={workflow} passes on {code(branch)} at {sha} only on a re-run, attempt {attempt} "
+                               f"of [this run]({run_url}). The same commit failed before, so a check may be flaky. "
+                               "A re-run never fixes a failed check, so this issue stays open.")
+                      print(f"#{issue['number']}: left open, since this commit passes only on a re-run.")
+                      kept.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
+                  summary("🔁", f"{code(branch)} passes only on a re-run",
+                          f"Left {', '.join(kept)} open: {code(branch)} failed at this commit before, and passes "
+                          f"only on attempt {attempt} of this run, so a check may be flaky.")
+                  sys.exit(0)
               closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
