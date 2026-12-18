@@ -768,6 +768,21 @@ class Labels(unittest.TestCase):
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
 
+    def test_github_s_question_label_is_described_by_what_adding_it_does(self):
+        # GitHub's own text asks for more information, which would lead a triager to add the label
+        # to an issue that lacks details, yet Discussion Posts points it to Q&A and closes it.
+        m = load(apply=True)
+        labels = in_line_labels(m)
+        question = next(label for label in labels if label["name"] == "question")
+        question["description"] = "Further information is requested"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "labels")
+        self.assertEqual(run.changes, ["Did update label 'question'"])
+        patch = next(body for method, _, body in fake.calls if method == "PATCH")
+        self.assertIn("points to Q&A and closes", patch["description"])
+
 
 class PrivateNames(unittest.TestCase):
     """A run's notes, errors and changes reach its public summary, and its notes and errors its log
