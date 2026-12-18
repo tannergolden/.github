@@ -112,9 +112,6 @@ and [Actions From Other Repositories][actions-pins] require.
    resolves to the caller's own commit, so it works only in this repository, and the
    [settings workflow](../operations/Repository-Settings-Workflow.md) counts such a call's checks
    only here.
-4. **Let the workflow audit through.** zizmor, in [Baseline Checks](Baseline-Checks.md), counts only
-   a 40-character ID as a pin, so the repository's `.github/zizmor.yml` lets this repository's
-   references through by name, as [Pinning A Release][pinning] sets out.
 
 The settings workflow allows every action and workflow of the account, `tannergolden/*`, and turns
 on the Actions setting that requires each one pinned to a full commit SHA.
@@ -235,7 +232,7 @@ So:
 | ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks`                                   | The caller skips some pull requests, so its check could wait forever                 | Run the caller on every pull request                                                                       |
 | ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports`                           | A calling job was removed, or the run could not name every check, so it removed none | Remove the check from the ruleset                                                                          |
 | A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant                  | Grant what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
-| Workflow lint fails on a `uses:` that pins `.github`                                                              | zizmor counts only a 40-character ID as a pin                                        | Let this repository's references through in `.github/zizmor.yml`, as [Pinning A Release][pinning] sets out |
+| Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag        | Pin a release, as [Pinning A Release][pinning] sets out                                                    |
 
 ---
 
