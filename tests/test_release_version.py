@@ -40,6 +40,17 @@ class Format(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "Semantic Versioning"):
                 check(tag)
 
+    def test_a_tag_holds_no_build_metadata(self):
+        for tag in ("v1.4.0+20261217", "v1.4.0+sha.3d1f5b7", "v1.4.0-rc.1+build.1"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.3.0"])
+                self.assertEqual(
+                    str(refused.exception),
+                    f"{tag} holds build metadata, the part from its +, but a tag is the version "
+                    f"alone, such as {tag.split('+')[0]}.",
+                )
+
     def test_a_pre_release_is_a_numbered_candidate(self):
         for tag in ("v0.1.0-beta.1", "v0.1.0-rc", "v0.1.0-rc.0", "v0.1.0-rc.1.1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "-rc.N"):

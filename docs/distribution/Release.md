@@ -66,10 +66,11 @@ signature, and the labels of the pull request that merged each commit since the 
 It holds the tag to these rules, in this order, and refuses it at the first one it breaks:
 
 - **The name is a version.** The tag is `v` and a Semantic Versioning 2.0.0 version, such as
-  `v1.4.0`. A pre-release must be a release candidate, `-rc.N` with N from 1, and is refused where
-  `allow-prerelease` is off. The caller's `v*.*.*` filter lets through names that are no version,
-  such as `v01.2.0`, so the name comes first: a tag pushed again, signed and on its branch, then
-  has the right name too.
+  `v1.4.0`, with no build metadata, the part from a `+`, since [Tags][tags] puts nothing but the
+  version in a tag. A pre-release must be a release candidate, `-rc.N` with N from 1, and is
+  refused where `allow-prerelease` is off. The caller's `v*.*.*` filter lets through names that
+  are no version, such as `v01.2.0`, so the name comes first: a tag pushed again, signed and on
+  its branch, then has the right name too.
 - **The tag is signed.** Where `require-signed-tag` is on, the tag is annotated, not lightweight,
   and GitHub shows its signature as Verified, as [Tags][tags] sets.
 - **It sits on its branch.** A release's commit is on `release-branch`, and a candidate's on
@@ -272,6 +273,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | The run says                                                                                                                                                                       | Because                                                                                                                                      | Do this                                                                                                                                                     |
 | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<tag> is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0.`                                                                                                | The tag's name is no version, such as `v01.2.0`, though the caller's `v*.*.*` filter let it through                                          | Push a tag named `v` and the version, such as `v1.4.0`                                                                                                      |
+| `<tag> holds build metadata, the part from its +, but a tag is the version alone, such as v<version>.`                                                                             | The tag's version ends in build metadata, such as `+20261217`, which [Tags][tags] keeps out of a tag                                         | Delete the tag, and tag the version alone                                                                                                                   |
 | `<tag> is a pre-release, and this repository does not release them.`                                                                                                               | The tag is a pre-release, and the caller turns `allow-prerelease` off                                                                        | Tag the release version, with no `-rc.N`                                                                                                                    |
 | `<tag> is not a release candidate: a pre-release is -rc.N, such as v<version>-rc.1.`                                                                                               | The pre-release part is not `-rc.N` with N from 1, such as `-beta.1` or `-rc.0`                                                              | Tag the candidate as `-rc.N`, as [Pre-Releases][pre-releases] sets                                                                                          |
 | `<tag> is a lightweight tag. Release tags are annotated and signed: git tag -s.`                                                                                                   | The tag is lightweight, and `require-signed-tag` is on                                                                                       | Tag the commit with `git tag -s`, as [Tags][tags] shows                                                                                                     |
