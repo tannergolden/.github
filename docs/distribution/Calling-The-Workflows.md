@@ -27,6 +27,10 @@ This page is for anyone setting up another repository on the account to call the
 workflows: the account's owner, an AI agent, or someone who found a caller and wants to change it.
 It gives the steps in order, from the first caller file to a run that shows every check passing.
 
+A SHA-1 repository follows the same steps as a SHA-256 one. The universal workflows support SHA-256
+repositories, and SHA-1 where nothing more is needed, as [The Universal Rules][universal-rules] set
+out: each accepts an object ID of 40 or 64 characters, so one path serves both.
+
 - **[Calling The Universal Workflows][calling]** sets the rules a caller meets, and
   [Grouping Shared Jobs By Event][grouping] why one caller calls several workflows.
 - **[Callers](../references/Callers.md)** shows each of this repository's callers, the model for
@@ -247,6 +251,7 @@ So:
 - [Documentation](../README.md): every page about what this repository provides.
 
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
+[universal-rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
 [calling]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-calling-the-universal-workflows
 [grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
 [holds]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-caller-holds
