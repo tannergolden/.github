@@ -1386,6 +1386,114 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("is not on Release", log)
 
+    def test_a_tag_whose_branch_the_repository_lacks_is_told_so(self):
+        # A repository that tags on its default branch alone has no Release or Preview, the
+        # branches a caller that passes neither input names.
+        self.git("branch", "-D", "Preview", "Release")
+        self.commit("feat(a): ✨ one")
+        for tag, branch, kind in (
+            ("v0.1.0-rc.1", "Preview", "a release candidate"),
+            ("v0.1.0", "Release", "a release"),
+        ):
+            with self.subTest(tag=tag):
+                self.tag(tag, "Development")
+                code, log, _ = self.run_main(tag)
+                self.git("tag", "-d", tag)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"::error title=Release::{tag} must sit on {branch}, but the repository has "
+                    "no such branch. Pass the branches it tags on as release-branch and "
+                    "prerelease-branch, or both empty for its default branch.\n",
+                    log,
+                )
+                self.assertNotIn("is not on", log)
+                self.assertTrue(
+                    self.check["markdown"].endswith(
+                        f"\n- **Branch:** not on `{branch}`, where {kind} must sit, since the "
+                        "repository has no such branch"
+                    )
+                )
+        # Passed both empty, the workflow names its default branch, where the tag sits.
+        self.tag("v0.1.0", "Development")
+        code, log, _ = self.run_main("v0.1.0", "Development", "Development")
+        self.assertEqual(code, 0, log)
+
+    def test_with_no_pre_release_branch_a_single_parent_marks_no_hotfix(self):
+        # A repository that tags on Release alone and keeps the Preview default promotes nothing
+        # into Release. A squash commit there is no hotfix, and the first release no squashed
+        # promotion, though no other branch holds its commit. Its candidates need Preview.
+        self.git("branch", "-D", "Preview")
+        for tag, title in (("v1.0.0", "feat(a): ✨ one"), ("v1.1.0", "feat(b): ✨ two")):
+            self.commit(title, branch="Release")
+            self.tag(tag, "Release")
+            code, log, outputs = self.run_main(tag)
+            self.assertEqual(code, 0, log)
+            self.assertIn(
+                "\n- **Hotfix:** not counted, since the repository has no `Preview`\n",
+                self.check["markdown"],
+            )
+            self.released.add(tag)
+        self.assertEqual(outputs["bump"], "minor")
+        self.commit("feat(c): ✨ three", branch="Release")
+        self.tag("v1.2.0-rc.1", "Release")
+        code, log, _ = self.run_main("v1.2.0-rc.1")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "::error title=Release::v1.2.0-rc.1 must sit on Preview, but the repository has no "
+            "such branch. Pass the branches it tags on as release-branch and prerelease-branch, "
+            "or both empty for its default branch.\n",
+            log,
+        )
+
+    def test_with_no_pre_release_branch_a_merge_commit_is_plainly_no_hotfix(self):
+        # A merge commit is no hotfix on any branches, so the summary gives no reason for it.
+        self.git("branch", "-D", "Preview")
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Release")
+        self.tag("v1.0.0", "Release")
+        code, log, _ = self.run_main("v1.0.0")
+        self.assertEqual(code, 0, log)
+        self.assertIn("\n- **Hotfix:** no\n", self.check["markdown"])
+
+    def test_with_no_pre_release_branch_a_pull_request_into_release_gets_no_hotfix_note(self):
+        # The tag check counts no hotfix where Preview does not exist, so, as on one branch, the
+        # version note offers none either, and the summary says why.
+        self.git("branch", "-D", "Preview")
+        self.commit("feat(a): ✨ one", branch="Release")
+        self.tag("v1.0.0", "Release")
+        self.released.add("v1.0.0")
+        self.git("branch", "feat/b", "Release")
+        self.commit("feat(b): ✨ two", branch="feat/b")
+        self.pull(1, "feat/b", "Release", title="feat(b): ✨ two")
+        log, notes = self.run_preview(1)
+        self.assertEqual(notes, {})
+        self.assertIn("#1 is no open promotion or hotfix, so it gets no version note.\n", log)
+        why = (
+            "it merges `feat/b` into `Release`, which is no hotfix, since the repository has no "
+            "`Preview`"
+        )
+        link = "[#1](https://github.com/owner/repo/pull/1)"
+        self.assertTrue(
+            self.summary.startswith(
+                f"### ➖ Release preview: no note for #1\n\n{link} gets no version note: {why}.\n"
+            )
+        )
+        # A note it had from before says it no longer applies, and why.
+        self.posted[1] = "an earlier note"
+        _, notes = self.run_preview(1)
+        self.assertEqual(
+            notes[1],
+            f"{rv.MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a "
+            f"release: {why}. The version this note gave before no longer applies.\n",
+        )
+        # On a schedule, the summary says why no pull request into Release counts as a hotfix.
+        self.run_preview()
+        self.assertIn(
+            f"\n- **No note:** {link}, since none is an open promotion or hotfix\n"
+            "- **Hotfixes:** not counted, since the repository has no `Preview`\n",
+            self.summary,
+        )
+
     def test_a_tag_s_name_is_checked_before_its_branch(self):
         # The caller's tag filter, v*.*.*, lets through names that are no version. Each is
         # refused for its name, so the tag pushed again on the right branch has the right name too.

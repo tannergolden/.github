@@ -796,9 +796,13 @@ class History:
 
     def has_release_branch(self):
         """Whether the release branch exists, which a repository makes no earlier than its first
-        release. git exits 1 for a ref it cannot find, and any other failure, such as a checkout
-        git cannot read, is raised as git() raises it."""
-        ref = f"refs/remotes/origin/{self.release_branch}^{{commit}}"
+        release."""
+        return self.has_branch(self.release_branch)
+
+    def has_branch(self, branch):
+        """Whether the checkout holds the branch. git exits 1 for a ref it cannot find, and any
+        other failure, such as a checkout git cannot read, is raised as git() raises it."""
+        ref = f"refs/remotes/origin/{branch}^{{commit}}"
         command = ["git", "rev-parse", "--verify", "--quiet", ref]
         found = subprocess.run(command, capture_output=True, text=True)
         if found.returncode not in (0, 1):
@@ -919,6 +923,15 @@ def verify_tag(seen):
     commit = git("rev-parse", f"{tag}^{{commit}}").strip()
     branch = prerelease_branch if current.pre else release_branch
     seen.update(commit=commit, branch=branch)
+    # git cannot read a branch the checkout lacks, which would read as a tag off it, as where a
+    # repository that tags on its default branch alone keeps the Release and Preview defaults.
+    if not history.has_branch(branch):
+        seen.update(on_branch=False, branch_missing=True)
+        fail(
+            f"{tag} must sit on {branch}, but the repository has no such branch. Pass the branches "
+            "it tags on as release-branch and prerelease-branch, or both empty for its default "
+            "branch."
+        )
     on_branch = subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit, f"refs/remotes/origin/{branch}"]
     )
@@ -928,18 +941,24 @@ def verify_tag(seen):
 
     parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
     # A single parent marks a hotfix only where promotions merge a separate pre-release branch in;
-    # on one branch every squash commit has a single parent.
-    hotfix = len(parents) == 1 and release_branch != prerelease_branch
+    # on one branch every squash commit has a single parent. Where the pre-release branch does not
+    # exist, as in a repository that tags on Release alone and keeps the Preview default, nothing
+    # is promoted either. A candidate's branch exists by now, so for one, only the names count.
+    separate = release_branch != prerelease_branch and history.has_branch(prerelease_branch)
+    single = len(parents) == 1
+    hotfix = single and separate
     tags, released = history.tags(leave_out=tag), history.released()
     # Where candidates and releases share one branch, its later commits are no hotfixes, so a
     # candidate behind its tip lacks none.
-    one_branch = release_branch == prerelease_branch
-    missing = history.missing_hotfixes(commit) if current.pre and not one_branch else ()
+    missing = history.missing_hotfixes(commit) if current.pre and separate else ()
     seen.update(hotfix=hotfix, missing=list(missing))
-    if current.pre and one_branch:
+    if current.pre and not separate:
         seen["one_branch"] = True
     elif current.pre and not history.has_release_branch():
         seen["no_release_branch"] = True
+    elif not current.pre and single and not separate and release_branch != prerelease_branch:
+        # A merge commit is no hotfix on any branches, so only a single parent needs the reason.
+        seen["no_prerelease_branch"] = prerelease_branch
 
     def changes_since(name):
         # verify() reads the changes once; the summary lists the same ones.
@@ -1068,16 +1087,17 @@ def check_part(seen, outcome):
         facts.append(("Signed", seen["signed"]))
     if "on_branch" in seen:
         where = "" if seen["on_branch"] else "not "
-        facts.append(("Branch", f"{where}on {code(seen['branch'])}, where {kind} must sit"))
+        why = ", since the repository has no such branch" if seen.get("branch_missing") else ""
+        facts.append(("Branch", f"{where}on {code(seen['branch'])}, where {kind} must sit{why}"))
     if "hotfix" in seen and not seen.get("prerelease"):
-        facts.append(
-            (
-                "Hotfix",
-                "yes: its commit has a single parent, so it must be a patch"
-                if seen["hotfix"]
-                else "no",
-            )
-        )
+        absent = seen.get("no_prerelease_branch")
+        if seen["hotfix"]:
+            hotfix = "yes: its commit has a single parent, so it must be a patch"
+        elif absent:
+            hotfix = f"not counted, since the repository has no {code(absent)}"
+        else:
+            hotfix = "no"
+        facts.append(("Hotfix", hotfix))
     if "missing" in seen and seen.get("prerelease"):
         missing, branch = seen["missing"], code(seen["release_branch"])
         if seen.get("no_release_branch"):
@@ -1135,11 +1155,11 @@ def record_check(seen, outcome, lead):
 NOTED = {}
 
 
-def retired(pull, repo):
+def retired(pull, repo, absent=None):
     """The note of a pull request that no longer leads to a release, as after its base changed."""
     return (
         f"{MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a release: "
-        f"{why_no_note(pull, repo)}. The version this note gave before no longer applies.\n"
+        f"{why_no_note(pull, repo, absent)}. The version this note gave before no longer applies.\n"
     )
 
 
@@ -1227,14 +1247,21 @@ def put_notes(report):
     for pull in pulls:
         number = pull["number"]
         kind = kind_of(pull, repo, branches)
+        absent = None
+        if kind == "hotfix" and not history.has_branch(branches["prerelease"]):
+            # The checkout holds every branch. Nothing is promoted from a pre-release branch it
+            # lacks, so, as on one branch, a topic pull request is no hotfix, and the tag check
+            # counts none there either.
+            kind, absent = None, branches["prerelease"]
+            report["no_prerelease_branch"] = absent
         if kind is None or pull["state"] != "open":
             print(f"#{number} is no open promotion or hotfix, so it gets no version note.")
             report["others"].append(pull)
             ours = (pull["head"].get("repo") or {}).get("full_name") == repo
             if pull["state"] == "open" and ours:
-                # An open pull request of this repository whose base changed leads to no version:
-                # a note it had says so, and none is added. A closed one keeps its note.
-                outcome = post_note(repo, number, retired(pull, repo), add=False)
+                # An open pull request of this repository leads to no version here, as when its
+                # base changed: a note it had says so, and none is added. A closed one keeps it.
+                outcome = post_note(repo, number, retired(pull, repo, absent), add=False)
                 if outcome:
                     report["retired"].append(
                         {"pull": pull, "outcome": outcome, "noted": NOTED.get(number, {})}
@@ -1390,16 +1417,19 @@ def entry_facts(entry, repo, branches):
     return lines
 
 
-def why_no_note(pull, repo):
+def why_no_note(pull, repo, absent=None):
+    """Why the pull request gets no note. absent names the missing pre-release branch that keeps
+    a topic pull request into the release branch from counting as a hotfix."""
     head = pull.get("head") or {}
     if (head.get("repo") or {}).get("full_name") != repo:
         return "it comes from a fork, so it is a topic pull request"
     if pull.get("state") != "open":
         return "it is not open"
     base = (pull.get("base") or {}).get("ref", "")
-    return (
-        f"it merges {code(head.get('ref', ''))} into {code(base)}, which is no promotion or hotfix"
-    )
+    merges = f"it merges {code(head.get('ref', ''))} into {code(base)}"
+    if absent:
+        return f"{merges}, which is no hotfix, since the repository has no {code(absent)}"
+    return f"{merges}, which is no promotion or hotfix"
 
 
 def retired_facts(retired, repo, single):
@@ -1494,10 +1524,11 @@ def preview_summary(report, error=None):
         if single and report["others"]:
             pull = report["others"][0]
             number = pull["number"]
+            why = why_no_note(pull, repo, report.get("no_prerelease_branch"))
             lines = heading(
                 "⚠️" if stale else "➖",
                 f"no note for #{number}",
-                f"{pull_link(repo, number)} gets no version note: {why_no_note(pull, repo)}.",
+                f"{pull_link(repo, number)} gets no version note: {why}.",
             )
             return lines + ([""] + retired_facts(retired, repo, single) if retired else [])
         lines = heading(
@@ -1535,6 +1566,9 @@ def preview_summary(report, error=None):
         shown = ", ".join(pull_link(repo, pull["number"]) for pull in others[:50])
         more = f" and {len(others) - 50} more" if len(others) > 50 else ""
         lines += ["", f"- **No note:** {shown}{more}, since none is an open promotion or hotfix"]
+        if report.get("no_prerelease_branch"):
+            absent = code(report["no_prerelease_branch"])
+            lines.append(f"- **Hotfixes:** not counted, since the repository has no {absent}")
         lines += retired_facts(retired, repo, single)
     for entry in entries[:50]:
         icon = "⚠️" if needs_look(entry) else "✅"

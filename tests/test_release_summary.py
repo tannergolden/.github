@@ -607,6 +607,43 @@ class StepsLeaveTheirParts(unittest.TestCase):
             )
         )
 
+    def test_a_branch_the_repository_lacks_is_named_in_the_summary(self):
+        # The checkout's one branch is its default branch, Development, as in a repository that
+        # tags on it alone and passes neither branch input, so the workflow names Release.
+        fixture_git(self.checkout, "tag", "v0.1.0")
+        env = {
+            **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")},
+            "TAG": "v0.1.0",
+            "REPOSITORY": "owner/repo",
+            "RELEASE_BRANCH": "Release",
+            "PRERELEASE_BRANCH": "Preview",
+            "REQUIRE_SIGNED": "false",
+            "ALLOW_PRERELEASE": "true",
+            "RUNNER_TEMP": str(self.runner),
+            "GITHUB_OUTPUT": str(Path(self.runner, "outputs")),
+        }
+        check = subprocess.run(
+            [sys.executable, "-I", str(SCRIPT)],
+            env=env,
+            cwd=self.checkout,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(check.returncode, 1, check.stderr)
+        summary = self.summarize(TAG="v0.1.0", VERIFY="failure", PUBLISH="skipped")
+        self.assertTrue(
+            summary.startswith(
+                "### ❌ Release: `v0.1.0` refused\n\nv0\\.1\\.0 must sit on Release, but the "
+                "repository has no such branch\\. Pass the branches it tags on as release\\-branch "
+                "and prerelease\\-branch, or both empty for its default branch\\.\n\n"
+            )
+        )
+        self.assertIn(
+            "\n- **Branch:** not on `Release`, where a release must sit, since the repository "
+            "has no such branch\n\n#### ➖ GitHub release: not run\n",
+            summary,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
