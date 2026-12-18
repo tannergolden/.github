@@ -492,7 +492,7 @@ class ReleasePost(unittest.TestCase):
         self.assertTrue(
             announcement.startswith(
                 "**v2.0.0** of `x` is out, published on 1 December 2026. It holds 2 changes "
-                "since v1.4.0: 1 feature and 1 security fix."
+                "since v1.4.0: 1 security fix and 1 feature."
             )
         )
         self.assertIn("**It breaks compatibility.** Rename the token input (#12)", announcement)
@@ -1412,8 +1412,26 @@ class TrialFindings(unittest.TestCase):
         ]
         self.assertEqual(
             [(name, [p["number"] for p in group]) for name, group in posts.grouped(pulls)],
-            [("Features", [2]), ("Security", [3]), ("Docs", [4]), ("Other changes", [1])],
+            [("Security", [3]), ("Features", [2]), ("Docs", [4]), ("Other changes", [1])],
         )
+
+    @needs_yq
+    def test_changes_group_in_the_order_the_release_notes_check_labels(self):
+        # The notes put a change in the first group whose label it carries, so a change with two
+        # "type:" labels lands in the same group in a post as in the notes.
+        notes = posts.parse_yaml((ROOT / ".github" / "release.yml").read_text("utf-8"))
+        categories = [c["labels"] for c in notes["changelog"]["categories"]]
+
+        def first(labels):
+            # The first group of the notes that names one of LABELS, or after them all for a
+            # group the notes leave out.
+            named = (i for i, c in enumerate(categories) for k in labels if f"type: {k}" in c)
+            return min(named, default=len(categories))
+
+        order = [(first(labels), name) for name, labels, _ in posts.GROUPS]
+        self.assertEqual(order, sorted(order, key=lambda o: o[0]))
+        both = pull(1, "fix(form): 🐛 name the field", ["type: bug", "type: accessibility"])
+        self.assertEqual(posts.group_of(both), "Accessibility")
 
 
 @needs_yq
@@ -1853,7 +1871,7 @@ class AddsValue(unittest.TestCase):
         body = fake.made("updateDiscussion")[0]["body"]
         announcement = section(body, "📢 Announcement")
         self.assertIn(
-            "It is the first release. It holds 2 changes: 1 feature and 1 security fix.",
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
             announcement,
         )
         self.assertIn(
