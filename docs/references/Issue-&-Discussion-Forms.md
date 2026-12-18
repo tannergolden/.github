@@ -312,8 +312,8 @@ name the repository when reporting here for another of the owner's. The
 
 - **Run the settings workflow before a repository's first issue**, since an issue form leaves off
   a label the repository lacks, as [Adding & Changing Labels][labels-changing] sets out.
-- **Polls keeps no form**: GitHub supports no category form for polls, as
-  [Creating Discussion Category Forms][gh-discussion-forms] says.
+- **Polls stays, though no form serves it**: a poll is started there, and GitHub supports no
+  category form for polls, as [Creating Discussion Category Forms][gh-discussion-forms] says.
 - **A category with another slug serves no form.** Rename the form to match, and pass the slug to
   the Discussion Posts inputs `announcements-category`, `general-category` or
   `questions-category`, whose defaults are the slugs above.
