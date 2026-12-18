@@ -158,6 +158,10 @@ class CallingJob(unittest.TestCase):
         self.assertIn("      contents: read # check out the repository\n", block)
         self.assertIn("      issues: write # label the issues\n", block)
 
+    def test_it_calls_the_workflow_at_a_release_tag(self):
+        line = "    uses: tannergolden/.github/.github/workflows/example.yml@<version>\n"
+        self.assertIn(line, render("calling-job", reusable()))
+
     def test_a_required_input_is_passed_as_a_placeholder(self):
         text = reusable(
             "      license:\n        description: The license.\n"
