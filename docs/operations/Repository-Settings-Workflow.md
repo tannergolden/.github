@@ -161,6 +161,17 @@ In the two settings modes, the summary ends with **Set by hand**: what the run l
 since GitHub offers no API for most of it, and the default branch moves only with the repository's
 phase.
 
+This repository's run logs are public, so the summary and the log name a private repository only as
+`private repository` and a number, such as `private repository 2`:
+
+- **Its notes count what they would name.** Where a public repository's note names a workflow file,
+  branches or checks, a private repository's says `a workflow`, `2 branches` or `1 check`.
+- **Its number stands in for its name** wherever a note or an error holds it, alone or as
+  `owner/name`, as GitHub's answers sometimes do.
+- **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
+  value wherever it appears, even inside other words, so a short name masked alone would leave gaps
+  all through the log that show what it is.
+
 ---
 
 ## 🧯 Troubleshooting
@@ -176,6 +187,8 @@ phase.
 | `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
+| `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
+| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
 
 ---
 
