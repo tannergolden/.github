@@ -50,7 +50,7 @@ on:
         type: number
         required: false
         default: 100
-      bots:
+      bot-authors:
         description: Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.
         type: string
         required: false
@@ -468,7 +468,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SERVER: ${{ github.server_url }}
           OWNER: ${{ github.repository_owner }}
-          BOTS: ${{ inputs.bots }}
+          BOTS: ${{ inputs.bot-authors }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
