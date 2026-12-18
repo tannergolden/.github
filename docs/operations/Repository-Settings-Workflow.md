@@ -132,6 +132,12 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
   the two never run side by side, and the workflow is the choice someone made.
 
+Only a 404 for the default branch's `.github/workflows` folder means the branch has no workflows.
+Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
+file, the run reports an error and leaves the allowed actions, CodeQL default setup and the
+rulesets as they are: the files it did read could leave out an action, a check or a CodeQL workflow
+the rest hold.
+
 ### Required Checks
 
 The rulesets require each check the default branch's workflows report on a pull request:
@@ -140,7 +146,8 @@ The rulesets require each check the default branch's workflows report on a pull 
   `<calling job> / <job name>`, such as `baseline-checks / Gitleaks`: every job of Baseline Checks
   and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency review
   in a public repository, since a personal account's private repository cannot run it. The run
-  reads each job's name from `.github` at the commit or tag the call pins.
+  reads each job's name from `.github` at the commit or tag the call pins. Where it cannot read
+  that file, it reports an error and leaves the rulesets as they are.
 - **The repository's own `lint`, `test` and `build` jobs**, with one check for each matrix entry.
 
 [Setting & Changing The Rulesets][setting-rulesets] says which workflows the run leaves out, and
@@ -194,6 +201,8 @@ This repository's run logs are public, so the summary and the log name a private
 | `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place   |
 | `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
+| `❌ could not read …, so the allowed actions, CodeQL default setup and …`       | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed  |
+| `❌ could not read … from tannergolden/.github at …`                            | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to a commit of `.github` that holds the workflow  |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
