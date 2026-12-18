@@ -135,7 +135,7 @@ class Summary(unittest.TestCase):
     def test_a_repository_in_line_says_so_and_the_run_passes(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = (200, in_line_rulesets(m))
+        routes["rulesets"] = (200, in_line_rulesets())
         routes["labels"] = (200, in_line_labels(m))
         code, summary, _ = run_main(m, Account(m, names=("a",), private=(), routes=routes))
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
