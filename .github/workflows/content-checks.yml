@@ -393,9 +393,15 @@ jobs:
                           "backslash, even one that lists prettier only as a dependency. Move "
                           "Prettier's settings to .prettierrc.json, and a manifest that lists "
                           "prettier to package.json")))
+          # A path can hold a line break or a colon, so each annotation escapes it, as the other
+          # steps do: its message, and its file property, which also escapes commas.
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
           for path, why in problems:
-              print(f"::error file={path},title=Prose lint::{path} {why}. This check runs none of the "
-                    "repository's code, so use a JSON or YAML configuration that sets rules only.")
+              message = (f"{path} {why}. This check runs none of the repository's code, so use a JSON or "
+                         "YAML configuration that sets rules only.")
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(path)},title=Prose lint::{message}")
           # The summary step lists what this read and what it refused. The input's path can also be
           # tracked, so each is kept once.
           part = os.path.join(os.environ["RUNNER_TEMP"], "prose-lint")
@@ -467,8 +473,15 @@ jobs:
             exit 1
           fi
           # The log shows what markdownlint prints, and the summary step reads it from the copy.
+          # markdownlint quotes file names and lines as they are, and a name can hold a line break,
+          # so workflow commands stay stopped while it prints, under a token its output cannot
+          # hold: SRANDOM draws from the kernel's random source. Each command starts its own line,
+          # whatever came before it.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
           status=0
           docker run "${docker_args[@]}" "$IMAGE" "${args[@]}" 2>&1 | tee "${part}/markdownlint.log" || status=$?
+          printf '\n::%s::\n' "$token"
           echo "$status" > "${part}/markdownlint.status"
           exit "$status"
 
@@ -496,10 +509,15 @@ jobs:
           if [ "$SINGLE_QUOTE" = true ]; then
             args+=(--single-quote)
           fi
-          # The log shows what Prettier prints, and the summary step reads it from the copy.
+          # The log shows what Prettier prints, and the summary step reads it from the copy. Prettier
+          # names files as they are, and quotes a line it cannot parse, so workflow commands stay
+          # stopped while it prints, under a random token, as for markdownlint.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
           status=0
           xargs -0 node "${RUNNER_TEMP}/prettier/bin/prettier.cjs" "${args[@]}" -- < "${RUNNER_TEMP}/files.bin" 2>&1 \
             | tee "${part}/prettier.log" || status=$?
+          printf '\n::%s::\n' "$token"
           echo "$status" > "${part}/prettier.status"
           exit "$status"
 
