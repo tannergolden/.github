@@ -79,7 +79,21 @@ event. Copy each from this repository's caller of the same name:
 6. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
    goes with it.
-7. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
+7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private
+   repository, whose runs draw on the account's Actions minutes, name one day of the week, such as
+   `41 12 * * 1` for Mondays, as [What A Caller Holds][holds] allows. A weekly cron delays what the
+   caller's jobs do:
+   - **The monthly summary** in Discussions still posts, since a weekly run always falls in a
+     month's first seven days. If that run fails, or GitHub drops it, run the caller by hand by the
+     7th, in UTC, or the month before gets no summary.
+   - **Each other sweep acts up to a week late.** Items their authors answered go back to triage,
+     stale items are marked and closed, bot pull requests are laid out, forks' pull requests are
+     sized and labeled and the issues they close get their status, each open promotion's or
+     hotfix's version note catches up, and the automated discussion posts that are done close that
+     much later. A pull request from Dependabot is still labeled at once.
+   - **The full-history secret scan and Workflow lint's online audits run weekly.** Only this
+     caller turns on `zizmor-online`, so no other run makes those audits.
+8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own. Where they differ from the default,
    `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
    each job that calls one of the six workflows that take it: `baseline-checks`,
@@ -87,7 +101,7 @@ event. Copy each from this repository's caller of the same name:
    `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
    `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
    maintained, so it never deletes that branch either.
-8. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
+9. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
    page before you copy one.
@@ -273,7 +287,7 @@ request that adds the callers, or before it:
    **Apply the settings**. It reads the callers from the default branch, so after the merge, its
    rulesets require the checks the table above lists.
 6. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
-   **Actions** tab, to see the daily sweeps pass before their first scheduled run.
+   **Actions** tab, to see its sweeps pass before their first scheduled run.
 
 ---
 
