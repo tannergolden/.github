@@ -1131,21 +1131,34 @@ class OwnIntegration(unittest.TestCase):
             with self.subTest(run=found):
                 self.assertIs(runs(tests.get("if"), pull_request, steps=outputs), expected)
 
+    def gate(self, *files):
+        """The outputs of the gate step on a pull request that changes FILES, each as the API
+        lists it."""
+        script, _ = fake_gh.step(".github-integration.yml", "test", self.GATE)
+        env = {"GH_TOKEN": "token", "REPOSITORY": DOT_GITHUB, "NUMBER": "7"}
+        result = fake_gh.run(script, env, [fake_gh.route(r"/pulls/7/files\?", list(files))])
+        self.assertEqual(result.code, 0, result.log)
+        return result.outputs.splitlines()
+
     def test_the_filter_names_every_path_the_tests_read(self):
         """A pull request that changes only a file the tests read still runs them, so a change to
         the pull request template or release.yml is checked against the tests that read it."""
         found = paths_the_tests_read()
         self.assertTrue(found, "found no path the tests read")
-        script, _ = fake_gh.step(".github-integration.yml", "test", self.GATE)
-        env = {"GH_TOKEN": "token", "REPOSITORY": DOT_GITHUB, "NUMBER": "7"}
         for path in sorted(found):
             # A folder stands for any file in it.
             changed = f"{path}file" if path.endswith("/") else path
-            routes = [fake_gh.route(r"/pulls/7/files\?", [{"filename": changed}])]
             with self.subTest(path=path):
-                result = fake_gh.run(script, env, routes)
-                self.assertEqual(result.code, 0, result.log)
-                self.assertIn("run=true", result.outputs.splitlines())
+                self.assertIn("run=true", self.gate({"filename": changed, "status": "modified"}))
+
+    def test_a_file_renamed_away_from_where_the_tests_read_it_still_runs_them(self):
+        """The API lists a renamed file at its new path, with its old path beside it."""
+        renamed = {
+            "filename": "Labels.md",
+            "previous_filename": "docs/references/Labels.md",
+            "status": "renamed",
+        }
+        self.assertIn("run=true", self.gate(renamed))
 
 
 @needs_yq
