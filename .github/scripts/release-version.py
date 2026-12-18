@@ -221,9 +221,9 @@ def verify(
     commit of a hotfix rather than the merge of a promotion. missing_hotfixes lists the commits on
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
     tree matches tag name's, holds(name) whether the tag's commit holds the commit tag name sits
-    on, upstream() whether the pre-release branch or the default branch holds the tag's commit,
-    and changes_since(name) gives the Changes from tag name to the tag. Returns the outputs, or
-    raises Refused."""
+    on, upstream() whether the pre-release branch, or the default branch where it is not the
+    release branch, holds the tag's commit, and changes_since(name) gives the Changes from tag
+    name to the tag. Returns the outputs, or raises Refused."""
     current = check_name(tag, allow_prerelease)
     if current.pre is not None:
         if missing_hotfixes:
@@ -265,9 +265,10 @@ def verify(
             f"{tag} does not hold the commit {last} was tagged on, as when its promotion was "
             "squashed or rebased. Promote with a merge commit, and tag that merge commit."
         )
-    # With no stable version yet there is no release to hotfix, so a release on a commit with a
+    # With no stable release yet there is no release to hotfix, so a release on a commit with a
     # single parent came from the pre-release branch or the default branch, which then holds it.
-    if anchor is None and current.pre is None and hotfix and not upstream():
+    # A refused stable tag left in place has no release, so the next tag is still the first.
+    if base is None and current.pre is None and hotfix and not upstream():
         raise Refused(
             f"{tag} would be the first release, but its commit has a single parent, as a squashed "
             "or rebased promotion leaves. Promote with a merge commit, and tag that merge commit."
@@ -955,10 +956,12 @@ def verify_tag(seen):
             missing_hotfixes=missing,
             same_tree=lambda name: history.same_tree(tag, name),
             holds=lambda name: history.holds(commit, name),
+            # The release branch holds every tag on it, so where it is the default branch, that
+            # branch shows nothing of where a release came from.
             upstream=lambda: any(
                 history.on_branch(commit, name)
                 for name in (prerelease_branch, default_branch)
-                if name
+                if name and name != release_branch
             ),
             changes_since=changes_since,
         )

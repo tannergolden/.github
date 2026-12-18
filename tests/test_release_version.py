@@ -1176,6 +1176,50 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs["version"], "0.1.0")
 
+    def test_a_refused_first_release_left_in_place_leaves_the_next_tag_first(self):
+        # A refused tag may stay, but it has no release, so there is still no release to hotfix.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 1, log)
+        self.tag("v0.1.1", "Release")
+        code, log, _ = self.run_main("v0.1.1")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.1.1 would be the first release, but its commit has a single parent", log)
+
+    def test_a_patch_on_a_squash_refused_for_its_candidate_is_still_the_first_release(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v1.0.0", "Release")
+        code, log, _ = self.run_main("v1.0.0")
+        self.assertIn("v1.0.0 does not hold the commit v1.0.0-rc.1 was tagged on", log)
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.0.1 would be the first release, but its commit has a single parent", log)
+
+    def test_a_release_branch_that_is_the_default_branch_shows_no_first_release_s_origin(self):
+        # It holds every tag on it, so only the pre-release branch can show where one came from.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        for default in ("Release", "Development"):
+            with self.subTest(default=default):
+                code, log, _ = self.run_main("v0.1.0", default_branch=default)
+                self.assertEqual(code, 1)
+                self.assertIn("v0.1.0 would be the first release, but its commit has a single", log)
+        self.git("tag", "-d", "v0.1.0")
+        self.commit("fix(a): 🐛 two", branch="Preview")
+        self.git("branch", "-f", "Release", "Preview")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0", default_branch="Release")
+        self.assertEqual(code, 0, log)
+
     def test_a_first_release_on_a_commit_with_one_parent_passes_where_it_came_from(self):
         # A release branch cut from the default branch's tip, or moved to a commit of the
         # pre-release branch, holds that very commit, not a copy.
@@ -1203,6 +1247,26 @@ class Repository(unittest.TestCase):
             self.assertFalse(history.on_branch(commit, "Preview"))
             self.git("update-ref", "-d", "refs/remotes/origin/Development")
             self.assertFalse(history.on_branch(commit, "Development"))
+        finally:
+            os.chdir(cwd)
+
+    def test_a_git_failure_is_no_answer_to_what_holds_a_commit(self):
+        # Outside a repository git exits 128, which says nothing of the commits: the run stops.
+        history = rv.History("owner/repo", "Release")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(outside.name).parent)}
+        cwd = os.getcwd()
+        os.chdir(outside.name)
+        try:
+            for name, call in (
+                ("holds", lambda: history.holds("0" * 64, "v1.0.0")),
+                ("on_branch", lambda: history.on_branch("0" * 64, "Development")),
+            ):
+                with self.subTest(name), mock.patch.dict(os.environ, ceiling):
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        call()
+                    self.assertEqual(raised.exception.returncode, 128)
         finally:
             os.chdir(cwd)
 
