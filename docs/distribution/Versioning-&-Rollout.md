@@ -66,9 +66,10 @@ relied on the old default.
 
 A pull request the check flags passes in one of three ways, and the run lists each change it passed:
 
-- **It says it is breaking**, with a `!` before the colon of its title or a `BREAKING CHANGE:`
-  footer in its description, as [Conventional Commits][conventional] marks one. Pull Request Triage
-  then labels it `semver: major`.
+- **It says it is breaking**, with a `!` before the colon of its title and a `BREAKING CHANGE:`
+  footer in its description, as [Conventional Commits][conventional] marks one. The check counts
+  either mark, since [Conventional commits](Pull-Request-Checks.md#conventional-commits) fails a
+  pull request that has one without the other. Pull Request Triage then labels it `semver: major`.
 - **It says why no caller breaks**, with a line in its description's Validation section that starts
   `Not breaking:` and gives the reason, such as a renamed job that no ruleset requires.
   [Validation][pr-validation] asks for that line.
@@ -166,7 +167,7 @@ comment, as [Pinning A Release][pinning] sets out:
 - [Releases & Versioning][releases]: version numbers, tags, release notes, and rolling back.
 - [Universal Workflows][universal]: how a repository pins this repository, and which changes break
   a caller.
-- [Conventional Commits][conventional]: how a title or footer marks a breaking change.
+- [Conventional Commits][conventional]: how a title and footer mark a breaking change.
 - [Dependency Management][dependabot]: how Dependabot keeps every pin current.
 - [Repository Settings Workflow](../operations/Repository-Settings-Workflow.md): how the shared
   settings, labels and rulesets reach every repository.
