@@ -1,5 +1,5 @@
-"""Pull Request Checks: the Commit Lint step, run as the workflow runs it with a fake gh, on a
-topic branch that carries commits already on another long-lived branch, such as one cut from
+"""Pull Request Checks: the Conventional commits step, run as the workflow runs it with a fake gh,
+on a topic branch that carries commits already on another long-lived branch, such as one cut from
 Development into Experimental, whose squash commits hold only a title and trailers, and on text
 that tries to start a workflow command of its own."""
 
@@ -58,7 +58,9 @@ def listed(*commits):
 class CarriedCommits(unittest.TestCase):
     def setUp(self):
         self.script, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
 
     def lint(self, topic_message, development=None):
@@ -93,8 +95,8 @@ class CarriedCommits(unittest.TestCase):
         self.assertEqual(result.code, 1, result.log)
         self.assertIn(f"{SQUASH}) | has no body saying why |", result.summary)
         self.assertIn(
-            "::warning title=Commit lint::Could not compare the base with Development, so the "
-            "commits this pull request carries from it are checked too.",
+            "::warning title=Conventional commits::Could not compare the base with Development, "
+            "so the commits this pull request carries from it are checked too.",
             result.log,
         )
 
@@ -103,7 +105,9 @@ class CarriedCommits(unittest.TestCase):
 class ErrorLines(unittest.TestCase):
     def test_commit_text_cannot_start_a_workflow_command(self):
         script, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         # The runner ends a command at a carriage return as at a line feed, and its message
         # turns %0A back into a line feed.
@@ -115,7 +119,7 @@ class ErrorLines(unittest.TestCase):
         self.assertEqual(
             commands,
             [
-                "::error title=Commit lint::Pull request: title scope "
+                "::error title=Conventional commits::Pull request: title scope "
                 "'a%0D::warning::cr%250A%0A::notice::lf' is not a kebab-case noun"
             ],
         )
@@ -152,7 +156,9 @@ class Validation(unittest.TestCase):
 
     def setUp(self):
         self.script, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
 
     def lint(self, body, **env):
@@ -161,7 +167,7 @@ class Validation(unittest.TestCase):
 
     def errors(self, result):
         """The description's problems, as the log's errors name them."""
-        prefix = "::error title=Commit lint::Pull request: "
+        prefix = "::error title=Conventional commits::Pull request: "
         return [line[len(prefix) :] for line in result.log.splitlines() if line.startswith(prefix)]
 
     def assert_fails(self, body, message):
@@ -429,15 +435,17 @@ class EmptyDescription(unittest.TestCase):
     def test_a_description_of_only_comments_is_empty(self):
         # GitHub hides each comment, so the record the squash commit links to shows nothing.
         script, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         routes = [route(r"/pulls/7/commits", listed((TOPIC, WITH_BODY)))]
         body = "<!-- Why it changes. -->\n\n<!--\nThe template's guidance.\n-->\n"
         result = run(script, {**LINT, "COMMITS": "1", "BODY": body}, routes)
         self.assertEqual(result.code, 1, result.log)
         self.assertIn(
-            "::error title=Commit lint::Pull request: the description is empty, and it is the "
-            "record the squash commit links to\n",
+            "::error title=Conventional commits::Pull request: the description is empty, and it "
+            "is the record the squash commit links to\n",
             result.log,
         )
 
@@ -449,14 +457,16 @@ class BreakingChange(unittest.TestCase):
 
     def setUp(self):
         self.script, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
 
     def errors(self, title="feat(checks): ✅ try a spike", body="Why.", message=WITH_BODY):
         """The problems the check finds, as the log's errors name them."""
         routes = [route(r"/pulls/7/commits", listed((TOPIC, message)))]
         env = {**LINT, "COMMITS": "1", "TITLE": title, "BODY": body}
-        prefix = "::error title=Commit lint::"
+        prefix = "::error title=Conventional commits::"
         log = run(self.script, env, routes).log
         return [line[len(prefix) :] for line in log.splitlines() if line.startswith(prefix)]
 

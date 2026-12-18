@@ -258,9 +258,11 @@ class PassedAsAPromotion(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(read, case not in CARRIED)
 
-    def test_commit_lint_reads_the_commits_of_all_but_a_promotion_or_the_back_merge(self):
+    def test_conventional_commits_reads_the_commits_of_all_but_a_promotion_or_the_back_merge(self):
         script = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         lint = {
             "NUMBER": "1",

@@ -271,7 +271,7 @@ class DescriptionRule(unittest.TestCase):
         script = SCRIPT.read_text(encoding="utf-8")
         checks = (
             "pull-request-checks.yml",
-            "commit-lint",
+            "conventional-commits",
             "Check the title, description and commits",
         )
         triage = ("pull-request-triage.yml", "pr-labels", "Label by the title")
