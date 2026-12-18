@@ -452,7 +452,9 @@ jobs:
                   range=new
                 fi
                 ;;
-              schedule) ;;
+              # A manual run, such as one of the Schedule caller, scans the full history as the
+              # schedule does, so neither needs a notice.
+              schedule | workflow_dispatch) ;;
               *)
                 echo "::notice title=Secret scan::'${EVENT}' names no range of new commits, so the whole history is scanned."
                 ;;

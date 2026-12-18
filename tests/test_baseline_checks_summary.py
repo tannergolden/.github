@@ -420,6 +420,21 @@ class Gitleaks(unittest.TestCase):
                 self.assertIn("- **Range:** the full history, `--all`", result.summary)
                 self.assertIn("- **Commits in range:** 3", result.summary)
 
+    def test_a_manual_run_scans_the_full_history_without_a_notice(self):
+        # A manual run, such as one of the Schedule caller, scans the full history as the schedule
+        # does. Any other event that names no range of commits scans it too, and says so.
+        notice = (
+            "::notice title=Secret scan::'merge_group' names no range of new commits, so the whole "
+            "history is scanned.\n"
+        )
+        for event, said in (("workflow_dispatch", ""), ("schedule", ""), ("merge_group", notice)):
+            with self.subTest(event):
+                result = self.scan(EVENT=event)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.log.count("::notice"), 1 if said else 0, result.log)
+                self.assertIn(said, result.log)
+                self.assertIn("- **Range:** the full history, `--all`", result.summary)
+
     def test_the_configuration_and_ignore_file_name_where_they_came_from(self):
         self.repo.commit({".gitleaksignore": "c" * 64 + ":cfg.ini:test-marker:1\n"})
         self.head = self.repo.git("rev-parse", "HEAD")
