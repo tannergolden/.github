@@ -258,6 +258,7 @@ def verify(
         if current.pre is None and v.core == current.core and v.candidate and n in released
     ]
     last = max(candidates, key=lambda n: others[n].candidate, default=None)
+    first = min(candidates, key=lambda n: others[n].candidate, default=None)
     has_code = last is not None and same_tree(last)
     if has_code and not holds(last):
         raise Refused(
@@ -312,7 +313,15 @@ def verify(
             "candidate from the pre-release branch, and release that."
         )
 
-    outputs = {"version": tag[1:], "previous-tag": base or "", "bump": "first"}
+    # The notes start at the previous release. With none, GitHub chooses, and may start a
+    # release's notes at its last candidate, which holds the same code, so they would list
+    # nothing: they start at the version's first released candidate instead.
+    outputs = {
+        "version": tag[1:],
+        "previous-tag": base or "",
+        "bump": "first",
+        "notes-start": base or first or "",
+    }
     if base is None:
         outputs["notice"] = f"{tag} follows no stable release, so no change is counted."
         return outputs

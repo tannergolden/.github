@@ -81,6 +81,21 @@ class FirstRelease(unittest.TestCase):
         with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v1.0.0-rc.1"):
             check("v0.1.1", ["v0.1.0", "v1.0.0-rc.1"], released=["v1.0.0-rc.1"])
 
+    def test_a_first_release_s_notes_start_at_its_first_released_candidate(self):
+        # GitHub might start them at the last candidate, which holds the same code.
+        existing = ["v1.0.0-rc.1", "v1.0.0-rc.2", "v1.0.0-rc.3"]
+        self.assertEqual(check("v1.0.0", existing)["notes-start"], "v1.0.0-rc.1")
+        released = ["v1.0.0-rc.2", "v1.0.0-rc.3"]
+        self.assertEqual(check("v1.0.0", existing, released)["notes-start"], "v1.0.0-rc.2")
+        # A candidate's notes, and a first release with no candidate, start where GitHub chooses.
+        self.assertEqual(check("v1.0.0-rc.4", existing)["notes-start"], "")
+        self.assertEqual(check("v0.1.0")["notes-start"], "")
+        # After a release, every tag's notes start at it.
+        for tag in ("v1.1.0", "v1.1.0-rc.2"):
+            with self.subTest(tag=tag):
+                outputs = check(tag, ["v1.0.0", "v1.1.0-rc.1"])
+                self.assertEqual(outputs["notes-start"], "v1.0.0")
+
     def test_after_a_released_1_0_0_candidate_the_refusal_offers_v1_0_0_alone(self):
         for tag in ("v1.1.0", "v2.0.0-rc.1"):
             with self.subTest(tag=tag):
@@ -1005,7 +1020,13 @@ class Repository(unittest.TestCase):
         code, log, outputs = self.run_main("v0.2.0-rc.1")
         self.assertEqual(code, 0, log)
         self.assertEqual(
-            outputs, {"version": "0.2.0-rc.1", "previous-tag": "v0.1.0", "bump": "minor"}
+            outputs,
+            {
+                "version": "0.2.0-rc.1",
+                "previous-tag": "v0.1.0",
+                "bump": "minor",
+                "notes-start": "v0.1.0",
+            },
         )
 
     def test_a_hotfix_holds_the_next_candidate_until_it_is_merged_back(self):
@@ -1485,7 +1506,15 @@ class Repository(unittest.TestCase):
         self.tag("v1.0.0", "Release")
         code, log, outputs = self.run_main("v1.0.0")
         self.assertEqual(code, 0, log)
-        self.assertEqual(outputs, {"version": "1.0.0", "previous-tag": "", "bump": "first"})
+        self.assertEqual(
+            outputs,
+            {
+                "version": "1.0.0",
+                "previous-tag": "",
+                "bump": "first",
+                "notes-start": "v1.0.0-rc.1",
+            },
+        )
 
     def test_a_first_release_below_a_released_candidate_is_refused_in_the_summary(self):
         self.commit("feat(a): ✨ one")
@@ -1903,6 +1932,7 @@ class DraftNotes(unittest.TestCase):
         script, _ = step("release.yml", "release", "Summarize")
         passed = dict.fromkeys(("CHECKOUT", "SOURCE", "SCRIPT", "VERIFY", "PUBLISH"), "success")
         env = {"EVENT": "push", "REPOSITORY": "owner/repo", "TAG": "v1.0.0", "PREVIOUS": ""}
+        env["NOTES_START"] = ""
         return run(script, {**env, **passed, "RUNNER_TEMP": self.runner}).summary
 
     def add(self, name):
@@ -1923,7 +1953,7 @@ class DraftNotes(unittest.TestCase):
             "GH_TOKEN": "x",
             "REPOSITORY": "owner/repo",
             "TAG": "v1.0.0",
-            "PREVIOUS": "",
+            "NOTES_START": "",
             "DRAFT": "true",
             "DEFAULT_BRANCH": "Development",
             "RUNNER_TEMP": self.runner,
