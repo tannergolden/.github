@@ -469,7 +469,8 @@ class Repository:
             rf"(?<!\w)(?:{re.escape(owner)}/)?{re.escape(name)}(?!\w)", re.IGNORECASE
         )
         self.changes, self.notes, self.errors = [], [], []
-        self.workflows = None
+        self.workflows = None  # the default branch's workflows, once read
+        self.workflows_read = False
         self.set_up = None  # whether an earlier run set the repository up
         self.actions_on = None  # whether Actions is on, once the Actions area has run
         # Pull requests open to everyone take them from anyone's fork.
@@ -523,19 +524,46 @@ class Repository:
         return None
 
     def default_branch_workflows(self):
-        """Each workflow file on the default branch, parsed, as (path, workflow)."""
-        if self.workflows is not None:
+        """Each workflow file on the default branch, parsed, as (path, workflow), or None when they
+        cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
+        to list the folder or to fetch or parse a file in it, is one error, and what the workflows
+        decide stays as it is, since the files read so far can leave out an outside action, a check
+        or a CodeQL workflow that the rest hold."""
+        if self.workflows_read:
             return self.workflows
-        self.workflows = []
+        self.workflows_read = True
         ref = urllib.parse.quote(self.repo["default_branch"], safe="")
         status, listing = self.api.get(f"{self.path}/contents/.github/workflows?ref={ref}")
-        if status != 200 or not isinstance(listing, list):
+        if status == 404:
+            self.workflows = []
             return self.workflows
+        unread = "so the allowed actions, CodeQL default setup and the rulesets stay as they are"
+        if status != 200 or not isinstance(listing, list):
+            self.error(
+                f"could not read the default branch's workflows, {unread}: {status} "
+                f"{message(listing)}"
+            )
+            return None
+        found = []
         for item in listing:
             if item.get("type") == "file" and item["name"].endswith((".yml", ".yaml")):
-                parsed = read_yaml(self.api, f"{self.path}/contents/{item['path']}?ref={ref}")
+                # A private repository's workflow files are its own, so its error names none.
+                workflow = item["path"] if self.public else "a workflow"
+                try:
+                    parsed = read_yaml(self.api, f"{self.path}/contents/{item['path']}?ref={ref}")
+                except RuntimeError as error:
+                    self.error(
+                        f"could not read {workflow} on the default branch, {unread}: {error}"
+                    )
+                    return None
+                except ValueError as error:
+                    # yq's error can quote the file, so a private repository's leaves it out.
+                    detail = f": {error}" if self.public else ""
+                    self.error(f"could not read {workflow} on the default branch, {unread}{detail}")
+                    return None
                 if isinstance(parsed, dict):
-                    self.workflows.append((item["path"], parsed))
+                    found.append((item["path"], parsed))
+        self.workflows = found
         return self.workflows
 
     # -- each area -------------------------------------------------------------------------------
@@ -750,11 +778,15 @@ class Repository:
             self.code_scanning()
 
     def advanced_codeql(self):
-        """The default branch's workflows that run CodeQL's own analysis: advanced setup."""
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup. None when
+        the workflows cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
         # Uploading another tool's results is not CodeQL's analysis.
         return [
             path
-            for path, wf in self.default_branch_workflows()
+            for path, wf in workflows
             if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
         ]
 
@@ -772,6 +804,8 @@ class Repository:
             return
         configured = setup.get("state") == "configured"
         advanced = self.advanced_codeql()
+        if advanced is None:
+            return  # whether a workflow runs CodeQL is unknown, and an error says why
         if advanced:
             # The two never run side by side, and the workflow is the choice someone made.
             if configured:
@@ -807,15 +841,19 @@ class Repository:
             "sha_pinning_required": True,
         }
         self.actions_on = bool(perms.get("enabled"))
-        if any(perms.get(k) != v for k, v in want.items()):
-            if self.change(
-                "allow selected actions only, pinned by full commit SHA",
-                "PUT",
-                f"{self.path}/actions/permissions",
-                want,
-            ):
-                self.actions_on = True
-        self.selected_actions(perms.get("allowed_actions") == "selected")
+        # The permissions call allows selected actions only, which blocks each outside action the
+        # list leaves out, and the list names those the default branch's workflows use. So while
+        # the workflows cannot be read, neither call is made.
+        if self.default_branch_workflows() is not None:
+            if any(perms.get(k) != v for k, v in want.items()):
+                if self.change(
+                    "allow selected actions only, pinned by full commit SHA",
+                    "PUT",
+                    f"{self.path}/actions/permissions",
+                    want,
+                ):
+                    self.actions_on = True
+            self.selected_actions(perms.get("allowed_actions") == "selected")
         status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
         want = {
             "default_workflow_permissions": "read",
@@ -998,9 +1036,13 @@ class Repository:
         )
 
     def required_checks(self):
-        """The checks the rulesets require, named as the default branch's workflows report them."""
+        """The checks the rulesets require, named as the default branch's workflows report them.
+        None when those workflows, or a shared workflow one of them calls, cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
         checks = set()
-        for path, wf in self.default_branch_workflows():
+        for path, wf in workflows:
             on = wf.get("on", wf.get(True))
             events = on if isinstance(on, (list, dict)) else [on]
             if "pull_request" not in events:
@@ -1043,7 +1085,14 @@ class Repository:
                     source = (
                         f"repos/{DOT_GITHUB_REPOSITORY}/contents/{called_path}?ref={quoted_ref}"
                     )
-                    hub_wf = read_yaml(self.api, source)
+                    try:
+                        hub_wf = read_yaml(self.api, source)
+                    except (RuntimeError, ValueError) as error:
+                        self.error(
+                            f"could not read {called_path} from {DOT_GITHUB_REPOSITORY} at {ref}, "
+                            f"so the rulesets stay as they are: {error}"
+                        )
+                        return None
                     for hub_key, hub_job in ((hub_wf or {}).get("jobs") or {}).items():
                         if hub_key in CHECK_JOBS[called.group(1)]:
                             checks.add(f"{caller} / {(hub_job or {}).get('name') or hub_key}")
@@ -1082,6 +1131,8 @@ class Repository:
             )
         maintainers = self.maintainers()
         checks = self.required_checks()
+        if checks is None:
+            return  # an error names the workflow that could not be read
         if not checks:
             self.note(
                 "no workflow on the default branch reports a required check, so the rulesets leave "
@@ -1205,19 +1256,25 @@ def job_contexts(name, job):
 
 
 def read_yaml(api, path):
-    """A YAML file from the contents API, parsed with the runner's yq."""
+    """A YAML file from the contents API, parsed with the runner's yq. A file GitHub does not
+    give raises RuntimeError with GitHub's answer, and one yq cannot parse raises ValueError with
+    yq's."""
     status, text = api.get(path, accept="application/vnd.github.raw+json")
-    if status != 200 or not isinstance(text, str):
+    if status != 200:
+        raise RuntimeError(f"{status} {message(text)}")
+    if not isinstance(text, str):
         return None
     if not shutil.which("yq"):
         sys.exit("yq is missing from the runner, so the workflows cannot be read")
     r = subprocess.run(
         ["yq", "--output-format=json", "."], input=text, capture_output=True, text=True
     )
-    try:
-        return json.loads(r.stdout) if r.returncode == 0 else None
-    except ValueError:
-        return None
+    if r.returncode:
+        # The runner's yq refuses some valid YAML too, such as .inf or an integer beyond 64 bits,
+        # and says why on stderr.
+        said = " ".join(r.stderr.split())[:300]
+        raise ValueError(f"yq exited with {r.returncode}" + (f": {said}" if said else ""))
+    return json.loads(r.stdout)  # a ValueError too, where yq gives more than one document
 
 
 def pull_request_rule(methods, maintainers, existing=None):

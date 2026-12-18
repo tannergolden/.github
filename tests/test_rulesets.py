@@ -4,7 +4,18 @@ be."""
 import copy
 import unittest
 
-from fake_api import Fake, area, base_routes, in_line_rulesets, load, repo
+from fake_api import (
+    DEFAULT_BRANCH,
+    DOT_GITHUB,
+    OWNER,
+    Fake,
+    area,
+    base_routes,
+    in_line_rulesets,
+    load,
+    needs_yq,
+    repo,
+)
 
 
 def routes_with(rulesets):
@@ -81,6 +92,29 @@ class RulesetsInLine(unittest.TestCase):
         self.assertEqual(len(run.notes), 1)
         self.assertTrue(
             run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
+        )
+
+    @needs_yq
+    def test_a_shared_workflow_that_cannot_be_read_leaves_the_rulesets(self):
+        # Its job names are the checks its caller reports, so without them the checks are unknown.
+        m = load(apply=True)
+        caller = (
+            "on:\n  pull_request:\njobs:\n  baseline-checks:\n"
+            f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
+        )
+        routes = base_routes()
+        shared = "contents/.github/workflows/baseline-checks.yml"
+        routes[shared] = (502, {"message": "Server Error"})
+        files = {f"{OWNER}/x/.github/workflows/pr.yml@{DEFAULT_BRANCH}": caller}
+        fake = Fake(routes, files=files)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                f"could not read .github/workflows/baseline-checks.yml from {DOT_GITHUB} at abc, "
+                "so the rulesets stay as they are: 502 Server Error"
+            ],
         )
 
 
