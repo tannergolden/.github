@@ -65,14 +65,15 @@ fails, the checks after it do not run:
 The repository's own files and the inputs change each check:
 
 - **Configuration** reads each markdownlint and Prettier configuration the repository tracks, in
-  any folder, each `package.json` and `package.yaml`, and the file `markdownlint-config` names. It
-  refuses a configuration written in JavaScript or TypeScript. It also refuses one that loads
-  plugins, custom rules or formatters, extends anything but a JSON or YAML file, or names a shared
-  configuration package. A tagged YAML value, such as `!!str 123`, counts as a package name, since a
-  tag can make a number a string. So does any value in a file with a `%TAG` directive, which renames
-  the tags. A `package.yaml` that mentions prettier or holds a backslash is refused too, since the
-  job cannot read one as Prettier does. The job runs none of the repository's code, as
-  [What A Repository May Change][may-change] sets out.
+  any folder, each `package.json` and `package.yaml`, and the file `markdownlint-config` names,
+  whatever its name or folder. It refuses a configuration written in JavaScript or TypeScript, and a
+  `markdownlint-config` file whose name does not end in `.json`, `.jsonc`, `.yaml` or `.yml`. It
+  also refuses one that loads plugins, custom rules or formatters, extends anything but a JSON or
+  YAML file, or names a shared configuration package. A tagged YAML value, such as `!!str 123`,
+  counts as a package name, since a tag can make a number a string. So does any value in a file
+  with a `%TAG` directive, which renames the tags. A `package.yaml` that mentions prettier or holds
+  a backslash is refused too, since the job cannot read one as Prettier does. The job runs none of
+  the repository's code, as [What A Repository May Change][may-change] sets out.
 - **markdownlint** reads the file `markdownlint-config` names. Without one, it reads the
   repository's own `.markdownlint-cli2.*` or `.markdownlint.*` at the root. Without those, it uses
   the job's default: markdownlint's rules, with line length (MD013), inline HTML (MD033) and
@@ -248,6 +249,7 @@ jobs:
 | The run says                                                                                                                      | Because                                                                                                                                                                | Do this                                                                                                                            |
 | :-------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
 | `<file> is a JavaScript or TypeScript configuration. …`                                                                           | A configuration in JavaScript or TypeScript is code, and the job runs none of the repository's code                                                                    | Rewrite it as a JSON or YAML file that sets rules only                                                                             |
+| `<file> is not a .json, .jsonc, .yaml or .yml file. …`                                                                            | `markdownlint-config` names a file that is not JSON or YAML, such as a `.cjs` file markdownlint would run                                                              | Name a JSON or YAML file that sets rules only                                                                                      |
 | `<file> loads plugins, custom rules or formatters. …` or `package.json sets a Prettier configuration that loads plugins. …`       | The configuration names `customRules`, `markdownItPlugins`, `outputFormatters` or `plugins`                                                                            | Remove those settings, and keep the rules alone                                                                                    |
 | `<file> extends <target>, which is not a JSON or YAML file. …`                                                                    | Its `extends` names a package or a code file                                                                                                                           | Extend a JSON or YAML file instead, or copy in the rules you need                                                                  |
 | `<file> names a shared configuration package. …` or `package.json names a shared Prettier configuration package. …`               | A `.prettierrc` file, or the `prettier` key of `package.json`, holds only the name of a package. In YAML, a tag before the value, or a `%TAG` directive, counts as one | Write the settings themselves in its place, with no tag before them                                                                |

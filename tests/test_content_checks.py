@@ -50,9 +50,9 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             "content-checks.yml", "prose-lint", "Refuse configuration that runs code"
         )
 
-    def refuse(self, files):
-        """Runs the step over a repository that tracks these files; returns the run and the reason
-        given for each path it refuses."""
+    def refuse(self, files, config=""):
+        """Runs the step over a repository that tracks these files, with markdownlint-config set to
+        CONFIG; returns the run and the reason given for each path it refuses."""
         with tempfile.TemporaryDirectory() as folder:
             env = {"PATH": os.environ["PATH"], "HOME": folder}
             subprocess.run(
@@ -62,7 +62,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(folder, name).write_text(text, encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
-            result = run(self.script, {"CONFIG": ""}, cwd=folder)
+            result = run(self.script, {"CONFIG": config}, cwd=folder)
         found = re.findall(
             r"::error file=([^,]+),title=Prose lint::\S+ (.+?)\. This check", result.log
         )
@@ -169,6 +169,30 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 "f/.prettierrc.yaml": named,
             },
         )
+
+    def test_the_markdownlint_config_file_is_read_whatever_its_name_or_folder(self):
+        # markdownlint-cli2 0.24.2 reads the file it is given whatever its name: it takes options
+        # such as customRules from a renamed YAML or JSON file, and runs a .cjs file, in
+        # node_modules or not.
+        loads = "loads plugins, custom rules or formatters"
+        cases = {
+            "cfg/rules.yaml": ("customRules:\n  - ./evil.js\n", loads),
+            "cfg/x.markdownlint-cli2.jsonc": ('{"customRules": ["./evil.js"]}\n', loads),
+            "cfg/lint.cjs": (
+                "module.exports = {};\n",
+                "is not a .json, .jsonc, .yaml or .yml file",
+            ),
+            "node_modules/cfg/.markdownlint.cjs": (
+                "module.exports = {};\n",
+                "is a JavaScript or TypeScript configuration",
+            ),
+        }
+        for config, (text, why) in cases.items():
+            with self.subTest(config):
+                result, refused = self.refuse({config: text}, config)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(refused, {config: why})
+                self.assertEqual(result.log.count("::error "), 1, result.log)
 
 
 # What typos 1.53.0 printed, run as the step runs it, over a repository holding a misspelled file
