@@ -36,6 +36,7 @@ ENV = {
 }
 SWEEP = {"EVENT": "schedule", "ACTION": ""}
 TAG_PUSH = {"EVENT": "push", "ACTION": "", "TAG": "v1.2.0", "PRERELEASE": ""}
+REOPENED = {"EVENT": "issues", "ACTION": "reopened", "STATE_REASON": "reopened"}
 # Every repository has pull requests on and every label, and takes each label change.
 BASE = [
     route(r"^repos/[^/]+/[^/]+$", {"has_pull_requests": True}),
@@ -82,8 +83,8 @@ def listed(number, *labels):
 
 
 def issue_labels(number, *names):
-    """The answer to a read of issue NUMBER's labels, as the API lists them."""
-    return route(rf"/issues/{number}/labels$", [{"name": name} for name in names])
+    """The answer to a read of issue NUMBER's labels, as the API lists them, 100 a page or not."""
+    return route(rf"/issues/{number}/labels(\?per_page=100)?$", [{"name": name} for name in names])
 
 
 def granted(caller):
@@ -325,6 +326,41 @@ class IssueStatus(unittest.TestCase):
                     self.assertEqual(result.code, 0, result.log)
                     self.assertEqual(added(result, 7, RELEASE), awaits)
 
+    def test_a_reopened_issue_loses_awaiting_release_and_takes_its_pull_requests_status(self):
+        cases = {
+            "no open pull request": ([], None),
+            "one open for review": ([pull(13, issue(7, RELEASE))], REVIEW),
+            "only a draft": ([pull(13, issue(7, RELEASE), draft=True)], PROGRESS),
+        }
+        for case, (open_pulls, status) in cases.items():
+            with self.subTest(case):
+                labels = issue_labels(7, RELEASE, "type: bug")
+                result = self.status([graphql(open_pulls=open_pulls), labels], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(removed(result, 7, RELEASE))
+                self.assertFalse(removed(result, 7, "type: bug"))
+                for label in (REVIEW, PROGRESS):
+                    self.assertEqual(added(result, 7, label), label == status)
+                # With no open pull request listing them, the step reads the labels, 100 a page.
+                read = "repos/owner/repo/issues/7/labels?per_page=100"
+                self.assertEqual(any(read in args for args in result.calls), not open_pulls)
+
+    def test_a_reopened_issue_under_a_hold_loses_only_awaiting_release(self):
+        # No release waits to ship an open issue, so the hold keeps every status label but that one.
+        for marked in ("status: blocked", "status: on hold"):
+            for open_pulls in ([], [pull(13, issue(7, marked, RELEASE, PROGRESS))]):
+                with self.subTest(marked=marked, open_pulls=len(open_pulls)):
+                    labels = issue_labels(7, marked, RELEASE, PROGRESS)
+                    result = self.status([graphql(open_pulls=open_pulls), labels], **REOPENED)
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(removed(result, 7, RELEASE))
+                    self.assertFalse(removed(result, 7, marked))
+                    self.assertFalse(removed(result, 7, PROGRESS))
+                    self.assertFalse(any("POST" in args for args in result.calls))
+                    # The hold keeps off only the status an open pull request would set.
+                    held = f"#7 is marked '{marked}' by hand" in result.log
+                    self.assertEqual(held, bool(open_pulls))
+
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
         for repository in ("2048/game", "owner/2048", "owner/true", "null/repo"):
@@ -398,6 +434,13 @@ class IssueStatus(unittest.TestCase):
             self.assertEqual(runs(checkout["if"], release), not prerelease)
         _, env = step("issue-status.yml", "status", "Set the status labels")
         self.assertEqual(env["TAG"], "${{ github.event.release.tag_name || github.ref_name }}")
+
+    def test_the_job_runs_when_an_issue_closes_or_reopens(self):
+        job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
+        for action, runs_on_it in (("closed", True), ("reopened", True), ("labeled", False)):
+            with self.subTest(action):
+                github = Context(event_name="issues", event=Context(action=action))
+                self.assertEqual(runs(job["if"], github), runs_on_it)
 
     def test_release_tag_runs_it_after_the_release_job_on_both_its_events(self):
         path = WORKFLOWS / ".github-release-tag.yml"
