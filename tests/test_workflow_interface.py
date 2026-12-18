@@ -277,6 +277,37 @@ class DescriptionRule(unittest.TestCase):
             ],
         )
 
+    def test_headings_read_as_github_renders_them(self):
+        # A list item takes no underline, so its '---' is a rule, and four spaces make code.
+        body = "# A #\n## Validation:\nB\n===\n- c\n---\n  ### ✅ 🧪 Validation ###\n    # d\n**e**"
+        self.assertEqual(
+            wi.headings(wi.description_lines(body)),
+            [
+                (0, 1, 1, "A"),
+                (1, 2, 2, "Validation:"),
+                (2, 4, 1, "B"),
+                (6, 7, 3, "✅ 🧪 Validation"),
+            ],
+        )
+
+    def test_a_not_breaking_line_counts_under_each_validation_heading(self):
+        line = "Not breaking: no caller requires it yet."
+        for heading in (
+            "## Validation:",
+            "## ✅ 🧪 Validation",
+            "Validation\n---",
+            "Validation\n===",
+        ):
+            with self.subTest(heading=heading):
+                reason = wi.not_breaking(f"Why.\n\n{heading}\n\n{line}")
+                self.assertEqual(reason, "no caller requires it yet.")
+        for heading in ("**Validation**", "### Input validation", "Why.\nValidation\n---"):
+            with self.subTest(heading=heading):
+                self.assertIsNone(wi.not_breaking(f"{heading}\n\n{line}"))
+        # An underlined heading ends the section as any other of its level does.
+        body = f"## Validation\n\nNot verified: nothing.\n\nRisk\n----\n\n{line}"
+        self.assertIsNone(wi.not_breaking(body))
+
 
 @needs_yq
 class Repository(unittest.TestCase):
