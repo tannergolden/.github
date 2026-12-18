@@ -108,6 +108,33 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
                 self.assertEqual(in_any_order(put), in_any_order([wanted]))
 
 
+class RequiredCheckJobs(unittest.TestCase):
+    """The universal workflows' jobs whose checks the rulesets require, written out here as
+    Branch Protection's Required Checks lists them, so dropping or adding one fails here before an
+    owner's run applies it to every repository."""
+
+    def test_the_rulesets_require_each_shared_check_branch_protection_lists(self):
+        self.assertEqual(
+            load().CHECK_JOBS,
+            {
+                # Secret scanning, Workflow lint and Hygiene.
+                "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
+                # Prose lint and License check. Merge conflict only labels a pull request.
+                "content-checks": {"prose-lint", "license-check"},
+                # Dependency review.
+                "dependency-review": {"review"},
+                # The sign-off check, Commit lint, which a release up to v1.0.0-rc.3 runs as the
+                # job commit-lint, and Branch flow.
+                "pull-request-checks": {
+                    "sign-off",
+                    "conventional-commits",
+                    "commit-lint",
+                    "branch-flow",
+                },
+            },
+        )
+
+
 class RulesetsInLine(unittest.TestCase):
     def setUp(self):
         self.m = load()
