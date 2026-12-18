@@ -73,8 +73,10 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
   that creates a branch or tag, or moves one from a commit the clone lacks, scans the commits no
   other branch holds. A push that deletes one has nothing to scan, and passes.
 - **On the schedule**, or with `scan-full-history`, it scans every commit on every branch and tag.
-- **On any other event**, such as `workflow_dispatch`, which names no range of commits, it scans the
-  full history, with a notice that says so.
+- **On a manual run**, `workflow_dispatch`, it scans every commit too, so a manual run of the
+  `⏰ Schedule` caller scans as the schedule does.
+- **On any other event**, which names no range of commits, it scans the full history, with a
+  notice that says so.
 
 On a pull request, it also tries the configuration the pull request would merge, when that copy
 differs from the base's. Once merged, a copy Gitleaks cannot load, or the loss of the file
@@ -146,12 +148,13 @@ which the summary flags with ⚠️, and which alone does not fail the job. The 
   before zizmor runs.
 - A tool, or the install, stopping before it finishes.
 
-Only the schedule changes how it runs:
+Only `zizmor-online` changes how it runs, and of this repository's callers only `⏰ Schedule` turns
+it on:
 
-- **On the schedule**, zizmor also runs its online audits, which the `⏰ Schedule` caller turns on.
-  They ask GitHub about each action a workflow uses, with the job's token. So a scheduled run can
-  fail on a tree that has not changed.
-- **On any other event**, zizmor runs offline and asks GitHub nothing, so a pull request's result
+- **On the schedule, or a manual run of the `⏰ Schedule` caller**, zizmor also runs its online
+  audits, which ask GitHub about each action a workflow uses, with the job's token. So a manual run
+  lints as the schedule does, and either can fail on a tree that has not changed.
+- **On any other call**, zizmor runs offline and asks GitHub nothing, so a pull request's result
   depends only on what it changes. A promotion, and a pull request from a fork or from Dependabot,
   run it as any other pull request does.
 
