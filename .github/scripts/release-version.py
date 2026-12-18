@@ -32,8 +32,22 @@ RANK = {"none": 0, "patch": 1, "minor": 2, "major": 3}
 FIRST = ((0, 1, 0), (1, 0, 0))
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: ", re.M)
-# The title types that change nothing that ships, as Pull Request Triage's default sets.
-NO_RELEASE = ("docs", "test", "ci")
+# The title types that change nothing that ships where NO_RELEASE is not set, the default of the
+# no-release-types input of Pull Request Triage and of Release.
+NO_RELEASE = "docs, test, ci"
+
+
+def no_release_types():
+    """The title types that change nothing that ships: the comma-separated NO_RELEASE, which the
+    caller's no-release-types input sets, in order and each once. Empty, it names none."""
+    listed = os.environ.get("NO_RELEASE", NO_RELEASE).split(",")
+    return tuple(dict.fromkeys(kind.strip() for kind in listed if kind.strip()))
+
+
+def either(words):
+    """The words as one choice: 'a', 'a or b', or 'a, b or c'."""
+    words = list(words)
+    return ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else "".join(words)
 
 
 class Refused(Exception):
@@ -129,9 +143,9 @@ def bump_of(change):
         return "major", "title"
     if match.group("type") == "feat":
         return "minor", "title"
-    if match.group("type") in NO_RELEASE and change.ships:
+    if match.group("type") in no_release_types() and change.ships:
         return "patch", f"title, but it changes a file {code('shipped-paths')} names"
-    if match.group("type") in NO_RELEASE:
+    if match.group("type") in no_release_types():
         return "none", "title"
     return "patch", "title"
 
@@ -270,9 +284,11 @@ def verify(
     changes = changes_since(base)
     required = required_bump(changes, stable[base])
     if required == "none":
+        types = either(no_release_types())
+        each = f"{types}, or labelled" if types else "labelled"
         raise Refused(
-            f"Nothing since {base} changes what ships ({len(changes)} commit(s), each docs, test "
-            "or ci, or labelled 'semver: none'), so there is nothing to release."
+            f"Nothing since {base} changes what ships ({len(changes)} commit(s), each {each} "
+            "'semver: none'), so there is nothing to release."
         )
     actual = change(stable[base].core, current.core)
     if RANK[actual] < RANK[required]:
@@ -531,11 +547,13 @@ def note(proposal, branches):
             "```",
         ]
     elif proposal["required"] == "none":
+        types = either(code(kind) for kind in no_release_types())
+        titled = f"has a {types} title, or " if types else ""
         lines += [
             "### 🏷️ Nothing to release",
             "",
-            f"Every change since `{proposal['base']}` is docs, tests or CI, or labeled "
-            "`semver: none`, so this can merge without a tag.",
+            f"Every change since `{proposal['base']}` {titled}is labeled `semver: none`, so this "
+            "can merge without a tag.",
         ]
     else:
         lines += ["### ⚠️ No version yet", "", proposal["problem"]]
@@ -728,7 +746,10 @@ def verify_tag(seen):
     seen["release_branch"] = release_branch
 
     def fail(message):
-        print(f"::error title=Release::{message}")
+        # A refusal can quote a commit's subject or the no-release-types input. A workflow
+        # command's message ends at a line break and turns %25 back into %, so both are escaped.
+        shown = " ".join(message.split()).replace("%", "%25")
+        print(f"::error title=Release::{shown}")
         record_check(seen, "refused", plain(message[:1000]))
         sys.exit(1)
 

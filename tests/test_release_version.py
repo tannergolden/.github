@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, referenced, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -244,6 +244,28 @@ class Bump(unittest.TestCase):
         self.assertIn("1 of them read from the title", outputs["notice"])
         # Breaking changes and features still count by their title.
         self.assertEqual(rv.bump_of(rv.Change("feat(x): ✨ a", ships=True)), ("minor", "title"))
+
+    def test_the_types_that_count_as_nothing_come_from_no_release_types(self):
+        # Pull Request Triage and Release pass their no-release-types input; unset, the default.
+        with mock.patch.dict(os.environ, {"NO_RELEASE": "chore, docs,, chore"}):
+            self.assertEqual(rv.no_release_types(), ("chore", "docs"))
+            self.assertEqual(rv.bump_of(rv.Change("chore(x): 🧹 a")), ("none", "title"))
+            self.assertEqual(rv.bump_of(rv.Change("ci(x): 👷 a")), ("patch", "title"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=titles("chore(x): 🧹 a"))
+            self.assertIn("(1 commit(s), each chore or docs, or labelled", str(refused.exception))
+        unshipped = [rv.Change("docs(x): 📚 a", ("semver: none",))]
+        with mock.patch.dict(os.environ, {"NO_RELEASE": ""}):
+            self.assertEqual(rv.bump_of(rv.Change("docs(x): 📚 a")), ("patch", "title"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=lambda name: unshipped)
+            self.assertIn("(1 commit(s), each labelled 'semver: none')", str(refused.exception))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NO_RELEASE", None)
+            self.assertEqual(rv.no_release_types(), ("docs", "test", "ci"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=titles("ci(x): 👷 a"))
+            self.assertIn("each docs, test or ci, or labelled", str(refused.exception))
 
     def test_nothing_that_ships_is_nothing_to_release(self):
         for tag in ("v1.2.1", "v1.3.0-rc.1"):
@@ -561,6 +583,17 @@ class Note(unittest.TestCase):
             propose("release", ["v1.0.0"], changes=[rv.Change("docs(x): 📚 a")]), BRANCHES
         )
         self.assertIn("### 🏷️ Nothing to release", nothing)
+        self.assertIn(
+            "Every change since `v1.0.0` has a `docs`, `test` or `ci` title, or is labeled "
+            "`semver: none`, so this can merge without a tag.",
+            nothing,
+        )
+        # The note names the types the no-release-types input lists, if any.
+        unshipped = [rv.Change("chore(x): 🧹 a", ("semver: none",))]
+        for listed, says in (("chore", "has a `chore` title, or is"), ("", "is")):
+            with self.subTest(listed=listed), mock.patch.dict(os.environ, {"NO_RELEASE": listed}):
+                text = rv.note(propose("release", ["v1.0.0"], changes=unshipped), BRANCHES)
+                self.assertIn(f"Every change since `v1.0.0` {says} labeled `semver: none`", text)
         first = rv.note(propose("candidate"), BRANCHES)
         self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
         waiting = rv.note(propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"]), BRANCHES)
@@ -642,7 +675,14 @@ class Repository(unittest.TestCase):
             sha = self.git("rev-parse", branch).strip()
             self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
 
-    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview", shipped=""):
+    def run_main(
+        self,
+        tag,
+        release_branch="Release",
+        prerelease_branch="Preview",
+        shipped="",
+        no_release=None,
+    ):
         self.push()
         out = Path(self.dir.name + "-output")
         out.write_text("")
@@ -659,6 +699,8 @@ class Repository(unittest.TestCase):
             "GITHUB_SERVER_URL": "https://github.com",
             "RUNNER_TEMP": str(self.runner),
         }
+        if no_release is not None:
+            env["NO_RELEASE"] = no_release
         check = self.runner / "release-check.json"
         check.unlink(missing_ok=True)
 
@@ -704,7 +746,7 @@ class Repository(unittest.TestCase):
             "base": {"ref": base},
         }
 
-    def run_preview(self, number=None, shipped=""):
+    def run_preview(self, number=None, shipped="", no_release=None):
         """preview() for pull request number, or for every open one as on a schedule. Returns
         its log and the note each pull request now carries."""
         self.push()
@@ -719,6 +761,8 @@ class Repository(unittest.TestCase):
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_STEP_SUMMARY": str(self.runner / "summary.md"),
         }
+        if no_release is not None:
+            env["NO_RELEASE"] = no_release
         Path(env["GITHUB_STEP_SUMMARY"]).write_text("")
 
         def api(path):
@@ -899,6 +943,34 @@ class Repository(unittest.TestCase):
             "`shipped-paths` names |",
             notes[2],
         )
+
+    def test_both_modes_count_a_title_no_release_types_lists_as_nothing(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("chore(a): 🧹 tidy")
+        self.pull(2, "Development", "Preview")
+        _, notes = self.run_preview(2, no_release="chore")
+        self.assertIn(
+            "### 🏷️ Nothing to release\n\nEvery change since `v1.0.0` has a `chore` title, or is "
+            "labeled `semver: none`",
+            notes[2],
+        )
+        # By default, a chore title is a patch.
+        self.assertEqual(self.proposed(2), "v1.0.1-rc.1")
+        self.promote("Development", "Preview")
+        self.tag("v1.0.1-rc.1", "Preview")
+        # A type the input lists reaches the error annotation on one line, its % escaped.
+        code, log, _ = self.run_main("v1.0.1-rc.1", no_release="chore, 50%, a\nb")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "::error title=Release::Nothing since v1.0.0 changes what ships (1 commit(s), each "
+            "chore, 50%25 or a b, or labelled 'semver: none'), so there is nothing to release.\n",
+            log,
+        )
+        code, log, outputs = self.run_main("v1.0.1-rc.1")
+        self.assertEqual((code, outputs["bump"]), (0, "patch"), log)
 
     def test_a_shipped_paths_line_with_a_comma_is_warned_about(self):
         # Each line is one pattern, so a comma most likely joins two, which as one match no file:
@@ -2133,6 +2205,33 @@ class ShippedPaths(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 _, env = step(workflow, job, name)
                 self.assertEqual(env["SHIPPED"], "${{ inputs.shipped-paths }}")
+
+
+def inputs_of(workflow):
+    """The inputs a reusable workflow takes, read with the yq GitHub's runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / workflow)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["on"]["workflow_call"]["inputs"]
+
+
+@needs_yq
+class NoReleaseTypes(unittest.TestCase):
+    def test_the_check_and_the_preview_pass_one_no_release_types_input(self):
+        """Release's input of the name defaults to Pull Request Triage's, and to the script's
+        own, so the note and the check count a title alike."""
+        for workflow, job, name in (
+            ("release.yml", "release", "Verify the tag"),
+            ("pull-request-triage.yml", "release-preview", "Write the version note"),
+        ):
+            with self.subTest(workflow=workflow):
+                _, env = step(workflow, job, name)
+                self.assertEqual(env["NO_RELEASE"], "${{ inputs.no-release-types }}")
+                listed = inputs_of(workflow)["no-release-types"]
+                self.assertEqual((listed["type"], listed["default"]), ("string", rv.NO_RELEASE))
 
 
 if __name__ == "__main__":

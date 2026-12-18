@@ -100,8 +100,9 @@ on:
           security=type: security
       no-release-types:
         description: >-
-          Comma-separated title types that change nothing that ships, so take 'semver: none'. Empty
-          for none.
+          Comma-separated title types that change nothing that ships, so take 'semver: none'.
+          Release preview counts a commit with one, and no 'semver:' label, as no step, as
+          Release's input of this name does. Pass both the same list. Empty for none.
         type: string
         required: false
         default: docs, test, ci
@@ -1169,6 +1170,7 @@ jobs:
           DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
           RELEASE_BRANCH: ${{ inputs.release-branch }}
+          NO_RELEASE: ${{ inputs.no-release-types }}
           SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
