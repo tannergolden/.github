@@ -57,10 +57,9 @@ cannot add a link, tag or mention. A list stops at 50 entries, then says
 
 ### Author Answered
 
-Author answered is the job [Repository Labels][who-applies] calls the Needs Info workflow. It lists
-every open issue and pull request that carries `waiting-label`, and reads each one's label events
-for the last time that label went on. Then it reads the comments in the item's conversation for one
-its author wrote after that.
+Author answered lists every open issue and pull request that carries `waiting-label`, and reads
+each one's label events for the last time that label went on. Then it reads the comments in the
+item's conversation for one its author wrote after that.
 
 - **An answer hands the item back.** The job takes off the labels `waiting-label` and `stale-label`
   name, where the item carries them. An issue also takes `triage-label`, unless it has that label
