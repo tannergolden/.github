@@ -32,10 +32,9 @@ the account owns. Three standards set every value it applies, and the reason for
 - [Branch Protection][branch-protection]: the rulesets, and the checks they require.
 - [Repository Labels][repository-labels]: the labels every repository shares.
 
-It is the one workflow on the account a person starts by hand, as
-[Every Run Has A Cause][every-run] allows, and nothing calls it, so no other repository holds a
-caller for it. A run reports what differs, and changes it only when its mode says to apply. This
-page says how a run works, and the standards say what it sets.
+A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
+no other repository holds a caller for it. A run reports what differs, and changes it only when its
+mode says to apply. This page says how a run works, and the standards say what it sets.
 
 ---
 

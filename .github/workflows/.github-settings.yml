@@ -1,8 +1,8 @@
 name: ⚙️ Settings
 
 # Brings every repository the account owns in line with the settings standards: Repository
-# Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
-# by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
+# Settings, Branch Protection and Repository Labels. A person starts it, as Every Run Has A Cause
+# allows, and nothing calls it. It reports what differs, and changes it only when the run is told
 # to apply. Its mode can instead list or delete the rulesets it creates, all but Release tags, and
 # a run can be limited to the repositories it names. Changing settings takes an administrator
 # token, which GITHUB_TOKEN can never be, so it reads one fine-grained token from the
