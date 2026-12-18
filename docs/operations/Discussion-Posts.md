@@ -201,7 +201,7 @@ and changes, and its message holds:
   welcome goes to each whose first change here merged that month.
 - **Coming up**: the open pull requests, listing up to five, and up to five open milestones.
 - **How to take part**: up to five open issues labeled with one of `help-labels`, and a link to
-  every issue labeled with the first.
+  every issue labeled with the first. With `help-labels` empty, the summary leaves it out.
 
 Its `links` lead to the month's merged changes, issues opened and closed, discussions started and
 releases. Once posted, the summary closes each earlier summary still open, even when `posts` leaves
@@ -284,7 +284,7 @@ post instead of an input: the repository's own, or else its owner's, as
 | `announcements-category` | string | `announcements`                | The slug of the category for release posts.                                                                                                                              |
 | `general-category`       | string | `general`                      | The slug of the category for the monthly summary.                                                                                                                        |
 | `questions-category`     | string | `q-a`                          | The slug of the category a question asked as an issue is pointed to.                                                                                                     |
-| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty uses the default.                                                                |
+| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty for none.                                                                        |
 | `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue. Empty for none.                                                                                     |
 | `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes.                                                                                     |
 
