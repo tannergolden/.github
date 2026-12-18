@@ -109,8 +109,12 @@ with 300 says `at least 300 files changed`, and leaves out the lines added and r
 
 A pull request breaks compatibility when it carries `semver: major`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries
-`type: deprecation`, and fixes a vulnerability when it carries `type: security`. The post fills
-each field of the form by its id:
+`type: deprecation`, and fixes a vulnerability when it carries `type: security`. These are the
+names [Pull Request Triage](../distribution/Pull-Request-Triage.md#type-and-semver-labels) gives by
+default and the release notes group by, and no input changes them. So where a repository's
+`type-labels` pairs `security` with another label, the post gives a pull request with that label no
+security urgency, highlight, section, line on who is exposed or step to update. The post fills each
+field of the form by its id:
 
 | Field          | What the release post puts there                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | :------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

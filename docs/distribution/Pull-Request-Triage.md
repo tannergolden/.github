@@ -112,7 +112,9 @@ Type and semver labels reads the pull request's title, description and labels. F
 Commits title, it sets these labels, and removes any other `semver:` label:
 
 - **The type label** `type-labels` pairs with the title's type. A type the list leaves out adds
-  none.
+  none. [Discussion Posts](../operations/Discussion-Posts.md#discussion-posts) reads the security
+  label as `type: security` alone, a name no input changes. So with `security` paired with another
+  label, a release post gives a pull request that carries it no security urgency.
 - **One `semver:` label**, by the first row below that holds.
 
 | The pull request                                                                                               | Takes           |
