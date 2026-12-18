@@ -755,9 +755,10 @@ class Run:
         # still name it, so a caller that lists it keeps working.
         self.posts.add("summary")
         self.close_after = int(env.get("CLOSE_AFTER_DAYS") or 30)
+        # Empty for none, as with question-label: the default only when it is unset.
         self.help_order = [
             x.strip()
-            for x in (env.get("HELP_LABELS") or "help wanted,good first issue").split(",")
+            for x in env.get("HELP_LABELS", "help wanted,good first issue").split(",")
             if x.strip()
         ]
         self.now = datetime.datetime.now(datetime.timezone.utc)
