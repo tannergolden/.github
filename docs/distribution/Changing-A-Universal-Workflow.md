@@ -305,12 +305,18 @@ file: its inputs, outputs, jobs with their permissions, and the calling job to c
 
 2. **Review the difference** in `docs/`, as you would review the workflow change.
 3. **Update the page's prose** to match: the section that sets out what each job does, and the
-   Troubleshooting table for each failure or warning the change adds or rewords.
+   Troubleshooting table for each failure or warning the change adds or rewords. Quote each
+   message as the code prints it, with a placeholder such as `<name>`, or `…`, for each part the
+   code fills in. To quote only part of a message, put `…` where the rest of it would be, at its
+   start or its end.
 4. **Give a universal workflow you add a page** in `docs/distribution/` or `docs/operations/`,
    named after its `name:` with each space as a hyphen, as Content Checks is `Content-Checks.md`.
    Add it to [Documentation](../README.md).
 5. **Run the docs tests**, which fail on a block that no longer matches its workflow file, a caller
-   missing from Callers, and a universal workflow with no page:
+   missing from Callers, a universal workflow with no page, and a hand-written table the code no
+   longer matches: a quoted message no workflow or script prints, a label that only one of
+   [Labels](../references/Labels.md) and `LABELS` holds, or a calling job in
+   [Calling The Workflows](Calling-The-Workflows.md) whose required checks differ from `CHECK_JOBS`:
 
    ```bash
    cd tests && python3 -m unittest test_docs
