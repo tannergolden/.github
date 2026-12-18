@@ -142,10 +142,38 @@ class PrivateNames(unittest.TestCase):
         self.assertIn("### private repository 1\n", self.summary)
         self.assertNotIn("secret", self.summary)
 
-    def test_its_names_are_masked_before_anything_else_is_printed(self):
+    def test_only_its_full_name_is_masked_before_anything_else_is_printed(self):
+        # The runner hides a masked value inside every word that holds it, so its name masked
+        # alone would leave gaps all through the log that show it.
         lines = self.log.splitlines()
-        self.assertEqual(lines[:2], [f"::add-mask::{OWNER}/secret", "::add-mask::secret"])
-        self.assertNotIn("secret", "\n".join(lines[2:]))
+        self.assertEqual(lines[0], f"::add-mask::{OWNER}/secret")
+        self.assertEqual([line for line in lines if line.startswith("::add-mask::")], lines[:1])
+        self.assertNotIn("secret", "\n".join(lines[1:]))
+
+    def test_a_note_or_an_error_that_repeats_its_name_shows_its_number(self):
+        m = load()
+        routes = base_routes()
+        message = f"Could not resolve to a Repository with the name '{OWNER}/hollow-quince'."
+        routes["actions/permissions"] = (404, {"message": message})
+        routes["rulesets"] = (
+            403,
+            {"message": "Upgrade to GitHub Pro or make Hollow-Quince public"},
+        )
+        account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",), routes=routes)
+        code, summary, log = run_main(m, account)
+        self.assertIn(
+            "- ❌ could not read the Actions permissions: 404 Could not resolve to a Repository "
+            "with the name 'private repository 1'.\n",
+            summary,
+        )
+        self.assertIn(
+            "- ⚠️ could not read rulesets (403 Upgrade to GitHub Pro or make private repository 1 "
+            "public); ",
+            summary,
+        )
+        printed = log.splitlines()[1:]  # after the mask
+        self.assertNotIn("quince", (summary + "\n".join(printed)).lower())
+        self.assertEqual(code, 1)
 
 
 class RemoveRulesets(unittest.TestCase):
