@@ -3,14 +3,14 @@ name: ⚙️ Settings
 # Brings every repository the account owns in line with the settings standards: Repository
 # Settings, Branch Protection and Repository Labels. It is the one workflow on the account started
 # by hand, and nothing calls it. It reports what differs, and changes it only when the run is told
-# to apply. Its mode can instead list or delete the rulesets it creates, and a run can be limited
-# to the repositories it names. Changing settings takes an administrator token, which GITHUB_TOKEN
-# can never be, so it reads one fine-grained token from the repository-settings environment, which
-# only the default branch may use. This repository's logs are public, so the run names a private
-# repository only by a number, masks its owner/name, and counts the workflows, branches, checks and
-# outside actions its lines would name. The repositories input names one the same way: the script
-# reads it from the event, which the runner does not print, stops on a private repository's own
-# name, and repeats only names that match no repository.
+# to apply. Its mode can instead list or delete the rulesets it creates, all but Release tags, and
+# a run can be limited to the repositories it names. Changing settings takes an administrator
+# token, which GITHUB_TOKEN can never be, so it reads one fine-grained token from the
+# repository-settings environment, which only the default branch may use. This repository's logs
+# are public, so the run names a private repository only by a number, masks its owner/name, and
+# counts the workflows, branches, checks and outside actions its lines would name. The repositories
+# input names one the same way: the script reads it from the event, which the runner does not
+# print, stops on a private repository's own name, and repeats only names that match no repository.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
