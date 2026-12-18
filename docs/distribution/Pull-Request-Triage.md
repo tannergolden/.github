@@ -244,8 +244,9 @@ The note takes one of these headings:
 
 Below every heading but the hold and `No version note`, the note lists each change since the
 previous release. It gives the step each counts as, and whether its label or its title set it, and
-for a commit no pull request merged, when a shipped file it changes made it a patch. It says so
-instead when this is the first release. With a version tag in place, candidates aside, but none with
+for a commit no pull request merged, when a shipped file it changes made it a patch. With no version
+tagged yet, candidates aside, it says instead that no change is counted, and names the first
+release. With a version tag in place, candidates aside, but none with
 a published release, it says the next version steps past the highest instead, since it is no first
 version. With only candidates tagged, and the note waiting on one with no published release, it says
 the first version waits on that candidate. A commit's subject shows in the list with its Markdown
