@@ -279,7 +279,7 @@ release.
   by hand, which reads every open pull request into those two. A later event's run has no base
   change to go on. A caller that cancels a superseded run, as the
   [🔀 Pull Request caller](../references/Callers.md#-pull-request) does, cancels that run when
-  another event, such as a push, follows before it ends. A note whose new base is neither of the two
+  another event, such as a push, follows before it ends. A note whose base is neither of the two
   then stays: run the cancelled run again, since its event still holds the base change, or delete
   the note.
 - **A tag with no published release holds the note.** The release check counts a draft release once

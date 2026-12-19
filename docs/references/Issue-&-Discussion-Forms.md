@@ -63,10 +63,10 @@ expect. Each section has one table per form, with a row per field in the form's 
 
 ## 🐛 Issue Forms
 
-Every issue form sets two labels and nothing else: no `title` prefix, no `type`, no `assignees`.
-GitHub adds a form's labels to each issue opened with it, and leaves off any label the repository
-lacks, as [Syntax For Issue Forms][gh-issue-syntax] says. [Labels](Labels.md) says what each label
-means to the workflows.
+Every issue form sets its own `type:` label and `status: needs triage`, and nothing else: no `title`
+prefix, no `type`, no `assignees`. GitHub adds a form's labels to each issue opened with it, and
+leaves off any label the repository lacks, as [Syntax For Issue Forms][gh-issue-syntax] says.
+[Labels](Labels.md) says what each label means to the workflows.
 
 | Form                    | File                                                                                | Labels it sets                                | Title prefix, type, assignees |
 | :---------------------- | :---------------------------------------------------------------------------------- | :-------------------------------------------- | :---------------------------- |
@@ -193,7 +193,7 @@ Sends an idea still taking shape to the Ideas category of the repository's discu
 ### The Issue Chooser
 
 [`config.yml`](../../.github/ISSUE_TEMPLATE/config.yml) sets `blank_issues_enabled: false`, so the
-chooser offers the forms and two links instead of a blank issue. A person with write access still
+chooser offers the forms and its links instead of a blank issue. A person with write access still
 sees a blank issue, marked **Maintainers only**, as
 [Configuring Issue Templates][gh-issue-config] says.
 
@@ -341,7 +341,7 @@ How triage moves an issue from `status: needs triage` on is set out in
   fail when a form or `config.yml` holds a key its syntax page does not list, or a form an element
   type its kind does not take: an issue or discussion form takes each type
   [GitHub's form schema][gh-schema] lists, `upload` included, and the vulnerability report form
-  only the five [Configuring Private Vulnerability Reporting][gh-pvr] names. They fail too when a
+  only those [Configuring Private Vulnerability Reporting][gh-pvr] names. They fail too when a
   form gives two fields one id, writes an id with a character GitHub refuses, or sets a label
   `LABELS` lacks; when a field's label, id, kind or Required cell differs from its row here; when
   an issue form's name or labels differ from the table under Issue Forms; and when `config.yml`
