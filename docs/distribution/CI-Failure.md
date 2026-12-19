@@ -34,11 +34,11 @@ change to fix it or revert it, as [When A Check Fails][when-fails] sets out.
   it open instead, since a check may be flaky.
 
 It runs only on a push, so it keeps a file of its own, as
-[Grouping Shared Jobs By Event][grouping] sets out. This repository calls it as the last job of
-two workflows, with no inputs, as [Callers](../references/Callers.md) shows: the
-[📤 Push](../../.github/workflows/.github-push.yml) caller, the only one of its callers that calls
-it, and [Integration](../../.github/workflows/.github-integration.yml), the workflow of its own that
-runs its lint and test. Another repository also calls it last in each workflow of its own that runs
+[Grouping Shared Jobs By Event][grouping] sets out. Two of this repository's workflows call it as
+their last job, with no inputs, as [Callers](../references/Callers.md) shows. One is the
+[📤 Push](../../.github/workflows/.github-push.yml) caller, the only caller that calls it. The other
+is [Integration](../../.github/workflows/.github-integration.yml), this repository's own workflow
+for its lint and test. Another repository also calls it last in each workflow of its own that runs
 on a push to a long-lived branch, such as the one that runs its lint, test and build, as
 [Calling It](#-calling-it) sets out.
 
