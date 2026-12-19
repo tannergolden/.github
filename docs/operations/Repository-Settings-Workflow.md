@@ -26,7 +26,7 @@ _Read what would change, then apply it._
 The **⚙️ Settings** workflow,
 [`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
 [`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
-the account owns. Three standards set every value it applies, and the reason for each:
+the account owns. These standards set every value it applies, and the reason for each:
 
 - [Repository Settings][repository-settings]: features, merging, Actions and security.
 - [Branch Protection][branch-protection]: the rulesets, and the checks they require.
@@ -49,7 +49,7 @@ branch may use.
 | :---------------- | :------------------------------------------------------------------------- |
 | Resource owner    | The account                                                                |
 | Expiration        | A date, as [Security & Secrets][security] sets for every token             |
-| Repository access | All repositories, so a new repository needs no new token                   |
+| Repository access | All repositories, so a repository created later needs no other token       |
 | Administration    | Read and write: features, merging, Actions settings, security and rulesets |
 | Contents          | Read and write: GitHub returns a repository's merge settings only with it  |
 | Issues            | Read and write: the labels                                                 |
@@ -97,7 +97,7 @@ only its label: the run reads the input from its event, which the runner does no
 never shows the name.
 
 - **Run it when you create a repository**, before its first pull request, and again whenever one of
-  the three standards changes. In a public repository that uses CodeQL default setup, run it once
+  the standards above changes. In a public repository that uses CodeQL default setup, run it once
   more after CodeQL's first analysis has finished: until default setup has found a language, the
   integration ruleset leaves out code scanning, and the summary says so.
 - **One run at a time.** A run started while another is going waits for it, and a later start
@@ -114,7 +114,7 @@ never shows the name.
 A run covers every repository the account owns, in name order. It skips each archived repository
 and each fork, as [Repository Settings][repository-settings] sets out, and says why in the summary.
 
-Within each repository, it works through five areas in this order. An area that fails is reported
+Within each repository, it works through the areas below in order. An area that fails is reported
 and the rest still run, and a repository that fails never stops the others.
 
 | Area                 | What the run reads                                                                | Values from                                |
@@ -218,7 +218,7 @@ reports that name, an apply removes it.
 what it keeps, corrects and removes in each ruleset.
 
 Where GitHub answers the list of rulesets, one of them, the list of collaborators or CodeQL default
-setup with an error, the run reports it and leaves the rulesets as they are. Three failures are
+setup with an error, the run reports it and leaves the rulesets as they are. These failures are
 notes instead:
 
 - A private repository's 403 for its rulesets, since GitHub Free gives it none.
@@ -240,10 +240,10 @@ Under its **Repository settings** heading, the summary says `Dry run: nothing wa
 | `⚠️ …`                          | Something to read; the run still passes. The log shows it as a warning |
 | `❌ …`                          | What failed; the run fails once every repository is done               |
 | `Already in line.`              | Nothing differs                                                        |
-| `Holds none of these rulesets.` | In the two ruleset modes, nothing to list or remove                    |
+| `Holds none of these rulesets.` | In list and remove modes, nothing to list or remove                    |
 | `Skipped: …`                    | An archived repository or a fork, with the reason                      |
 
-In the two settings modes, the summary ends with **Set by hand**: what the run leaves to the owner,
+In report and apply modes, the summary ends with **Set by hand**: what the run leaves to the owner,
 since GitHub offers no API for most of it, and the default branch moves only with the repository's
 phase.
 
@@ -267,7 +267,7 @@ This repository's run logs are public, so the summary and the log name a private
 | :--------------------------------------------------------------------------------- | :--------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
 | The job shows as skipped                                                           | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                                  |
 | `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`           | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                                    |
-| The run stops with `listing failed with 401`                                       | The token expired or was revoked                                       | Create a new token and replace the secret                                               |
+| The run stops with `listing failed with 401`                                       | The token expired or was revoked                                       | Create another token and replace the secret                                             |
 | A repository is missing from the summary                                           | The token does not reach it                                            | Give the token access to all repositories                                               |
 | `❌ could not read it (…)`                                                         | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again                      |
 | `The repositories input names …, which no repository of the account matches`       | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label         |

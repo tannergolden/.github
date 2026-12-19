@@ -86,7 +86,7 @@ An empty `waiting-label`, or one of only spaces, fails the job before any call, 
 `Author answered`. With no label to go by, no item can be told apart as waiting on its author, and
 [Stale](#stale) would act on every quiet item, so Stale fails on it too.
 
-A call that GitHub answers with an error stops the job, and fails it. The exceptions are two 404s.
+A call that GitHub answers with an error stops the job, and fails it. The exceptions are these 404s.
 One from the lookup of the triage label means the label is missing. One from taking a label off
 means it is gone already, as when a person took it off after the run listed the item: the job goes
 on, and the **Handed back** table says `<label> was gone already`. Each change is noted as its call
@@ -209,9 +209,9 @@ For each bot's pull request, the first row below that holds decides what the job
 | Anything else                                                                                                                | Lays it out                                                |
 
 A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
-from the later of its opening and its head commit's committer date, so a new commit on an older pull
-request waits for its checks too. After that hour, a pull request with no check is laid out all the
-same. Validation then says that no check ran on it. Its one row, `Checks`, reads
+from the later of its opening and its head commit's committer date, so a commit pushed to an older
+pull request waits for its checks too. After that hour, a pull request with no check is laid out all
+the same. Validation then says that no check ran on it. Its one row, `Checks`, reads
 `Not run: none started within an hour`, and the section ends
 `Not verified: all of it, since no check ran on it.`
 

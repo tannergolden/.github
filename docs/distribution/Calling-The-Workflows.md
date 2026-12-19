@@ -96,7 +96,7 @@ event. Copy each from this repository's caller of the same name:
 8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own. Where they differ from the default,
    `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
-   each job that calls one of the six workflows that take it: `baseline-checks`,
+   each job that calls a workflow that takes it: `baseline-checks`,
    `pull-request-checks`, `pull-request-triage` and `dependency-review` in each caller, and
    `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
    `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
@@ -226,7 +226,7 @@ So:
 
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
-3. **Keep** each pin on a release's tag. Dependabot raises the tag to each new release in a pull
+3. **Keep** each pin on a release's tag. Dependabot raises the tag to each later release in a pull
    request. It never moves a pin to one of this repository's commits, whose IDs are 64 characters,
    so change such a pin to a release's tag by hand.
 4. **Merge** Dependabot's pull request as
@@ -247,7 +247,7 @@ request that adds the callers, or before it:
   - `README.md`, and no README directly in `.github/`.
   - `.gitignore`, whose rules match no file Git tracks.
   - `.gitattributes`, whose first rule is `* text=auto eol=lf`.
-  - `.editorconfig`, with `root = true` and the four `[*]` settings that section names.
+  - `.editorconfig`, with `root = true` and the `[*]` settings that section names.
   - `CODEOWNERS`, at the root alone, not in `.github/` or `docs/`.
 - **A license, or the words that grant none.** A licensed repository holds `LICENSE` at its root
   and passes the license's SPDX identifier, such as `MIT`, as `expected-license` to Content Checks.
@@ -259,7 +259,7 @@ request that adds the callers, or before it:
 - **Its own pull request template, if it keeps one.** Conventional commits, in Pull Request Checks,
   fails a description whose Validation section is laid out otherwise than its
   [Conventional Commits](Pull-Request-Checks.md#conventional-commits) section sets out, and GitHub
-  fills each new description from the template on the default branch. So before the pull request
+  starts each description from the template on the default branch. So before the pull request
   that adds the callers, merge a change that lays out the template's Validation section as
   [this repository's template](../../.github/pull_request_template.md) does, or deletes the
   template so the repository takes that one, unless
