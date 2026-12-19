@@ -683,7 +683,7 @@ jobs:
           # The lines below end the step as zizmor would on the findings they keep, so the step
           # fails too if they stop on an error.
           python3 -I - "$part" "$status" <<'PY'
-          import json, os, pathlib, re, subprocess, sys
+          import json, os, pathlib, re, stat, subprocess, sys
 
           part, status = sys.argv[1], int(sys.argv[2])
           # The owner's .github, such as tannergolden/.github, in lower case, since GitHub
@@ -726,10 +726,9 @@ jobs:
               out, keys, block, root = [], [], None, None
               # A byte order mark is no part of the first line.
               lines = pathlib.Path(path).read_bytes().decode("utf-8-sig").split("\n")
-              for number, line in enumerate(lines, 1):
-                  # YAML also ends a line at a lone "\r", so a value ends there, and the step reads
-                  # nothing after it.
-                  line = line.split("\r")[0]
+              # YAML also ends a line at a lone "\r", so the step reads each piece between them as a
+              # line of its own, at the line zizmor counts.
+              for number, line in ((n, piece) for n, whole in enumerate(lines, 1) for piece in whole.split("\r")):
                   text = line.lstrip(" ")
                   indent = len(line) - len(text)
                   # A block scalar runs on while its lines are blank or indented past its key.
@@ -765,16 +764,32 @@ jobs:
           def inputs():
               """Each workflow, a .yml or .yaml file in .github/workflows, and each action.yml or
               action.yaml in the repository: the files zizmor audits that can hold a uses:. The step
-              lists them itself, since zizmor's log can break a path over lines."""
+              lists them itself, since zizmor's log can break a path over lines. A folder it cannot
+              list, or a file it cannot look up, could hold one too, so each goes in unread."""
               paths = []
-              for folder, folders, names in os.walk("."):
+              for folder, folders, names in os.walk(".", onerror=lambda error: unreadable(error.filename, error)):
                   folders[:] = [name for name in folders if name != ".git"]
                   for name in names:
                       workflow = folder == "./.github/workflows" and os.path.splitext(name)[1] in (".yml", ".yaml")
                       path = os.path.join(folder, name).removeprefix("./")
-                      if (workflow or name in ("action.yml", "action.yaml")) and os.path.isfile(path):
+                      if not (workflow or name in ("action.yml", "action.yaml")):
+                          continue
+                      try:
+                          mode = os.stat(path).st_mode
+                      except FileNotFoundError:
+                          # A link to a file that is not there is no file to check.
+                          continue
+                      except OSError as error:
+                          unreadable(path, error)
+                          continue
+                      # Only a regular file is read, so a folder, a FIFO or a device is skipped.
+                      if stat.S_ISREG(mode):
                           paths.append(path)
               return sorted(paths)
+
+          def unreadable(path, error):
+              """Notes a file or folder the step cannot read, which could hold such a uses:."""
+              unread.append({"file": os.path.normpath(path), "error": str(error)})
 
           version = subprocess.run(["zizmor", "--version"], capture_output=True, text=True).stdout.strip()
           log = re.sub(r"\x1b\[[0-9;]*m", "", pathlib.Path(part, "zizmor.log").read_text(encoding="utf-8", errors="replace"))
@@ -793,13 +808,19 @@ jobs:
           if not isinstance(findings, list) or (not findings and status in (11, 12, 13, 14)):
               findings = None
           # Each uses: of the owner's .github that the step reads in the workflows and actions, at a ref
-          # that fails. A file it cannot read could hold one, so that stops the step.
-          failing = []
+          # that fails. A file or folder it cannot read could hold one, so each stops the step, with
+          # an error that names it.
+          failing, unread = [], []
           for path in inputs():
               try:
                   failing += [(path, line, uses) for line, uses in calls(path) if not passes(call(uses)[1])]
               except (OSError, ValueError) as error:
-                  found["unread"] = {"file": path, "error": str(error)}
+                  unreadable(path, error)
+          for each in unread:
+              message = f"The Run zizmor step could not read {each['file']}, so it could not check the calls to the owner's .github in it: {each['error']}"
+              print(f"::error file={esc(each['file'])},title=Workflow lint::{data(message)}")
+          if unread:
+              found["unread"] = unread
           # As zizmor 1.33.1's github format: the level its severity maps to, the primary location's
           # file and line, the audit as the title, and "{file name}:{line}: {description}: {annotation}".
           levels = {"High": "error", "Medium": "warning", "Low": "warning"}
@@ -916,15 +937,15 @@ jobs:
                   return "➖", "not run", []
               if found is None:
                   return "❌", "could not finish", [f"Its step stopped before it saved what {name} found; the step's log says why."]
-              if "error" in found:
-                  return "❌", "could not finish", [f"{name} stopped: {code(found['error'][:300])}"]
+              said = [f"{name} stopped: {code(found['error'][:300])}"] if "error" in found else []
               # The zizmor step also reads each workflow and action itself, for calls to .github, and
-              # stops on a file it cannot read.
-              if "unread" in found:
-                  unread = found["unread"]
-                  return "❌", "could not finish", [f"The Run zizmor step could not read {code(unread['file'])}, so it could not check "
-                                                    f"the file's calls to the owner's `.github`: {code(unread['error'][:300])}"]
-              return None
+              # stops on each file or folder it cannot read, named here after any error of zizmor's.
+              for unread in found.get("unread", []):
+                  if said:
+                      said.append("")
+                  said.append(f"The Run zizmor step could not read {code(unread['file'])}, so it could not check the calls to "
+                              f"the owner's `.github` in it: {code(unread['error'][:300])}")
+              return ("❌", "could not finish", said) if said else None
 
           actionlint, zizmor = part("actionlint"), part("zizmor")
           linted = (actionlint or {}).get("files", [])

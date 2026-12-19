@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -363,6 +364,34 @@ def unpinned(line, uses):
     return flaw
 
 
+# Runs the script the zizmor step gives python3 -I - as python3 would, but denied what a folder's
+# mode can deny: it cannot list a folder named locked, which lets no one in, or look up anything
+# in a folder named unsearchable, which lets it be listed but not searched.
+DENIED = """
+    import os, sys
+
+    assert sys.argv[1:3] == ["-I", "-"], sys.argv
+    listed, looked_up = os.scandir, os.stat
+
+
+    def scandir(path="."):
+        if os.path.basename(os.path.normpath(path)) == "locked":
+            raise PermissionError(13, "Permission denied", path)
+        return listed(path)
+
+
+    def stat(path, *args, **kwargs):
+        if isinstance(path, str) and os.path.basename(os.path.dirname(path)) == "unsearchable":
+            raise PermissionError(13, "Permission denied", path)
+        return looked_up(path, *args, **kwargs)
+
+
+    os.scandir, os.stat = scandir, stat
+    sys.argv = sys.argv[2:]
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})
+"""
+
+
 @needs_yq
 class WorkflowLintPins(unittest.TestCase):
     """The zizmor step of Workflow lint on each uses: of the owner's .github, run as the workflow
@@ -588,6 +617,30 @@ class WorkflowLintPins(unittest.TestCase):
                 self.assertEqual(result.code, 14, result.log)
                 self.assertEqual([(f["line"], f["message"]) for f in kept], [(8, said)])
 
+    def test_a_key_after_a_lone_carriage_return_starts_a_line_of_its_own(self):
+        # YAML also starts a line after a lone "\r", so a jobs:, steps: or uses: there is read as
+        # the key it is, at the line zizmor counts at "\n" only.
+        cases = {
+            "jobs:": (f"on: pull_request\rjobs:\n  call:\n    uses: {CALLED}@Development\n", 3),
+            "steps:": (
+                "on: pull_request\n"
+                "jobs:\n"
+                "  job:\n"
+                "    runs-on: ubuntu-24.04\r    steps:\n"
+                "      - uses: owner/.github/write@Development\n",
+                5,
+            ),
+            "uses:": (f"on: pull_request\njobs:\n  call:\r    uses: {CALLED}@Development\n", 3),
+        }
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for key, (text, line) in cases.items():
+            Path(self.repo, CALLER).write_bytes(text.encode())
+            for case, flagged in (("zizmor flags it", [line]), ("zizmor lets it through", [])):
+                with self.subTest(f"{key}, {case}"):
+                    result, kept = self.lint(flagged=flagged)
+                    self.assertEqual(result.code, 14, result.log)
+                    self.assertEqual([(f["line"], f["message"]) for f in kept], [(line, said)])
+
     def test_a_branch_fails_with_a_tab_after_a_key_s_colon(self):
         # A tab can stand for the space after a colon, and after a block scalar's indicator.
         Path(self.repo, CALLER).write_text(
@@ -658,8 +711,76 @@ class WorkflowLintPins(unittest.TestCase):
         result, _ = self.lint()
         self.assertEqual(result.code, 1, result.log)
         self.assertNotIn("error", self.saved)
-        self.assertEqual(self.saved["unread"]["file"], ".github/workflows/latin-1.yml")
-        self.assertIn("can't decode byte 0xe9", self.saved["unread"]["error"])
+        error = "'utf-8' codec can't decode byte 0xe9 in position 2: invalid continuation byte"
+        self.assertEqual(
+            self.saved["unread"], [{"file": ".github/workflows/latin-1.yml", "error": error}]
+        )
+        self.assertIn(
+            "::error file=.github/workflows/latin-1.yml,title=Workflow lint::The Run zizmor step "
+            "could not read .github/workflows/latin-1.yml, so it could not check the calls to the "
+            f"owner's .github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_folder_the_step_cannot_list_stops_the_step(self):
+        # A folder whose mode lets no one in could hold an action with a branch that the step does
+        # not see.
+        self.calls()
+        Path(self.repo, ".github/actions/locked").mkdir(parents=True)
+        Path(self.repo, ".github/actions/locked/action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: owner/.github/write@main\n",
+            encoding="utf-8",
+        )
+        denied = tools(self.folder / "denied", python3=DENIED).split(os.pathsep)[0]
+        self.path = f"{denied}{os.pathsep}{self.path}"
+        result, _ = self.lint()
+        self.assertEqual(result.code, 1, result.log)
+        error = "[Errno 13] Permission denied: './.github/actions/locked'"
+        self.assertEqual(self.saved["unread"], [{"file": ".github/actions/locked", "error": error}])
+        self.assertIn(
+            "::error file=.github/actions/locked,title=Workflow lint::The Run zizmor step could "
+            "not read .github/actions/locked, so it could not check the calls to the owner's "
+            f".github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_file_the_step_cannot_look_up_stops_the_step(self):
+        # A folder whose mode lets the step list it but not search it can hold an action with a
+        # branch that the step does not see, and a file it fails to look up is no missing file.
+        self.calls()
+        path = ".github/actions/unsearchable/action.yml"
+        Path(self.repo, path).parent.mkdir(parents=True)
+        Path(self.repo, path).write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: owner/.github/write@main\n",
+            encoding="utf-8",
+        )
+        denied = tools(self.folder / "denied", python3=DENIED).split(os.pathsep)[0]
+        self.path = f"{denied}{os.pathsep}{self.path}"
+        result, _ = self.lint()
+        self.assertEqual(result.code, 1, result.log)
+        error = f"[Errno 13] Permission denied: '{path}'"
+        self.assertEqual(self.saved["unread"], [{"file": path, "error": error}])
+        self.assertIn(
+            f"::error file={path},title=Workflow lint::The Run zizmor step could not read {path}, "
+            f"so it could not check the calls to the owner's .github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_link_to_nothing_and_an_entry_that_is_no_regular_file_are_skipped(self):
+        # A link whose target is missing is no file to check, and neither is a socket, a device or
+        # a folder, so the step skips each without an error.
+        self.calls()
+        workflows = Path(self.repo, ".github/workflows")
+        Path(workflows, "gone.yml").symlink_to("missing.yml")
+        Path(self.repo, ".github/actions/null").mkdir(parents=True)
+        Path(self.repo, ".github/actions/null/action.yml").symlink_to(os.devnull)
+        Path(workflows, "folder.yml").symlink_to("../actions")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(Path(workflows, "socket.yml")))
+        result, kept = self.lint()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("unread", self.saved)
+        self.assertEqual(kept, [])
 
     def test_a_uses_the_step_does_not_read_is_judged_on_zizmor_s_finding(self):
         # The step reads no uses: in flow style, so a branch fails on zizmor's finding alone, and a
