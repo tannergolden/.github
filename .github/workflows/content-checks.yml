@@ -214,7 +214,7 @@ jobs:
           CONFIG: ${{ inputs.markdownlint-config }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, subprocess, sys
 
           # markdownlint-cli2 and Prettier read configuration from any folder, and some of it loads
@@ -444,7 +444,7 @@ jobs:
           mkdir -p "$part"
           requirement="${TYPOS_REQUIREMENT%% *}"
           echo "${requirement/==/ }" > "${part}/spelling.version"
-          python3 -m venv "${RUNNER_TEMP}/typos"
+          python3 -I -m venv "${RUNNER_TEMP}/typos"
           echo "$TYPOS_REQUIREMENT" > "${RUNNER_TEMP}/typos-requirements.txt"
           "${RUNNER_TEMP}/typos/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
             --requirement "${RUNNER_TEMP}/typos-requirements.txt"
@@ -460,7 +460,7 @@ jobs:
             echo "::error title=Spelling::typos failed with exit code ${status}."
             exit "$status"
           fi
-          python3 - "${RUNNER_TEMP}/typos.jsonl" <<'PY'
+          python3 -I - "${RUNNER_TEMP}/typos.jsonl" <<'PY'
           import json, sys
           def esc(value):
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
@@ -538,7 +538,7 @@ jobs:
           BANNED: ${{ inputs.banned-phrases }}
         run: |
           set -euo pipefail
-          python3 - "${RUNNER_TEMP}/files.bin" <<'PY'
+          python3 -I - "${RUNNER_TEMP}/files.bin" <<'PY'
           import json, os, re, sys
           files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8").split("\0") if f]
           forbidden = os.environ.get("FORBIDDEN", "")
@@ -1030,7 +1030,7 @@ jobs:
           LABEL: ${{ inputs.conflict-label }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, subprocess, sys, time, urllib.parse
 
           repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
