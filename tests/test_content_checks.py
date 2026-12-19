@@ -15,7 +15,8 @@ from fake_gh import WORKFLOWS, route, run, step
 
 
 def action_step(job, name):
-    """A step of content-checks.yml as data, read with the yq GitHub's runners carry."""
+    """A step of content-checks.yml as data, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
         check=True,
@@ -26,7 +27,8 @@ def action_step(job, name):
 
 
 def inputs():
-    """The inputs content-checks.yml takes, read with the yq GitHub's runners carry."""
+    """The inputs content-checks.yml takes, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
         check=True,

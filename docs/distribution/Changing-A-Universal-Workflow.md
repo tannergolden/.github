@@ -85,8 +85,9 @@ the same commands before you push, from the repository's root.
    | typos             | Spelling                                                            | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
    | lychee            | Links and anchors                                                   | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
 
-   Away from CI, a test that parses workflow files skips when yq is missing, so a run without it
-   passes without checking them.
+   The runners' yq is mikefarah's, the Go one, so install that. The `yq` that pip installs is
+   kislyuk's, a different tool that hands the YAML to jq as JSON. Away from CI, a test that parses
+   workflow files skips when yq is missing, so a run without it passes without checking them.
 
 2. **Run the tests** for the workflow you change first, then all of them as the `test` job does:
 

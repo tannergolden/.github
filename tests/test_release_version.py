@@ -3221,7 +3221,8 @@ class ShippedPaths(unittest.TestCase):
 
 
 def inputs_of(workflow):
-    """The inputs a reusable workflow takes, read with the yq GitHub's runners carry."""
+    """The inputs a reusable workflow takes, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / workflow)],
         check=True,
