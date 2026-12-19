@@ -1392,7 +1392,11 @@ class Repository(unittest.TestCase):
 
     def test_a_failed_read_of_the_squash_s_pull_request_stops_the_check(self):
         # Read as no pull request, the squash would pass as v1.0.2, so the check fails, closed, and
-        # names the read, as for its other reads through the API.
+        # names the read, as for its other reads through the API. With no answer, its summary
+        # calls the tag neither a hotfix nor a squash.
+        unknown = (
+            "- **Hotfix:** not known, since the pull request that left its commit could not be read"
+        )
         self.promoted_past_a_candidate()
         sha = self.git("rev-parse", "Release").strip()
         path = f"repos/owner/repo/commits/{sha}/pulls?per_page=100"
@@ -1408,6 +1412,7 @@ class Repository(unittest.TestCase):
             check["lead"],
             f"The command `gh api --paginate --slurp {path}` failed: `gh: Server Error (HTTP 502)`",
         )
+        self.assertIn(unknown, check["markdown"].splitlines())
         # So does an answer without merge_commit_sha, as REST API version 2026-03-10 gives.
         self.squashed_by(7, "Preview")
         del self.pulls[sha][0]["merge_commit_sha"]
@@ -1420,6 +1425,7 @@ class Repository(unittest.TestCase):
             f"It stopped on an error: `RuntimeError: GitHub gave pull request #7 of {sha} with no "
             "merge_commit_sha, so a squashed promotion cannot be told from a hotfix.`",
         )
+        self.assertIn(unknown, check["markdown"].splitlines())
 
     def test_a_squashed_promotion_with_no_candidate_is_refused_and_a_merged_one_passes(self):
         # With no released candidate of v1.0.1 there is no code to compare, so the squash passed as

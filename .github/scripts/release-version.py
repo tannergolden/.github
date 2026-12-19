@@ -1037,8 +1037,11 @@ def verify_tag(seen):
         return seen["changes"]
 
     def squashed():
-        # The summary names the promotion, so a squash the check refuses reads as no hotfix.
+        # The summary names the promotion, so a squash the check refuses reads as no hotfix. A read
+        # that fails leaves squash_unread, so the summary does not call the tag a hotfix either.
+        seen["squash_unread"] = True
         seen["squashed"] = history.squashed(commit, prerelease_branch)
+        del seen["squash_unread"]
         return seen["squashed"]
 
     try:
@@ -1163,8 +1166,10 @@ def check_part(seen, outcome):
     if "hotfix" in seen and not seen.get("prerelease"):
         absent = seen.get("no_prerelease_branch")
         # Said as the check held the tag: a squash it found, a first release's origin, or the
-        # next free patch.
-        if seen["hotfix"] and seen.get("squashed") is not None:
+        # next free patch. A read of the squash's pull request that failed leaves it unknown.
+        if seen.get("squash_unread"):
+            hotfix = "not known, since the pull request that left its commit could not be read"
+        elif seen["hotfix"] and seen.get("squashed") is not None:
             hotfix = (
                 "no: its commit has a single parent, but promotion "
                 f"{pull_link(repo, seen['squashed'])} left it when squashed or rebased"
