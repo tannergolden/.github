@@ -1,6 +1,6 @@
 """Docs: each block in docs/ that doc_blocks.py writes matches the workflow file it comes from, so a
 page never shows an input, a permission or a caller the files no longer hold, and every universal
-workflow has a page.
+workflow has a page that holds a block of each kind from it.
 
 The hand-written tables are checked against the code too: each message a table quotes is one its
 workflow or script prints, Labels lists the labels LABELS holds, and the table of the checks the
@@ -17,6 +17,9 @@ import doc_blocks
 from fake_api import load, needs_yq
 
 PAGE = doc_blocks.DOCS / "distribution" / "Example.md"
+# The kinds of block a universal workflow's page holds from its workflow file. The caller blocks
+# are in Callers.
+WORKFLOW_BLOCKS = ("inputs", "outputs", "jobs", "calling-job")
 
 # The tables that quote what a run prints, by the heading of their first column: the code spans in
 # that column are the messages.
@@ -454,6 +457,32 @@ class Pages(unittest.TestCase):
                     f"{name} has no page: add one to docs/ named after its name:, as Content "
                     f"Checks is docs/distribution/Content-Checks.md",
                 )
+
+    def test_each_universal_workflow_s_page_holds_a_block_of_each_kind_from_it(self):
+        for name in doc_blocks.universal():
+            found = doc_blocks.documented(name)
+            if found is None:
+                continue  # test_every_universal_workflow_has_a_page names it
+            page = found[1]
+            where = page.relative_to(doc_blocks.ROOT)
+            held = {
+                match["kind"]: match["body"].strip()
+                for match in doc_blocks.blocks(page.read_text("utf-8"))
+                if match["source"] == name
+            }
+            outputs = doc_blocks.call(doc_blocks.workflow(name)[1]).get("outputs")
+            for kind in WORKFLOW_BLOCKS:
+                with self.subTest(f"{where}, {kind} from {name}"):
+                    self.assertIn(
+                        kind,
+                        list(held),
+                        f"{where} has no {kind} block from {name}: add its marker lines, as step 4 "
+                        f"of Updating The Docs in Changing A Universal Workflow shows, then run "
+                        f"python3 tests/doc_blocks.py",
+                    )
+                    if kind == "outputs" and not outputs:
+                        # A workflow with no outputs still has the block, saying so.
+                        self.assertEqual(held[kind], "It sets no outputs.")
 
 
 @needs_yq
