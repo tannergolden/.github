@@ -15,6 +15,7 @@ from fake_api import (
     DOT_GITHUB,
     MERGE_OPTIONS,
     OWNER,
+    SHARED_LABELS,
     Fake,
     area,
     base_routes,
@@ -748,6 +749,12 @@ def light_theme_contrast(color):
 
 
 class Labels(unittest.TestCase):
+    def test_the_labels_are_the_shared_labels_in_full_and_in_order(self):
+        # Written out in fake_api, so a label dropped from the set or added to it fails here, as a
+        # change to one fails each test of a repository in line, before an owner's run applies it
+        # everywhere.
+        self.assertEqual(load().LABELS, SHARED_LABELS)
+
     def test_labels_in_line_change_nothing_whatever_the_color_case(self):
         m = load()
         labels = in_line_labels()
