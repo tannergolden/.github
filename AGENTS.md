@@ -58,9 +58,9 @@ Read the page for each kind of change before you make it. Each page links the st
 
 ## ✅ Checks
 
-The scripts need only Python's standard library, `git` and `yq`, and the tests need `jq` too: the
-fake `gh` runs each `--jq` filter with it. Install each linter at the version a workflow file
-pins, as
+The scripts need only Python's standard library, `git` and mikefarah's `yq`, the Go one GitHub's
+runners carry, and the tests need `jq` too: the fake `gh` runs each `--jq` filter with it. Install
+each linter at the version a workflow file pins, as
 [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
 lists. Run every command from the root, before every push.
 
@@ -97,8 +97,8 @@ git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --root-dir "$PWD" --in
 
 A change is done when:
 
-- **Every command exits 0, with `yq` on your `PATH`.** Without it, each test that parses a workflow
-  file skips, and the run passes without checking them.
+- **Every command exits 0, with mikefarah's `yq` on your `PATH`.** Without it, each test that
+  parses a workflow file skips, and the run passes without checking them.
 - **The interface check prints `No reusable workflow changed in a way that could break a caller.`**
   A change it lists passes only once the pull request marks it, as
   [Checking The Interface](docs/distribution/Changing-A-Universal-Workflow.md#-checking-the-interface)
