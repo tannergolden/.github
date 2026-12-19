@@ -45,6 +45,21 @@ release holds and how each repository moves to one.
 
 ---
 
+## 🚀 Releases
+
+This repository follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) (SemVer).
+A repository calls the workflows at a release's version tag, such as `v1.2.0`.
+[Versioning & Rollout](docs/distribution/Versioning-&-Rollout.md) sets out which changes break a
+caller and so take the next MAJOR version.
+
+Before a MINOR or MAJOR release, its candidate soaks in a repository that pins it, for at least 7
+full days from its publication. The soak covers days 1 to 7 of a month, when the monthly summary
+posts. So each [scheduled run](docs/references/Callers.md#-schedule), the monthly summary included,
+runs on the candidate before its release. A fix means another candidate, which soaks again from its
+own publication.
+
+---
+
 ## 📜 License
 
 No license is granted: all rights reserved. Under GitHub's Terms of Service, other GitHub users can
