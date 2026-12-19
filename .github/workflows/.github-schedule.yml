@@ -6,7 +6,7 @@ name: ⏰ Schedule
 # left alone. It also posts last month's summary to Discussions in the first
 # week of the month, and closes the automated discussion posts that are done. The sweeps run on a
 # schedule, since a comment trigger would run with the commenter's input.
-# It runs at 12:41 UTC, the first time each day when midnight has passed in every time zone, so a
+# It runs at 12:41 pm UTC, the first time each day when midnight has passed in every time zone, so a
 # month is over everywhere before its summary posts. The odd minute keeps clear of the top of the
 # hour, when GitHub delays scheduled runs most. Run Workflow on the Actions tab runs the same
 # sweeps by hand, after a run that failed or that GitHub dropped.
