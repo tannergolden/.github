@@ -115,10 +115,10 @@ It writes nothing to the repository: its results go to annotations, its summary 
 `leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
 It then gives the **Range**, **Commits in range**, **Commits scanned**, **Configuration** and
 **Ignore file**, each file with where it came from, and the Gitleaks version. When the base's
-configuration does not load, **Configuration** names the default rules and quotes why. **Commits scanned** is
-Gitleaks' own count, which leaves out commits that add no lines. On a leak, a **Findings** table
-gives each one's rule, file, line and commit. It never gives the author, email or secret, since the
-summary is as public as the repository.
+configuration does not load, **Configuration** names the default rules and quotes why.
+**Commits scanned** is Gitleaks' own count, which leaves out commits that add no lines. On a leak, a
+**Findings** table gives each one's rule, file, line and commit. It never gives the author, email or
+secret, since the summary is as public as the repository.
 
 ### Workflow Lint
 
