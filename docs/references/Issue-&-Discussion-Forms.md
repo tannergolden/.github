@@ -237,6 +237,10 @@ matching each field by its id, so a form can reword or reorder its fields but mu
 
 ### General
 
+Takes problem reports, an accessibility barrier included, from anyone who can't open an issue in
+the repository, as the [support guide](../../.github/SUPPORT.md) and the
+[accessibility page](../../.github/ACCESSIBILITY.md) say.
+
 | Field                       | Id          | Kind       | Required        |
 | :-------------------------- | :---------- | :--------- | :-------------- |
 | 🏷️ What Kind Of Post Is It? | `kind`      | Dropdown   | Yes             |
