@@ -305,6 +305,8 @@ jobs:
     uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<version>
 ```
 
+In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request. Leave it out of 📤 Push and ⏰ Schedule, where it would skip every run.
+
 <!-- end of generated block -->
 
 ---

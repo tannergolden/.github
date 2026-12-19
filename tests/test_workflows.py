@@ -538,7 +538,8 @@ def refs(event, spec):
 def events(callers):
     """Each caller's file name with a GitHub context for every event, activity type and ref it
     starts on. Each context holds the ref names GitHub sets, since a condition comparing two names
-    that are missing would read null on both sides and always hold."""
+    that are missing would read null on both sides and always hold. A pull request is open, but on
+    its close."""
     for path, workflow in callers:
         on = workflow.get("on")
         for event, types in triggers(workflow).items():
@@ -546,6 +547,11 @@ def events(callers):
             for ref, ref_type in refs(event, spec):
                 for action in types or [None]:
                     repository = Context(private=False, default_branch=DEFAULT_BRANCH)
+                    found = Context(action=action, repository=repository)
+                    if event == "pull_request":
+                        found.pull_request = Context(
+                            state="closed" if action == "closed" else "open"
+                        )
                     yield (
                         path.name,
                         Context(
@@ -553,7 +559,7 @@ def events(callers):
                             ref=ref,
                             ref_name=ref.split("/", 2)[2],
                             ref_type=ref_type,
-                            event=Context(action=action, repository=repository),
+                            event=found,
                         ),
                     )
 
@@ -694,6 +700,36 @@ class GroupedWorkflows(unittest.TestCase):
                     self.assertFalse(
                         same, f"{context} starts {target} from both {name} and {other}"
                     )
+
+    def test_the_gate_skips_a_closed_pull_request_and_triage_still_runs(self):
+        """A label added by hand after the merge, as the release notes invite, or an edit, starts a
+        run on a closed pull request too, which has no merge left to gate. Each job that gates one
+        skips there. Triage still runs, so the label moves the semver label at once, and so does
+        ci-failure, whose CI Failure job skips on any pull request."""
+        kept = {
+            ".github-pull-request.yml": {"pull-request-triage"},
+            ".github-integration.yml": {"ci-failure"},
+        }
+        checked = 0
+        for name, running in kept.items():
+            path = WORKFLOWS / name
+            workflow = read(path)
+            for _, github in events([(path, workflow)]):
+                if github.event_name != "pull_request":
+                    continue
+                github.event.pull_request.state = "closed"
+                for job_id, job in (workflow.get("jobs") or {}).items():
+                    checked += 1
+                    expected = job_id in running
+                    with self.subTest(caller=name, action=github.event.action, job=job_id):
+                        self.assertIs(
+                            runs(job.get("if"), github),
+                            expected,
+                            "run it on a closed pull request"
+                            if expected
+                            else "gate only an open pull request",
+                        )
+        self.assertTrue(checked, "found no job to check")
 
     def test_a_job_condition_that_leaves_out_an_event_is_caught(self):
         github = Context(event_name="schedule", event=Context(action=None))

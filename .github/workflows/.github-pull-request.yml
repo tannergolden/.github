@@ -4,8 +4,12 @@ name: 🔀 Pull Request
 # shared checks, its commits and title, the path its branch takes, its labels, and whether it
 # conflicts with its base. It runs on 'edited' too, so a title or base changed after the last push
 # is checked again before the squash merge, and on label changes, since 'type: deprecation' moves
-# the semver label. Every job runs on every event here, so no check shows as skipped. A caller
-# holds only calling jobs, so this repository's own lint and test run in .github-integration.yml.
+# the semver label. Every job runs on every event of an open pull request, so no check shows as
+# skipped. A label or an edit on a closed pull request can start a run too, such as a label added
+# by hand after the merge for the release notes. There each job that gates the merge skips, since
+# no merge is left to gate, and pull-request-triage still runs, so a label such as
+# 'type: deprecation' moves the semver label at once. A caller holds only calling jobs, so this
+# repository's own lint and test run in .github-integration.yml.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -23,18 +27,21 @@ concurrency:
 jobs:
   baseline-checks:
     name: baseline-checks
+    if: github.event.pull_request.state == 'open'
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
 
   dependency-review:
     name: dependency-review
+    if: github.event.pull_request.state == 'open'
     permissions:
       contents: read # compare the dependency manifests
     uses: ./.github/workflows/dependency-review.yml
 
   pull-request-checks:
     name: pull-request-checks
+    if: github.event.pull_request.state == 'open'
     permissions:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
@@ -42,6 +49,7 @@ jobs:
 
   content-checks:
     name: content-checks
+    if: github.event.pull_request.state == 'open'
     permissions:
       contents: read # check out the repository
       pull-requests: write # read each pull request and set its conflict label
