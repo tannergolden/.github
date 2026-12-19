@@ -247,6 +247,8 @@ jobs:
       expected-license: <expected-license>
 ```
 
+In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request. Leave it out of 📤 Push, where it would skip every run.
+
 <!-- end of generated block -->
 
 ---

@@ -5,10 +5,12 @@ name: Integration
 # workflow of its own, as Universal Workflows sets for lint, test and build, not in a caller, which
 # holds only calling jobs. The jobs keep the names the rulesets require, lint and test. It runs on
 # 'edited' too, so a title, description or base changed after the last push is checked again; a
-# label changes nothing either job reads. Both run on every event here, so neither shows as
-# skipped. CI Failure reads only the jobs of its own run, so this workflow ends with a ci-failure
-# job of its own, which opens and closes the issue 'Integration is failing on <branch>'. A pull
-# request skips CI Failure's job, one skipped check that no ruleset requires.
+# label changes nothing either job reads. Both run on every push and every event of an open pull
+# request, so neither shows as skipped. An edit can start a run on a closed pull request too, and
+# there both skip, since no merge is left to check. CI Failure reads only the jobs of its own run,
+# so this workflow ends with a ci-failure job of its own, which opens and closes the issue
+# 'Integration is failing on <branch>'. A pull request skips CI Failure's job, one skipped check
+# that no ruleset requires.
 
 on:
   pull_request:
@@ -27,6 +29,7 @@ concurrency:
 jobs:
   test:
     name: test
+    if: github.event_name == 'push' || github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -85,6 +88,7 @@ jobs:
   # each reusable workflow's interface against the base, then lints and format-checks the Python.
   lint:
     name: lint
+    if: github.event_name == 'push' || github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
