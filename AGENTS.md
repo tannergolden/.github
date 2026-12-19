@@ -64,21 +64,17 @@ each linter at the version a workflow file pins, as
 [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
 lists. Run every command from the root, before every push.
 
-Run the tests of what you changed first, such as these for `content-checks.yml`, then every test as
-the `test` job of [Integration](.github/workflows/.github-integration.yml) does:
+Run the tests of what you changed first, such as these for `content-checks.yml`:
 
 ```bash
 python3 -m unittest discover --start-directory tests --pattern 'test_content_checks*.py'
-python3 -m unittest discover --start-directory tests --verbose
 ```
 
-Then lint the Python and check the interface as its `lint` job does, and lint the workflows as
+Then run each command the README lists under [Checks](README.md#-checks), as the `test` and `lint`
+jobs of [Integration](.github/workflows/.github-integration.yml) do. Then lint the workflows as
 Workflow lint does:
 
 ```bash
-ruff check --select E,F,B --line-length 100 .github/scripts tests
-ruff format --check --line-length 100 .github/scripts tests
-BASE=origin/Development python3 -I .github/scripts/workflow-interface.py
 actionlint -ignore 'unknown permission scope "vulnerability-alerts"'
 zizmor --offline --persona regular --min-severity low .
 ```

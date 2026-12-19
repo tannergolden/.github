@@ -60,6 +60,39 @@ own publication.
 
 ---
 
+## ✅ Checks
+
+Run these from the root of a clone before you push. They are the checks the `test` and `lint` jobs
+of [Integration](.github/workflows/.github-integration.yml) run on a pull request:
+
+```bash
+python3 -m unittest discover --start-directory tests --verbose
+ruff check --select E,F,B --line-length 100 .github/scripts tests
+ruff format --check --line-length 100 .github/scripts tests
+BASE=origin/Development python3 -I .github/scripts/workflow-interface.py
+```
+
+They need Python 3.11 or later, `git`, `jq`, `ruff` at the version the `lint` job pins, and `yq`.
+The runners' `yq` is mikefarah's, the Go one, so install that: the one pip installs is kislyuk's, a
+different tool. Away from CI, each test that parses a workflow file skips without `yq`, so the run
+passes without checking the workflows.
+
+The last command compares each universal workflow on `BASE` with your working tree. On a branch
+behind `BASE`, it can also list changes other pull requests made, as if your branch undid them.
+Unlike the `lint` job, it runs your working tree's script, not the base's copy, and reads no pull
+request title or description. So a change the check lists fails here even once the pull request
+marks it. [Checking The Interface][interface] explains the check and how to give it the title and
+description.
+
+[Scripts](docs/references/Scripts.md#-running-one-locally) shows how to run one script's tests.
+[Running The Checks Locally][checks-locally] adds the workflow and Markdown checks a pull request
+also runs, and the version each tool is pinned to.
+
+[interface]: docs/distribution/Changing-A-Universal-Workflow.md#-checking-the-interface
+[checks-locally]: docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally
+
+---
+
 ## 📜 License
 
 No license is granted: all rights reserved. Under GitHub's Terms of Service, other GitHub users can
