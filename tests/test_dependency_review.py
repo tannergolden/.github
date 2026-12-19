@@ -23,7 +23,8 @@ REVIEW, CHECK = "Review the dependency changes", "Fail when the review could not
 
 
 def review_steps():
-    """The review job's steps by name, read with the yq GitHub's runners carry."""
+    """The review job's steps by name, read with mikefarah's yq, the Go one GitHub's runners
+    carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / "dependency-review.yml")],
         check=True,

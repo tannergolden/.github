@@ -160,7 +160,7 @@ def commands(log):
 
 
 def job_steps(job):
-    """A job's steps as data, read with the yq GitHub's runners carry."""
+    """A job's steps as data, read with mikefarah's yq, the Go one GitHub's runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
         check=True,
