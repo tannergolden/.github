@@ -3,7 +3,6 @@ topic branch that carries commits already on another long-lived branch, such as 
 Development into Experimental, whose squash commits hold only a title and trailers, and on text
 that tries to start a workflow command of its own."""
 
-import json
 import re
 import unittest
 from pathlib import Path
@@ -42,11 +41,16 @@ LINT = {
 
 
 def listed(*commits):
-    """The pull request's commits, in the shape the step's --jq filter gives."""
-    return "".join(
-        json.dumps({"sha": sha, "message": message, "login": "ada"}) + "\n"
+    """The pull request's commits, each a sha and a message, as the API lists them."""
+    return [
+        {
+            "sha": sha,
+            "parents": [{"sha": BASE_SHA}],
+            "commit": {"message": message, "author": {"name": "Ada", "email": "ada@example.com"}},
+            "author": {"login": "ada"},
+        }
         for sha, message in commits
-    )
+    ]
 
 
 @needs_yq
@@ -61,7 +65,8 @@ class CarriedCommits(unittest.TestCase):
         one of Development's squash commits and one commit of its own. Development's comparison
         with the base answers as given; Preview and Release are not found."""
         if development is None:
-            development = route(r"/compare/b{64}\.\.\.Development\?", f"{SQUASH}\n{'f' * 64}\n")
+            commits = [{"sha": SQUASH}, {"sha": "f" * 64}]
+            development = route(r"/compare/b{64}\.\.\.Development\?", {"commits": commits})
         routes = [
             route(r"/pulls/7/commits", listed((SQUASH, SQUASH_MESSAGE), (TOPIC, topic_message))),
             development,

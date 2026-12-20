@@ -81,6 +81,11 @@ def listed(number, *labels):
     return {"number": number, "labels": [{"name": label} for label in labels]}
 
 
+def issue_labels(number, *names):
+    """The answer to a read of issue NUMBER's labels, as the API lists them."""
+    return route(rf"/issues/{number}/labels$", [{"name": name} for name in names])
+
+
 def granted(caller):
     """The permissions, each with its comment, that a caller grants its issue-status job."""
     text = (WORKFLOWS / f".github-{caller}.yml").read_text(encoding="utf-8")
@@ -146,7 +151,7 @@ class IssueStatus(unittest.TestCase):
         closed = route(r"^graphql$", {"data": {"repository": timeline}})
         for marked in ("status: blocked", "status: on hold"):
             with self.subTest(marked):
-                labels = route(r"/issues/7/labels$", [marked, REVIEW, "type: bug"])
+                labels = issue_labels(7, marked, REVIEW, "type: bug")
                 result = self.status([closed, labels], EVENT="issues", ACTION="closed")
                 self.assertEqual(result.code, 0, result.log)
                 self.assertTrue(removed(result, 7, marked))
@@ -268,7 +273,7 @@ class IssueStatus(unittest.TestCase):
         for reason in ("not_planned", "duplicate"):
             for status in (REVIEW, PROGRESS):
                 with self.subTest(reason=reason, status=status):
-                    labels = route(r"/issues/7/labels$", [status, "type: bug"])
+                    labels = issue_labels(7, status, "type: bug")
                     result = self.status(
                         [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
                     )
@@ -283,7 +288,7 @@ class IssueStatus(unittest.TestCase):
                     )
 
     def test_an_issue_closed_as_a_duplicate_keeps_any_other_status(self):
-        labels = route(r"/issues/7/labels$", ["status: needs triage", "type: bug"])
+        labels = issue_labels(7, "status: needs triage", "type: bug")
         result = self.status([labels], EVENT="issues", ACTION="closed", STATE_REASON="duplicate")
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(any("DELETE" in args for args in result.calls))
@@ -292,7 +297,7 @@ class IssueStatus(unittest.TestCase):
         for reason in ("not_planned", "duplicate"):
             for marked in ("status: blocked", "status: on hold"):
                 with self.subTest(reason=reason, marked=marked):
-                    labels = route(r"/issues/7/labels$", [marked, PROGRESS])
+                    labels = issue_labels(7, marked, PROGRESS)
                     result = self.status(
                         [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
                     )
@@ -313,7 +318,7 @@ class IssueStatus(unittest.TestCase):
             for repository, awaits in (("owner/repo", True), ("other/repo", False)):
                 with self.subTest(kind=kind, repository=repository):
                     from_repository = {**closer, "repository": {"nameWithOwner": repository}}
-                    labels = route(r"/issues/7/labels$", [REVIEW])
+                    labels = issue_labels(7, REVIEW)
                     result = self.status(
                         [graphql(closer=from_repository), labels], EVENT="issues", ACTION="closed"
                     )
@@ -327,7 +332,7 @@ class IssueStatus(unittest.TestCase):
                 with self.subTest(repository=repository, event=event):
                     answer = graphql(closes=[issue(7, repo=repository)])
                     # The issue closed by hand, so the step reads its labels too.
-                    labels = route(r"/issues/7/labels$", [])
+                    labels = issue_labels(7)
                     result = self.status([answer, labels], REPOSITORY=repository, **env)
                     self.assertEqual(result.code, 0, result.log)
                     flags = {}

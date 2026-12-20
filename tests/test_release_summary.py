@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, route, run, step
-from test_release_version import fixture_git, rv
+from fake_gh import HOSTILE, referenced, route, run, step
+from test_release_version import fixture_git, listed_release, rv
 
 WORKFLOW = "release.yml"
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
@@ -366,7 +366,12 @@ class StepsLeaveTheirParts(unittest.TestCase):
         )
 
     def test_a_run_naming_two_sources_leaves_why(self):
-        result = self.find(route(r"actions/runs/5$", f"a/.github {'a' * 40}\nb/.github x\n"))
+        result = self.find(
+            route(
+                r"actions/runs/5$",
+                referenced("release.yml", f"a/.github {'a' * 40}", "b/.github x"),
+            )
+        )
         self.assertEqual(result.code, 1)
         self.assertIn(
             "::error title=Release::The run does not name one release workflow", result.log
@@ -381,7 +386,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
 
     def test_the_caller_s_own_workflow_is_passed_over_for_the_summary_to_name(self):
         own, shared = f"owner/repo {'a' * 40}", f"owner/.github {'b' * 40}"
-        result = self.find(route(r"actions/runs/5$", f"{own}\n{shared}\n"))
+        result = self.find(route(r"actions/runs/5$", referenced("release.yml", own, shared)))
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(result.outputs, f"repository=owner/.github\nsha={'b' * 40}\n")
         self.assertIn(
@@ -391,12 +396,12 @@ class StepsLeaveTheirParts(unittest.TestCase):
         )
         # A run that names one entry passes none over.
         Path(self.runner, "release-script-source").unlink()
-        result = self.find(route(r"actions/runs/5$", f"{shared}\n"))
+        result = self.find(route(r"actions/runs/5$", referenced("release.yml", shared)))
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(Path(self.runner, "release-script-source").exists())
 
     def test_a_new_draft_is_recorded(self):
-        result = self.draft(route(r"/releases\?per_page=100", ""), route(r"^$", f"{URL}\n"))
+        result = self.draft(route(r"/releases\?per_page=100", []), route(r"^$", f"{URL}\n"))
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(result.summary, "")
         self.assertIn(f"release-url={URL}", result.outputs)
@@ -411,7 +416,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
     def test_a_pre_release_published_at_once_is_recorded(self):
         url = "https://github.com/owner/repo/releases/tag/v1.2.0-rc.1"
         result = self.draft(
-            route(r"/releases\?per_page=100", ""),
+            route(r"/releases\?per_page=100", []),
             route(r"^$", f"{url}\n"),
             TAG="v1.2.0-rc.1",
             DRAFT="false",
@@ -426,19 +431,40 @@ class StepsLeaveTheirParts(unittest.TestCase):
 
     def test_a_build_s_empty_draft_is_filled_in(self):
         result = self.draft(
-            route(r"/releases\?per_page=100", f"5\ttrue\t0\t{URL}\n"),
-            route(r"/releases/generate-notes$", "## What's Changed\n", method="POST"),
+            route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.2.0")]),
+            route(
+                r"/releases/generate-notes$",
+                {"name": "v1.2.0", "body": "## What's Changed\n"},
+                method="POST",
+            ),
             route(r"/releases/5$", "{}", method="PATCH"),
         )
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("PATCH", "releases/5"))
         self.assertIn("### ✅ Release: filled in the notes of `v1.2.0`", self.summarize())
 
+    def test_only_the_tag_s_own_draft_gets_the_notes(self):
+        # Another tag's draft comes first, and this tag's draft has a title that is not its tag.
+        other = "https://github.com/owner/repo/releases/tag/untagged-6"
+        titled = {**listed_release(5, URL, "v1.2.0"), "name": "Faster sign-in"}
+        notes = "## What's Changed\n\n* Faster sign-in"
+        result = self.draft(
+            route(r"/releases\?per_page=100", [listed_release(6, other, "v1.3.0"), titled]),
+            route(r"/releases/generate-notes$", {"name": "v1.2.0", "body": notes}, method="POST"),
+            route(r"/releases/\d+$", "{}", method="PATCH"),
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("PATCH", "releases/5"))
+        self.assertFalse(result.called("PATCH", "releases/6"))
+        self.assertIn(f"release-url={URL}", result.outputs)
+        # The file the PATCH sends holds the generated notes.
+        self.assertEqual(Path(self.runner, "notes.md").read_text(encoding="utf-8"), f"{notes}\n")
+
     def test_notes_with_no_release_config_are_recorded_ungrouped(self):
         fixture_git(self.checkout, "rm", "-q", ".github/release.yml")
         fixture_git(self.checkout, "commit", "-q", "-m", "ci: 👷 drop it")
         fixture_git(self.checkout, "update-ref", "refs/remotes/origin/Development", "HEAD")
-        result = self.draft(route(r"/releases\?per_page=100", ""), route(r"^$", f"{URL}\n"))
+        result = self.draft(route(r"/releases\?per_page=100", []), route(r"^$", f"{URL}\n"))
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{UNGROUPED}", result.log)
         self.assertEqual(result.summary, "")
@@ -449,7 +475,9 @@ class StepsLeaveTheirParts(unittest.TestCase):
         self.assertIn(f"- **Groups:** none. {UNGROUPED}\n", summary)
 
     def test_a_release_already_there_is_left_alone(self):
-        result = self.draft(route(r"/releases\?per_page=100", f"5\ttrue\t240\t{URL}\n"))
+        result = self.draft(
+            route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.2.0", body="x" * 240)])
+        )
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(result.called("PATCH", "releases/5"))
         summary = self.summarize()
@@ -461,7 +489,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
 
     def test_a_failed_call_leaves_its_error(self):
         result = self.draft(
-            route(r"/releases\?per_page=100", ""),
+            route(r"/releases\?per_page=100", []),
             route(r"^$", status=1, stderr="HTTP 422: Validation Failed (tag_name already_exists)"),
         )
         self.assertNotEqual(result.code, 0)

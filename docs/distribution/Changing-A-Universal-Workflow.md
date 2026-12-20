@@ -41,18 +41,20 @@ the rest:
 
 ## 🗂️ Where It Lives
 
-| What                         | Where                                                                                                                                                 |
-| :--------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The universal workflows      | `.github/workflows/<name>.yml`: each file whose name does not start with a dot and that has a `workflow_call` trigger                                 |
-| The scripts some of them run | `.github/scripts/`                                                                                                                                    |
-| This repository's callers    | `.github/workflows/.github-<caller>.yml`, which call the universal workflows by local path, as [Callers](../references/Callers.md) shows              |
-| The tests                    | `tests/`: one or more `test_*.py` files for each workflow, `test_workflows.py` for rules across every workflow file, and `test_docs.py` for the pages |
-| The pages                    | `docs/distribution/` or `docs/operations/`, one for each universal workflow, named after its `name:`                                                  |
-| The required shared checks   | `CHECK_JOBS` in [`repository-settings.py`](../../.github/scripts/repository-settings.py): the jobs of each universal workflow that a ruleset requires |
+| What                         | Where                                                                                                                                                                                      |
+| :--------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The universal workflows      | `.github/workflows/<name>.yml`: each file whose name does not start with a dot and that has a `workflow_call` trigger                                                                      |
+| The scripts some of them run | `.github/scripts/`                                                                                                                                                                         |
+| This repository's callers    | `.github/workflows/.github-<caller>.yml`, which call the universal workflows by local path, as [Callers](../references/Callers.md) shows                                                   |
+| The tests                    | `tests/`: one or more `test_*.py` files for each workflow, `test_workflows.py` for rules across every workflow file, `test_docs.py` for the pages, and `test_fake_gh.py` for the fake `gh` |
+| The pages                    | `docs/distribution/` or `docs/operations/`, one for each universal workflow, named after its `name:`                                                                                       |
+| The required shared checks   | `CHECK_JOBS` in [`repository-settings.py`](../../.github/scripts/repository-settings.py): the jobs of each universal workflow that a ruleset requires                                      |
 
 A workflow's tests run its steps as the workflow runs them, with the fake `gh` in
-[`tests/fake_gh.py`](../../tests/fake_gh.py), so they need no network and no token. Find the tests
-that read a workflow by its file name's stem:
+[`tests/fake_gh.py`](../../tests/fake_gh.py), so they need no network and no token. A test's route
+answers a call with the JSON the API sends, and for a call with `--jq` the fake runs the filter on
+it with `jq` and prints what `gh` would. Find the tests that read a workflow by its file name's
+stem:
 
 ```bash
 grep -l 'content-checks' tests/*.py
@@ -71,16 +73,17 @@ the repository's root.
 1. **Install the tools** at the versions the workflow files pin, and check each download's SHA-256
    as the step that installs it does:
 
-   | Tool              | Checks                                        | Pinned in                                                                         |
-   | :---------------- | :-------------------------------------------- | :-------------------------------------------------------------------------------- |
-   | yq                | Nothing: it parses the workflow files         | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
-   | ruff              | The Python in `.github/scripts/` and `tests/` | `RUFF_REQUIREMENT`, in the `lint` job of `.github-pull-request.yml`               |
-   | actionlint        | Workflow syntax and expressions               | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
-   | zizmor            | Workflow security flaws                       | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
-   | markdownlint-cli2 | Markdown structure                            | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
-   | Prettier          | Markdown formatting                           | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
-   | typos             | Spelling                                      | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
-   | lychee            | Links and anchors                             | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
+   | Tool              | Checks                                                              | Pinned in                                                                         |
+   | :---------------- | :------------------------------------------------------------------ | :-------------------------------------------------------------------------------- |
+   | yq                | Nothing: it parses the workflow files                               | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
+   | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it | Not pinned: the tests use the jq GitHub's runners carry                           |
+   | ruff              | The Python in `.github/scripts/` and `tests/`                       | `RUFF_REQUIREMENT`, in the `lint` job of `.github-pull-request.yml`               |
+   | actionlint        | Workflow syntax and expressions                                     | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
+   | zizmor            | Workflow security flaws                                             | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
+   | markdownlint-cli2 | Markdown structure                                                  | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
+   | Prettier          | Markdown formatting                                                 | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
+   | typos             | Spelling                                                            | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
+   | lychee            | Links and anchors                                                   | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
 
    Away from CI, a test that parses workflow files skips when yq is missing, so a run without it
    passes without checking them.
@@ -164,7 +167,8 @@ calling job grant more, which breaks each caller that does not.
 
 1. **Give an input** a `description`, a `type` and, unless every caller must pass it, a `default`.
    The page's inputs table shows each of them, so write the description for a reader of that
-   table. Pass the input to a `run:` step through `env:`.
+   table. Pass the input to a `run:` step through `env:`. `test_workflows.py` fails a step whose
+   script reads a name its `env:` does not set, or whose `env:` sets a name nothing reads.
 2. **Give an output** a `description`, which the page's outputs list shows.
 3. **Raise a permission** in the job's `permissions:`, then on each calling job in this repository's
    callers that calls the workflow, with the same reason beside it.
