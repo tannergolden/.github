@@ -257,6 +257,16 @@ class DescriptionRule(unittest.TestCase):
                 wi.description_lines("Why.\n\n" + openers)
                 self.assertLess(time.monotonic() - start, 1)
 
+    def test_a_heading_of_long_emoji_runs_reads_fast(self):
+        # A pattern that repeats a group of emoji could backtrack for long on such a heading.
+        for text in (":Z:" * 30_000, ":Z: " * 30_000 + "x", "✅ " * 30_000 + "Validation"):
+            with self.subTest(text=text[:12]):
+                start = time.monotonic()
+                wi.names_validation(text)
+                self.assertLess(time.monotonic() - start, 1)
+        self.assertTrue(wi.names_validation(":Z: " * 30_000 + "validation :"))
+        self.assertFalse(wi.names_validation(":Z:" * 30_000 + "Validation"))
+
     def test_a_closing_fence_may_end_in_spaces_or_tabs(self):
         self.assertEqual(
             wi.description_lines("```\ncode\n```  \t\nafter"),

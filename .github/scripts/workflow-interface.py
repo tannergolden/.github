@@ -231,9 +231,23 @@ RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 # A list item, a quote, a table row or an HTML tag: it and the lines after it, up to a blank one,
 # are no paragraph an underline could make a heading.
 BLOCK = re.compile(r"^ {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))")
-# A Validation heading's text: the word, after any run of emoji, such as '✅ 🧪' or
-# ':white_check_mark:', and before any colon.
-VALIDATION = re.compile(r"(?:(?:[^\w\s]|:\w[\w+-]*:)+\s+)*Validation\s*:?", re.I)
+# A Validation heading's text: the word, in any case, after any run of emoji, such as '✅ 🧪' or
+# ':white_check_mark:', and before any colon. Each word before it is read on its own, so no
+# pattern repeats a group, which could backtrack for long.
+SHORTCODE = re.compile(r":\w[\w+-]*:")
+SYMBOLS = re.compile(r"[^\w\s]*")
+VALIDATION = re.compile(r"(?i:Validation)")
+
+
+def names_validation(text):
+    """Whether TEXT, a heading's text, names a Validation section."""
+    text = (text[:-1] if text.endswith(":") else text).rstrip()
+    emoji = text[:-10]
+    if not VALIDATION.fullmatch(text[-10:]) or emoji[:1].isspace():
+        return False
+    if emoji and not emoji[-1].isspace():
+        return False
+    return all(SYMBOLS.fullmatch(SHORTCODE.sub("", word)) for word in emoji.split())
 
 
 def headings(lines):
@@ -271,7 +285,7 @@ def validation_sections(lines):
     after its heading up to the next heading of its level or higher."""
     found, sections = headings(lines), []
     for n, (_, after, level, text) in enumerate(found):
-        if not VALIDATION.fullmatch(text):
+        if not names_validation(text):
             continue
         end = len(lines)
         for j in range(n + 1, len(found)):
