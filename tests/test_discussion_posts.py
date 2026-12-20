@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -490,8 +491,8 @@ class ReleasePost(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         self.assertTrue(
             announcement.startswith(
-                "**v2.0.0** of `x` is out, published on December 1, 2026. It holds 2 changes "
-                "since v1.4.0: 1 feature and 1 security fix."
+                "**v2.0.0** of `x` is out, published on 1 December 2026. It holds 2 changes "
+                "since v1.4.0: 1 security fix and 1 feature."
             )
         )
         self.assertIn("**It breaks compatibility.** Rename the token input (#12)", announcement)
@@ -500,7 +501,7 @@ class ReleasePost(unittest.TestCase):
         self.assertNotIn("What's Changed", announcement)
         self.assertNotIn("What changed", announcement)
         self.assertEqual(
-            section(body, "📅 When It Takes Effect"), "Now: it was published on December 1, 2026."
+            section(body, "📅 When It Takes Effect"), "Now: it was published on 1 December 2026."
         )
         action = section(body, "✅ Action Needed")
         self.assertIn("- The `token` input is now `app-token`; rename it in each caller.", action)
@@ -572,6 +573,21 @@ class ReleasePost(unittest.TestCase):
         fake, out = self.tag_push(draft=True)
         self.assertEqual(fake.mutations, [])
         self.assertIn("v2.0.0 has no published release yet", out)
+
+    def test_a_pre_release_tag_push_says_it_gets_no_announcement(self):
+        # A pre-release gets no post once published either, so the run says so rather than wait
+        # for its release. A hyphen before any build metadata marks one, as the release workflow
+        # reads a tag; a hyphen in build metadata alone does not.
+        for tag in ("v2.0.0-rc.1", "v2.0.0-rc.1+build.5"):
+            with self.subTest(tag=tag):
+                fake = self.fake(discussion_url=None)
+                _, out = run(fake, "push", {"ref": f"refs/tags/{tag}"})
+                self.assertIn("A pre-release gets no announcement.", out)
+                self.assertNotIn("has no published release yet", out)
+                self.assertEqual([p for p in fake.reads if "/releases/tags/" in p], [])
+                self.assertEqual(fake.mutations, [])
+        _, out = run(self.fake(discussion_url=None), "push", {"ref": "refs/tags/v2.0.0+build-5"})
+        self.assertIn("v2.0.0+build-5 has no published release yet", out)
 
     def test_a_tag_push_fails_when_github_will_not_say_whether_its_release_is_out(self):
         # Only a 404 means the tag has no release yet. A refused or failed read fails the run,
@@ -915,7 +931,7 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("#### 🔀 Changes merged (2)", message)
         self.assertIn("- Add a flag (#12)", message)
         self.assertIn(
-            "in November 2026 (November 1 to 30): 1 release and 2 changes merged, with 4 issues "
+            "in November 2026 (1 to 30 November): 1 release and 2 changes merged, with 4 issues "
             "opened and 2 closed",
             message,
         )
@@ -1028,6 +1044,25 @@ class MonthlySummary(unittest.TestCase):
         fake = self.quiet([self.bot(12, "chore(deps): 📦 bump x", ["type: chore"])], opened)
         run(fake, "schedule", {})
         self.assertEqual(fake.made("createDiscussion"), [])
+
+    def test_a_bot_shows_by_name_without_a_link_to_a_profile_it_lacks(self):
+        bot = self.bot(15, "chore(deps): 📦 bump x", ["type: chore"])
+        cases = [
+            ([pull(12, "feat: ✨ add a flag"), bot], "- Bump x (#15) by dependabot\\[bot\\], "),
+            ([bot], "These reached `Development`, all by dependabot\\[bot\\]. "),
+        ]
+        for merged, shown in cases:
+            with self.subTest(shown=shown):
+                fake = self.fake(merged)
+                fake.routes[f"repos/{REPO}/pulls"] = [dict(bot, created_at="2026-11-28T10:00:00Z")]
+                run(fake, "schedule", {}, POSTS="summary")
+                message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+                self.assertIn(shown, message)
+                self.assertIn(
+                    f"- [#15: Bump x]({SERVER}/{REPO}/pull/15) by dependabot\\[bot\\], open since",
+                    message,
+                )
+                self.assertNotIn(f"({SERVER}/dependabot", message)
 
     def test_a_new_summary_closes_the_one_before_it(self):
         fake = self.fake([pull(12, "feat: ✨ x")])
@@ -1248,6 +1283,23 @@ class Sweep(unittest.TestCase):
         )
 
 
+@contextlib.contextmanager
+def within(seconds):
+    """Fails the block if it runs longer than SECONDS. Python checks for signals while a regular
+    expression runs, so the alarm stops one that would run for hours."""
+
+    def late(signum, frame):
+        raise AssertionError(f"took longer than {seconds} seconds")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 class Helpers(unittest.TestCase):
     def test_subject_drops_the_type_scope_emoji_and_number(self):
         self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
@@ -1264,6 +1316,83 @@ class Helpers(unittest.TestCase):
         found = posts.sections(PULL_BODY)
         self.assertIn("risk & rollback", found)
         self.assertTrue(found["summary"].startswith("Renames"))
+
+    def test_a_date_reads_day_month_year_as_document_styling_sets(self):
+        self.assertEqual(posts.human_date("2026-12-06T09:00:00Z"), "6 December 2026")
+        self.assertEqual(posts.day_of("2026-12-13"), "13 December")
+
+    def test_a_title_shows_as_words_and_each_mention_in_it_is_broken(self):
+        # The title that showed a post adding what a title wrote: a mention and an image, and a
+        # bracket that closed the link the title stood in.
+        self.assertEqual(
+            posts.plain("fix] @alice ![x](https://t.example/p.png) [see"),
+            "fix\\] \\@\u200balice \\!\\[x\\]\\(https://t\\.example/p\\.png\\) \\[see",
+        )
+        # An @ after a letter or a digit starts no mention, so an email address stays whole.
+        self.assertEqual(posts.plain("from a@b.example"), "from a\\@b\\.example")
+
+    def test_copied_text_keeps_its_markdown_but_no_mention_or_tag(self):
+        self.assertEqual(
+            posts.prose(
+                "Thanks @alice, &#64;bob and @&#97;l: <img src=x> but **bold**, [a link](u), "
+                "`<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+                "```html\n<kept>\n```"
+            ),
+            "Thanks @\u200balice, @\u200bbob and @\u200b&#97;l: &lt;img src=x> but **bold**, "
+            "[a link](u), `<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+            "```html\n<kept>\n```",
+        )
+
+    def test_copied_code_and_addresses_stay_as_written(self):
+        # GitHub finds no mention in code or in an address, and a hidden character there would
+        # break a command or a link someone copies out of the post.
+        for written in (
+            "Run `npm install @scope/pkg`, not `&#64;scope`, first.",
+            "- Pin it:\n\n  ```sh\n  npm install @scope/pkg\n  ```",
+            "See [`@scope/pkg`](https://www.npmjs.com/package/@scope/pkg 'npm').",
+            "See <https://example.com/@name>.",
+            "See https://example.com/@name and www.example.com/@name.",
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(posts.prose(written), written)
+        # A mention in plain text, or in a link's text, is still broken.
+        self.assertEqual(
+            posts.prose("Thanks @alice for [@alice's fix](https://example.com/@alice)."),
+            "Thanks @\u200balice for [@\u200balice's fix](https://example.com/@alice).",
+        )
+
+    def test_code_or_an_address_github_may_read_as_text_gets_its_mentions_broken(self):
+        for written in (
+            # A code span can run on to the next line, so these backticks pair differently.
+            "`a\nb` @alice `c`",
+            # A | splits a table's cell, even in code or a link.
+            "| a | b |\n| - | - |\n| `x|@alice` | [y](z|@alice) |",
+            # A fenced code block ends with the list item it is in.
+            "- a\n  ```\n  b\n- @alice\n  ```",
+            # Four spaces make indented code, not a fence.
+            "    ```\n@alice",
+            # A link can't hold a link, and a bracket that opens none starts none.
+            "[<https://example.com>](@alice) and x](@alice)",
+            # Emphasis splits a web address before GitHub links it.
+            "https://example.com/_a_/@alice",
+        ):
+            with self.subTest(written=written):
+                self.assertNotIn("@alice", posts.prose(written))
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs an alarm to stop a slow run")
+    def test_a_long_or_crafted_line_is_read_in_seconds(self):
+        # A pull request's description can hold any of these. A pattern that could split a line
+        # more than one way, or read a run of backticks again for each backtick in it, took from
+        # 7 seconds to hours on one of them, and the post waited for it.
+        for written in (
+            "-  " * 40 + "x",
+            "1.   " * 30 + "x",
+            "`" * 30000 + "a" * 30000 + "`",
+            "x" + "`" * 30000 + "a" * 30000,
+            "-" * 60000 + "x",
+        ):
+            with self.subTest(written=written[:10]), within(seconds=2):
+                self.assertEqual(posts.prose(written), written)
 
 
 class TrialFindings(unittest.TestCase):
@@ -1298,8 +1427,26 @@ class TrialFindings(unittest.TestCase):
         ]
         self.assertEqual(
             [(name, [p["number"] for p in group]) for name, group in posts.grouped(pulls)],
-            [("Features", [2]), ("Security", [3]), ("Docs", [4]), ("Other changes", [1])],
+            [("Security", [3]), ("Features", [2]), ("Docs", [4]), ("Other changes", [1])],
         )
+
+    @needs_yq
+    def test_changes_group_in_the_order_the_release_notes_check_labels(self):
+        # The notes put a change in the first group whose label it carries, so a change with two
+        # "type:" labels lands in the same group in a post as in the notes.
+        notes = posts.parse_yaml((ROOT / ".github" / "release.yml").read_text("utf-8"))
+        categories = [c["labels"] for c in notes["changelog"]["categories"]]
+
+        def first(labels):
+            # The first group of the notes that names one of LABELS, or after them all for a
+            # group the notes leave out.
+            named = (i for i, c in enumerate(categories) for k in labels if f"type: {k}" in c)
+            return min(named, default=len(categories))
+
+        order = [(first(labels), name) for name, labels, _ in posts.GROUPS]
+        self.assertEqual(order, sorted(order, key=lambda o: o[0]))
+        both = pull(1, "fix(form): 🐛 name the field", ["type: bug", "type: accessibility"])
+        self.assertEqual(posts.group_of(both), "Accessibility")
 
 
 @needs_yq
@@ -1527,7 +1674,7 @@ class PostDetails(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         self.assertIn(
             "#### 📊 At a glance\n\n"
-            "- Published December 1, 2026, 30 days after v1.4.0 (November 1, 2026)\n"
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)\n"
             "- 2 pull requests from 2 people\n"
             "- 14 commits, 2 files changed: 105 lines added and 20 removed\n"
             "- 1 file to download, listed under Links",
@@ -1593,14 +1740,14 @@ class PostDetails(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            "#### 📊 In numbers\n\n| | November | October |\n| --- | ---: | ---: |\n"
+            "#### 📊 In numbers\n\n| Count | November | October |\n| --- | ---: | ---: |\n"
             "| Releases | 1 | 0 |\n| Changes merged | 2 | 5 |\n| Issues opened | 1 | 3 |\n"
             "| Issues closed | 0 | 0 |\n| Commits to `Development` | 9 | 4 |\n"
             "| Discussions started | 2 | 0 |",
             message,
         )
         self.assertIn(
-            "- Add a flag (#12) by [person12](https://github.com/person12), November 20", message
+            "- Add a flag (#12) by [person12](https://github.com/person12), 20 November", message
         )
         self.assertIn(
             "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
@@ -1619,11 +1766,11 @@ class PostDetails(unittest.TestCase):
         )
         self.assertIn(
             f"**🔃 Pull requests open (1)**\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
-            "[person50](https://github.com/person50), open since November 28, 2026",
+            "[person50](https://github.com/person50), open since 28 November 2026",
             message,
         )
         self.assertIn(
-            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due December 20, 2026",
+            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due 20 December 2026",
             message,
         )
         self.assertNotIn("Saves and shares search filters", message)
@@ -1739,7 +1886,7 @@ class AddsValue(unittest.TestCase):
         body = fake.made("updateDiscussion")[0]["body"]
         announcement = section(body, "📢 Announcement")
         self.assertIn(
-            "It is the first release. It holds 2 changes: 1 feature and 1 security fix.",
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
             announcement,
         )
         self.assertIn(
@@ -1800,7 +1947,7 @@ class AddsValue(unittest.TestCase):
             "v1.4.0; the rest ship in a later release.",
             message,
         )
-        self.assertIn("- Add a flag (#12), November 20", message)
+        self.assertIn("- Add a flag (#12), 20 November", message)
         self.assertNotIn(") by [solo]", message)
         links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
         self.assertIn("is%3Amerged+base%3ADevelopment+merged%3A", links)
@@ -1813,7 +1960,7 @@ class AddsValue(unittest.TestCase):
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
             f"No release this month: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
-            "published October 3, 2026.",
+            "published 3 October 2026.",
             message,
         )
 
@@ -1823,6 +1970,121 @@ class Wording(unittest.TestCase):
         self.assertEqual(posts.more(10, 13, "issue"), "\n\nAnd 3 more issues.")
         self.assertEqual(posts.more(5, 6, "file"), "\n\nAnd 1 more file.")
         self.assertEqual(posts.more(5, 5, "file"), "")
+
+
+@needs_yq
+class OutsideText(unittest.TestCase):
+    """Anyone can title an issue or a pull request, and write its description: a post shows a title
+    as words, and keeps the Markdown of text it copies, but neither can add a tag or a mention."""
+
+    # HOSTILE as a post shows it in a title, after its first letter: every mark escaped, and a
+    # zero-width space after the @, so the mention links and notifies nobody.
+    SHOWN = "\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\`"
+
+    def check(self, body):
+        """BODY holds no link to HOSTILE's address, no tag and no mention from it."""
+        self.assertNotIn("evil.example", body)
+        self.assertNotIn("@someone", body)
+        self.assertIsNone(re.search(r"(?<!\\)<img", body), body)
+
+    def test_every_title_in_a_release_post_shows_as_words(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        # A release with no notes, so the post lists every change too.
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = ""
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, f"feat(api)!: ✨ {HOSTILE}", ["semver: major"])
+        ]
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [
+            pull(13, f"feat(api): ✨ {HOSTILE}", ["type: deprecation"])
+        ]
+        run(fake, "release", release.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        self.check(body)
+        announcement = section(body, "📢 Announcement")
+        for shown in (
+            f"**It breaks compatibility.** X{self.SHOWN} (#12) changes how it works",
+            f"**It deprecates something.** X{self.SHOWN} (#13) still works",
+            f"#### 💥 Breaking changes\n\n**X{self.SHOWN}** ([#12]({SERVER}/{REPO}/pull/12))",
+            f"#### ⚠️ Deprecations\n\n**X{self.SHOWN}** ([#13]({SERVER}/{REPO}/pull/13))",
+            f"- X{self.SHOWN} ([#12]({SERVER}/{REPO}/pull/12))",
+            f"- X{self.SHOWN} ([#13]({SERVER}/{REPO}/pull/13))",
+        ):
+            self.assertIn(shown, announcement)
+        action = section(body, "✅ Action Needed")
+        self.assertIn(f"- X{self.SHOWN} (#12) breaks compatibility: its description", action)
+        self.assertIn(f"deprecates before the next major release: X{self.SHOWN}.", action)
+
+    def test_text_a_release_post_copies_keeps_its_markdown_but_no_mention_or_tag(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        body = (
+            "## 📝 Summary\n\n"
+            "Renames `token` for @someone, as &#64;someone asked, <img src=x> and `<kept>`.\n\n"
+            "## 💥 Risk & Rollback\n\n"
+            "- Every caller <b>breaks</b> until @someone renames `<input>`.\n\n"
+            "## 🧾 Footers\n\n"
+            "BREAKING CHANGE: ask @someone, not <img src=x>, about `token`.\n"
+        )
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], body)
+        ]
+        run(fake, "release", release.event())
+        posted = fake.made("updateDiscussion")[0]["body"]
+        self.assertIn(
+            "Renames `token` for @\u200bsomeone, as @\u200bsomeone asked, &lt;img src=x> and "
+            "`<kept>`.",
+            section(posted, "📢 Announcement"),
+        )
+        self.assertIn(
+            "From #12:\n\n- Every caller &lt;b>breaks&lt;/b> until @\u200bsomeone renames "
+            "`<input>`.",
+            section(posted, "👥 Who It Affects"),
+        )
+        self.assertIn(
+            "- Ask @\u200bsomeone, not &lt;img src=x>, about `token`.",
+            section(posted, "✅ Action Needed"),
+        )
+        self.check(posted)
+        self.assertNotIn("<b>", posted)
+
+    def test_every_title_and_milestone_in_a_summary_shows_as_words(self):
+        summary = MonthlySummary("run")
+        fake = rich(summary.fake([pull(12, f"feat: ✨ {HOSTILE}")]))
+        q = f"search/issues?q=repo:{REPO}"
+        fake.routes.update(
+            {
+                f"{q}+updated:{summary.SPAN}&sort=comments&order=desc&per_page=3": {
+                    "items": [issue(30, HOSTILE, comments=8)]
+                },
+                f"repos/{REPO}/pulls": [
+                    dict(pull(50, f"feat: ✨ {HOSTILE}"), created_at="2026-11-28T10:00:00Z")
+                ],
+                f"repos/{REPO}/milestones": [
+                    {
+                        "title": HOSTILE,
+                        "html_url": f"{SERVER}/{REPO}/milestone/1",
+                        "open_issues": 1,
+                        "closed_issues": 0,
+                    }
+                ],
+                f"repos/{REPO}/issues?labels=help%20wanted&state=open&per_page=10": [
+                    issue(3, HOSTILE)
+                ],
+            }
+        )
+        run(fake, "schedule", {}, POSTS="summary")
+        body = fake.made("createDiscussion")[0]["body"]
+        self.check(body)
+        message = section(body, "💬 Message")
+        for shown in (
+            f"- X{self.SHOWN} (#12), ",
+            f"- [#30: x{self.SHOWN}]({SERVER}/{REPO}/issues/30): 8 comments",
+            f"- [#50: X{self.SHOWN}]({SERVER}/{REPO}/pull/50) by ",
+            f"- [x{self.SHOWN}]({SERVER}/{REPO}/milestone/1): 0 of 1 issues closed",
+            f"- [#3: x{self.SHOWN}]({SERVER}/{REPO}/issues/3)",
+        ):
+            self.assertIn(shown, message)
 
 
 # An issue or a post's discussion, linked as the run's summary links it.
@@ -1966,6 +2228,14 @@ class RunSummary(unittest.TestCase):
                 {},
                 "Ran for the push of the tag `v2.0.0`. No published release was found for it, so "
                 "its post waits for one.",
+            ),
+            (
+                FakeGitHub(),
+                "push",
+                {"ref": "refs/tags/v2.0.0-rc.1"},
+                {},
+                "Ran for the push of the tag `v2.0.0-rc.1`. It is a pre-release, which gets no "
+                "announcement.",
             ),
             (
                 FakeGitHub(),

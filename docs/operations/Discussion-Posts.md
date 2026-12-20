@@ -135,8 +135,10 @@ the job posts the release post as a reply under it, without the form's checkboxe
 **On a pushed tag**, the job posts the tag's release the same way, when the
 [Release](../distribution/Release.md) workflow published it at once. A release that run's
 token publishes starts no run of its own, so the 🏷️ Release Tag caller calls this job after its
-`release` job. A tag whose release is missing or still a draft gets no post yet, and the summary
-says `No published release was found for it, so its post waits for one.` Publishing the draft then
+`release` job. A tag with a pre-release part, such as `v1.0.0-rc.4`, gets no post, and the summary
+says `It is a pre-release, which gets no announcement.` Any other tag whose release is missing or
+still a draft gets no post yet, and the summary says
+`No published release was found for it, so its post waits for one.` Publishing the draft then
 starts the run that posts it. Only a 404 means the release is not out yet. Any other error reading
 it fails the run, so a published release is never left unannounced.
 
@@ -186,8 +188,10 @@ and changes, and its message holds:
   discussions started.
 - **Releases**: each one published that month. In a month with none, a line after Coming up names
   the most recent release instead.
-- **Changes merged**: each change by group, with its author and day. Merged is not released, so it
-  names the month's releases that may hold some, and says the rest ship in a later release.
+- **Changes merged**: each change by group, with its author and day. The groups follow the release
+  notes' order, so a change labeled both `type: bug` and `type: accessibility` shows under
+  Accessibility, as it does there. Merged is not released, so it names the month's releases that
+  may hold some, and says the rest ship in a later release.
 - **Issues**: what the closed ones were closed as, and how many of those opened are still open.
 - **Most discussed**: up to three issues or pull requests updated that month with the most
   comments in all.
@@ -220,7 +224,19 @@ the gist of a pull request, never a copy of its description, its diff or the rel
   the merge.
 - **The release notes** stay on the release page, which the post links. The post lists every change
   only when the release has no notes.
-- **A person** shows as a link to their profile, not a mention, so nobody is notified.
+- **A person** shows as a link to their profile, not a mention. A bot, such as `dependabot[bot]`,
+  has no profile at its name, so it shows by name, without a link.
+- **A title**, of an issue, a pull request or a milestone, shows with its Markdown escaped, so it
+  can't add a link, an image or a tag.
+- **Text the post copies**, a lead, a Risk & Rollback point or a breaking-change footer, keeps its
+  Markdown, but an HTML tag in it shows as text, outside code.
+- **A mention** in a title or in copied text gets a zero-width space after its `@`, so nobody is
+  notified. An `@` after a letter or a digit, as in an email address, starts no mention, so it
+  stays as it is.
+- **Code and addresses** in copied text stay as written, so a command or a link still works when
+  copied: code spans, fenced code blocks, the address of a link or an image, and web addresses.
+  GitHub finds no mention in them. Where GitHub might read one as text, such as a code span that
+  may end on a later line, its mentions get the space too.
 
 A post warns rather than fails when the repository lacks its category, its form or a label the form
 names. So does a post whose form lacks a dropdown option it wants, or asks for what the job can't

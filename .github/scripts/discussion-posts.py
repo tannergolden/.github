@@ -74,6 +74,49 @@ SIGNATURE = re.compile(
     re.IGNORECASE,
 )
 FENCED = re.compile(r"\A(`{3,}|~{3,})[^\n]*\n(?P<inner>.*)\n\1[ \t]*\Z", re.DOTALL)
+# An @ that can start a mention. GitHub starts none after a letter or a digit, as in an email
+# address.
+MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=\S)")
+# An @ written as a character reference, which GitHub renders as an @ before it finds mentions.
+AT_REFERENCE = re.compile(r"&(?:#0*64|#[xX]0*40|commat);")
+# In a line of Markdown: a backslash escape or a code span, each kept as it is, or the start of
+# raw HTML, a tag, comment or declaration, but not an autolink such as <https://example.com>. A
+# code span starts only where a run of backticks starts, as GitHub reads one, so a long run of
+# backticks is tried once, not once for each backtick in it.
+RAW_HTML = re.compile(
+    r"\\[!-/:-@\[-`{-~]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
+    r"|<(?=[A-Za-z/!?])(?![A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>)"
+)
+# A line that opens a fenced code block: up to three spaces, then three or more backticks with no
+# backtick after them, or three or more tildes. The backticks are read as one run, so a long run
+# is checked once.
+OPENING = re.compile(r"( {0,3})(`{3,}(?!`)(?!.*`)|~{3,}).*")
+# A line that closes a fenced code block, if its fence matches the opening one.
+CLOSING = re.compile(r"([ \t]*)(`{3,}|~{3,})[ \t]*")
+# A line that may open or close a fenced code block in a block quote, a list or indented code.
+# Each list marker takes one space of its own, so a long run of markers and spaces can match one
+# way only, where trying every way to split it could take hours.
+FENCE_LIKE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t][ \t>]*)*(?:`{3,}(?!`)(?!.*`)|~{3,})")
+LIST_ITEM = re.compile(r" *(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+# A line that is, or may be, the row under a table's header, such as | --- | :-: |. Its first part
+# stops at the first -, so a long line is read once.
+DELIMITER = re.compile(r"[ \t>|:]*-[ \t>|:-]*")
+# In a line of Markdown outside a fenced code block, a part a post copies as written, as GitHub
+# finds no mention in it: a backslash escape but \@, a code span, an autolink, the address and
+# title after a link's or an image's text, or a web address, up to where GitHub might end it or
+# split the text around it. No part holds a backtick that is not its own.
+AS_WRITTEN = re.compile(
+    r"\\[!-/:-?\[-`{-~]"
+    r"|(?P<code>(?<!`)(?P<run>`+)(?!`).*?(?<!`)(?P=run)(?!`))"
+    r"|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>`\x7f]*>"
+    r"|(?<!\])(?P<open>!?\[)"
+    r"(?P<text>(?:[^\[\]\\`<]|\\[^`]|(?<!`)(?P<span>`+)(?!`)[^`]*(?P=span)(?!`))*)"
+    r"(?P<target>\]\([ \t]*(?:<[^<>\\`]*>|(?:[^\x00-\x20()<>\\`\x7f]|\\[!-_a-~]"
+    r"|\((?:[^\x00-\x20()<>\\`\x7f]|\\[!-_a-~])*\))*)"
+    r"""(?:[ \t]+(?:"[^"\\`]*"|'[^'\\`]*'|\([^()\\`]*\)))?[ \t]*\))"""
+    r"|(?<![^\s*_~(])(?:https?://[A-Za-z0-9-]+|www)(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?"
+    r"(?:[/?#](?:[^\s<>`*~\[\]\\&|_]|(?<=[A-Za-z0-9])_(?=[A-Za-z0-9]))*)?"
+)
 ROLLBACK = re.compile(r"\broll(?:ing|s|ed)?[ -]?back\b|\brevert", re.IGNORECASE)
 # A Risk & Rollback point for maintainers: where the change reaches when it merges, and any
 # step after the merge.
@@ -93,21 +136,24 @@ DONE = (
     ("closed", "closed", ("post", "posts")),
 )
 # The groups a change falls in, in the order posts list them: by its "type:" label, or else by the
-# type its Conventional Commits title gives.
+# type its Conventional Commits title gives. A change with two "type:" labels goes in the first
+# group here, which is the order .github/release.yml checks the same labels for the release notes:
+# a label added by hand, such as "type: accessibility", before the one its title adds. The groups
+# the notes leave out, refactors, tests and style, come last.
 GROUPS = (
+    ("Security", {"security"}, {"security"}),
+    ("Deprecations", {"deprecation"}, set()),
+    ("Accessibility", {"accessibility"}, set()),
     ("Features", {"feature"}, {"feat"}),
     ("Fixes", {"bug"}, {"fix"}),
-    ("Security", {"security"}, {"security"}),
     ("Performance", {"performance"}, {"perf"}),
-    ("Accessibility", {"accessibility"}, set()),
-    ("Deprecations", {"deprecation"}, set()),
+    ("Reverts", {"revert"}, {"revert"}),
     ("Docs", {"documentation"}, {"docs"}),
+    ("Build and CI", {"build", "ci"}, {"build", "ci"}),
+    ("Chores", {"chore"}, {"chore"}),
     ("Refactors", {"refactor"}, {"refactor"}),
     ("Tests", {"tests"}, {"test"}),
-    ("Build and CI", {"build", "ci"}, {"build", "ci"}),
     ("Style", {"style"}, {"style"}),
-    ("Reverts", {"revert"}, {"revert"}),
-    ("Chores", {"chore"}, {"chore"}),
 )
 OTHER = "Other changes"
 # The days at the start of a month on which a scheduled run posts the month before's summary if
@@ -187,6 +233,116 @@ def code(value):
 def text(value):
     """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
     return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+
+def unmentioned(value):
+    """VALUE with a zero-width space after each @ that can start a mention, so the mention links
+    and notifies nobody. GitHub finds mentions in a post as it renders, once Markdown has dropped
+    any backslash before the @, so escaping the @ alone is not enough."""
+    return MENTION.sub("@\u200b", value)
+
+
+def plain(value):
+    """A title from GitHub, such as an issue's, a pull request's or a milestone's, as a post shows
+    it: as text() does, so it adds no link, image or tag, and with each mention broken."""
+    return text(unmentioned(value))
+
+
+def prose(markdown):
+    """Markdown a post copies from GitHub, such as a pull request's lead: its formatting kept, each
+    mention broken, even one written as a character reference, and each HTML tag outside code
+    shown as text. Code, a link's address and a web address stay as written, so a command or a
+    link still works when copied: GitHub finds no mention in them. Where GitHub might read one as
+    text, such as a code span that may end on a later line, it is shown as text."""
+    lines = markdown.split("\n")
+    fences = fenced(lines) or [False] * len(lines)
+    shown, block = [], []
+    for line, in_code in zip(lines, fences, strict=True):
+        if in_code or not line.strip():
+            shown += shown_block(block) + [line]
+            block = []
+        else:
+            block.append(line)
+    return "\n".join(shown + shown_block(block))
+
+
+def fenced(lines):
+    """For each of LINES, whether GitHub shows it in a fenced code block, fences included, or None
+    where it might read a block's start or end otherwise: a fence in a block quote, a list item or
+    indented code, or a line that may end the list item a block is in. The text copied starts
+    outside any list, so a block before the first list item is in none."""
+    marks, fence, listed = [], None, False
+    for line in lines:
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
+        if fence:
+            if line.strip():
+                char, length, column = fence
+                closing = CLOSING.fullmatch(line)
+                closes = bool(closing) and closing[2][0] == char and len(closing[2]) >= length
+                # With a list item before the fence, COLUMN is the fence's indent: the item may
+                # hold the block and end it at a line indented less, and only the item's indent,
+                # which is unknown, says whether a fence indented four or more closes it.
+                if indent < column or column and closes and indent > 3:
+                    return None
+                if closes and indent <= 3:
+                    fence = None
+            marks.append(True)
+            continue
+        listed = listed or bool(LIST_ITEM.match(line))
+        opening = OPENING.fullmatch(line)
+        if opening:
+            fence = (opening[2][0], len(opening[2]), len(opening[1]) if listed else 0)
+        elif FENCE_LIKE.match(line):
+            return None
+        marks.append(bool(opening))
+    return marks
+
+
+def shown_block(lines):
+    """LINES of Markdown, with no blank line or fenced code block among them, as a post shows them.
+    A code span can run on to the next line, so once a line leaves a backtick unpaired, the lines
+    after it keep no code span. Where a delimiter row may make the lines a table, nothing that
+    holds a | is kept, since a | splits a table's cells, even in code."""
+    table = any(DELIMITER.fullmatch(line) for line in lines)
+    shown, unpaired = [], False
+    for line in lines:
+        done, odd = inline(line, spans=not unpaired, pipes=not table)
+        shown.append(done)
+        unpaired = unpaired or odd
+    return shown
+
+
+def inline(line, spans=True, pipes=True):
+    """LINE of Markdown as a post shows it, and whether it leaves a backtick unpaired. It keeps as
+    written each part AS_WRITTEN finds, but without SPANS no code span, nor a link with one in its
+    text, and without PIPES no part that holds a |. A link's text is shown as the rest is."""
+    shown, loose, unpaired, at = [], "", False, 0
+    while at < len(line):
+        part = AS_WRITTEN.match(line, at)
+        if (
+            part
+            and (pipes or "|" not in part[0])
+            and (spans or not part["code"] and "`" not in (part["text"] or ""))
+        ):
+            shown.append(outside_code(loose))
+            unpaired = unpaired or "`" in loose
+            if part["open"]:
+                words, _ = inline(part["text"], spans, pipes)
+                shown.append(part["open"] + words + part["target"])
+            else:
+                shown.append(part[0])
+            loose, at = "", part.end()
+        else:
+            loose += line[at]
+            at += 1
+    return "".join(shown) + outside_code(loose), unpaired or "`" in loose
+
+
+def outside_code(markdown):
+    """MARKDOWN outside code and addresses as a post shows it: each mention broken, even one
+    written as a character reference, and each HTML tag shown as text."""
+    markdown = unmentioned(AT_REFERENCE.sub("@", markdown))
+    return RAW_HTML.sub(lambda m: "&lt;" if m.group() == "<" else m.group(), markdown)
 
 
 def call_of(error):
@@ -463,15 +619,15 @@ def for_readers(risk):
 
 
 def human_date(stamp):
-    """An ISO date or time as a reader says it, such as December 13, 2026."""
+    """An ISO date or time as a reader says it, such as 13 December 2026."""
     day = datetime.date.fromisoformat(stamp[:10])
-    return f"{calendar.month_name[day.month]} {day.day}, {day.year}"
+    return f"{day.day} {calendar.month_name[day.month]} {day.year}"
 
 
 def day_of(stamp):
-    """An ISO date or time as a day within its month, such as December 13."""
+    """An ISO date or time as a day within its month, such as 13 December."""
     day = datetime.date.fromisoformat(stamp[:10])
-    return f"{calendar.month_name[day.month]} {day.day}"
+    return f"{day.day} {calendar.month_name[day.month]}"
 
 
 def plural(count, word, many=None):
@@ -652,7 +808,10 @@ class Run:
             return None
 
     def who(self, user):
-        """A link to a person's profile. A link, not an @mention, so nobody is notified."""
+        """A link to a person's profile. A link, not an @mention, so nobody is notified. A bot, such
+        as dependabot[bot], has no profile at its name, so it shows by name, without a link."""
+        if not self.is_person(user):
+            return text(user["login"])
         return f"[{user['login']}]({self.server}/{user['login']})"
 
     def link(self, discussion):
@@ -1049,9 +1208,15 @@ class Run:
 
     def release_for_tag(self, tag):
         """Announce the release of a pushed TAG if the release workflow published it at once. A
-        published release starts no run of its own when this run's token published it. Only a 404
-        means the tag has no release yet: any other error fails the run, rather than passing for
-        a release still to come and leaving a published one unannounced."""
+        published release starts no run of its own when this run's token published it. A
+        pre-release's tag, such as v1.0.0-rc.4, gets no announcement, so its release goes unread.
+        Only a 404 means the tag has no release yet: any other error fails the run, rather than
+        passing for a release still to come and leaving a published one unannounced."""
+        # A hyphen before any build metadata marks a pre-release, as the release workflow reads it.
+        if "-" in tag.split("+", 1)[0]:
+            print("A pre-release gets no announcement.")
+            self.notes.append("It is a pre-release, which gets no announcement.")
+            return
         try:
             release = self.api.first(f"repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}")
         except subprocess.CalledProcessError as error:
@@ -1142,7 +1307,7 @@ class Run:
         if breaking:
             highlights.append(
                 "**It breaks compatibility.** "
-                + listed(f"{subject(p['title'])} (#{p['number']})" for p in breaking)
+                + listed(f"{plain(subject(p['title']))} (#{p['number']})" for p in breaking)
                 + (" changes" if len(breaking) == 1 else " change")
                 + " how it works, so read Action Needed before you update."
             )
@@ -1156,7 +1321,7 @@ class Run:
         if deprecations:
             highlights.append(
                 "**It deprecates something.** "
-                + listed(f"{subject(p['title'])} (#{p['number']})" for p in deprecations)
+                + listed(f"{plain(subject(p['title']))} (#{p['number']})" for p in deprecations)
                 + " still works, and goes in the next major release."
             )
         announcement += highlights
@@ -1209,10 +1374,10 @@ class Run:
                 parts = []
                 for p in group:
                     by = f" by {self.who(p['user'])}" if self.is_person(p.get("user")) else ""
-                    text = lead_of(p)
+                    lead = prose(lead_of(p))
                     parts.append(
-                        f"**{subject(p['title'])}** ([#{p['number']}]({p['html_url']})){by}"
-                        + (f"\n\n{text}" if text else "")
+                        f"**{plain(subject(p['title']))}** ([#{p['number']}]({p['html_url']})){by}"
+                        + (f"\n\n{lead}" if lead else "")
                     )
                 announcement.append(f"#### {heading}\n\n" + "\n\n".join(parts))
 
@@ -1223,7 +1388,8 @@ class Run:
             for group_name, group in groups:
                 lines.append(f"\n**{GROUP_EMOJI[group_name]} {group_name}**\n")
                 lines += [
-                    f"- {subject(p['title'])} ([#{p['number']}]({p['html_url']}))" for p in group
+                    f"- {plain(subject(p['title']))} ([#{p['number']}]({p['html_url']}))"
+                    for p in group
                 ]
             announcement.append("\n".join(lines))
 
@@ -1250,7 +1416,7 @@ class Run:
             for p in breaking:
                 risk = for_readers(sections(p.get("body") or "").get("risk & rollback", ""))
                 if risk:
-                    impact.append(f"From #{p['number']}:\n\n{risk}")
+                    impact.append(f"From #{p['number']}:\n\n{prose(risk)}")
         elif security:
             impact.append(
                 "Anyone on an earlier version is exposed to the vulnerability it fixes until "
@@ -1262,16 +1428,16 @@ class Run:
                 "it suits you."
             )
 
-        action = [f"- {note}" for note in notes]
+        action = [f"- {prose(note)}" for note in notes]
         action += [
-            f"- {subject(p['title'])} (#{p['number']}) breaks compatibility: its description "
-            "says what to change."
+            f"- {plain(subject(p['title']))} (#{p['number']}) breaks compatibility: its "
+            "description says what to change."
             for p in breaking
             if not footers(p.get("body") or "")
         ]
         action += [
             f"- Move off what #{p['number']} deprecates before the next major release: "
-            f"{subject(p['title'])}."
+            f"{plain(subject(p['title']))}."
             for p in deprecations
         ]
         action += [
@@ -1539,7 +1705,7 @@ class Run:
             counts.append(plural(len(releases), "release"))
         counts.append(plural(len(merged), "change") + " merged")
         message = [
-            f"Here's what happened in `{self.name}` in {month} ({start:%B} 1 to {last.day}): "
+            f"Here's what happened in `{self.name}` in {month} (1 to {last.day} {start:%B}): "
             f"{listed(counts)}, with "
             f"{plural(len(opened), 'issue')} opened and {len(closed)} closed. This post sums it "
             "up for anyone who wasn't following along."
@@ -1565,8 +1731,8 @@ class Run:
         ]
         message.append(
             "#### 📊 In numbers\n\n"
-            f"| | {calendar.month_name[start.month]} | {before_name} |\n| --- | ---: | ---: |\n"
-            + "\n".join(rows)
+            f"| Count | {calendar.month_name[start.month]} | {before_name} |\n"
+            "| --- | ---: | ---: |\n" + "\n".join(rows)
         )
 
         if releases:
@@ -1598,7 +1764,7 @@ class Run:
             for group_name, group in grouped(merged):
                 lines.append(f"\n**{GROUP_EMOJI[group_name]} {group_name}**\n")
                 lines += [
-                    f"- {subject(p['title'])} (#{p['number']})"
+                    f"- {plain(subject(p['title']))} (#{p['number']})"
                     + ("" if one else f" by {self.who(p['user'])}")
                     + f", {day_of(p.get('closed_at') or p.get('merged_at') or span[:10])}"
                     for p in group
@@ -1645,7 +1811,7 @@ class Run:
                 f"Of the issues and pull requests updated in {start:%B}, these have the most "
                 "comments in all:\n\n"
                 + "\n".join(
-                    f"- [#{i['number']}: {i['title']}]({i['html_url']}): "
+                    f"- [#{i['number']}: {plain(i['title'])}]({i['html_url']}): "
                     f"{plural(i['comments'], 'comment')}"
                     for i in talked
                 )
@@ -1688,7 +1854,7 @@ class Run:
             coming.append(
                 f"**🔃 Pull requests open ({len(pulls)})**\n\n"
                 + "\n".join(
-                    f"- [#{p['number']}: {subject(p['title'])}]({p['html_url']}) by "
+                    f"- [#{p['number']}: {plain(subject(p['title']))}]({p['html_url']}) by "
                     f"{self.who(p['user'])}, open since {human_date(p['created_at'])}"
                     for p in shown
                 )
@@ -1704,7 +1870,7 @@ class Run:
             coming.append(
                 "**🎯 Milestones**\n\n"
                 + "\n".join(
-                    f"- [{m['title']}]({m['html_url']}): {m.get('closed_issues') or 0} of "
+                    f"- [{plain(m['title'])}]({m['html_url']}): {m.get('closed_issues') or 0} of "
                     f"{(m.get('closed_issues') or 0) + (m.get('open_issues') or 0)} issues closed"
                     + (f", due {human_date(m['due_on'])}" if m.get("due_on") else "")
                     for m in milestones
@@ -1726,7 +1892,9 @@ class Run:
         if wanted:
             take_part.append(
                 "These issues would welcome a hand:\n\n"
-                + "\n".join(f"- [#{i['number']}: {i['title']}]({i['html_url']})" for i in wanted)
+                + "\n".join(
+                    f"- [#{i['number']}: {plain(i['title'])}]({i['html_url']})" for i in wanted
+                )
             )
         if help_label:
             query = urllib.parse.quote(f'is:open label:"{help_label}"')
