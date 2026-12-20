@@ -1,10 +1,13 @@
 """Daily Upkeep: the Author answered step, run as the workflow runs it with a fake gh, in a
-repository with issues turned off and in one with them on."""
+repository with issues turned off and in one with them on, and the check Stale runs before
+actions/stale. Both jobs fail on an empty waiting label."""
 
+import json
+import subprocess
 import unittest
 
 from fake_api import needs_yq
-from fake_gh import route, run, step
+from fake_gh import WORKFLOWS, route, run, step
 
 ENV = {
     "REPOSITORY": "owner/repo",
@@ -18,6 +21,8 @@ WAITING_ISSUE = {
     "user": {"login": "ada"},
     "labels": [{"name": "status: needs info"}, {"name": "status: stale"}],
 }
+# An empty label, and one of only spaces, which actions/stale trims to empty.
+EMPTY = ("", " \t")
 
 
 @needs_yq
@@ -60,6 +65,52 @@ class AuthorAnswered(unittest.TestCase):
         self.assertTrue(result.called("DELETE", "labels/status%3A%20stale"), result.calls)
         self.assertTrue(result.called("POST", "labels[]=status: triage"), result.calls)
         self.assertIn("#3: its author answered, so it is back with triage.", result.log)
+
+    def test_an_empty_waiting_label_fails_before_any_call(self):
+        # With no label, every open item would list as waiting on its author.
+        for waiting in EMPTY:
+            with self.subTest(waiting=waiting):
+                routes = [
+                    route(r"^repos/owner/repo$", {"has_issues": True}),
+                    route(r"/issues\?state=open", [[WAITING_ISSUE]]),
+                ]
+                result = run(self.script, {**ENV, "WAITING": waiting}, routes)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(
+                    "::error title=Author answered::waiting-label must not be empty", result.log
+                )
+                self.assertEqual(result.calls, [])
+
+
+@needs_yq
+class Stale(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step("daily-upkeep.yml", "stale", "Check the waiting label")
+
+    def test_an_empty_waiting_label_fails_before_actions_stale_runs(self):
+        # actions/stale reads an empty only-labels as no filter, so it would close every quiet item.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / "daily-upkeep.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        steps = json.loads(out)["jobs"]["stale"]["steps"]
+        names = [s.get("name") for s in steps]
+        action = names.index("Warn about and close stale items")
+        self.assertLess(names.index("Check the waiting label"), action)
+        # With no condition of its own, the action runs only once every step before it passed.
+        self.assertNotIn("if", steps[action])
+        for waiting in EMPTY:
+            with self.subTest(waiting=waiting):
+                result = run(self.script, {"WAITING": waiting})
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn("::error title=Stale::waiting-label must not be empty", result.log)
+
+    def test_a_waiting_label_lets_actions_stale_run(self):
+        result = run(self.script, {"WAITING": "status: needs info"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.log, "")
 
 
 if __name__ == "__main__":

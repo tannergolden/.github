@@ -332,6 +332,7 @@ ABOVE = "A note from a person, above the layout."
 BELOW = "A note from a person, below the layout."
 START = "<!-- Laid out by the Bot Pull Requests workflow at "
 END = "<!-- End of the Bot Pull Requests layout."
+NOTES = "<!-- The bot's own notes."
 # A refusal from GitHub, on two lines, so the warning that names it has a break to escape.
 REFUSAL = "gh: Validation Failed (HTTP 422)\nbody is too long (maximum is 65536 characters)\n"
 # What gh says when the token may not write pull requests.
@@ -441,6 +442,81 @@ class LaidOutAgain(unittest.TestCase):
         self.assertNotIn("The old summary.", again)
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
+
+    def test_a_layout_at_its_head_commit_stays(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        result = self.lay_out(dependabot_pull(5, first, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: laid out already at aaaaaaaaaaaa, so it stays.", result.log)
+
+    def test_a_layout_from_before_the_validation_table_is_laid_out_again(self):
+        # Laid out at its head commit, but with the checks as bullets, as before the table.
+        old = (
+            f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nBumps it.\n\n## ✅ Validation\n\n"
+            "- This check runs against it on this pull request, and its checks list shows each "
+            "result: `lint`.\n\nNot verified: whatever these checks do not cover.\n\n"
+            f"<details>\n<summary>Dependabot's notes</summary>\n\n{DEPENDABOT_BODY}\n\n</details>\n"
+        )
+        result = self.lay_out(dependabot_pull(5, old, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "#5: its Validation section has no table, so it is laid out again.", result.log
+        )
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'a' * 64}. -->"), again[:200])
+        self.assertIn("\n| Check | Result | Ran on |\n", again)
+        self.assertNotIn("- This check runs", again)
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+        # Conventional commits fails the old description and passes the new one.
+        lint, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
+        for body, code in ((old, 1), (again, 0)):
+            checked = run(lint, {**LINT, "COMMITS": "1", "BODY": body}, commits)
+            self.assertEqual(checked.code, code, checked.log)
+
+    def test_the_notes_are_found_by_their_comment_whatever_the_fold_s_summary_says(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        self.assertIn(f"<summary>Dependabot's notes</summary>\n\n{NOTES}", first)
+        # The fold names the bot otherwise, as a person or a later release may write it.
+        edited = first.replace("Dependabot's notes</summary>", "dependabot[bot]'s notes</summary>")
+        result = self.lay_out(dependabot_pull(5, edited, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'b' * 64}. -->"), again[:200])
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+        self.assertEqual(again.count(NOTES), 1)
+
+    def test_notes_that_cannot_be_found_leave_the_description_as_it_is(self):
+        # A layout from before the comment, whose fold no longer names the bot as the job does.
+        old = (
+            f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nThe old summary.\n\n"
+            f"<details>\n<summary>Notes</summary>\n\n{DEPENDABOT_BODY}\n\n</details>\n"
+        )
+        result = self.lay_out(
+            dependabot_pull(5, old, "b" * 64), dependabot_pull(6, DEPENDABOT_BODY, "c" * 64)
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5), "it was laid out again without the bot's notes")
+        self.assertIn(
+            "::warning title=Bot pull requests::#5 was not laid out again: the bot's notes cannot "
+            "be found, since its fold holds neither the comment that opens them nor the summary "
+            "'Dependabot's notes'.",
+            result.log,
+        )
+        self.assertIsNotNone(written(result, 6))
+
+    def test_a_layout_with_no_notes_is_laid_out_again(self):
+        # A bot that writes no description gets no fold, so there are no notes to find.
+        first = written(self.lay_out(dependabot_pull(5, "", "a" * 64)), 5)
+        self.assertNotIn("<details>", first)
+        result = self.lay_out(dependabot_pull(5, first, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'b' * 64}. -->"), again[:200])
+        self.assertNotIn("<details>", again)
 
     def test_notes_too_long_for_github_are_cut_at_a_line_to_fit(self):
         # Notes the bot could write, under GitHub's limit alone but over it with the layout.

@@ -312,6 +312,22 @@ class AuthorAnswered(unittest.TestCase):
             "- **Triage label:** none set, so an answered issue takes none", result.summary
         )
 
+    def test_an_empty_waiting_label_fails_and_says_why(self):
+        result = self.answered(answered_routes([item(12)]), WAITING="")
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(result.calls, [])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Author answered: no waiting label\n"), result.summary
+        )
+        self.assertIn(
+            "The `waiting-label` input is empty, so no item can be told apart as waiting on its "
+            "author, and nothing was checked or changed. Leave the input out, or pass the label an "
+            "item waiting on its author carries, `status: needs info` by default.",
+            result.summary,
+        )
+        self.assertIn("- **Waiting label:** none set\n", result.summary)
+        self.assertNotIn("- **Checked:**", result.summary)
+
     def test_a_failed_call_fails_the_job_and_keeps_what_was_done(self):
         found = [
             route(r"/issues\?state=open&labels=", [[item(12), item(13)]]),
@@ -373,6 +389,31 @@ class AuthorAnswered(unittest.TestCase):
             result.summary,
         )
         self.assertIn("#13: took off 'status: needs info'.\n", result.log)
+
+    def test_a_label_gone_already_is_no_failure_and_is_said(self):
+        # A person took the label off #12 after the run listed it, so GitHub answers 404.
+        gone = route(
+            r"/issues/12/labels/status%3A%20needs%20info$",
+            method="DELETE",
+            status=1,
+            stderr="gh: Not Found (HTTP 404)",
+        )
+        found = item(12, labels=("status: needs info", "status: stale"))
+        result = self.answered([gone, *answered_routes([found, item(13)])])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "issues/12/labels/status%3A%20stale"))
+        self.assertTrue(result.called("POST", "issues/12/labels"))
+        self.assertTrue(result.called("DELETE", "issues/13/labels/status%3A%20needs%20info"))
+        self.assertTrue(
+            result.summary.startswith("### ✅ Author answered: 2 items handed back to triage\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "| Took off `status: stale`; `status: needs info` was gone already; put on "
+            "`status: needs triage` |",
+            result.summary,
+        )
+        self.assertIn("#12: 'status: needs info' was gone already.\n", result.log)
 
     def test_an_unexpected_error_still_leaves_a_summary(self):
         found = [route(r"/issues\?state=open&labels=", [[{"number": 12}]])]
@@ -546,6 +587,21 @@ class Stale(unittest.TestCase):
         self.assertIn(
             "actions/stale did not run, so nothing was marked stale or closed.", result.summary
         )
+
+    def test_an_empty_waiting_label_says_the_job_stopped_before_the_action(self):
+        # The check before the action failed on the empty label, so the action was skipped.
+        result = self.stale(OUTCOME="skipped", WAITING="")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Stale: no waiting label\n"), result.summary
+        )
+        self.assertIn(
+            "The `waiting-label` input is empty, and actions/stale reads an empty `only-labels` as "
+            "no filter, so it would warn about and close every quiet item. The job stopped before "
+            "the action ran, so nothing was marked stale or closed.",
+            result.summary,
+        )
+        self.assertIn("- **Waiting label:** none set\n", result.summary)
 
     def test_a_long_list_is_cut_and_the_log_lists_every_item(self):
         result = self.stale(staled=[(n, f"Item {n}") for n in range(1, 56)])
@@ -897,6 +953,37 @@ class BotPullRequests(unittest.TestCase):
         self.assertIn(
             "| Laid out again, since its head commit changed, keeping the text a person wrote "
             "above or below it |",
+            result.summary,
+        )
+
+    def test_a_layout_with_no_validation_table_is_laid_out_again_and_says_why(self):
+        bullets = "\n\n## ✅ Validation\n\n- This check runs against it.\n\nNot verified: it.\n"
+        result = self.lay_out(bot_routes([pull(5, body=MARKER.format(sha(5)) + bullets)]))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertIn(
+            "| Laid out again, since its Validation section had no table |", result.summary
+        )
+
+    def test_notes_that_cannot_be_found_leave_it_for_a_person(self):
+        # A layout whose fold has neither the comment that opens the notes nor its summary.
+        fold = "\n\n<details>\n<summary>Notes</summary>\n\nBumps a.\n\n</details>\n"
+        result = self.lay_out(bot_routes([pull(5, body=MARKER.format(sha(1)) + fold), pull(6)]))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "pulls/5"), result.calls)
+        self.assertTrue(result.called("PATCH", "pulls/6"), result.calls)
+        heading = "### ⚠️ Bot pull requests: notes not found in 1, 1 laid out\n"
+        self.assertTrue(result.summary.startswith(heading), result.summary)
+        self.assertIn(
+            "The run could not find the bot's notes in "
+            "[#5](https://github.com/owner/repo/pull/5), since the fold that holds them has "
+            "neither the comment that opens them nor the summary the layout gave it. It keeps the "
+            "description it had, rather than lose the notes.",
+            result.summary,
+        )
+        self.assertIn(
+            "| Left alone: the bot's notes cannot be found, since its fold holds neither the "
+            "comment that opens them nor the summary `Dependabot's notes` |",
             result.summary,
         )
 
