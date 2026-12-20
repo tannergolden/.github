@@ -7,11 +7,13 @@ import io
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
+from fake_gh import step
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "workflow-interface.py"
@@ -164,6 +166,158 @@ class Declared(unittest.TestCase):
         self.assertTrue(wi.declared("feat(x): ✨ a", "Why.\n\nBREAKING CHANGE: inputs moved"))
         self.assertFalse(wi.declared("feat(x): ✨ a!", "The BREAKING CHANGE: is not a footer"))
 
+    def test_a_footer_in_a_comment_or_a_code_fence_says_nothing(self):
+        # A reader never sees the one, and the other quotes a footer, such as an example commit's.
+        footer = "BREAKING CHANGE: the v1 endpoints are gone"
+        self.assertFalse(wi.declared("feat(x): ✨ a", f"Why.\n\n<!--\n{footer}\n-->"))
+        self.assertFalse(wi.declared("feat(x): ✨ a", f"Why.\n\n```text\n{footer}\n```"))
+        self.assertTrue(wi.declared("feat(x): ✨ a", f"```text\nx\n```\n<!-- x -->\n{footer}"))
+
+
+# The two blocks of the description rule, each from its first line to its last.
+RULE = {
+    "# The description rule: how": "# End of the description rule.\n",
+    "# The description rule's Validation sections.": (
+        "# End of the description rule's Validation sections.\n"
+    ),
+}
+
+
+def rule_block(text, first):
+    """The block of TEXT that starts with the line FIRST, up to its last line."""
+    start = text.index(first)
+    return text[start : text.index(RULE[first], start) + len(RULE[first])]
+
+
+class DescriptionRule(unittest.TestCase):
+    """The rule each place that reads a pull request's description reads it by. No step can import
+    a shared file, so Pull Request Checks and Pull Request Triage each hold a copy in their steps,
+    and each copy must match this script's word for word."""
+
+    @needs_yq
+    def test_each_workflow_holds_the_script_s_copy(self):
+        script = SCRIPT.read_text(encoding="utf-8")
+        checks = (
+            "pull-request-checks.yml",
+            "commit-lint",
+            "Check the title, description and commits",
+        )
+        triage = ("pull-request-triage.yml", "pr-labels", "Label by the title")
+        # Triage reads no heading, so it holds no copy of the Validation sections.
+        for place, blocks in ((checks, list(RULE)), (triage, list(RULE)[:1])):
+            run_script, _ = step(*place)
+            for first in blocks:
+                with self.subTest(workflow=place[0], block=first):
+                    self.assertEqual(run_script.count(first), 1)
+                    self.assertEqual(rule_block(run_script, first), rule_block(script, first))
+
+    def test_comments_are_taken_out_and_fences_marked(self):
+        body = "a <!-- b --> c\n<!--\nd\n-->e\r\n```html\n<!-- f\n```\ng"
+        self.assertEqual(
+            wi.description_lines(body),
+            [
+                ("a  c", False),
+                ("", False),
+                ("e", False),
+                ("```html", True),
+                ("<!-- f", True),
+                ("```", True),
+                ("g", False),
+            ],
+        )
+        self.assertEqual(wi.description_text(body), "a  c\n\ne\ng")
+
+    def test_an_unclosed_comment_at_a_line_s_start_hides_the_rest_fences_included(self):
+        self.assertEqual(wi.description_lines("a\n<!-- c\n```\nd"), [("a", False), ("", False)])
+
+    def test_an_opener_inside_a_line_hides_only_up_to_a_close_in_its_paragraph(self):
+        # It is inline HTML, which a later line of its paragraph may close. Past a blank line, the
+        # paragraph has ended, so a '-->' there closes nothing and the '<!--' is text.
+        self.assertEqual(
+            wi.description_lines("a <!-- b\nc --> d\ne"),
+            [("a ", False), (" d", False), ("e", False)],
+        )
+        self.assertEqual(
+            wi.description_lines("a <!-- b\n\nc --> d"),
+            [("a <!-- b", False), ("", False), ("c --> d", False)],
+        )
+
+    def test_an_opener_inside_a_line_that_nothing_closes_is_text(self):
+        # GitHub shows it, so the Validation section and the footer after it are read.
+        prose = "Why `<!--` matters.\n\n"
+        validation = "## Validation\n\nNot breaking: no input moved"
+        self.assertEqual(wi.not_breaking(prose + validation), "no input moved")
+        self.assertTrue(wi.declared("feat(x): ✨ a", prose + "BREAKING CHANGE: inputs moved"))
+
+    def test_a_body_of_unclosed_comment_openers_reads_fast(self):
+        # Were each '<!--' to read ahead for its '-->', 10,000 of them would take seconds.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                wi.description_lines("Why.\n\n" + openers)
+                self.assertLess(time.monotonic() - start, 1)
+
+    def test_a_heading_of_long_emoji_runs_reads_fast(self):
+        # A pattern that repeats a group of emoji could backtrack for long on such a heading.
+        for text in (":Z:" * 30_000, ":Z: " * 30_000 + "x", "✅ " * 30_000 + "Validation"):
+            with self.subTest(text=text[:12]):
+                start = time.monotonic()
+                wi.names_validation(text)
+                self.assertLess(time.monotonic() - start, 1)
+        self.assertTrue(wi.names_validation(":Z: " * 30_000 + "validation :"))
+        self.assertFalse(wi.names_validation(":Z:" * 30_000 + "Validation"))
+
+    def test_a_closing_fence_may_end_in_spaces_or_tabs(self):
+        self.assertEqual(
+            wi.description_lines("```\ncode\n```  \t\nafter"),
+            [("```", True), ("code", True), ("```  \t", True), ("after", False)],
+        )
+
+    def test_backticks_with_a_backtick_after_them_open_no_fence(self):
+        # A backtick fence's info string holds no backtick, but a tilde fence's may.
+        self.assertEqual(
+            wi.description_lines("```a`b\nafter\n~~~a`b\ncode\n~~~\nlast"),
+            [
+                ("```a`b", False),
+                ("after", False),
+                ("~~~a`b", True),
+                ("code", True),
+                ("~~~", True),
+                ("last", False),
+            ],
+        )
+
+    def test_headings_read_as_github_renders_them(self):
+        # A list item takes no underline, so its '---' is a rule, and four spaces make code.
+        body = "# A #\n## Validation:\nB\n===\n- c\n---\n  ### ✅ 🧪 Validation ###\n    # d\n**e**"
+        self.assertEqual(
+            wi.headings(wi.description_lines(body)),
+            [
+                (0, 1, 1, "A"),
+                (1, 2, 2, "Validation:"),
+                (2, 4, 1, "B"),
+                (6, 7, 3, "✅ 🧪 Validation"),
+            ],
+        )
+
+    def test_a_not_breaking_line_counts_under_each_validation_heading(self):
+        line = "Not breaking: no caller requires it yet."
+        for heading in (
+            "## Validation:",
+            "## ✅ 🧪 Validation",
+            "Validation\n---",
+            "Validation\n===",
+        ):
+            with self.subTest(heading=heading):
+                reason = wi.not_breaking(f"Why.\n\n{heading}\n\n{line}")
+                self.assertEqual(reason, "no caller requires it yet.")
+        for heading in ("**Validation**", "### Input validation", "Why.\nValidation\n---"):
+            with self.subTest(heading=heading):
+                self.assertIsNone(wi.not_breaking(f"{heading}\n\n{line}"))
+        # An underlined heading ends the section as any other of its level does.
+        body = f"## Validation\n\nNot verified: nothing.\n\nRisk\n----\n\n{line}"
+        self.assertIsNone(wi.not_breaking(body))
+
 
 @needs_yq
 class Repository(unittest.TestCase):
@@ -252,12 +406,31 @@ class Repository(unittest.TestCase):
         )
         code, log = self.run_main(base, title="ci(x)!: 👷 rename the check")
         self.assertEqual(code, 0, log)
-        code, log = self.run_main(base, body="Why.\n\nNot breaking: no caller requires it yet.")
+        body = "Why.\n\n## ✅ Validation\n\nNot breaking: no caller requires it yet."
+        code, log = self.run_main(base, body=body)
         self.assertEqual(code, 0, log)
         self.assertIn("Passed as not breaking: no caller requires it yet.", log)
-        code, log = self.run_main(base, body="Why.\r\n\r\nNot breaking: no caller requires it.\r\n")
+        body = "Why.\r\n\r\n## Validation\r\n\r\nNot breaking: no caller requires it.\r\n"
+        code, log = self.run_main(base, body=body)
         self.assertEqual(code, 0, log)
         self.assertIn("Passed as not breaking: no caller requires it.\n", log)
+
+    def test_a_not_breaking_line_counts_only_where_validation_shows_it(self):
+        # Pull Requests & Code Reviews puts the line in Validation. One in a comment, which a
+        # reader never sees, or in a code fence, which quotes it, says nothing.
+        self.write("shared.yml", self.reusable())
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job="Checks"))
+        line = "Not breaking: no caller requires it yet."
+        for body in (
+            f"Why.\n\n{line}\n\n## ✅ Validation\n\nNot verified: nothing.",
+            f"## ✅ Validation\n\n<!--\n{line}\n-->\n\nNot verified: nothing.",
+            f"## ✅ Validation\n\n```text\n{line}\n```\n\nNot verified: nothing.",
+        ):
+            with self.subTest(body=body):
+                code, log = self.run_main(base, body=body)
+                self.assertEqual(code, 1, log)
+                self.assertNotIn("Passed as not breaking", log)
 
     def test_a_promotion_lists_what_it_carries_and_passes(self):
         # Each change was judged on the topic pull request that brought it, and a promotion has

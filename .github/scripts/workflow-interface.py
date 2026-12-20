@@ -6,9 +6,11 @@ The interface of a reusable workflow is what a calling job depends on: its input
 secrets, the permissions the calling job must grant, and the names of its jobs, which name the
 checks a caller's rulesets require. A pull request says it is breaking with a '!' before the colon
 of its title or a 'BREAKING CHANGE:' footer in its description, as Conventional Commits sets, which
-Pull Request Labels turns into 'semver: major'. A line in the description that starts with
-'Not breaking:' and gives a reason passes a change the check would flag, such as renaming a job no
-caller requires, and the run lists what it passed.
+Pull Request Labels turns into 'semver: major'. A line in the description's Validation section that
+starts with 'Not breaking:' and gives a reason passes a change the check would flag, such as
+renaming a job no caller requires, and the run lists what it passed. The description is read as
+GitHub shows it, by the description rule below, so a line in an HTML comment or a code fence
+counts for neither.
 
 A promotion, or the back-merge, runs with PROMOTION=true. It carries only changes that topic pull
 requests brought, and each was judged when it merged, so the run lists them and passes: judging
@@ -151,9 +153,167 @@ def compare(old, new):
     return breaking, notes
 
 
+# The description rule: how a pull request's description reads, as GitHub shows it.
+# pull-request-checks.yml, pull-request-triage.yml and workflow-interface.py each hold this block
+# word for word, since no step of theirs can import a shared file, and test_workflow_interface.py
+# fails when a copy differs.
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def description_lines(body):
+    """BODY's lines as GitHub shows them, each with whether it sits in a code fence, the fence's
+    own lines included. An HTML comment is taken out. A '<!--' its line does not close hides all
+    up to the next '-->', or all that follows when none comes, where GitHub hides it: when it
+    starts its line, after up to three spaces, or when a later line of its paragraph closes it.
+    Any other is text, and so is a '<!--' in a code fence. No '<!--' reads ahead for its '-->',
+    so a body of many of them stays quick."""
+    raw = body.replace("\r\n", "\n").split("\n")
+    # For each line, the next line from it on that holds '-->', and the next blank one, read once
+    # from the end.
+    closer, blank = [len(raw)] * (len(raw) + 1), [len(raw)] * (len(raw) + 1)
+    for i in range(len(raw) - 1, -1, -1):
+        closer[i] = i if "-->" in raw[i] else closer[i + 1]
+        blank[i] = i if not raw[i].strip() else blank[i + 1]
+    lines, fence, hidden = [], "", False
+    for i, line in enumerate(raw):
+        at = 0
+        if hidden:
+            # The comment runs to the first '-->', and the rest of that line shows.
+            end = line.find("-->")
+            if end < 0:
+                continue
+            at, hidden = end + 3, False
+        else:
+            m = FENCE.match(line)
+            if m and not fence and m.group(1)[0] == "`" and "`" in line[m.end() :]:
+                # A backtick fence's info string holds no backtick, so this line opens none.
+                m = None
+            if fence or m:
+                # A fence ends at a line of its own mark alone, at least as long as the opening,
+                # though spaces or tabs may follow it.
+                if not fence:
+                    fence = m.group(1)
+                elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                    if not line.strip(" \t`~"):
+                        fence = ""
+                lines.append((line, True))
+                continue
+        kept = []
+        while (start := line.find("<!--", at)) >= 0:
+            kept.append(line[at:start])
+            end = line.find("-->", start + 4)
+            if end >= 0:
+                at = end + 3
+                continue
+            # Unclosed on its line, it is a comment where it starts the line or its paragraph
+            # closes it, and text anywhere else.
+            at = start
+            if (start <= 3 and not line[:start].strip(" ")) or closer[i + 1] < blank[i + 1]:
+                hidden, at = True, len(line)
+            break
+        lines.append(("".join(kept) + line[at:], False))
+    return lines
+
+
+def description_text(body):
+    """BODY's text as description_lines() gives it, less the lines in a code fence: the text a
+    line such as a 'BREAKING CHANGE:' footer is looked for in."""
+    return "\n".join(line for line, fenced in description_lines(body) if not fenced)
+
+
+# End of the description rule.
+
+# The description rule's Validation sections. pull-request-checks.yml and workflow-interface.py
+# each hold this block word for word, and test_workflow_interface.py fails when a copy differs.
+ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t](.*))?$")
+UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+# A list item, a quote, a table row or an HTML tag: it and the lines after it, up to a blank one,
+# are no paragraph an underline could make a heading.
+BLOCK = re.compile(r"^ {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))")
+# A Validation heading's text: the word, in any case, after any run of emoji, such as '✅ 🧪' or
+# ':white_check_mark:', and before any colon. Each word before it is read on its own, so no
+# pattern repeats a group, which could backtrack for long.
+SHORTCODE = re.compile(r":\w[\w+-]*:")
+SYMBOLS = re.compile(r"[^\w\s]*")
+VALIDATION = re.compile(r"(?i:Validation)")
+
+
+def names_validation(text):
+    """Whether TEXT, a heading's text, names a Validation section."""
+    text = (text[:-1] if text.endswith(":") else text).rstrip()
+    emoji = text[:-10]
+    if not VALIDATION.fullmatch(text[-10:]) or emoji[:1].isspace():
+        return False
+    if emoji and not emoji[-1].isspace():
+        return False
+    return all(SYMBOLS.fullmatch(SHORTCODE.sub("", word)) for word in emoji.split())
+
+
+def headings(lines):
+    """Each heading among LINES, as description_lines() gives them, as GitHub renders one: its
+    first line, the line after it, its level and its text. A line that starts with one to six '#'
+    is one, and so is a paragraph underlined with '=' for level 1 or '-' for level 2. A line in a
+    code fence is never one."""
+    found, start, carried = [], None, False
+    for i, (line, fenced) in enumerate(lines):
+        atx = None if fenced else ATX.match(line)
+        if fenced or atx or not line.strip():
+            start, carried = None, False
+            if atx:
+                # A run of '#' that ends the line after a space closes it, and is no part of it.
+                text = (atx.group(2) or "").strip(" \t")
+                bare = text.rstrip("#")
+                text = bare.rstrip(" \t") if not bare or bare[-1] in " \t" else text
+                found.append((i, i + 1, len(atx.group(1)), text))
+        elif start is not None and UNDERLINE.match(line):
+            text = " ".join(part.strip(" \t") for part, _ in lines[start:i])
+            found.append((start, i + 1, 1 if line.strip()[0] == "=" else 2, text))
+            start = None
+        elif RULE.match(line):
+            start, carried = None, False
+        elif BLOCK.match(line):
+            start, carried = None, True
+        elif start is None and not carried and not line.startswith(("    ", "\t")):
+            # Four spaces of indent start a code block, not a paragraph.
+            start = i
+    return found
+
+
+def validation_sections(lines):
+    """The lines of each Validation section among LINES, as description_lines() gives them: those
+    after its heading up to the next heading of its level or higher."""
+    found, sections = headings(lines), []
+    for n, (_, after, level, text) in enumerate(found):
+        if not names_validation(text):
+            continue
+        end = len(lines)
+        for j in range(n + 1, len(found)):
+            if found[j][2] <= level:
+                end = found[j][0]
+                break
+        sections.append(lines[after:end])
+    return sections
+
+
+# End of the description rule's Validation sections.
+
+
 def declared(title, body):
-    """Whether the pull request says it is breaking, as Conventional Commits marks it."""
-    return bool(BREAKING_TITLE.match(title or "") or BREAKING_FOOTER.search(body or ""))
+    """Whether the pull request says it is breaking, as Conventional Commits marks it: a '!' in
+    its title, or a 'BREAKING CHANGE:' footer in its description as the description rule reads
+    it."""
+    footer = BREAKING_FOOTER.search(description_text(body or ""))
+    return bool(BREAKING_TITLE.match(title or "") or footer)
+
+
+def not_breaking(body):
+    """The reason a 'Not breaking:' line in the description's Validation section gives, as the
+    description rule reads it, or None."""
+    sections = validation_sections(description_lines(body or ""))
+    text = "\n".join(line for section in sections for line, fenced in section if not fenced)
+    found = NOT_BREAKING.search(text)
+    return found.group(1) if found else None
 
 
 def git(*args):
@@ -208,10 +368,10 @@ def main():
         print("The pull request says it is breaking, so these changes are expected:")
         summary.append("Breaking, as the pull request says:")
     else:
-        reason = NOT_BREAKING.search(body or "")
+        reason = not_breaking(body)
         if reason:
-            print(f"Passed as not breaking: {reason.group(1)}")
-            summary.append(f"Passed as not breaking ({reason.group(1)}):")
+            print(f"Passed as not breaking: {reason}")
+            summary.append(f"Passed as not breaking ({reason}):")
         else:
             summary.append("Breaking, but the pull request does not say so:")
     for path, item in breaking:
@@ -219,15 +379,15 @@ def main():
         print(f"- {path}: {item}")
     with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
         out.write("\n".join(summary) + "\n")
-    passed = promotion or declared(title, body) or NOT_BREAKING.search(body or "")
+    passed = promotion or declared(title, body) or not_breaking(body)
     if breaking and not passed:
         for path, item in breaking:
             print(f"::error file={path},title=Workflow interface::{item}")
         print(
             "::error title=Workflow interface::These changes can break a caller. Mark the pull "
             "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' footer, "
-            "or, if no caller depends on what changed, add a line to the description that starts "
-            "with 'Not breaking:' and says why."
+            "or, if no caller depends on what changed, add a line to the description's Validation "
+            "section that starts with 'Not breaking:' and says why."
         )
         sys.exit(1)
 

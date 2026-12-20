@@ -585,10 +585,14 @@ jobs:
               return found, m
 
           def footer_block(body):
-              # The trailers are the last paragraph, when every line in it is 'Key: value'.
+              # The trailers are the last paragraph, when every line in it is 'Key: value', or when it
+              # holds a 'BREAKING CHANGE:' footer, so a footer wrapped onto a second line is named as
+              # such rather than missed.
               paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
-              if paragraphs and all(trailer.match(line) for line in paragraphs[-1].splitlines()):
-                  return paragraphs[:-1], paragraphs[-1].splitlines()
+              last = paragraphs[-1].splitlines() if paragraphs else []
+              if last and (all(trailer.match(line) for line in last)
+                           or any(line.startswith("BREAKING CHANGE: ") for line in last)):
+                  return paragraphs[:-1], last
               return paragraphs, []
 
           def check_breaking(m, body, strict):
@@ -598,6 +602,12 @@ jobs:
               _, footers = footer_block(body)
               if strict:
                   marked = [i for i, line in enumerate(footers) if line.startswith("BREAKING CHANGE: ")]
+                  # Each footer and trailer is one line, so any other line there is the rest of a
+                  # wrapped footer, or body text with no blank line between it and the footers.
+                  wrapped = [line for line in footers if not trailer.match(line)]
+                  if wrapped:
+                      found.append("has a line among its footers that is not 'Key: value'; each footer and trailer "
+                                   f"must be one line: {quoted(wrapped[0])}")
               else:
                   # A description is free-form until the squash merge, so its footer is matched loosely.
                   marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
@@ -611,12 +621,154 @@ jobs:
                   found.append("writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
               return found
 
+          # The description rule: how a pull request's description reads, as GitHub shows it.
+          # pull-request-checks.yml, pull-request-triage.yml and workflow-interface.py each hold this block
+          # word for word, since no step of theirs can import a shared file, and test_workflow_interface.py
+          # fails when a copy differs.
+          FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+          def description_lines(body):
+              """BODY's lines as GitHub shows them, each with whether it sits in a code fence, the fence's
+              own lines included. An HTML comment is taken out. A '<!--' its line does not close hides all
+              up to the next '-->', or all that follows when none comes, where GitHub hides it: when it
+              starts its line, after up to three spaces, or when a later line of its paragraph closes it.
+              Any other is text, and so is a '<!--' in a code fence. No '<!--' reads ahead for its '-->',
+              so a body of many of them stays quick."""
+              raw = body.replace("\r\n", "\n").split("\n")
+              # For each line, the next line from it on that holds '-->', and the next blank one, read once
+              # from the end.
+              closer, blank = [len(raw)] * (len(raw) + 1), [len(raw)] * (len(raw) + 1)
+              for i in range(len(raw) - 1, -1, -1):
+                  closer[i] = i if "-->" in raw[i] else closer[i + 1]
+                  blank[i] = i if not raw[i].strip() else blank[i + 1]
+              lines, fence, hidden = [], "", False
+              for i, line in enumerate(raw):
+                  at = 0
+                  if hidden:
+                      # The comment runs to the first '-->', and the rest of that line shows.
+                      end = line.find("-->")
+                      if end < 0:
+                          continue
+                      at, hidden = end + 3, False
+                  else:
+                      m = FENCE.match(line)
+                      if m and not fence and m.group(1)[0] == "`" and "`" in line[m.end() :]:
+                          # A backtick fence's info string holds no backtick, so this line opens none.
+                          m = None
+                      if fence or m:
+                          # A fence ends at a line of its own mark alone, at least as long as the opening,
+                          # though spaces or tabs may follow it.
+                          if not fence:
+                              fence = m.group(1)
+                          elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                              if not line.strip(" \t`~"):
+                                  fence = ""
+                          lines.append((line, True))
+                          continue
+                  kept = []
+                  while (start := line.find("<!--", at)) >= 0:
+                      kept.append(line[at:start])
+                      end = line.find("-->", start + 4)
+                      if end >= 0:
+                          at = end + 3
+                          continue
+                      # Unclosed on its line, it is a comment where it starts the line or its paragraph
+                      # closes it, and text anywhere else.
+                      at = start
+                      if (start <= 3 and not line[:start].strip(" ")) or closer[i + 1] < blank[i + 1]:
+                          hidden, at = True, len(line)
+                      break
+                  lines.append(("".join(kept) + line[at:], False))
+              return lines
+
+
+          def description_text(body):
+              """BODY's text as description_lines() gives it, less the lines in a code fence: the text a
+              line such as a 'BREAKING CHANGE:' footer is looked for in."""
+              return "\n".join(line for line, fenced in description_lines(body) if not fenced)
+
+
+          # End of the description rule.
+
+          # The description rule's Validation sections. pull-request-checks.yml and workflow-interface.py
+          # each hold this block word for word, and test_workflow_interface.py fails when a copy differs.
+          ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t](.*))?$")
+          UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+          RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+          # A list item, a quote, a table row or an HTML tag: it and the lines after it, up to a blank one,
+          # are no paragraph an underline could make a heading.
+          BLOCK = re.compile(r"^ {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))")
+          # A Validation heading's text: the word, in any case, after any run of emoji, such as '✅ 🧪' or
+          # ':white_check_mark:', and before any colon. Each word before it is read on its own, so no
+          # pattern repeats a group, which could backtrack for long.
+          SHORTCODE = re.compile(r":\w[\w+-]*:")
+          SYMBOLS = re.compile(r"[^\w\s]*")
+          VALIDATION = re.compile(r"(?i:Validation)")
+
+
+          def names_validation(text):
+              """Whether TEXT, a heading's text, names a Validation section."""
+              text = (text[:-1] if text.endswith(":") else text).rstrip()
+              emoji = text[:-10]
+              if not VALIDATION.fullmatch(text[-10:]) or emoji[:1].isspace():
+                  return False
+              if emoji and not emoji[-1].isspace():
+                  return False
+              return all(SYMBOLS.fullmatch(SHORTCODE.sub("", word)) for word in emoji.split())
+
+
+          def headings(lines):
+              """Each heading among LINES, as description_lines() gives them, as GitHub renders one: its
+              first line, the line after it, its level and its text. A line that starts with one to six '#'
+              is one, and so is a paragraph underlined with '=' for level 1 or '-' for level 2. A line in a
+              code fence is never one."""
+              found, start, carried = [], None, False
+              for i, (line, fenced) in enumerate(lines):
+                  atx = None if fenced else ATX.match(line)
+                  if fenced or atx or not line.strip():
+                      start, carried = None, False
+                      if atx:
+                          # A run of '#' that ends the line after a space closes it, and is no part of it.
+                          text = (atx.group(2) or "").strip(" \t")
+                          bare = text.rstrip("#")
+                          text = bare.rstrip(" \t") if not bare or bare[-1] in " \t" else text
+                          found.append((i, i + 1, len(atx.group(1)), text))
+                  elif start is not None and UNDERLINE.match(line):
+                      text = " ".join(part.strip(" \t") for part, _ in lines[start:i])
+                      found.append((start, i + 1, 1 if line.strip()[0] == "=" else 2, text))
+                      start = None
+                  elif RULE.match(line):
+                      start, carried = None, False
+                  elif BLOCK.match(line):
+                      start, carried = None, True
+                  elif start is None and not carried and not line.startswith(("    ", "\t")):
+                      # Four spaces of indent start a code block, not a paragraph.
+                      start = i
+              return found
+
+
+          def validation_sections(lines):
+              """The lines of each Validation section among LINES, as description_lines() gives them: those
+              after its heading up to the next heading of its level or higher."""
+              found, sections = headings(lines), []
+              for n, (_, after, level, text) in enumerate(found):
+                  if not names_validation(text):
+                      continue
+                  end = len(lines)
+                  for j in range(n + 1, len(found)):
+                      if found[j][2] <= level:
+                          end = found[j][0]
+                          break
+                  sections.append(lines[after:end])
+              return sections
+
+
+          # End of the description rule's Validation sections.
+
           # Validation as Pull Requests & Code Reviews lays it out, so a person, a bot or a script
           # can write it and a script can read it back: a table of Check, Result and Ran on, then
-          # a closing 'Not verified:' line. Its heading may carry an emoji, as the template's does.
-          validation_heading = re.compile(r"^#{1,6}\s+(?:\S+\s+)?Validation\s*$", re.I)
-          any_heading = re.compile(r"^(#{1,6})\s")
-          fence_line = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+          # a closing 'Not verified:' line.
           result_form = re.compile(r"^(Pass|Fail|Fixed|Pending|Skipped|Not run)(?:: *(.*))?$")
           ran_on_form = re.compile(r"^(`?)[0-9a-f]{7,64}\1$", re.I)
           listed_not_breaking = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not breaking\b[*_]*:")
@@ -667,30 +819,12 @@ jobs:
               return found
 
           def check_validation(body):
-              """The problems in the layout of each Validation section of BODY, once its HTML comments,
-              such as the template's guidance, are taken out. A section runs to the next heading of its
-              level or higher. A line inside a code fence is never a heading, a table row or a closing
-              line, but it is the last line when a fence ends the section."""
-              lines, fence = [], ""
-              for line in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
-                  m = fence_line.match(line)
-                  fenced = bool(fence or m)
-                  if m and not fence:
-                      fence = m.group(1)
-                  elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip(" `~"):
-                      fence = ""
-                  lines.append((line, fenced))
+              """The problems in the layout of each Validation section of BODY, read by the description
+              rule, so its HTML comments, such as the template's guidance, are taken out. A line inside
+              a code fence is never a heading, a table row or a closing line, but it is the last line
+              when a fence ends the section."""
               found = []
-              for start, (line, fenced) in enumerate(lines):
-                  if fenced or not validation_heading.match(line):
-                      continue
-                  level, end = len(any_heading.match(line).group(1)), len(lines)
-                  for i in range(start + 1, len(lines)):
-                      m = any_heading.match(lines[i][0])
-                      if m and not lines[i][1] and len(m.group(1)) <= level:
-                          end = i
-                          break
-                  section = lines[start + 1 : end]
+              for section in validation_sections(description_lines(body)):
                   at = next((i for i, (l, f) in enumerate(section) if not f and l.lstrip().startswith("|")), None)
                   if at is None:
                       found.append("the Validation section has no table; add one with the columns Check, Result and Ran on")
@@ -740,9 +874,10 @@ jobs:
           found, m = check_title(title, None if pr_exempt else pr_length)
           for item in found:
               problem("Pull request", "Title", f"title {item}", item)
-          for item in check_breaking(m, body, strict=False):
+          for item in check_breaking(m, description_text(body), strict=False):
               problem("Pull request", "Description", item)
-          if require_body and not body.strip():
+          # Empty as GitHub shows it: a description of only HTML comments shows nothing.
+          if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
           if require_validation:
               for item in check_validation(body):

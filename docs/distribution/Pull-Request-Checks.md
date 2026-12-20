@@ -117,23 +117,38 @@ summary's **Rules** line shows what held on the run. It applies the standard thi
   less those characters, or to `max-pull-request-title-length` where that is lower. With the
   defaults, a pull request's title holds at most 65 characters up to pull request 999, and one
   fewer for each digit past three.
+- **The description** is read as GitHub shows it. HTML comments, such as the template's guidance,
+  are left out. A `<!--` that starts a line, after up to three spaces, hides all up to the next
+  `-->`, or all that follows when none comes, as GitHub hides it. One later in a line that its
+  line does not close hides up to a `-->` on a later line of its paragraph, and is text when there
+  is none. A line in a code fence is code: it is never a footer, a heading or a line Validation
+  reads, and a `<!--` in it hides nothing.
+  [Pull Request Triage](Pull-Request-Triage.md#type-and-semver-labels) and the
+  [breaking-change check](Versioning-&-Rollout.md#-the-breaking-change-check) read it the same way.
 - **A breaking change** needs both a `!` and a `BREAKING CHANGE:` footer. In a commit, the footer
   must sit in the last paragraph, where every line reads `Key: value`, as the first of those lines.
-  In the description, which is free-form until the squash merge, a line anywhere that starts
-  `BREAKING CHANGE:` counts. A key written `BREAKING-CHANGE:` fails.
+  Each footer and trailer is one line, so a footer wrapped onto a second line fails as such.
+  In the description, which is free-form until the squash merge, a line anywhere outside a comment
+  or a code fence that starts `BREAKING CHANGE:` counts. A key written `BREAKING-CHANGE:` fails.
 - **A body** is what a commit holds between its title and its trailers, so a commit with only those
-  has none. The description must not be empty.
-- **Validation** is the description's section headed `Validation`, with or without an emoji. It
-  must take the shape [Validation][validation] sets, so a person, a bot or a script can write it
+  has none. The description must not be empty as GitHub shows it, so one of only HTML comments
+  fails.
+- **Validation** is the description's section under a heading that reads `Validation`, after any
+  run of emoji and with or without a colon, as GitHub renders headings. `## Validation`,
+  `## ✅ 🧪 Validation` and `### Validation:` each count, at any level from `#` to `######`, and
+  so does `Validation` underlined with `===`, a level 1 heading, or `---`, a level 2 one.
+  `**Validation**` does not, since bold text is no heading, and neither does a heading with a
+  word before `Validation`, such as `### Input validation`. The section must take the shape
+  [Validation][validation] sets, so a person, a bot or a script can write it
   and a script can read it back. Its first table has the columns `Check`, `Result` and `Ran on`,
   in that order, a delimiter row and at least one row of three cells, none empty. A `|` inside a
   cell is written `\|`. Each Result starts with `Pass`, `Fail`, `Fixed`, `Pending`, `Skipped` or
   `Not run`, and any detail follows a colon: `Skipped` and `Not run` must give the reason there.
   Each Ran on is a commit ID of 7 to 64 hex characters, or `Head`. A `Not breaking:` line must be
-  a plain line, not a list item, since the breaking-change check reads only a line that starts
-  so. The section's last line must start `Not verified:`. HTML comments, such as the template's
-  guidance, are left out first, and so is a rule such as `---` under the closing line. The
-  section runs to the next heading of its level or higher.
+  a plain line in this section, not a list item, since the breaking-change check reads only such a
+  line. The section's last line must start `Not verified:`. A rule such as `---` under it, after a
+  blank line, is left out, but right under it, `---` makes the line a heading. The section runs to
+  the next heading of its level or higher.
   A description with no Validation section is not checked, and `require-validation: false` turns
   the rule off.
 
@@ -312,9 +327,10 @@ or description by editing the pull request, and its checks run again.
 | `marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer`                                 | The title has a `!`, but no footer says what breaks                                                                                  | Add the footer, or drop the `!` if nothing breaks                                                                                                                                                                             |
 | `has a 'BREAKING CHANGE:' footer but no '!' before the colon`                                           | A footer marks a break the title does not                                                                                            | Add the `!` right before the colon, or drop the footer                                                                                                                                                                        |
 | `the 'BREAKING CHANGE:' footer is not the first footer`                                                 | Another trailer sits above it in the commit's last paragraph                                                                         | Move it to the top of the trailers                                                                                                                                                                                            |
+| `has a line among its footers that is not 'Key: value'; each footer and trailer must be one line: '…'`  | The last paragraph holds a `BREAKING CHANGE:` footer and a line that is not `Key: value`, such as the rest of a wrapped footer       | Write each footer and trailer on one line, and leave a blank line between the body and the footers                                                                                                                            |
 | `writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space`                                | The key holds a hyphen                                                                                                               | Write `BREAKING CHANGE:`, with a space                                                                                                                                                                                        |
 | `has no body saying why`                                                                                | The commit holds only a title, or a title and its trailers                                                                           | Reword it with a body that says why, as [The Body][body] sets out                                                                                                                                                             |
-| `the description is empty, and it is the record the squash commit links to`                             | The pull request has no description                                                                                                  | Write one, as [The Title & Body][title-body] sets out                                                                                                                                                                         |
+| `the description is empty, and it is the record the squash commit links to`                             | The pull request has no description, or one of only HTML comments, which GitHub hides                                                | Write one, as [The Title & Body][title-body] sets out                                                                                                                                                                         |
 | `the Validation section has no table; add one with the columns Check, Result and Ran on`                | The Validation section holds no line that starts with `\|`                                                                           | Lay the evidence out as a table, as [Validation][validation] sets                                                                                                                                                             |
 | `the Validation table's header is not 'Check \| Result \| Ran on'; name its three columns so: '…'`      | The first table's header names other columns, or puts them in another order                                                          | Head it `\| Check \| Result \| Ran on \|`                                                                                                                                                                                     |
 | `the Validation table has no delimiter row; put '\| --- \| --- \| --- \|' under its header`             | The line under the header is not three cells of hyphens, so it is no table                                                           | Add the delimiter row under the header                                                                                                                                                                                        |
@@ -325,7 +341,7 @@ or description by editing the pull request, and its checks run again.
 | `a Validation row says … with no reason; give it after ': ': '…'`                                       | A `Skipped` or `Not run` result gives no reason                                                                                      | Say why after the colon, such as `Not run: needs a live token`                                                                                                                                                                |
 | `a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran on: '…'`           | The Ran on cell holds something else, such as `latest` or a branch name                                                              | Name the commit the row ran on, by its ID, or `Head` for a check on the pull request itself                                                                                                                                   |
 | `'Not breaking:' is a list item in Validation; write it as a plain line, …`                             | A `-`, `*`, `+` or number comes before `Not breaking:`                                                                               | Write it as a line of its own that starts `Not breaking:`                                                                                                                                                                     |
-| `the Validation section does not end with a plain 'Not verified:' line; end it with one …`              | Its last line is something else, such as a list item, a line wrapped from the one above, or the template's bare `Not verified:`      | End it with one line that starts `Not verified:`, or `Not verified: nothing.`                                                                                                                                                 |
+| `the Validation section does not end with a plain 'Not verified:' line; end it with one …`              | Its last line is something else, such as a list item, a line wrapped from the one above, or the template's bare `Not verified:`      | End it with one line that starts `Not verified:`, or `Not verified: nothing.`, close any line-start `<!--` above it with `-->`, as GitHub hides all after an unclosed one, and leave a blank line above any `---` under it    |
 | `Could not compare the base with …, so the commits this pull request carries from it are checked too.`  | Comparing the base with that long-lived branch failed, and not because the branch is missing                                         | Leave it while the check passes. Otherwise run the job again, so the commits that branch holds are left out                                                                                                                   |
 | `'…' is not '<type>/<topic>' in lowercase words joined by hyphens, such as feat/sign-in-page`           | The head branch's name breaks the form                                                                                               | Push the work to a branch named as [Naming][naming] sets, and open the pull request from it. Renaming a pull request's head branch closes it                                                                                  |
 | `'…' starts with '…', which is not one of: …`                                                           | The name starts with a type the error does not list                                                                                  | Push the work to a branch with a type the list names, and open the pull request from it                                                                                                                                       |

@@ -4,6 +4,7 @@ Development into Experimental, whose squash commits hold only a title and traile
 that tries to start a workflow command of its own."""
 
 import re
+import time
 import unittest
 from pathlib import Path
 
@@ -187,6 +188,41 @@ class Validation(unittest.TestCase):
             "Ran on",
         )
 
+    def test_each_heading_github_renders_is_read(self):
+        # Any run of emoji, a colon, a closing run of '#', or an underline of '-'.
+        for heading in (
+            "## Validation:",
+            "## ✅ 🧪 Validation",
+            "## :white_check_mark: Validation",
+            "  ### Validation ###",
+            "Validation\n----------",
+        ):
+            with self.subTest(heading=heading):
+                self.assert_fails(
+                    described(table="- Unit tests pass.\n", heading=heading),
+                    "the Validation section has no table; add one with the columns Check, Result "
+                    "and Ran on",
+                )
+        # An underline of '=' makes a level 1 heading.
+        self.assert_fails(
+            "Why.\n\nValidation\n==========\n\n- Unit tests pass.\n\nNot verified: nothing.\n",
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
+    def test_bold_text_or_another_heading_is_not_the_section(self):
+        # '**Validation**' is bold text, and '### Input validation' heads some other section. A
+        # paragraph of two lines makes one heading of both, and a list item takes no underline.
+        for heading in (
+            "**Validation**",
+            "### Input validation",
+            "Why.\nValidation\n---",
+            "- Validation\n---",
+        ):
+            with self.subTest(heading=heading):
+                result = self.lint(described(table="- Unit tests pass.\n", heading=heading))
+                self.assertEqual(result.code, 0, result.log)
+
     def test_the_template_s_comment_is_left_out(self):
         template = TEMPLATE.read_text(encoding="utf-8")
         section = template.split("## ✅ Validation", 1)[1].split("\n## ", 1)[0]
@@ -196,6 +232,59 @@ class Validation(unittest.TestCase):
         # After the closing line too, where its last line would end the section.
         result = self.lint(described(closing=f"{CLOSING}\n\n{comment}"))
         self.assertEqual(result.code, 0, result.log)
+
+    def test_an_unclosed_comment_hides_the_rest(self):
+        # GitHub hides all that follows a '<!--' that starts a line and no '-->' closes, so a
+        # reader sees no closing line.
+        self.assert_fails(
+            described(closing="<!-- a note\nNot verified: a real release."),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
+    def test_a_comment_opener_in_a_code_fence_is_code(self):
+        # A fence shows a '<!--' as it is, so the Validation section after it is still read.
+        fenced = "```html\n<!-- the template's guidance\n```\n\n"
+        self.assert_fails(
+            fenced + described(table="- Unit tests pass.\n"),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
+    def test_a_body_of_unclosed_comment_openers_finishes_fast(self):
+        # Matched with a regular expression, each '<!--' read on to the end of the body for a
+        # '-->', so 10,000 of them took about two seconds. Each kind is read in one pass: at a
+        # line's start or inside a line, in a row or one a line.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                result = self.lint("Why.\n\n" + openers)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertLess(time.monotonic() - start, 1)
+
+    def test_an_opener_inside_a_line_that_nothing_closes_is_text(self):
+        # Inside a line, with no '-->' in its paragraph, a '<!--' is text, so GitHub shows the
+        # section after it.
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(table="- Unit tests pass.\n"),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
+
+    def test_an_opener_inside_a_line_closed_later_in_its_paragraph_is_a_comment(self):
+        # The comment runs on to the next line, so the closing line shows without it.
+        result = self.lint(described(closing=f"{CLOSING} <!-- a note\nthat runs on -->"))
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_an_opener_inside_a_line_closed_after_a_blank_line_is_text(self):
+        # A blank line ends its paragraph, so the '-->' under it closes nothing.
+        comment = "<!-- a note -->\n\n"
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(table="- Unit tests pass.\n", comment=comment),
+            "the Validation section has no table; add one with the columns Check, Result and "
+            "Ran on",
+        )
 
     def test_the_template_s_empty_skeleton_fails_until_filled_in(self):
         template = TEMPLATE.read_text(encoding="utf-8")
@@ -316,12 +405,106 @@ class Validation(unittest.TestCase):
             result = self.lint(described(closing=f"{CLOSING}\n\n{rule}"))
             self.assertEqual(result.code, 0, result.log)
 
+    def test_a_rule_right_under_the_closing_line_makes_it_a_heading(self):
+        # With no blank line above it, '---' underlines the paragraph, which GitHub renders as a
+        # heading that ends the section.
+        self.assert_fails(
+            described(closing=f"{CLOSING}\n---"),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
     def test_a_section_that_does_not_end_with_not_verified_fails(self):
         self.assert_fails(
             described(closing="- Not verified: a real release."),
             "the Validation section does not end with a plain 'Not verified:' line; end it with "
             "one naming what nobody checked, or 'Not verified: nothing.': "
             "'- Not verified: a real release.'",
+        )
+
+
+@needs_yq
+class EmptyDescription(unittest.TestCase):
+    def test_a_description_of_only_comments_is_empty(self):
+        # GitHub hides each comment, so the record the squash commit links to shows nothing.
+        script, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, WITH_BODY)))]
+        body = "<!-- Why it changes. -->\n\n<!--\nThe template's guidance.\n-->\n"
+        result = run(script, {**LINT, "COMMITS": "1", "BODY": body}, routes)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error title=Commit lint::Pull request: the description is empty, and it is the "
+            "record the squash commit links to\n",
+            result.log,
+        )
+
+
+@needs_yq
+class BreakingChange(unittest.TestCase):
+    """A breaking change as Conventional Commits marks it: a '!' before the title's colon and a
+    'BREAKING CHANGE:' footer. The description's footer is read by the description rule."""
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+        )
+
+    def errors(self, title="feat(checks): ✅ try a spike", body="Why.", message=WITH_BODY):
+        """The problems the check finds, as the log's errors name them."""
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, message)))]
+        env = {**LINT, "COMMITS": "1", "TITLE": title, "BODY": body}
+        prefix = "::error title=Commit lint::"
+        log = run(self.script, env, routes).log
+        return [line[len(prefix) :] for line in log.splitlines() if line.startswith(prefix)]
+
+    def test_a_footer_after_an_opener_inside_a_line_that_nothing_closes_is_read(self):
+        # GitHub shows such a '<!--' as text, so the footer under it shows too.
+        body = "Why `<!--` matters.\n\nBREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.errors("feat(checks)!: ✅ try a spike", body), [])
+        self.assertEqual(
+            self.errors(body=body),
+            ["Pull request: has a 'BREAKING CHANGE:' footer but no '!' before the colon"],
+        )
+
+    def test_a_footer_in_a_comment_or_a_code_fence_is_no_footer(self):
+        # A reader never sees the one, and the other quotes a footer, such as an example commit's.
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.errors("feat(checks)!: ✅ try a spike", f"Why.\n\n{footer}"), [])
+        for body in (f"Why.\n\n<!--\n{footer}\n-->", f"Why.\n\n```text\n{footer}\n```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.errors(body=body), [])
+                self.assertEqual(
+                    self.errors("feat(checks)!: ✅ try a spike", body),
+                    [
+                        "Pull request: marks a breaking change with '!' but has no "
+                        "'BREAKING CHANGE:' footer"
+                    ],
+                )
+
+    def test_a_wrapped_footer_is_named_as_wrapped(self):
+        # It was taken for no footer: named as missing beside a '!', and passed with no '!'.
+        footers = f"BREAKING CHANGE: the foo input is\n  renamed to bar\n{TRAILERS}"
+        wrapped = (
+            "Commit eeeeeeeeeeee: has a line among its footers that is not 'Key: value'; each "
+            "footer and trailer must be one line: 'renamed to bar'"
+        )
+        message = f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+        self.assertEqual(self.errors(message=message), [wrapped])
+        message = f"feat(checks): ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+        self.assertEqual(
+            self.errors(message=message),
+            [
+                wrapped,
+                "Commit eeeeeeeeeeee: has a 'BREAKING CHANGE:' footer but no '!' before the colon",
+            ],
+        )
+        # Footers are no body, so a commit that holds only those has none.
+        message = f"feat(checks)!: ✅ try a spike\n\n{footers}"
+        self.assertEqual(
+            self.errors(message=message), [wrapped, "Commit eeeeeeeeeeee: has no body saying why"]
         )
 
 
