@@ -306,6 +306,102 @@ class MergeRuleset(unittest.TestCase):
         )
 
 
+@needs_yq
+class StaleChecks(unittest.TestCase):
+    """A check a ruleset requires is stale where no job of a workflow that runs on pull requests
+    reports it, whether the run or the repository added it to the ruleset."""
+
+    WORKFLOWS = {
+        "calls": f"""on:
+  pull_request:
+jobs:
+  baseline-checks:
+    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc
+  preview:
+    uses: ./.github/workflows/preview.yml
+  deploy:
+    strategy:
+      matrix:
+        site: [docs, app]
+    uses: ./.github/workflows/deploy.yml
+  scan:
+    name: Scan ${{{{ matrix.part }}}}
+    strategy:
+      matrix:
+        part: [one, two]
+    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc
+""",
+        "jobs": """on:
+  pull_request:
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps: []
+  e2e:
+    name: End to end
+    runs-on: ubuntu-24.04
+    steps: []
+  unit:
+    strategy:
+      matrix:
+        python: ${{ fromJSON(vars.PYTHON_VERSIONS) }}
+    runs-on: ubuntu-24.04
+    steps: []
+""",
+        "docs": """on:
+  pull_request:
+    paths: [docs/**]
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    steps: []
+""",
+    }
+
+    def setUp(self):
+        self.m = load()
+        self.files = {
+            f"{OWNER}/x/.github/workflows/{name}.yml@{DEFAULT_BRANCH}": text
+            for name, text in self.WORKFLOWS.items()
+        }
+        # Since the rulesets were saved, the shared workflow has renamed its job Gitleaks.
+        self.files[f"{DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc"] = (
+            "jobs:\n  secret-scan:\n    name: Secret scan\n"
+            "    runs-on: ubuntu-24.04\n    steps: []\n"
+        )
+
+    def stale_notes(self, *added):
+        """The run's notes on stale checks, where the rulesets require the checks the run finds and
+        the checks ADDED."""
+        saved = in_line_rulesets(self.m, checks=["baseline-checks / Secret scan", "lint", *added])
+        run = area(self.m, Fake(routes_with(saved), files=self.files), repo(self.m), "rulesets")
+        return [note for note in run.notes if "no workflow on the default branch reports" in note]
+
+    def test_a_check_the_repository_added_that_its_job_reports_is_not_stale(self):
+        self.assertEqual(self.stale_notes("End to end"), [])
+
+    def test_a_check_the_run_does_not_name_is_not_stale_where_a_job_reports_it(self):
+        # A filtered workflow reports on the pull requests it runs on, a job with a matrix from an
+        # expression reports under its name with its values after it, and the jobs of a workflow
+        # the run does not read report under the calling job's name.
+        self.assertEqual(self.stale_notes("links", "unit (3.12)", "preview / Build site"), [])
+
+    def test_a_calling_job_with_a_matrix_reports_its_values_in_a_form_the_run_cannot_know(self):
+        # GitHub writes the calling job's matrix into its half of each check's name: in brackets
+        # after a name that holds no matrix value, and filled in where the name holds one.
+        self.assertEqual(self.stale_notes("deploy (docs) / Upload", "Scan one / Secret scan"), [])
+
+    def test_a_check_no_job_reports_is_stale_whoever_added_it(self):
+        # The shared job's old name, a job's ID where it reports under its name, and a calling
+        # job's name alone.
+        self.assertIn(
+            "ruleset 'Integration' requires baseline-checks / Gitleaks, e2e, preview, which no "
+            "workflow on the default branch reports, so a pull request waits on it: rename or "
+            "remove it",
+            self.stale_notes("baseline-checks / Gitleaks", "e2e", "preview"),
+        )
+
+
 class Maintainers(unittest.TestCase):
     def setUp(self):
         self.m = load()
@@ -426,6 +522,57 @@ jobs:
         self.assertEqual(run.errors, [])
         self.assertNotIn("code_scanning", rules)
         self.assertNotIn(self.NOTE, run.notes)
+
+
+class CodeScanningRuleWithoutCodeQL(unittest.TestCase):
+    """Where CodeQL analyses no pull request, as in a private repository, Integration loses the
+    code scanning rule the run set for CodeQL alone, but keeps one the repository set."""
+
+    NOTE = (
+        "ruleset 'Integration' held code_scanning for CodeQL, which analyses none of the "
+        "repository's pull requests, so the run removes it"
+    )
+
+    def setUp(self):
+        self.m = load()
+        # Saved while CodeQL analysed each pull request, so Integration requires code scanning.
+        self.saved = in_line_rulesets(self.m, codeql=True)
+
+    def test_a_repository_gone_private_loses_the_codeql_rule(self):
+        run = area(self.m, Fake(routes_with(self.saved)), repo(self.m, public=False), "rulesets")
+        self.assertIn("Would update ruleset 'Integration'", run.changes)
+        self.assertIn(self.NOTE, run.notes)
+        self.assertEqual([note for note in run.notes if "also holds" in note], [])
+        merged = self.m.merge_ruleset(
+            by_name(self.saved)["Integration"],
+            by_name(self.m.desired_rulesets([], 1, False))["Integration"],
+        )
+        self.assertNotIn("code_scanning", {rule["type"] for rule in merged["rules"]})
+
+    def test_a_public_repository_whose_codeql_has_no_language_loses_it_too(self):
+        routes = routes_with(self.saved)
+        routes["code-scanning/default-setup"] = (200, {"state": "configured", "languages": []})
+        run = area(self.m, Fake(routes), repo(self.m), "rulesets")
+        self.assertIn("Would update ruleset 'Integration'", run.changes)
+        self.assertIn(self.NOTE, run.notes)
+
+    def test_code_scanning_the_repository_set_for_another_tool_too_stays(self):
+        rule = next(
+            rule
+            for rule in by_name(self.saved)["Integration"]["rules"]
+            if rule["type"] == "code_scanning"
+        )
+        rule["parameters"]["code_scanning_tools"].append(
+            {"tool": "Semgrep", "security_alerts_threshold": "none", "alerts_threshold": "errors"}
+        )
+        run = area(self.m, Fake(routes_with(self.saved)), repo(self.m, public=False), "rulesets")
+        self.assertNotIn("Would update ruleset 'Integration'", run.changes)
+        self.assertNotIn(self.NOTE, run.notes)
+        self.assertIn(
+            "ruleset 'Integration' also holds code_scanning, which the repository added and the "
+            "run keeps",
+            run.notes,
+        )
 
 
 class Archiving(unittest.TestCase):

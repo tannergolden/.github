@@ -182,6 +182,149 @@ jobs:
 """
         self.assertEqual(self.checks(files(ci=own))[0], ["build", "lint", "test"])
 
+    def test_a_matrix_job_reports_its_values_in_brackets_after_its_name(self):
+        own = """on: [pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        python: ['3.12', '3.13']
+        os: [ubuntu-24.04]
+    runs-on: x
+    steps: []
+  compile:
+    name: build
+    strategy:
+      matrix:
+        target: [web, cli]
+        exclude:
+          - target: cli
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(
+            found, ["build (web)", "test (3.12, ubuntu-24.04)", "test (3.13, ubuntu-24.04)"]
+        )
+        self.assertEqual(notes, [])
+
+    def test_a_matrix_of_include_entries_alone_reports_each_value(self):
+        own = """on: [pull_request]
+jobs:
+  checks:
+    name: ${{ matrix.check }}
+    strategy:
+      matrix:
+        include:
+          - check: lint
+            command: ruff check .
+          - check: test
+            command: pytest
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(found, ["lint", "test"])
+        self.assertEqual(notes, [])
+
+    def test_a_lint_test_or_build_job_named_another_way_gets_a_note(self):
+        own = """on: [pull_request]
+jobs:
+  lint:
+    name: Lint
+    runs-on: x
+    steps: []
+  build:
+    name: Build ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, macos]
+    runs-on: x
+    steps: []
+  test:
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(found, ["test"])
+        self.assertEqual(
+            notes,
+            [
+                "the job lint in .github/workflows/ci.yml reports as Lint, so no ruleset requires "
+                "it: name it after its ID, or drop its name (Branch Protection)",
+                "the job build in .github/workflows/ci.yml reports as Build linux, Build macos, so "
+                "no ruleset requires it: name it after its ID, or drop its name (Branch "
+                "Protection)",
+            ],
+        )
+
+    def test_a_job_named_by_a_matrix_value_needs_no_note_where_none_is_lint_test_or_build(self):
+        # Only a job whose ID is lint, test or build is meant to report as one.
+        docs = """on: [pull_request]
+jobs:
+  docs:
+    name: ${{ matrix.site }}
+    strategy:
+      matrix:
+        site: [docs, blog]
+    runs-on: x
+    steps: []
+"""
+        self.assertEqual(self.checks(files(ci=docs)), ([], []))
+
+    def test_a_matrix_whose_checks_cannot_be_named_is_left_out_with_a_note(self):
+        test = "on: [pull_request]\njobs:\n  test:\n    strategy:\n      matrix: {matrix}\n"
+        for matrix in (
+            "${{ fromJSON(needs.plan.outputs.matrix) }}",
+            "{python: '${{ fromJSON(needs.plan.outputs.versions) }}'}",
+            "{config: [{python: '3.12', os: linux}]}",
+            # GitHub does not say which of an include entry's values it writes after the name.
+            "{python: ['3.12'], include: [{python: '3.13'}]}",
+        ):
+            with self.subTest(matrix=matrix):
+                found, notes = self.checks(files(ci=test.format(matrix=matrix)))
+                self.assertEqual(found, [])
+                self.assertEqual(
+                    notes,
+                    [
+                        "the job test in .github/workflows/ci.yml has a matrix whose checks the "
+                        "run cannot name, so no ruleset requires them: add them to the rulesets "
+                        "by hand (Branch Protection)"
+                    ],
+                )
+
+    def test_a_shared_workflow_called_with_a_matrix_is_left_out_with_a_note(self):
+        # GitHub writes the calling job's matrix into its half of each check's name, in a form its
+        # docs do not give.
+        for name in ("", "    name: ${{ matrix.x }}\n"):
+            workflow = (
+                f"on:\n  pull_request:\njobs:\n  baseline-checks:\n{name}"
+                "    strategy:\n      matrix:\n        x: [a, b]\n"
+                f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
+            )
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.checks(files(secret=workflow)),
+                    (
+                        [],
+                        [
+                            "the job baseline-checks in .github/workflows/secret.yml has a matrix "
+                            "whose checks the run cannot name, so no ruleset requires them: add "
+                            "them to the rulesets by hand (Branch Protection)"
+                        ],
+                    ),
+                )
+                self.assertEqual(
+                    self.checks(files(secret=workflow), public=False),
+                    (
+                        [],
+                        [
+                            "a job has a matrix whose checks the run cannot name, so no ruleset "
+                            "requires them: add them to the rulesets by hand (Branch Protection)"
+                        ],
+                    ),
+                )
+
 
 class JobContexts(unittest.TestCase):
     def setUp(self):
@@ -194,9 +337,58 @@ class JobContexts(unittest.TestCase):
         job = {"strategy": {"matrix": {"os": ["linux", 3]}}}
         self.assertEqual(self.m.job_contexts("${{ matrix.os }}", job), ["linux", "3"])
 
-    def test_a_matrix_from_an_expression_reports_nothing_it_can_know(self):
+    def test_a_matrix_from_an_expression_has_names_the_run_cannot_know(self):
         job = {"strategy": {"matrix": {"os": "${{ fromJSON(inputs.os) }}"}}}
-        self.assertEqual(self.m.job_contexts("${{ matrix.os }}", job), [])
+        self.assertIsNone(self.m.job_contexts("${{ matrix.os }}", job))
+
+    def test_a_value_is_written_as_github_writes_it(self):
+        job = {"strategy": {"matrix": {"python": [3.0, 3.12], "experimental": [False]}}}
+        self.assertEqual(
+            self.m.job_contexts("test", job), ["test (3, false)", "test (3.12, false)"]
+        )
+
+    def test_a_name_with_a_matrix_value_gets_nothing_after_it(self):
+        job = {"strategy": {"matrix": {"os": ["linux", "macos"], "python": ["3.12"]}}}
+        self.assertEqual(
+            self.m.job_contexts("Build ${{ matrix.os }}", job), ["Build linux", "Build macos"]
+        )
+
+    def test_include_and_exclude_entries_change_the_combinations_as_github_s_examples(self):
+        # Both from Running variations of jobs in a workflow, in GitHub's docs.
+        included = {
+            "fruit": ["apple", "pear"],
+            "animal": ["cat", "dog"],
+            "include": [
+                {"color": "green"},
+                {"color": "pink", "animal": "cat"},
+                {"fruit": "apple", "shape": "circle"},
+                {"fruit": "banana"},
+                {"fruit": "banana", "animal": "cat"},
+            ],
+        }
+        self.assertEqual(
+            self.m.combinations(included),
+            [
+                {"fruit": "apple", "animal": "cat", "color": "pink", "shape": "circle"},
+                {"fruit": "apple", "animal": "dog", "color": "green", "shape": "circle"},
+                {"fruit": "pear", "animal": "cat", "color": "pink"},
+                {"fruit": "pear", "animal": "dog", "color": "green"},
+                {"fruit": "banana"},
+                {"fruit": "banana", "animal": "cat"},
+            ],
+        )
+        excluded = {
+            "os": ["macos-latest", "windows-latest"],
+            "version": [12, 14, 16],
+            "environment": ["staging", "production"],
+            "exclude": [
+                {"os": "macos-latest", "version": 12, "environment": "production"},
+                {"os": "windows-latest", "version": 16},
+            ],
+        }
+        found = self.m.combinations(excluded)
+        self.assertEqual(len(found), 9)
+        self.assertNotIn({"os": "windows-latest", "version": 16, "environment": "staging"}, found)
 
 
 CODEQL = """on:

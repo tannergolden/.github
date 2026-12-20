@@ -362,6 +362,26 @@ class WhoMayOpen(unittest.TestCase):
             run.notes,
         )
 
+    def test_after_remove_the_rulesets_an_opening_by_hand_stays_open(self):
+        # The removal leaves Release tags, which shows the next run that the repository was set up.
+        m = load(apply=True)
+        saved = in_line_rulesets(m)
+        routes = base_routes()
+        routes["rulesets"] = (200, saved)
+        removal = Fake(routes)
+        area(m, removal, repo(m), "remove_rulesets")
+        deleted = {
+            path.rsplit("/", 1)[1] for method, path in removal.writes() if method == "DELETE"
+        }
+        routes["rulesets"] = (200, [r for r in saved if str(r["id"]) not in deleted])
+        run = area(m, Fake(routes), repo(m, open_pull_requests=True), "features_and_merging")
+        self.assertEqual(run.changes, [])
+        self.assertIn(
+            "lets everyone open pull requests, as set by hand, so the run leaves it "
+            "(Repository Settings)",
+            run.notes,
+        )
+
     def test_a_ruleset_of_the_repository_s_own_does_not_count_as_set_up(self):
         m = load()
         routes = base_routes()
@@ -823,6 +843,37 @@ class PrivateNames(unittest.TestCase):
             [
                 "a workflow filters its pull_request trigger by paths, so no ruleset requires its "
                 "checks: every required check runs on every pull request (Branch Protection)"
+            ],
+        )
+
+    @needs_yq
+    def test_a_matrix_it_cannot_name_names_no_job(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        matrix = (
+            "on: [pull_request]\njobs:\n  test:\n    strategy:\n"
+            "      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}\n"
+        )
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": matrix})
+        self.assertEqual(run.required_checks(), [])
+        self.assertEqual(
+            run.notes,
+            [
+                "a job has a matrix whose checks the run cannot name, so no ruleset requires "
+                "them: add them to the rulesets by hand (Branch Protection)"
+            ],
+        )
+
+    @needs_yq
+    def test_a_job_named_another_way_names_neither_job_nor_check(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        lint = "on: [pull_request]\njobs:\n  lint:\n    name: Style check\n"
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": lint})
+        self.assertEqual(run.required_checks(), [])
+        self.assertEqual(
+            run.notes,
+            [
+                "a job whose ID is lint, test or build reports under another name, so no ruleset "
+                "requires it: name it after its ID, or drop its name (Branch Protection)"
             ],
         )
 
