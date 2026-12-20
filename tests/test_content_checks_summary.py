@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, route, run, step
 
 WORKFLOW = "content-checks.yml"
 
@@ -82,9 +82,25 @@ LYCHEE_ERRORS = (
     "* [404] <https://example.com/gone> (at 7:1) | Rejected status code: 404 Not Found\n"
 )
 LYCHEE_BROKEN = "[ERROR] Error while loading config: Cannot load configuration file: lychee.toml\n"
+# An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
+PULL_REFUSED = (
+    'Error response from daemon: Get "https://registry-1.docker.io/v2/": denied: Just a moment...\n'
+)
 
 FAKE_DOCKER = """
 import os, sys
+# Each call's command, pull or run, goes to DOCKER_LOG when the test names one.
+log = os.environ.get("DOCKER_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as out:
+        out.write(sys.argv[1] + "\\n")
+if sys.argv[1] == "pull":
+    # The first DOCKER_PULL_FAILURES pulls fail, as when Docker Hub refuses them for a while.
+    pulls = open(log, encoding="utf-8").read().split().count("pull") if log else 1
+    if pulls <= int(os.environ.get("DOCKER_PULL_FAILURES", "0")):
+        sys.stderr.write(os.environ.get("DOCKER_PULL_ERR", ""))
+        sys.exit(1)
+    sys.exit(0)
 sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
 sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
 sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
@@ -103,6 +119,8 @@ FAKE_LYCHEE = (
     'while [ $# -gt 0 ]; do [ "$1" = --output ] && cp "$FAKE_REPORT" "$2"; shift; done\n'
     'exit "$LYCHEE_STATUS"\n'
 )
+# The Prettier step's node, which prints what the test gives and exits as it says.
+FAKE_NODE = 'printf "%s" "$NODE_OUT"\nexit "$NODE_STATUS"\n'
 
 # The configuration step's reason for refusing a package.yaml, after what it found, as the summary
 # escapes it.
@@ -164,7 +182,7 @@ class ProseLintJob:
         self.folder = tempfile.TemporaryDirectory()
         root = Path(self.folder.name)
         self.repo, self.temp, self.bin = root / "repo", root / "temp", root / "bin"
-        self.typos = root / "typos"
+        self.typos, self.docker = root / "typos", root / "docker.log"
         for folder in (self.repo, self.temp, self.bin, self.typos):
             folder.mkdir()
         for name, body in files.items():
@@ -177,6 +195,7 @@ class ProseLintJob:
         tools = {
             self.bin / "docker": f"#!{sys.executable}\n{FAKE_DOCKER}",
             self.bin / "python3": f"#!/bin/bash\n{FAKE_PYTHON}",
+            self.bin / "sleep": f"#!{sys.executable}\n{FAKE_SLEEP}",
             self.temp / "typos" / "bin" / "pip": "#!/bin/bash\nexit 0\n",
             self.temp / "typos" / "bin" / "typos": f"#!/bin/bash\n{FAKE_TYPOS}",
         }
@@ -239,14 +258,17 @@ class ProseLintJob:
         prettier=(0, PRETTIER_PASS),
         spelling=(0, "", ""),
         links=(0, None, ""),
+        pull=(0, ""),
     ):
-        """Runs the job; each tool's part is its exit code and what it printed. Returns the
+        """Runs the job; each tool's part is its exit code and what it printed, and the image
+        pull's is how many pulls fail before one works and what each failure printed. Returns the
         summary step's run."""
         self.real("files", "List the files", INCLUDE=self.inputs["INCLUDE"], **self.only("EXCLUDE"))
         found = self.steps["files"]["outputs"].get("count", "0") != "0"
         self.real("config", "Refuse configuration that runs code", found, **self.only("CONFIG"))
         _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
         status, out, err = markdownlint
+        failures, refused = pull
         self.real(
             "markdownlint",
             "Run markdownlint",
@@ -256,6 +278,9 @@ class ProseLintJob:
             DOCKER_STATUS=status,
             DOCKER_OUT=out,
             DOCKER_ERR=err,
+            DOCKER_LOG=self.docker,
+            DOCKER_PULL_FAILURES=failures,
+            DOCKER_PULL_ERR=refused,
         )
         status, log = prettier
         self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, found)
@@ -406,6 +431,34 @@ class ProseLint(unittest.TestCase):
         self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
         self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
         self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+
+    def test_a_refused_image_pull_is_tried_again(self):
+        # Docker Hub refuses the first two pulls and lets the third through.
+        job = self.job()
+        summary = job.run(pull=(2, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 0, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull", "run"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertIn(f"Pull 2 of 3 failed:\n{PULL_REFUSED}", markdownlint.log)
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+
+    def test_an_image_that_cannot_be_pulled_stops_the_checks_and_says_so(self):
+        job = self.job()
+        summary = job.run(pull=(3, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 1, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertEqual((job.temp / "prose-lint" / "markdownlint.status").read_text(), "pull\n")
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "#### ❌ markdownlint: could not finish\n\nIts step, Run markdownlint, could not pull "
+            "markdownlint-cli2's image in three tries: `Error response from daemon: Get "
+            '"https://registry-1.docker.io/v2/": denied: Just a moment...`.',
+            summary,
+        )
+        self.assertIn("#### ➖ Prettier: not run", summary)
 
     def test_markdownlint_warnings_alone_pass_with_a_warning(self):
         warning = "README.md:3 warning MD009/no-trailing-spaces Trailing spaces\n"
@@ -741,6 +794,78 @@ class ProseLint(unittest.TestCase):
             tokens.append(ran[1])
         self.assertNotEqual(*tokens)
 
+    def test_a_refused_file_name_cannot_run_a_workflow_command(self):
+        # A tracked file's name can hold a line break and colons, which the configuration step's
+        # annotation escapes, so only its error runs.
+        name = "x\n::warning title=Injected::pwned/.prettierrc.js"
+        job = self.job({**FILES, name: "module.exports = {};\n"})
+        job.run()
+        result = job.results["config"]
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(commands(result.log), ["error"], result.log)
+        self.assertIn(
+            "::error file=x%0A%3A%3Awarning title=Injected%3A%3Apwned/.prettierrc.js,"
+            "title=Prose lint::x%0A::warning title=Injected::pwned/.prettierrc.js is a JavaScript "
+            "or TypeScript configuration. This check runs none of the repository's code",
+            result.log,
+        )
+
+    def test_markdownlint_output_in_the_log_cannot_run_a_workflow_command(self):
+        # markdownlint quotes a file's name as it is, line breaks and all, and the step prints
+        # what it says, so commands stay stopped while it prints.
+        found = (
+            "x\n::warning title=Injected::pwned.md:1 error MD041/first-line-heading Heading "
+            '[Context: "##[warning]pwned"]\n'
+        )
+        tokens = []
+        for _ in range(2):
+            job = self.job()
+            job.run(markdownlint=(1, MARKDOWNLINT_PASS, found))
+            result = job.results["markdownlint"]
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(found, result.log)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_prettier_output_in_the_log_cannot_run_a_workflow_command(self):
+        # Prettier names each file it would change as it is, line breaks and all, and the step
+        # prints what it says, so commands stay stopped while it prints.
+        job = self.job()
+        job.real("files", "List the files", INCLUDE=job.inputs["INCLUDE"], EXCLUDE="")
+        for name, body in {**FAKE_DOWNLOADS, "node": FAKE_NODE}.items():
+            (job.bin / name).write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+            (job.bin / name).chmod(0o755)
+        said = "[warn] x\n::warning title=Injected::pwned.md\n[warn] ##[warning]pwned.md\n"
+        script, env = step(WORKFLOW, "prose-lint", "Run Prettier")
+        given = {
+            "RUNNER_TEMP": job.temp,
+            "PATH": f"{job.bin}{os.pathsep}{os.environ['PATH']}",
+            "SINGLE_QUOTE": "true",
+            "PRETTIER_VERSION": env["PRETTIER_VERSION"],
+            "PRETTIER_SHA256": env["PRETTIER_SHA256"],
+            "NODE_OUT": said,
+            "NODE_STATUS": 1,
+        }
+        tokens = []
+        for _ in range(2):
+            result = run(script, given, cwd=job.repo)
+            # xargs exits 123 when the command it runs exits 1, as Prettier does on a problem.
+            self.assertEqual(result.code, 123, result.log)
+            self.assertIn(said, result.log)
+            self.assertEqual((job.temp / "prose-lint" / "prettier.log").read_text(), said)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
     def test_hostile_names_and_messages_are_escaped(self):
         name = HOSTILE.replace("/", "") + ".md"
         files = {**FILES, name: "# Words\n\nWe delve.\n"}
@@ -818,6 +943,11 @@ class LicenseCheck(unittest.TestCase):
     def test_no_license_fails_and_a_failed_call_is_named(self):
         result = self.check()
         self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::GitHub detects no license file; the repository's license "
+            "is MIT.\n",
+            result.log,
+        )
         self.assertTrue(result.summary.startswith("### ❌ License check: no license, not `MIT`\n"))
         self.assertIn(
             "GitHub detects no license file, but the repository's license is `MIT`.", result.summary
@@ -825,6 +955,13 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn("- **GitHub detects:** no license file\n", result.summary)
         result = self.check(error="gh: Server Error (HTTP 502)", REF="c" * 40)
         self.assertEqual(result.code, 1)
+        # The annotation names the failed call, as the summary does.
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502)), "
+            "which this check counts as no license; the repository's license is MIT.\n",
+            result.log,
+        )
+        self.assertNotIn("GitHub detects no license file", result.log)
         self.assertIn(
             "The license call failed with `gh: Server Error (HTTP 502)`, which this check counts "
             "as no license, but the repository's license is `MIT`.",
@@ -833,6 +970,15 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn(
             f"- **Checked:** [`{'c' * 12}`](https://github.com/owner/repo/commit/{'c' * 40})",
             result.summary,
+        )
+        # An error over two lines stays on the annotation's one line, its % escaped.
+        result = self.check(error="gh: Server Error (HTTP 502)\n100% down\n")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502) "
+            "100%25 down), which this check counts as no license; the repository's license is "
+            "MIT.\n",
+            result.log,
         )
 
     def test_no_license_passes_when_the_readme_says_so(self):

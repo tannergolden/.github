@@ -50,9 +50,10 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             "content-checks.yml", "prose-lint", "Refuse configuration that runs code"
         )
 
-    def refuse(self, files):
-        """Runs the step over a repository that tracks these files; returns the run and the reason
-        given for each path it refuses."""
+    def refuse(self, files, config="", **more):
+        """Runs the step over a repository that tracks these files, with markdownlint-config set to
+        CONFIG and the step's env holding MORE; returns the run and the reason given for each path
+        it refuses."""
         with tempfile.TemporaryDirectory() as folder:
             env = {"PATH": os.environ["PATH"], "HOME": folder}
             subprocess.run(
@@ -62,7 +63,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(folder, name).write_text(text, encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
-            result = run(self.script, {"CONFIG": ""}, cwd=folder)
+            result = run(self.script, {"CONFIG": config, **more}, cwd=folder)
         found = re.findall(
             r"::error file=([^,]+),title=Prose lint::\S+ (.+?)\. This check", result.log
         )
@@ -138,6 +139,111 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 "j/package.yaml": backslash,
             },
         )
+
+    def test_a_yaml_value_behind_a_tag_is_refused_as_a_package_name(self):
+        # Prettier 3.10.2 reads a to e as a string, and loads the package it names: a tag makes a
+        # number a string, even a tag YAML does not know, as in e. A %TAG directive renames the
+        # tags, so f is refused whatever it holds. A tag inside the settings, as in g, or in a
+        # comment, as in h, leaves them settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc": "!!str 123\n",
+                "b/.prettierrc.yaml": "--- !!str 42\n",
+                "c/.prettierrc.yml": "&a !!str 7\n",
+                "d/.prettierrc": "--- !!str\n123\n",
+                "e/.prettierrc": "!x 123\n",
+                "f/.prettierrc.yaml": "%TAG !e! tag:example.com,2000:\n---\nsemi: false\n",
+                "g/.prettierrc": "semi: !!bool false\n",
+                "h/.prettierrc.yml": "# !!str 123\nsemi: false\n",
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        named = "names a shared configuration package"
+        self.assertEqual(
+            refused,
+            {
+                "a/.prettierrc": named,
+                "b/.prettierrc.yaml": named,
+                "c/.prettierrc.yml": named,
+                "d/.prettierrc": named,
+                "e/.prettierrc": named,
+                "f/.prettierrc.yaml": named,
+            },
+        )
+
+    def test_the_markdownlint_config_file_is_read_whatever_its_name_or_folder(self):
+        # markdownlint-cli2 0.24.2 reads the file it is given whatever its name: it takes options
+        # such as customRules from a renamed YAML or JSON file, and runs a .cjs file, in
+        # node_modules or not.
+        loads = "loads plugins, custom rules or formatters"
+        cases = {
+            "cfg/rules.yaml": ("customRules:\n  - ./evil.js\n", loads),
+            "cfg/x.markdownlint-cli2.jsonc": ('{"customRules": ["./evil.js"]}\n', loads),
+            "cfg/lint.cjs": (
+                "module.exports = {};\n",
+                "is not a .json, .jsonc, .yaml or .yml file",
+            ),
+            "node_modules/cfg/.markdownlint.cjs": (
+                "module.exports = {};\n",
+                "is a JavaScript or TypeScript configuration",
+            ),
+        }
+        for config, (text, why) in cases.items():
+            with self.subTest(config):
+                result, refused = self.refuse({config: text}, config)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(refused, {config: why})
+                self.assertEqual(result.log.count("::error "), 1, result.log)
+
+    def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
+        # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
+        # package after comments that hold quotes, and is refused.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "// Prettier's settings\n{semi: false}\n",
+                "b/.prettierrc.json5": "// Prettier's\n/* 'shared' */ '@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(refused, {"b/.prettierrc.json5": "names a shared configuration package"})
+        self.assertEqual(result.code, 1, result.log)
+
+    def test_a_byte_order_mark_inside_json5_is_white_space(self):
+        # JSON5 reads U+FEFF as white space anywhere, not only at the start of the file, so b holds
+        # only a package name, as does c, after a no-break space. a is settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "\ufeff/* c */\ufeff\ufeff{semi: false}\n",
+                "b/.prettierrc.json5": "// c\n\ufeff'@acme/prettier-config'\n",
+                "c/.prettierrc.json5": "\u00a0'@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(
+            refused,
+            {
+                "b/.prettierrc.json5": "names a shared configuration package",
+                "c/.prettierrc.json5": "names a shared configuration package",
+            },
+        )
+        self.assertEqual(result.code, 1, result.log)
+
+    def test_long_runs_of_json5_comments_are_read_in_one_pass(self):
+        # Read once for each way to split it into comments, a run of 40 slashes took 8.7 seconds,
+        # each slash more about 1.6 times as long, and 22 empty block comments half a second,
+        # each one more twice as long. bash runs BASH_ENV first, so the step gets 10 seconds of
+        # CPU time, where one pass takes a few milliseconds.
+        with tempfile.TemporaryDirectory() as folder:
+            limit = Path(folder, "bash_env")
+            limit.write_text("ulimit -t 10\n", encoding="utf-8")
+            result, refused = self.refuse(
+                {
+                    "a/.prettierrc.json5": "/" * 200 + "\n{semi: false}\n",
+                    "b/.prettierrc.json5": "/**/" * 200 + "\n{semi: false}\n",
+                    "c/.prettierrc.json5": "/**/" * 200 + "\n'@acme/prettier-config'\n",
+                },
+                BASH_ENV=limit,
+            )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(refused, {"c/.prettierrc.json5": "names a shared configuration package"})
 
 
 # What typos 1.53.0 printed, run as the step runs it, over a repository holding a misspelled file

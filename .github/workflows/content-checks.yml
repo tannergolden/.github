@@ -275,21 +275,34 @@ jobs:
           # TOML file always holds a table. It also reads the prettier key of package.json and of
           # package.yaml. No YAML or JSON5 parser comes with Python, so the start of the value
           # decides: a string starts with a quote, a block scalar, or a plain word that YAML does
-          # not read as null, a boolean or a number.
-          json5_string = re.compile(r"""(?:\s|//[^\n\r\u2028\u2029]*|/\*.*?\*/)*["']""", re.S)
+          # not read as null, a boolean or a number. In JSON5, each comment before the value is read
+          # to its end and never given back, so a quote inside one counts for nothing, and a long
+          # run of slashes or comments is read once rather than once for each way to split it.
+          # JSON5 reads U+FEFF as white space anywhere in the file, where Python's \s does not.
+          json5_string = re.compile(r"""(?:[\s\ufeff]+|//[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+["']""")
           yaml_plain = re.compile(r"~|null|Null|NULL|true|True|TRUE|false|False|FALSE|[-+]?[0-9]+|0o[0-7]+"
                                   r"|0x[0-9a-fA-F]+|[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?"
                                   r"|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)")
 
           def yaml_kind(text):
               """Whether a YAML document holds a mapping, a string or something else, read from where
-              its value starts, past comments, the document marker, tags and anchors. A value that
-              starts as no mapping does, such as an alias, counts as a string."""
+              its value starts, past comments, the document marker and anchors. A tag makes a number
+              or a boolean a string, as !!str 123 and even an unknown !x 123 do, and a %TAG directive
+              renames the tags, so a value with a tag before it, or any value in a file with a %TAG
+              directive, counts as a string. So does a value that starts as no mapping does, such as
+              an alias."""
               lines = text.lstrip("\ufeff").splitlines()
+              if any(line.startswith("%TAG") for line in lines):
+                  return "string"
+              tagged = False
               for number, line in enumerate(lines):
-                  rest = re.sub(r"^(---(?=\s|$))?\s*([!&]\S*\s*)*", "", line.strip())
+                  start = re.match(r"(---(?=\s|$))?\s*((?:[!&]\S*\s*)*)", line.strip())
+                  tagged = tagged or any(token[0] == "!" for token in start[2].split())
+                  rest = line.strip()[start.end():]
                   if not rest or rest[0] in "#%" or rest == "...":
                       continue
+                  if tagged:
+                      return "string"
                   if rest[0] == "{" or re.match(r"\?(\s|$)", rest):
                       return "mapping"
                   if rest[0] == "[" or re.match(r"-(\s|$)", rest):
@@ -304,7 +317,7 @@ jobs:
                       return "mapping"
                   more = [l.strip() for l in lines[number + 1:] if l.strip() and l.strip()[0] != "#"]
                   return "other" if yaml_plain.fullmatch(" ".join([plain] + more)) else "string"
-              return "other"
+              return "string" if tagged else "other"
 
           def prettier_string(name, text):
               """Whether a .prettierrc file holds only a string, read in the format its name gives."""
@@ -338,19 +351,26 @@ jobs:
               kind = "string" if isinstance(value, str) else "mapping" if isinstance(value, dict) else "other"
               return kind, json.dumps(value)
 
+          # markdownlint reads the file markdownlint-config names whatever its name or folder, and
+          # runs it when it is JavaScript, so that file is always read, and refused unless it is
+          # JSON or YAML.
+          given = os.environ["CONFIG"]
           files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
-          if os.environ["CONFIG"]:
-              files.append(os.environ["CONFIG"])
+          if given and given not in files:
+              files.append(given)
           checked, problems = [], []
           for path in filter(None, files):
               name = path.rsplit("/", 1)[-1]
-              if "node_modules/" in path or not os.path.isfile(path):
+              if ("node_modules/" in path and path != given) or not os.path.isfile(path):
                   continue
               if code_file.search(path):
                   checked.append(path)
                   problems.append((path, "is a JavaScript or TypeScript configuration"))
                   continue
-              if data_file.search(path):
+              if path == given and not data_target.search(path):
+                  checked.append(path)
+                  problems.append((path, "is not a .json, .jsonc, .yaml or .yml file"))
+              elif path == given or data_file.search(path):
                   checked.append(path)
                   text = open(path, encoding="utf-8", errors="replace").read()
                   why = loads_code(text)
@@ -374,9 +394,15 @@ jobs:
                           "backslash, even one that lists prettier only as a dependency. Move "
                           "Prettier's settings to .prettierrc.json, and a manifest that lists "
                           "prettier to package.json")))
+          # A path can hold a line break or a colon, so each annotation escapes it, as the other
+          # steps do: its message, and its file property, which also escapes commas.
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
           for path, why in problems:
-              print(f"::error file={path},title=Prose lint::{path} {why}. This check runs none of the "
-                    "repository's code, so use a JSON or YAML configuration that sets rules only.")
+              message = (f"{path} {why}. This check runs none of the repository's code, so use a JSON or "
+                         "YAML configuration that sets rules only.")
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(path)},title=Prose lint::{message}")
           # The summary step lists what this read and what it refused. The input's path can also be
           # tracked, so each is kept once.
           part = os.path.join(os.environ["RUNNER_TEMP"], "prose-lint")
@@ -428,9 +454,35 @@ jobs:
           for file in "${files[@]}"; do
             args+=(":${file}")
           done
+          # Docker Hub can refuse a pull for a while, so the image is pulled before markdownlint
+          # runs, up to three times, 30 seconds apart. The log's copy keeps the last failure for the
+          # summary step, and a status of pull tells it the image never arrived.
+          pulled=false
+          for try in 1 2 3; do
+            if docker pull --quiet "$IMAGE" > "${part}/markdownlint.log" 2>&1; then
+              pulled=true
+              break
+            fi
+            echo "Pull ${try} of 3 failed:"
+            cat "${part}/markdownlint.log"
+            if [ "$try" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          if [ "$pulled" = false ]; then
+            echo pull > "${part}/markdownlint.status"
+            exit 1
+          fi
           # The log shows what markdownlint prints, and the summary step reads it from the copy.
+          # markdownlint quotes file names and lines as they are, and a name can hold a line break,
+          # so workflow commands stay stopped while it prints, under a token its output cannot
+          # hold: SRANDOM draws from the kernel's random source. Each command starts its own line,
+          # whatever came before it.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
           status=0
           docker run "${docker_args[@]}" "$IMAGE" "${args[@]}" 2>&1 | tee "${part}/markdownlint.log" || status=$?
+          printf '\n::%s::\n' "$token"
           echo "$status" > "${part}/markdownlint.status"
           exit "$status"
 
@@ -458,10 +510,15 @@ jobs:
           if [ "$SINGLE_QUOTE" = true ]; then
             args+=(--single-quote)
           fi
-          # The log shows what Prettier prints, and the summary step reads it from the copy.
+          # The log shows what Prettier prints, and the summary step reads it from the copy. Prettier
+          # names files as they are, and quotes a line it cannot parse, so workflow commands stay
+          # stopped while it prints, under a random token, as for markdownlint.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
           status=0
           xargs -0 node "${RUNNER_TEMP}/prettier/bin/prettier.cjs" "${args[@]}" -- < "${RUNNER_TEMP}/files.bin" 2>&1 \
             | tee "${part}/prettier.log" || status=$?
+          printf '\n::%s::\n' "$token"
           echo "$status" > "${part}/prettier.status"
           exit "$status"
 
@@ -695,12 +752,12 @@ jobs:
               found = [n for n in names if os.path.isfile(n)]
               return f"{listing(found)} at the root" if found else "none at the root"
 
-          def stopped(step, log, status):
-              """Why a tool could not finish: its exit code and what it said, without the banners and
-              stack frames around it."""
+          def stopped(step, log, status, why=None):
+              """Why a tool could not finish: its exit code, or WHY when the step says what went wrong,
+              and what it said, without the banners and stack frames around it."""
               said = " ".join(line.strip() for line in (log or "").splitlines() if line.strip() and not
                               re.match(r"\s+at |markdownlint-cli2 v|(Finding|Linting|Summary): |Checking formatting", line))
-              where = f"Its step, {names[step]}, stopped with exit code {status}"
+              where = f"Its step, {names[step]}, {why or f'stopped with exit code {status}'}"
               return f"{where}: {code(said[:300])}." if said else f"{where}; the step's log says why."
 
           sections = []
@@ -752,10 +809,12 @@ jobs:
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
                   "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
+          # The step leaves pull as its status when Docker could not pull markdownlint's image.
+          why = "could not pull markdownlint-cli2's image in three tries" if status == "pull" else None
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Rule", "code"), ("Message", "text")),
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
-              error=stopped("markdownlint", log, status))
+              error=stopped("markdownlint", log, status, why))
 
           # Prettier names each file it would change, and each it cannot parse with the reason.
           log, status, rows, known = read("prettier.log"), (read("prettier.status") or "").strip(), [], set(files)
@@ -1025,8 +1084,18 @@ jobs:
             result=none
             exit 0
           fi
+          # A call that failed counts as no license too, so the annotation names its error, as the
+          # summary does: cut at 300 characters, on one line, with % escaped for the runner.
           if [ -z "$detected" ]; then
-            echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            if [[ "$error" == *"(HTTP 404)"* ]]; then
+              echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            else
+              shown="${error:-no message}"
+              shown="${shown:0:300}"
+              shown="${shown//[$'\r\n']/ }"
+              shown="${shown//'%'/%25}"
+              echo "::error title=License check::The license call failed (${shown}), which this check counts as no license; the repository's license is ${EXPECTED}."
+            fi
             result=not-detected
             exit 1
           fi
