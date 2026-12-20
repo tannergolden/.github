@@ -147,17 +147,23 @@ class FakeGitHub:
             return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         if "discussion(number" in query:
             found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
+            # Each comments field the query asks for, under its alias, as GitHub gives it: so
+            # many first or last.
+            asked = re.findall(r"(?:(\w+): )?comments\((first|last): (\d+)\)", query)
+            if found and asked and "comments" in found:
+                nodes = found["comments"]["nodes"]
+                found = {key: value for key, value in found.items() if key != "comments"}
+                for alias, end, count in asked:
+                    some = nodes[: int(count)] if end == "first" else nodes[-int(count) :]
+                    found[alias or "comments"] = {"nodes": some}
             return {"repository": {"discussion": found}}
         if "states: [OPEN]" in query:
+            # In the order the test gives them, 100 to a page, as GitHub answers.
             nodes = [d for d in self.discussions if not d.get("closed")]
-            return {
-                "repository": {
-                    "discussions": {
-                        "pageInfo": {"hasNextPage": False, "endCursor": None},
-                        "nodes": nodes,
-                    }
-                }
-            }
+            start = int(variables.get("after") or 0)
+            more = start + 100 < len(nodes)
+            page = {"hasNextPage": more, "endCursor": str(start + 100) if more else None}
+            return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         raise AssertionError(f"unexpected query: {query}")
 
     def made(self, name):
@@ -629,9 +635,30 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(
             [line for line in done.log.split("\n") if line.startswith("::error")],
             [
-                "::error title=Discussion posts::gh api repos/tannergolden/x/releases/tags/v2.0.0 "
-                "failed: gh: 50%25 of requests failed (HTTP 502)%0Aretry later"
+                "::error title=Discussion posts::gh api GET "
+                "repos/tannergolden/x/releases/tags/v2.0.0 failed: gh: 50%25 of requests failed "
+                "(HTTP 502)%0Aretry later"
             ],
+        )
+
+    def test_a_failed_read_of_every_page_is_named_by_its_method_and_path(self):
+        # A read of every page runs gh api --paginate --slurp <path>: the log names the call by
+        # its method and path, as the summary does, not by its first three words.
+        path = r"^repos/tannergolden/x/releases/9$"
+        routes = [fake_gh.route(path, status=1, stderr="gh: Server Error (HTTP 502)\n")]
+        done = run_step("release", self.event(), routes, POSTS="release")
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            [line for line in done.log.split("\n") if line.startswith("::error")],
+            [
+                "::error title=Discussion posts::gh api GET repos/tannergolden/x/releases/9 "
+                "failed: gh: Server Error (HTTP 502)"
+            ],
+        )
+        self.assertIn(
+            "The call `gh api GET repos/tannergolden/x/releases/9` failed: "
+            "`gh: Server Error (HTTP 502)`.",
+            done.summary,
         )
 
     def test_a_tag_push_and_its_published_release_post_once(self):
@@ -693,6 +720,30 @@ class ReleasePost(unittest.TestCase):
         fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [posted]})
         run(fake, "release", self.event())
         self.assertEqual(fake.mutations, [])
+
+    def test_a_release_reply_after_100_comments_is_not_made_twice(self):
+        # A re-run after a failed run can reply after people have commented: a run that repeats
+        # finds the reply among the 100 newest comments.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [someone] * 120 + [posted] + [someone] * 30
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
+
+    def test_a_release_reply_before_100_comments_is_not_made_twice(self):
+        # The job runs as the release is published, so its reply mostly comes before anyone
+        # comments: a run that repeats finds it among the 100 oldest, however many follow it.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [posted] + [someone] * 150
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
 
     def test_a_marker_counts_only_in_the_workflow_s_own_reply(self):
         # Someone's comment that copies the marker doesn't stand in for the release post.
@@ -781,6 +832,130 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("no discussion category 'announcements'", out)
 
+    def promoted(self, first=False):
+        """A fake release of three changes, #31 to #33, that two promotions brought, as Development
+        reaches Release through Preview. Each promotion's commits hold the changes, the second's
+        the first's merge too, and GitHub lists both promotions among each change's pull
+        requests. The release compares with v1.4.0, or as the FIRST release reads its history."""
+        fake = self.fake(discussion_url=None)
+        changes = [pull(n, f"fix(api): 🐛 change {n}") for n in (31, 32, 33)]
+        to_preview = pull(40, "chore(promotion): 🚀 promote to Preview", ["type: release"])
+        to_release = pull(41, "chore(promotion): 🚀 promote to Release", ["type: release"])
+        shas = ["sha31", "sha32", "sha33"]
+        commits = [{"sha": sha, "commit": {"message": "x"}} for sha in [*shas, "sha40", "sha41"]]
+        fake.routes.update(
+            {
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
+                f"repos/{REPO}/pulls/40/commits": [{"sha": sha} for sha in shas],
+                f"repos/{REPO}/pulls/41/commits": [{"sha": sha} for sha in [*shas, "sha40"]],
+                f"repos/{REPO}/commits/sha40/pulls": [to_preview, to_release],
+                f"repos/{REPO}/commits/sha41/pulls": [to_release],
+            }
+        )
+        for change in changes:
+            fake.routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [
+                change,
+                to_preview,
+                to_release,
+            ]
+        if first:
+            fake.routes[f"repos/{REPO}/releases"] = [
+                {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+            ]
+            fake.routes[f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1"] = commits[::-1]
+        return fake
+
+    def test_each_commit_s_pull_requests_are_looked_up_once(self):
+        # A release that two promotions brought reaches each change's commit three times: in the
+        # release's own commits and in each promotion's. Each commit is looked up once, and each
+        # promotion's commits read once, whether the release compares with the one before or, as
+        # the first, reads its history.
+        for first in (False, True):
+            with self.subTest(first_release=first):
+                fake = self.promoted(first)
+                run(fake, "release", self.event())
+                looked_up = [
+                    p for p in fake.reads if re.fullmatch(r"repos/.+/commits/\w+/pulls", p)
+                ]
+                self.assertEqual(
+                    sorted(looked_up),
+                    [f"repos/{REPO}/commits/sha{n}/pulls" for n in (31, 32, 33, 40, 41)],
+                )
+                self.assertEqual(len(fake.reads), len(set(fake.reads)), fake.reads)
+                (made,) = fake.made("createDiscussion")
+                self.assertIn("It holds 3 changes", section(made["body"], "📢 Announcement"))
+
+    def test_the_post_compares_with_the_newest_of_the_earlier_releases(self):
+        # Two stable releases came before, listed oldest first: the post compares with the newer.
+        fake = self.fake()
+        older = {"tag_name": "v1.3.0", "published_at": "2026-10-01T09:00:00Z"}
+        fake.routes[f"repos/{REPO}/releases"].insert(1, older)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        announcement = section(update["body"], "📢 Announcement")
+        self.assertIn("It holds 2 changes since v1.4.0:", announcement)
+        self.assertIn(
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)", announcement
+        )
+        links = section(update["body"], "🔗 Links")
+        self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
+        self.assertNotIn("v1.3.0", update["body"])
+
+    def test_a_commit_counts_only_the_pull_request_whose_merge_made_it(self):
+        # A commit's pull requests can hold one whose merge made another commit: that one is not a
+        # change of this release.
+        fake = self.fake()
+        merged_elsewhere = pull(14, "feat(api): ✨ add a flag", sha="sha99")
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"].append(merged_elsewhere)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(
+            update["title"], "💥 v2.0.0 released: 1 breaking change and 1 security fix"
+        )
+        self.assertIn(
+            "It holds 2 changes since v1.4.0: 1 security fix and 1 feature.",
+            section(update["body"], "📢 Announcement"),
+        )
+        self.assertNotIn("#14", update["body"])
+
+    def test_each_sign_of_a_break_marks_a_breaking_change_on_its_own(self):
+        # The label, a ! after the type and a BREAKING CHANGE footer each mark one. #12 in the
+        # fake above carries all three.
+        footer = "## 🧾 Footers\n\nBREAKING CHANGE: the `c` input is gone."
+        changes = [
+            pull(51, "feat(api): ✨ drop the a input", ["semver: major"]),
+            pull(52, "feat(api)!: ✨ drop the b input"),
+            pull(53, "feat(api): ✨ drop the c input", body=footer),
+        ]
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": "x"}} for p in changes]
+        routes = {f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits}}
+        for change in changes:
+            routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [change]
+        fake = self.fake(extra_routes=routes)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(update["title"], "💥 v2.0.0 released: 3 breaking changes")
+        self.assertIn(
+            "**It breaks compatibility.** Drop the a input (#51), Drop the b input (#52) and Drop "
+            "the c input (#53) change how it works",
+            section(update["body"], "📢 Announcement"),
+        )
+
+    def test_a_release_post_a_run_started_is_filled_in_again_on_a_rerun(self):
+        # With no discussion linked to the release, a run that repeats finds the post an earlier
+        # run started and fills it in with what the release holds now, rather than only noting
+        # that it exists.
+        fake = self.fake(discussion_url=None)
+        run(fake, "release", self.event())
+        started = fake.discussions[-1]
+        retitled = "fix(api): 🔒 check the token's scopes"
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"][0]["title"] = retitled
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+        updates = fake.made("updateDiscussion")
+        self.assertEqual([u["id"] for u in updates], [started["id"]])
+        self.assertIn("**Check the token's scopes** (", updates[0]["body"])
+
 
 @needs_yq
 class PostsInput(unittest.TestCase):
@@ -788,6 +963,14 @@ class PostsInput(unittest.TestCase):
         fake = ReleasePost("run").fake()
         run(fake, "release", ReleasePost("run").event(), POSTS="summary,close")
         self.assertEqual(fake.mutations, [])
+
+    def test_the_posts_input_leaves_a_question_s_issue_as_it_is(self):
+        item = issue(5, "Why?", ["question"], "x")
+        fake = IssuePosts("run").fake(item)
+        labeled = IssuePosts("run").labeled(item, "question")
+        summary, _ = RunSummary("run").summary(fake, "issues", labeled, POSTS="release,summary")
+        self.assertEqual((fake.mutations, fake.writes), ([], []))
+        self.assertIn("The posts input leaves out questions, so the issue stays as it is.", summary)
 
     def test_an_unknown_post_fails_the_run(self):
         for gone in ("polls", "breaking", "policy", "help", "idea"):
@@ -1082,7 +1265,9 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("The summary for November 2026 is up, so this one is closing:", note)
         self.assertIn(f"{SERVER}/{REPO}/discussions/", note)
 
-    def test_a_summary_that_exists_closes_nothing(self):
+    def test_a_summary_that_exists_takes_over_from_one_still_open(self):
+        # A run that repeats, such as a re-run after the close of October's summary failed, posts
+        # no second November summary, and closes October's as the run that posted it would have.
         fake = self.fake([pull(12, "feat: ✨ x")])
         marker = "<!-- discussion-posts: {} -->"
         fake.discussions = [
@@ -1097,8 +1282,20 @@ class MonthlySummary(unittest.TestCase):
         ]
         for discussion in fake.discussions:
             discussion["author"] = BOT
-        run(fake, "schedule", {}, POSTS="summary")
-        self.assertEqual(fake.mutations, [])
+        _, out = run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.made("createDiscussion"), [])
+        self.assertEqual(fake.made("closeDiscussion"), [{"id": "D_1", "reason": "OUTDATED"}])
+        (note,) = fake.made("addDiscussionComment")
+        self.assertEqual(
+            note,
+            {
+                "id": "D_1",
+                "body": "The summary for November 2026 is up, so this one is closing: u2. "
+                "Everything in it still stands.",
+            },
+        )
+        self.assertIn("The November 2026 summary is posted already: u2", out)
+        self.assertFalse(any("search/issues" in path for path in fake.reads))
 
     def test_a_summary_past_the_100_newest_discussions_is_still_found(self):
         # A busy category: 150 newer discussions stand before this month's summary.
@@ -1198,6 +1395,29 @@ class MonthlySummary(unittest.TestCase):
         self.on_day(8, fake)
         self.assertEqual(fake.mutations, [])
 
+    def test_the_help_list_holds_the_five_lowest_numbered_issues(self):
+        # The two labels' lists hold six issues between them, #5 under both, and a pull request,
+        # which is no issue to pick up.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        lists = {
+            "help%20wanted": [
+                issue(9, "Issue 9"),
+                issue(2, "A pull request", pull_request={}),
+                issue(5, "Issue 5"),
+            ],
+            "good%20first%20issue": [issue(n, f"Issue {n}") for n in (5, 7, 3, 4, 8)],
+        }
+        for label, items in lists.items():
+            fake.routes[f"repos/{REPO}/issues?labels={label}&state=open&per_page=10"] = items
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These issues would welcome a hand:\n\n"
+            + "\n".join(f"- [#{n}: Issue {n}]({SERVER}/{REPO}/issues/{n})" for n in (3, 4, 5, 7, 8))
+            + "\n\nEvery issue labeled",
+            message,
+        )
+
 
 class Sweep(unittest.TestCase):
     def node(self, number, kind, key, created, comments=(), **extra):
@@ -1280,6 +1500,42 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(
             [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
+        )
+
+    def test_past_ten_pages_of_open_discussions_the_run_warns_once_that_it_read_only_some(self):
+        # GitHub gives 100 open discussions to a page, and the run reads ten. A post on the fifth
+        # closes, and one past the tenth stays open, so the run warns, once, though the month's
+        # takeover and the sweep each read the pages.
+        old = "2026-10-01T00:00:00Z"
+        posted = self.node(1, "summary", "2026-11", "2026-12-01T00:00:00Z", category="C_gen")
+        chatter = [
+            {"id": f"D_{n}", "number": n, "url": f"u{n}", "body": "Hi", "author": {"login": "a"}}
+            for n in range(1000, 1998)
+        ]
+        fake = FakeGitHub(
+            discussions=[
+                posted,
+                *chatter[:498],
+                self.node(2, "release", "v1.0.0", old),
+                *chatter[498:],
+                self.node(3, "release", "v0.9.0", old),
+            ]
+        )
+        job, out = run(fake, "schedule", {}, now=NOW.replace(day=3))
+        self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
+        self.assertEqual(
+            [line for line in out.split("\n") if line.startswith("::warning")],
+            [
+                "::warning title=Discussion posts::More than 1,000 discussions are open, and the "
+                "run reads only 1,000, so any of its posts among the rest stays open."
+            ],
+        )
+        self.assertEqual(
+            job.warnings,
+            [
+                "More than 1,000 discussions are open, and the run read only 1,000, so any of its "
+                "posts among the rest stayed open."
+            ],
         )
 
 
@@ -1700,6 +1956,24 @@ class PostDetails(unittest.TestCase):
             f"- Downloads:\n  - [x.zip]({SERVER}/x.zip) (2.4 MB)", section(body, "🔗 Links")
         )
 
+    def test_a_release_with_as_many_files_as_github_lists_says_at_least_that_many(self):
+        # GitHub lists at most 300 of a comparison's changed files, so at 300 there may be more:
+        # the post says at least 300, and leaves out the lines, which it can't count for the rest.
+        for count, said in (
+            (299, "- 400 commits, 299 files changed: 299 lines added and 598 removed\n"),
+            (300, "- 400 commits, at least 300 files changed\n"),
+        ):
+            with self.subTest(files=count):
+                release = ReleasePost("run")
+                fake = release.fake()
+                fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"].update(
+                    total_commits=400, files=[{"additions": 1, "deletions": 2}] * count
+                )
+                run(fake, "release", release.event())
+                announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+                self.assertIn(said, announcement)
+                self.assertEqual(announcement.count("lines added"), int(count < 300))
+
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
         newcomer = pull(13, "fix(api): 🐛 fix it", ["type: bug"])
@@ -1897,6 +2171,30 @@ class AddsValue(unittest.TestCase):
         self.assertIn(f"- Every commit in it: {SERVER}/{REPO}/commits/v2.0.0", links)
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
+
+    def test_a_first_release_tagged_with_build_metadata_reads_its_history(self):
+        # A query reads a + as a space, so the tag goes into the history read encoded. Read as
+        # "v2.0.0 build.5", the tag named no commit, and the post listed no change.
+        release = ReleasePost("run")
+        fake = release.fake()
+        tag = "v2.0.0+build.5"
+        fake.routes[f"repos/{REPO}/releases/9"]["tag_name"] = tag
+        fake.routes[f"repos/{REPO}/releases"] = [
+            {"tag_name": tag, "published_at": "2026-12-01T09:00:00Z"}
+        ]
+        fake.routes[f"repos/{REPO}/commits?sha=v2.0.0%2Bbuild.5&per_page=100&page=1"] = [
+            {"sha": "sha20", "commit": {"message": "chore(promotion): 🚀 promote"}},
+            {"sha": "sha13", "commit": {"message": "fix(api): 🐛 x\n\nWhy."}},
+        ]
+        run(fake, "release", release.event())
+        announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+        self.assertIn(
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
+            announcement,
+        )
+        self.assertIn(
+            "#### 📊 At a glance\n\n- 2 pull requests from 2 people\n- 2 commits", announcement
+        )
 
     def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
         # The first release's history is read up to five pages of 100 commits. When it goes on
@@ -2553,6 +2851,34 @@ class RunSummary(unittest.TestCase):
             summary,
         )
 
+    def test_a_summary_posted_already_and_the_one_it_takes_over_from_are_linked(self):
+        # A later run finds the month's summary, and closes the one before it that the run which
+        # posted it left open.
+        fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+        fake.discussions = [
+            {
+                "id": f"D_{number}",
+                "number": number,
+                "url": f"{SERVER}/{REPO}/discussions/{number}",
+                "body": f"<!-- discussion-posts: summary {key} -->",
+                "category": "C_gen",
+                "author": BOT,
+            }
+            for number, key in ((1, "2026-10"), (2, "2026-11"))
+        ]
+        summary, _ = self.summary(fake, "schedule", {}, now=NOW.replace(day=3), POSTS="summary")
+        self.assertEqual(
+            summary,
+            "### ✅ Discussion posts: closed 1 post\n\n"
+            f"Ran on the daily schedule. The November 2026 summary is posted already: {linked(2)}. "
+            "The posts input leaves out closing the posts that are done.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary\n\n"
+            "#### Changes (1)\n\n"
+            f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
+            f"2026 summary, {linked(2)}, takes over from.\n",
+        )
+
     def test_a_month_with_no_summary_says_why(self):
         month = MonthlySummary("run")
         empty = month.fake()
@@ -3039,7 +3365,8 @@ class RunStart(unittest.TestCase):
         result = self.script([found], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "::error title=Discussion posts::gh api graphql failed: gh: Bad credentials (HTTP 401)",
+            "::error title=Discussion posts::gh api POST graphql failed: gh: Bad credentials "
+            "(HTTP 401)",
             result.log,
         )
         self.assertIn(

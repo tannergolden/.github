@@ -209,6 +209,12 @@ COUNTED = {
 }
 # How each kind of automated post closes, read by the daily sweep.
 TIMED = ("release", "summary")
+# The most changed files GitHub lists in a comparison of two commits. A release with this many may
+# have more, whose files and lines go unlisted.
+COMPARE_FILES = 300
+# The pages of 100 open discussions a run reads to find its own posts. Past them, a post goes
+# unread, and the run warns.
+OPEN_PAGES = 10
 
 
 def warn(message):
@@ -763,6 +769,8 @@ class Run:
         self.skipped = []
         self.warnings = []
         self.notes = []
+        # Whether the run has warned that more discussions are open than it reads.
+        self._read_in_part = False
         self._me = None
         self._info = None
         self._categories = None
@@ -770,6 +778,9 @@ class Run:
         # Where each form came from, as (repository, ref), for the run's summary: ref None is the
         # repository's default branch.
         self._form_sources = {}
+        # The merged pull requests of each commit looked up, by its SHA. A release's commits and
+        # those of each promotion in it hold the same changes, so each is looked up once.
+        self._pulls = {}
 
     # The repository.
 
@@ -1077,9 +1088,15 @@ class Run:
     # Pull requests.
 
     def pulls_of(self, sha):
-        """The merged pull requests whose merge made commit SHA."""
-        pulls = self.api.get(f"repos/{self.repo}/commits/{sha}/pulls")
-        return [p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha]
+        """The merged pull requests whose merge made commit SHA, looked up once: a release that
+        two promotions brought holds each change's commit three times, its own and in each
+        promotion's commits."""
+        if sha not in self._pulls:
+            pulls = self.api.get(f"repos/{self.repo}/commits/{sha}/pulls")
+            self._pulls[sha] = [
+                p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha
+            ]
+        return self._pulls[sha]
 
     def carried(self, pull, seen=None):
         """The pull requests a merged pull request brings in: itself, or for a promotion, the
@@ -1142,12 +1159,17 @@ class Run:
         url = release.get("discussion_url")
         if url:
             owner, name = self.repo.split("/")
+            # The oldest and the newest comments, where a reply the workflow made shows. The job
+            # runs as the release is published, so the reply is mostly among the oldest, but a
+            # re-run after a failed run can make it after others have commented. A reply with 100
+            # or more comments on each side goes unseen.
             discussion = self.api.graphql(
                 """query($owner: String!, $name: String!, $number: Int!) {
                   repository(owner: $owner, name: $name) {
                     discussion(number: $number) {
                       id number url viewerCanUpdate
-                      comments(first: 100) { nodes { body author { login } } }
+                      oldest: comments(first: 100) { nodes { body author { login } } }
+                      newest: comments(last: 100) { nodes { body author { login } } }
                     }
                   }
                 }""",
@@ -1231,9 +1253,14 @@ class Run:
 
     def reply_to_release(self, discussion, body, key):
         """Post the release post, composed as a reply, on a discussion the workflow can't edit,
-        once: a reply counts only if the workflow's own account wrote it."""
+        unless the discussion's 100 oldest or 100 newest comments hold the reply already. A reply
+        counts only if the workflow's own account wrote it."""
         marker = MARKER.format(kind="release", key=key)
-        replies = ((discussion.get("comments") or {}).get("nodes")) or []
+        replies = [
+            reply
+            for end in ("oldest", "newest")
+            for reply in ((discussion.get(end) or {}).get("nodes") or [])
+        ]
         mine = [reply for reply in replies if self.wrote(reply.get("author"))]
         if any(marker in (reply.get("body") or "") for reply in mine):
             print(f"The release post {key} is a reply on {discussion['url']} already.")
@@ -1260,8 +1287,11 @@ class Run:
         1,000 requests an hour and the job's ten minutes, so the post says it holds at least
         these instead."""
         commits = []
+        # Encoded, since a query reads a + as a space: a tag with build metadata, such as
+        # v1.0.0+build.5, would name no commit, and the post would list no change.
+        sha = urllib.parse.quote(ref, safe="")
         for page in range(1, pages + 1):
-            batch = self.maybe(f"repos/{self.repo}/commits?sha={ref}&per_page=100&page={page}")
+            batch = self.maybe(f"repos/{self.repo}/commits?sha={sha}&per_page=100&page={page}")
             commits += batch or []
             if batch is None:
                 return commits, True
@@ -1344,7 +1374,14 @@ class Run:
             )
         if compare.get("total_commits"):
             files = compare.get("files")
-            if files:
+            if len(files or []) >= COMPARE_FILES:
+                # The files GitHub lists are a floor, and the lines of the rest unknown, so the
+                # count says so and the lines are left out.
+                glance.append(
+                    f"{plural(compare['total_commits'], 'commit')}, at least "
+                    f"{plural(len(files), 'file')} changed"
+                )
+            elif files:
                 added = sum(f.get("additions") or 0 for f in files)
                 removed = sum(f.get("deletions") or 0 for f in files)
                 glance.append(
@@ -1657,9 +1694,11 @@ class Run:
             return
         posted = self.find(category, "summary", key)
         if posted:
-            # A later run in the catch-up days: the month is summed up already.
+            # A later run in the catch-up days: the month is summed up already. The run that
+            # posted it may have stopped before it closed the summaries before it.
             print(f"The {month} summary is posted already: {posted['url']}")
             self.notes.append(f"The {month} summary is posted already: {self.link(posted)}.")
+            self.take_over(posted, month, key)
             return
         if not self.form(self.slug_for("summary")):
             # Nor without a form to post it with, as that warning says.
@@ -1925,25 +1964,30 @@ class Run:
         # date and place, and not the promises the form asks of a person posting.
         made, new = self.create("summary", key, f"🗓️ {month}: {listed(counts)}", values, fitted=True)
         if new:
-            # One summary stays open at a time: the new one takes over from any before it.
-            for node, kind, earlier in self.automated():
-                if kind == "summary" and earlier != key:
-                    self.close(
-                        node,
-                        "OUTDATED",
-                        f"The summary for {month} is up, so this one is closing: {made['url']}. "
-                        "Everything in it still stands.",
-                        f"the summary post {code(earlier)}, which the {month} summary, "
-                        f"{self.link(made)}, takes over from",
-                    )
+            self.take_over(made, month, key)
+
+    def take_over(self, summary, month, key):
+        """Close each earlier summary still open, after a note that links SUMMARY, the one for
+        MONTH: one summary stays open at a time, and the newest takes over from any before it."""
+        for node, kind, earlier in self.automated():
+            if kind == "summary" and earlier != key:
+                self.close(
+                    node,
+                    "OUTDATED",
+                    f"The summary for {month} is up, so this one is closing: {summary['url']}. "
+                    "Everything in it still stands.",
+                    f"the summary post {code(earlier)}, which the {month} summary, "
+                    f"{self.link(summary)}, takes over from",
+                )
 
     def automated(self):
         """Each open automated post, with the kind and key its marker names: a discussion that
         carries a marker and that the workflow's own account wrote, or, for a release post, that
-        the release the marker names links to."""
+        the release the marker names links to. It reads OPEN_PAGES pages of open discussions, and
+        warns when more are open, since a post among the rest goes unread."""
         owner, name = self.repo.split("/")
         cursor, nodes = None, []
-        for _ in range(10):
+        for _ in range(OPEN_PAGES):
             data = self.api.graphql(
                 """query($owner: String!, $name: String!, $after: String) {
                   repository(owner: $owner, name: $name) {
@@ -1967,12 +2011,30 @@ class Run:
             if not data["pageInfo"]["hasNextPage"]:
                 break
             cursor = data["pageInfo"]["endCursor"]
+        else:
+            self.read_in_part()
         found = []
         for node in nodes:
             marker = MARKER_RE.search(node["body"])
             if marker and (self.wrote(node.get("author")) or self.linked(node, marker)):
                 found.append((node, marker.group("kind"), marker.group("key")))
         return found
+
+    def read_in_part(self):
+        """Warn that the last page read of open discussions has more after it, once: a summary's
+        takeover and the sweep each read them."""
+        if self._read_in_part:
+            return
+        self._read_in_part = True
+        read = f"{OPEN_PAGES * 100:,}"
+        warn(
+            f"More than {read} discussions are open, and the run reads only {read}, so any of "
+            "its posts among the rest stays open."
+        )
+        self.warnings.append(
+            f"More than {read} discussions are open, and the run read only {read}, so any of "
+            "its posts among the rest stayed open."
+        )
 
     def linked(self, node, marker):
         """Whether the release a release post's MARKER names links to NODE. A release published
@@ -2187,7 +2249,8 @@ def main():
     try:
         run.main(event_name, event)
     except subprocess.CalledProcessError as error:
-        message = f"{' '.join(error.cmd[:3])} failed: {(error.stderr or '').strip()}"
+        # The call by its method and path, as the summary names it.
+        message = f"{call_of(error)} failed: {(error.stderr or '').strip()}"
         print(f"::error title=Discussion posts::{escaped(message)}")
         sys.exit(1)
     except Exception as error:
