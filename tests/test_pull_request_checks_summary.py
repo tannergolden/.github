@@ -171,7 +171,8 @@ class SignOff(unittest.TestCase):
             "| Commit | Problem |\n"
             "| --- | --- |\n"
             f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n"
-            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors |\n"
+            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`Reviewed-by: Bo <bo@example.com>` follows it |\n"
             f"| {link(3)} | the sign-off names `ada@example.com`, not the author's email "
             "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n"
             f"| {link(4)} | the sign-off names `bot@example.com`, not the author's email "
@@ -360,6 +361,25 @@ class SignOff(unittest.TestCase):
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
         assert_escaped(self, result.summary)
 
+    def test_the_line_after_a_sign_off_shows_as_code_on_one_line(self):
+        # The line below a sign-off is quoted, so it could carry a link, a tag, a cell's end or a
+        # line break that starts a heading: each shows as code, on one line.
+        commits = [
+            signed(1, f"Signed-off-by: Ada <ada@example.com>\n{HOSTILE}"),
+            signed(2, f"Signed-off-by: Ada <ada@example.com>\n{FORGED}"),
+        ]
+        result = self.check(commits, COMMITS="2")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"| {link(1)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`` x](https://evil.example)\\|<img src=x>@someone` `` follows it |\n"
+            f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
+            "`[review](https://evil.example) # Forged heading` follows it |\n",
+            result.summary,
+        )
+        self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
+        assert_escaped(self, result.summary)
+
 
 LINT_ENV = {
     "REPOSITORY": "owner/repo",
@@ -457,6 +477,27 @@ class ConventionalCommits(unittest.TestCase):
         self.assertIn(
             "::error title=Commit lint::Pull request: title has no scope\n"
             "::error title=Commit lint::Pull request: title subject starts with a capital\n",
+            result.log,
+        )
+
+    def test_a_longer_number_leaves_the_title_less_room(self):
+        # The squash merge adds ' (#<number>)' to the title, and the commit it makes holds at most
+        # 72 characters: up to pull request 999 that leaves the 65 the input sets, and from 1000,
+        # one fewer.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock"
+        self.assertEqual(len(title), 65)
+        for number, room in (("999", 65), ("1000", 64)):
+            with self.subTest(number=number):
+                commits = route(rf"pulls/{number}/commits", listed(commit(1)))
+                result = run(self.script, {**LINT_ENV, "NUMBER": number, "TITLE": title}, [commits])
+                self.assertEqual(result.code, 0 if room == 65 else 1, result.log)
+                self.assertIn(
+                    f"titles at most 72 characters, a pull request's at most {room}\n",
+                    result.summary,
+                )
+        self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
+        self.assertIn(
+            "::error title=Commit lint::Pull request: title is 65 characters; the most is 64\n",
             result.log,
         )
 
@@ -779,6 +820,49 @@ class BranchFlow(unittest.TestCase):
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
 
+    def test_experimental_is_promoted_only_while_it_is_the_default(self):
+        # Experimental is promoted once, as development starts, before Development becomes the
+        # default. In development and once completed, it holds spikes and is never promoted.
+        promotion = {"HEAD_REF": "Experimental", "BASE_REF": "Development"}
+        for default in ("Development", "Release"):
+            with self.subTest(default=default):
+                result = self.check(**promotion, DEFAULT_BRANCH=default)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    "#### Problems (1)\n\n- Experimental does not merge into Development once it "
+                    "is no longer the default branch: it is promoted only once, as development "
+                    "starts\n",
+                    result.summary,
+                )
+        result = self.check(**promotion, DEFAULT_BRANCH="Experimental")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Branch flow: `Experimental` into `Development`, a promotion\n\n"
+                "A promotion goes one tier up: Experimental into Development once, while it is the "
+                "default branch, as development starts; after that, Development into Preview and "
+                "Preview into Release.\n"
+            ),
+            result.summary,
+        )
+
+    def test_nothing_else_is_promoted_while_experimental_is_the_default(self):
+        # In the Experimental phase, work lands on Experimental and nothing is promoted until
+        # Experimental itself is, as development starts.
+        for head, base in (("Development", "Preview"), ("Preview", "Release")):
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH="Experimental")
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"#### Problems (1)\n\n- {head} does not merge into {base} while Experimental "
+                    "is the default branch: the one promotion before development starts is "
+                    "Experimental into Development\n",
+                    result.summary,
+                )
+                for default in ("Development", "Release"):
+                    result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH=default)
+                    self.assertEqual(result.code, 0, result.log)
+
     def test_the_topic_rule_names_each_place_once_whatever_the_default(self):
         # Experimental as the default takes spikes as the default branch, and Preview or Release
         # as the default still takes no topic branch, so neither is offered.
@@ -832,6 +916,28 @@ class BranchFlow(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+
+    def test_a_tool_s_branch_without_its_type_or_in_capitals_fails(self):
+        # The start of a tool's branch name is still held to the form: a type from the list,
+        # then a slash, and lowercase throughout.
+        prefix = "must start with '<type>/' and be in lowercase; set the tool's branch name prefix"
+        cases = {
+            "deps/Bump-x": f"'deps/Bump-x' {prefix}",
+            "Deps/x": f"'Deps/x' {prefix}",
+            "misc/x": "'misc/x' starts with 'misc', which is not one of: build, feat, fix",
+        }
+        for head, problem in cases.items():
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, PR_AUTHOR="dependabot[bot]")
+                self.assertEqual(result.code, 1)
+                self.assertTrue(
+                    result.summary.startswith(
+                        f"### ❌ Branch flow: 1 problem, `{head}` into `Development`\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+                self.assertIn(f"::error title=Branch flow::{problem}\n", result.log)
 
     def test_a_branch_name_cannot_change_its_annotation(self):
         # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's

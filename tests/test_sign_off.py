@@ -1,8 +1,9 @@
 """Sign-off: the step that checks every commit a pull request adds, run as the workflow runs it,
 against commits whose sign-off sits in each place Conventional Commits allows or forbids. The
 sign-off and the co-author lines may come in either order, since GitHub's squash merge writes its
-sign-off above the co-authors it gathers; every other trailer goes above them. Commit text reaches
-the error lines escaped, so it cannot start a workflow command of its own."""
+sign-off above the co-authors it gathers; every other trailer goes above them, and the error quotes
+one found below. Commit text reaches the error lines escaped, so it cannot start a workflow command
+of its own."""
 
 import unittest
 
@@ -72,6 +73,31 @@ class SignOffPlace(unittest.TestCase):
                 done = self.check(text)
                 self.assertEqual(done.code, 1, done.log)
                 self.assertIn("'Signed-off-by:' is not at the end", done.log)
+
+    def test_the_line_below_the_sign_off_is_quoted(self):
+        # The first line below the sign-off that is not a co-author's is the one to move above
+        # it, or to remove when it links an agent's session, which Conventional Commits forbids.
+        session = "Claude-Session: https://claude.ai/code/session_0123"
+        cases = {
+            "a session link below the sign-off": (message(SIGN_OFF, session), f"'{session}'"),
+            "a session link below a co-author below the sign-off": (
+                message(SIGN_OFF, CO_AUTHOR, session),
+                f"'{session}'",
+            ),
+            "a blank line between the sign-off and a co-author": (
+                message(SIGN_OFF, "", CO_AUTHOR),
+                "a blank line",
+            ),
+        }
+        for case, (text, quoted) in cases.items():
+            with self.subTest(case):
+                done = self.check(text)
+                self.assertEqual(done.code, 1, done.log)
+                self.assertIn(
+                    "::error title=Sign-off::Commit aaaaaaaaaaaa: 'Signed-off-by:' is not at the "
+                    f"end, beside the co-authors: {quoted} follows it\n",
+                    done.log,
+                )
 
     def test_co_authors_alone_are_no_sign_off(self):
         done = self.check(message(CO_AUTHOR))
