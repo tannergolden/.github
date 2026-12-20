@@ -1,7 +1,8 @@
 name: CI Failure
 
 # Tracks a workflow failing on a long-lived branch in one issue labeled 'ci: failure': the first
-# failed run opens it, each later failure adds the run to it, and the first passing run closes it.
+# failed run opens it, each later failure adds the run to it, and the first passing run closes it,
+# unless only a re-run passes at a commit that failed, which leaves it open as possibly flaky.
 # The caller runs it as its last job, after every other job with 'if: always()', on a push.
 # docs/distribution/CI-Failure.md sets out how it works.
 
@@ -57,6 +58,7 @@ jobs:
           server, sha = os.environ["SERVER"], os.environ["SHA"]
           run_url = f"{server}/{repo}/actions/runs/{os.environ['RUN_ID']}"
           title = f"{workflow} is failing on {branch}"
+          bot = "github-actions[bot]"  # the account the run's token opens and comments on issues as
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           jobs = []  # the run's other jobs, each with its result, for the summary
 
@@ -170,14 +172,35 @@ jobs:
                     "⏭️", "left to a newer run",
                     f"Left the tracking issue as it is: [a newer run]({server}/{repo}/actions/runs/{int(newest[0]['id'])}) "
                     f"on {code(branch)} decides whether the branch passes.")
-          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100").stdout)
-          tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i]
+          # The tracking issue is one this job opened, as the bot, so an issue or pull request anyone
+          # else opens with its title is never taken for it. The issue carries the label when the
+          # label exists, so the search then lists only labeled issues; without it, every open one.
+          # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
+          # outage, fails the step, rather than search for or open the issue without the label.
+          path = f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}"
+          r = gh(path, check=False)
+          if r.returncode and "(HTTP 404)" not in r.stderr:
+              call_failed((path,), r)
+          has_label = r.returncode == 0
+          search = f"&labels={urllib.parse.quote(os.environ['LABEL'], safe='')}" if has_label else ""
+          pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues?state=open{search}&per_page=100").stdout)
+          tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i
+                      and (i.get("user") or {}).get("login") == bot]
 
           def names_this_run(issue):
               """Whether the issue, or a comment on it, already links this run, as a re-run finds."""
               comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
               texts = [issue.get("body"), *(c.get("body") for page in comments for c in page)]
               return any(f"({run_url})" in (text or "") for text in texts)
+
+          def failed_at_this_commit(issue):
+              """Whether the issue, or a comment the bot wrote on it, names this commit as one that
+              failed, as the issue's body and each later failure's comment do. Anyone can comment on
+              an issue, so no one else's comment counts."""
+              comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
+              own = [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+              return (f"failed on {code(branch)} at {sha}," in (issue.get("body") or "")
+                      or any(f"It failed again at {sha}," in text for text in own))
 
           if failed:
               names = "\n".join(f"- {code(name)}" for name in failed)
@@ -198,13 +221,7 @@ jobs:
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
                   args = ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={title}", "-f", f"body={body}"]
-                  # Only a 404 means the label is missing. Any other failure, such as a brief GitHub
-                  # outage, fails the step, rather than opening the issue with no label.
-                  path = f"repos/{repo}/labels/{urllib.parse.quote(os.environ['LABEL'], safe='')}"
-                  r = gh(path, check=False)
-                  if r.returncode and "(HTTP 404)" not in r.stderr:
-                      call_failed((path,), r)
-                  if r.returncode == 0:
+                  if has_label:
                       args += ["-f", f"labels[]={os.environ['LABEL']}"]
                       labeled = f", labeled {code(os.environ['LABEL'])}"
                   else:
@@ -215,6 +232,22 @@ jobs:
                   lead = f"Opened [#{number}]({server}/{repo}/issues/{number}) to track the failure{labeled}."
               summary("⚠️", head, lead)
           else:
+              # A re-run diagnoses a failed check, never fixes it. When a commit the issue names as
+              # failed passes only on a re-run, a check may be flaky, so the issue stays open.
+              attempt = int(os.environ["RUN_ATTEMPT"])
+              if attempt > 1 and any(failed_at_this_commit(issue) for issue in tracking):
+                  kept = []
+                  for issue in tracking:
+                      gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
+                         "-f", f"body={workflow} passes on {code(branch)} at {sha} only on a re-run, attempt {attempt} "
+                               f"of [this run]({run_url}). The same commit failed before, so a check may be flaky. "
+                               "A re-run never fixes a failed check, so this issue stays open.")
+                      print(f"#{issue['number']}: left open, since this commit passes only on a re-run.")
+                      kept.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
+                  summary("🔁", f"{code(branch)} passes only on a re-run",
+                          f"Left {', '.join(kept)} open: {code(branch)} failed at this commit before, and passes "
+                          f"only on attempt {attempt} of this run, so a check may be flaky.")
+                  sys.exit(0)
               closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",

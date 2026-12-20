@@ -37,11 +37,25 @@ def job(check_run, name, conclusion, status="completed"):
 # This job's own entry: it is still running when it reads the run's jobs.
 ITSELF = job(7, "ci-failure / CI failure", None, "in_progress")
 PASSED = job(9, "content-checks / License check", "success")
+# The account the run's token acts as, which opens the tracking issue.
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+MISSING = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
 
 
 def issue(number, body=""):
     """An open tracking issue."""
-    return {"number": number, "title": TITLE, "body": body}
+    return {"number": number, "title": TITLE, "body": body, "user": BOT}
+
+
+def fields(result, method, path):
+    """The -f fields of each call the step made with this method to exactly this path."""
+    found = []
+    for args in result.calls:
+        args = args[1:] if args[:1] == ["api"] else args
+        verb = args[args.index("-X") + 1] if "-X" in args else "GET"
+        if verb == method and path in args:
+            found.append([args[i + 1] for i, arg in enumerate(args) if arg == "-f"])
+    return found
 
 
 @needs_yq
@@ -195,6 +209,55 @@ class CIFailure(unittest.TestCase):
             result = self.track([failed], issues=[issue(3)], routes=[listed])
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
 
+    def test_a_commit_that_passes_only_on_a_rerun_leaves_the_issue_open(self):
+        """A re-run diagnoses a failed check, never fixes it. When the issue, or a comment the job
+        wrote on it, names the commit as failed, a pass on a re-run leaves the issue open, with a
+        comment that a check may be flaky. A first attempt, or a re-run at a commit no failure the
+        job wrote names, still closes it."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+
+        def sent(result, path):
+            # The body the job sent, so each issue below holds the job's own words.
+            return next(f for f in fields(result, "POST", path)[0] if f.startswith("body="))[5:]
+
+        opened = sent(self.track([failed]), "repos/owner/repo/issues")
+        other = sent(self.track([failed], SHA="b" * 64), "repos/owner/repo/issues")
+        again = sent(self.track([failed], issues=[issue(3)]), "repos/owner/repo/issues/3/comments")
+        own = {"body": again, "user": BOT}
+        someone = {"body": again, "user": {"login": "mallory", "type": "User"}}
+        cases = {
+            "the issue names the commit": ("2", opened, [], True),
+            "a comment the job wrote names it": ("2", other, [own], True),
+            "the first attempt": ("1", opened, [], False),
+            "a re-run at another commit": ("2", other, [], False),
+            "someone else's comment names it": ("2", other, [someone], False),
+        }
+        flaky = (
+            f"body=Push passes on `Development` at {ENV['SHA']} only on a re-run, attempt 2 of "
+            f"[this run]({RUN}). The same commit failed before, so a check may be flaky. A re-run "
+            "never fixes a failed check, so this issue stays open."
+        )
+        for case, (attempt, body, comments, kept) in cases.items():
+            with self.subTest(case):
+                listed = [
+                    route(rf"/attempts/{attempt}/jobs", [{"jobs": [ITSELF, PASSED]}]),
+                    route(r"/issues/3/comments\?", [comments]),
+                ]
+                result = self.track(
+                    [PASSED], issues=[issue(3, body)], routes=listed, RUN_ATTEMPT=attempt
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.called("PATCH", "issues/3"), not kept)
+                (comment,) = fields(result, "POST", "repos/owner/repo/issues/3/comments")
+                if kept:
+                    self.assertEqual(comment, [flaky])
+                    self.assertIn(
+                        "#3: left open, since this commit passes only on a re-run.", result.log
+                    )
+                else:
+                    self.assertTrue(comment[0].startswith("body=Push passes again on "), comment)
+                    self.assertIn("#3: closed, since the branch passes again.", result.log)
+
     def test_a_failed_call_fails_the_job_and_names_its_method_and_path(self):
         error = "gh: Server Error (HTTP 502)"
         failed = job(8, "baseline-checks / Gitleaks", "failure")
@@ -226,7 +289,7 @@ class CIFailure(unittest.TestCase):
         backticks than they hold, so a backtick in a name cannot end the span early."""
         failed = job(8, "lint `x` / y", "failure")
         env = {"BRANCH": "dev`x", "LONG_LIVED": "dev`x"}
-        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": ""}
+        tracked = {"number": 3, "title": "Push is failing on dev`x", "body": "", "user": BOT}
 
         def body(result, path):
             sent = next(c for c in result.calls if any(a.endswith(path) for a in c))
@@ -250,8 +313,7 @@ class CIFailure(unittest.TestCase):
         """Any other failed lookup fails the job, rather than opening the issue with no label."""
         failed = job(8, "baseline-checks / Gitleaks", "failure")
         with self.subTest("missing"):
-            missing = route(r"/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
-            result = self.track([failed], routes=[missing])
+            result = self.track([failed], routes=[MISSING])
             self.assertEqual(result.code, 0, result.log)
             self.assertTrue(result.called("POST", "repos/owner/repo/issues"))
             self.assertIn("The label 'ci: failure' does not exist here", result.log)
@@ -265,6 +327,105 @@ class CIFailure(unittest.TestCase):
             self.assertIn(
                 f"gh api GET repos/owner/repo/labels/ci%3A%20failure failed: {error}", result.log
             )
+
+    def test_an_issue_someone_else_opened_with_its_title_is_left_alone(self):
+        """Anyone can open an issue with the tracking issue's title, so only one the run's token
+        opened is the tracking issue, whether or not the label exists."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        planted = {**issue(4), "user": {"login": "mallory", "type": "User"}}
+        for case, routes in {"labeled": [], "label missing": [MISSING]}.items():
+            with self.subTest(case, outcome="failed"):
+                result = self.track([failed], issues=[planted], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "issues/4/comments"))
+                self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues")), 1)
+                self.assertIn("#9: opened for this failure.", result.log)
+            with self.subTest(case, outcome="passed"):
+                result = self.track([PASSED], issues=[planted], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "issues/4/comments"))
+                self.assertFalse(result.called("PATCH", "issues/4"))
+                self.assertIn("nothing to close", result.summary)
+
+    def test_the_search_asks_for_the_label_only_when_it_exists(self):
+        """The issue carries the label when it exists, so the search lists only labeled issues.
+        Without the label, the issue it opens has none, so every open issue is listed."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        cases = {
+            "labeled": ([], "/issues?state=open&labels=ci%3A%20failure&per_page=100"),
+            "label missing": ([MISSING], "/issues?state=open&per_page=100"),
+        }
+        for case, (routes, listed) in cases.items():
+            with self.subTest(case):
+                result = self.track([failed], issues=[issue(3)], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(result.called("GET", listed), result.calls)
+                self.assertIn("#3: added this failed run.", result.log)
+
+    def test_the_issue_opens_with_its_title_body_and_label(self):
+        """The create call sends the title the next run looks for, the body, and the label when it
+        exists, which the next run's search asks for. Without the label, it sends none."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        body = (
+            f"body=Push failed on `Development` at {ENV['SHA']}, in [this run]({RUN}).\n\n"
+            "The jobs that failed:\n\n- `baseline-checks / Gitleaks`\n\n"
+            "A failed check on a long-lived branch comes before any other work: whoever merged the "
+            "change fixes it or reverts it. This issue closes when the branch passes again.\n"
+        )
+        cases = {
+            "labeled": ([], [f"title={TITLE}", body, "labels[]=ci: failure"]),
+            "label missing": ([MISSING], [f"title={TITLE}", body]),
+        }
+        for case, (routes, sent) in cases.items():
+            with self.subTest(case):
+                result = self.track([failed], routes=routes)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(fields(result, "POST", "repos/owner/repo/issues"), [sent])
+
+    def test_two_tracking_issues_get_one_comment_on_a_failure_and_both_close_on_a_pass(self):
+        """A failure adds itself to the first issue listed alone. A pass comments on each issue,
+        then closes it as completed, not as not planned, which would say it was never worth
+        fixing."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        with self.subTest("failed"):
+            result = self.track([failed], issues=[issue(3), issue(4)])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues/3/comments")), 1)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues"), [])
+        with self.subTest("passed"):
+            result = self.track([PASSED], issues=[issue(3), issue(4)])
+            self.assertEqual(result.code, 0, result.log)
+            passes = (
+                f"body=Push passes again on `Development` at {ENV['SHA']}, in [this run]({RUN})."
+            )
+            for number in (3, 4):
+                path = f"repos/owner/repo/issues/{number}"
+                self.assertEqual(fields(result, "POST", f"{path}/comments"), [[passes]])
+                self.assertEqual(
+                    fields(result, "PATCH", path), [["state=closed", "state_reason=completed"]]
+                )
+            self.assertIn("#3: closed, since the branch passes again.", result.log)
+            self.assertIn("#4: closed, since the branch passes again.", result.log)
+
+    def test_a_pull_request_with_the_tracking_issue_s_title_is_left_alone(self):
+        """The issues API lists pull requests too, so one the bot opened with the tracking issue's
+        title is neither commented on nor closed."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        pull = {
+            **issue(4),
+            "pull_request": {"url": "https://api.github.com/repos/owner/repo/pulls/4"},
+        }
+        with self.subTest("failed"):
+            result = self.track([failed], issues=[pull])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues")), 1)
+        with self.subTest("passed"):
+            result = self.track([PASSED], issues=[pull])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
+            self.assertEqual(fields(result, "PATCH", "repos/owner/repo/issues/4"), [])
 
 
 if __name__ == "__main__":
