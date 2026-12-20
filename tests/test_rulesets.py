@@ -4,7 +4,18 @@ be."""
 import copy
 import unittest
 
-from fake_api import Fake, area, base_routes, in_line_rulesets, load, repo
+from fake_api import (
+    DEFAULT_BRANCH,
+    DOT_GITHUB,
+    OWNER,
+    Fake,
+    area,
+    base_routes,
+    in_line_rulesets,
+    load,
+    needs_yq,
+    repo,
+)
 
 
 def routes_with(rulesets):
@@ -81,6 +92,104 @@ class RulesetsInLine(unittest.TestCase):
         self.assertEqual(len(run.notes), 1)
         self.assertTrue(
             run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
+        )
+
+    def test_a_failed_list_of_rulesets_is_an_error_and_changes_nothing(self):
+        for answer in [
+            (502, {"message": "Server Error"}),
+            # Only a private repository's 403 means its plan has no rulesets.
+            (403, {"message": "You have exceeded a secondary rate limit"}),
+        ]:
+            with self.subTest(answer=answer):
+                m = load(apply=True)
+                routes = base_routes()
+                routes["rulesets"] = answer
+                fake = Fake(routes)
+                run = area(m, fake, repo(m), "rulesets")
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        "could not read rulesets, so they stay as they are: "
+                        f"{answer[0]} {answer[1]['message']}"
+                    ],
+                )
+                self.assertEqual(run.notes, [])
+
+    def test_a_ruleset_that_cannot_be_read_leaves_every_ruleset(self):
+        # Taken for missing, the run would create it again beside the one GitHub holds.
+        m = load(apply=True)
+        fake = Fake(routes_with(in_line_rulesets(m)))
+        get = fake.get
+
+        def get_or_fail(path, accept=None):
+            if path == f"repos/{OWNER}/x/rulesets/1":
+                return 502, {"message": "Server Error"}
+            return get(path, accept)
+
+        fake.get = get_or_fail
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read rulesets, so they stay as they are: 502 Server Error for "
+                "'Integration'"
+            ],
+        )
+
+    def test_a_ruleset_deleted_since_the_list_is_created_again(self):
+        m = load(apply=True)
+        fake = Fake(routes_with(in_line_rulesets(m)))
+        get = fake.get
+
+        def get_or_gone(path, accept=None):
+            if path == f"repos/{OWNER}/x/rulesets/1":
+                return 404, {"message": "Not Found"}
+            return get(path, accept)
+
+        fake.get = get_or_gone
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(fake.writes(), [("POST", f"repos/{OWNER}/x/rulesets")])
+
+    def test_a_failed_read_of_codeql_default_setup_leaves_the_rulesets(self):
+        # Taken for no language, it would create the integration ruleset without code scanning.
+        m = load(apply=True)
+        routes = base_routes()
+        routes["code-scanning/default-setup"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read CodeQL default setup, so the rulesets stay as they are: 502 "
+                "Server Error"
+            ],
+        )
+
+    @needs_yq
+    def test_a_shared_workflow_that_cannot_be_read_leaves_the_rulesets(self):
+        # Its job names are the checks its caller reports, so without them the checks are unknown.
+        m = load(apply=True)
+        caller = (
+            "on:\n  pull_request:\njobs:\n  baseline-checks:\n"
+            f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
+        )
+        routes = base_routes()
+        shared = "contents/.github/workflows/baseline-checks.yml"
+        routes[shared] = (502, {"message": "Server Error"})
+        files = {f"{OWNER}/x/.github/workflows/pr.yml@{DEFAULT_BRANCH}": caller}
+        fake = Fake(routes, files=files)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                f"could not read .github/workflows/baseline-checks.yml from {DOT_GITHUB} at abc, "
+                "so the rulesets stay as they are: 502 Server Error"
+            ],
         )
 
 
@@ -229,6 +338,94 @@ class Maintainers(unittest.TestCase):
         self.assertTrue(
             any(n.startswith("could not count maintainers") for n in run.notes), run.notes
         )
+
+    def test_unreadable_collaborators_leave_a_saved_rulesets_reviews(self):
+        # The count is unknown, so a saved ruleset keeps the approval two maintainers need, while
+        # one the run creates gets one maintainer's reviews.
+        m = load(apply=True)
+        saved = by_name(in_line_rulesets(m, maintainers=2))["Integration"]
+        routes = routes_with([saved])
+        routes["collaborators"] = (403, {"message": "Forbidden"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [("POST", f"repos/{OWNER}/x/rulesets")] * 4)
+        created = {body["name"]: body for method, _, body in fake.calls if method == "POST"}
+        preview = created["Preview"]["rules"][0]["parameters"]
+        self.assertEqual(preview["required_approving_review_count"], 0)
+        self.assertIn(
+            "could not count maintainers (403 Forbidden), so a ruleset the run creates gets one "
+            "maintainer's reviews and the existing ones keep theirs",
+            run.notes,
+        )
+
+    def test_collaborators_that_fail_otherwise_leave_the_rulesets(self):
+        # Counted as one maintainer, two maintainers' rulesets would lose their approval.
+        m = load(apply=True)
+        routes = routes_with(in_line_rulesets(m, maintainers=2))
+        routes["collaborators"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(m), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            ["could not count maintainers, so the rulesets stay as they are: 502 Server Error"],
+        )
+
+
+class CodeScanningRule(unittest.TestCase):
+    """A public repository's integration ruleset requires code scanning once CodeQL has found a
+    language, which default setup does in its first analysis, after the run that turns it on."""
+
+    NOTE = (
+        "CodeQL default setup has found no language yet, so Integration leaves out code scanning: "
+        "start another run once CodeQL's first analysis has finished (Branch Protection)"
+    )
+
+    def run_with(self, setup, files=None):
+        """The run, and the rule types of the integration ruleset it creates."""
+        m = load(apply=True)
+        routes = base_routes()
+        routes["code-scanning/default-setup"] = (200, setup)
+        fake = Fake(routes, files=files)
+        run = area(m, fake, repo(m), "rulesets")
+        integration = next(
+            body
+            for method, _, body in fake.calls
+            if method == "POST" and body.get("name") == "Integration"
+        )
+        return run, {rule["type"] for rule in integration["rules"]}
+
+    def test_default_setup_with_no_language_yet_says_to_run_again(self):
+        for setup in (
+            {"state": "configured", "languages": []},
+            {"state": "not-configured", "languages": []},
+        ):
+            with self.subTest(setup=setup):
+                run, rules = self.run_with(setup)
+                self.assertNotIn("code_scanning", rules)
+                self.assertIn(self.NOTE, run.notes)
+
+    def test_a_language_found_adds_the_rule_with_no_note(self):
+        run, rules = self.run_with({"state": "configured", "languages": ["python"]})
+        self.assertIn("code_scanning", rules)
+        self.assertNotIn(self.NOTE, run.notes)
+
+    @needs_yq
+    def test_a_codeql_workflow_off_pull_requests_waits_for_no_analysis(self):
+        # Default setup stays off beside the workflow, so no first analysis would add the rule.
+        codeql = """on: push
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: github/codeql-action/init@abc
+      - uses: github/codeql-action/analyze@abc
+"""
+        files = {f"{OWNER}/x/.github/workflows/codeql.yml@{DEFAULT_BRANCH}": codeql}
+        run, rules = self.run_with({"state": "not-configured", "languages": []}, files)
+        self.assertEqual(run.errors, [])
+        self.assertNotIn("code_scanning", rules)
+        self.assertNotIn(self.NOTE, run.notes)
 
 
 class Archiving(unittest.TestCase):

@@ -459,6 +459,10 @@ def message(data):
 class Repository:
     """One repository's run: what it reads, what differs, and what changed."""
 
+    # Whether the token has read a private repository's wiki earlier in the run, which shows that
+    # it reads private wikis.
+    reads_private_wikis = False
+
     def __init__(self, api, repo, label):
         self.api, self.repo, self.label = api, repo, label
         self.path = f"repos/{repo['full_name']}"
@@ -469,8 +473,11 @@ class Repository:
             rf"(?<!\w)(?:{re.escape(owner)}/)?{re.escape(name)}(?!\w)", re.IGNORECASE
         )
         self.changes, self.notes, self.errors = [], [], []
-        self.workflows = None
+        self.workflows = None  # the default branch's workflows, once read
+        self.workflows_read = False
         self.set_up = None  # whether an earlier run set the repository up
+        self.ruleset_answer = None  # GitHub's answer to the list of rulesets, once asked
+        self.reviews_unknown = False  # whether the maintainers could not be counted
         self.actions_on = None  # whether Actions is on, once the Actions area has run
         # Pull requests open to everyone take them from anyone's fork.
         self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
@@ -523,19 +530,46 @@ class Repository:
         return None
 
     def default_branch_workflows(self):
-        """Each workflow file on the default branch, parsed, as (path, workflow)."""
-        if self.workflows is not None:
+        """Each workflow file on the default branch, parsed, as (path, workflow), or None when they
+        cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
+        to list the folder or to fetch or parse a file in it, is one error, and what the workflows
+        decide stays as it is, since the files read so far can leave out an outside action, a check
+        or a CodeQL workflow that the rest hold."""
+        if self.workflows_read:
             return self.workflows
-        self.workflows = []
+        self.workflows_read = True
         ref = urllib.parse.quote(self.repo["default_branch"], safe="")
         status, listing = self.api.get(f"{self.path}/contents/.github/workflows?ref={ref}")
-        if status != 200 or not isinstance(listing, list):
+        if status == 404:
+            self.workflows = []
             return self.workflows
+        unread = "so the allowed actions, CodeQL default setup and the rulesets stay as they are"
+        if status != 200 or not isinstance(listing, list):
+            self.error(
+                f"could not read the default branch's workflows, {unread}: {status} "
+                f"{message(listing)}"
+            )
+            return None
+        found = []
         for item in listing:
             if item.get("type") == "file" and item["name"].endswith((".yml", ".yaml")):
-                parsed = read_yaml(self.api, f"{self.path}/contents/{item['path']}?ref={ref}")
+                # A private repository's workflow files are its own, so its error names none.
+                workflow = item["path"] if self.public else "a workflow"
+                try:
+                    parsed = read_yaml(self.api, f"{self.path}/contents/{item['path']}?ref={ref}")
+                except RuntimeError as error:
+                    self.error(
+                        f"could not read {workflow} on the default branch, {unread}: {error}"
+                    )
+                    return None
+                except ValueError as error:
+                    # yq's error can quote the file, so a private repository's leaves it out.
+                    detail = f": {error}" if self.public else ""
+                    self.error(f"could not read {workflow} on the default branch, {unread}{detail}")
+                    return None
                 if isinstance(parsed, dict):
-                    self.workflows.append((item["path"], parsed))
+                    found.append((item["path"], parsed))
+        self.workflows = found
         return self.workflows
 
     # -- each area -------------------------------------------------------------------------------
@@ -594,13 +628,20 @@ class Repository:
         self.discussions()
         self.issue_creation()
 
-    def set_up_before(self):
-        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
-        they cannot be read."""
-        if self.set_up is None:
-            status, listed = self.api.get(
+    def listed_rulesets(self):
+        """GitHub's answer to the list of the repository's own rulesets, as status and body, asked
+        once, so set_up_before() and rulesets() decide from the same answer."""
+        if self.ruleset_answer is None:
+            self.ruleset_answer = self.api.get(
                 f"{self.path}/rulesets?includes_parents=false&per_page=100"
             )
+        return self.ruleset_answer
+
+    def set_up_before(self):
+        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
+        they cannot be read, which rulesets() reports."""
+        if self.set_up is None:
+            status, listed = self.listed_rulesets()
             if status != 200 or not isinstance(listed, list):
                 return None
             ours = {r["name"] for r in desired_rulesets([], 1, False)}
@@ -627,7 +668,8 @@ class Repository:
         return True
 
     def uses_features(self):
-        """Whether the repository uses its wiki and projects; None where unknown."""
+        """Whether the repository uses its wiki and projects; None where unknown. Projects read
+        only as used or unknown, since the token may not see a project that is linked."""
         found = {}
         owner, name = self.repo["full_name"].split("/", 1)
         try:
@@ -637,9 +679,20 @@ class Repository:
                 owner=owner,
                 name=name,
             )["repository"]
-            found["projects"] = data["projectsV2"]["totalCount"] > 0
+            linked = data["projectsV2"]["totalCount"] > 0
         except (RuntimeError, KeyError, TypeError) as error:
             self.note(f"could not count its projects, so the setting stays as it is: {error}")
+        else:
+            # Every repository here is a personal account's, and a fine-grained token cannot see the
+            # projects such an account owns, so a count of 0 can leave out a linked project. Only a
+            # project the token sees changes the setting.
+            if linked:
+                found["projects"] = True
+            elif self.repo.get("has_projects"):
+                self.note(
+                    "projects stay on, since the token cannot see the projects the account owns: "
+                    "turn them off by hand if none is linked (Repository Settings)"
+                )
         if self.repo.get("has_wiki"):
             # A wiki with no pages has no Git repository behind it.
             url = f"https://github.com/{self.repo['full_name']}.wiki.git"
@@ -663,8 +716,20 @@ class Repository:
             )
             if r.returncode == 0:
                 found["wiki"] = bool(r.stdout.strip())
+                if not self.public:
+                    Repository.reads_private_wikis = True
             elif "not found" in r.stderr.lower():
-                found["wiki"] = False
+                # git answers so for a wiki with no pages, and also for a private wiki the token
+                # cannot read. Anyone can read a public wiki, and the token reaches every repository
+                # alike, so once it has read one private wiki, the answer means no pages.
+                if self.public or Repository.reads_private_wikis:
+                    found["wiki"] = False
+                else:
+                    self.note(
+                        "the wiki stays on, since git answers 'not found' both for a wiki with no "
+                        "pages and for one the token cannot read: turn it off by hand if it has no "
+                        "pages (Repository Settings)"
+                    )
             else:
                 self.note("could not read its wiki, so the wiki setting stays as it is")
         else:
@@ -750,11 +815,15 @@ class Repository:
             self.code_scanning()
 
     def advanced_codeql(self):
-        """The default branch's workflows that run CodeQL's own analysis: advanced setup."""
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup. None when
+        the workflows cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
         # Uploading another tool's results is not CodeQL's analysis.
         return [
             path
-            for path, wf in self.default_branch_workflows()
+            for path, wf in workflows
             if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
         ]
 
@@ -772,6 +841,8 @@ class Repository:
             return
         configured = setup.get("state") == "configured"
         advanced = self.advanced_codeql()
+        if advanced is None:
+            return  # whether a workflow runs CodeQL is unknown, and an error says why
         if advanced:
             # The two never run side by side, and the workflow is the choice someone made.
             if configured:
@@ -807,15 +878,19 @@ class Repository:
             "sha_pinning_required": True,
         }
         self.actions_on = bool(perms.get("enabled"))
-        if any(perms.get(k) != v for k, v in want.items()):
-            if self.change(
-                "allow selected actions only, pinned by full commit SHA",
-                "PUT",
-                f"{self.path}/actions/permissions",
-                want,
-            ):
-                self.actions_on = True
-        self.selected_actions(perms.get("allowed_actions") == "selected")
+        # The permissions call allows selected actions only, which blocks each outside action the
+        # list leaves out, and the list names those the default branch's workflows use. So while
+        # the workflows cannot be read, neither call is made.
+        if self.default_branch_workflows() is not None:
+            if any(perms.get(k) != v for k, v in want.items()):
+                if self.change(
+                    "allow selected actions only, pinned by full commit SHA",
+                    "PUT",
+                    f"{self.path}/actions/permissions",
+                    want,
+                ):
+                    self.actions_on = True
+            self.selected_actions(perms.get("allowed_actions") == "selected")
         status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
         want = {
             "default_workflow_permissions": "read",
@@ -984,13 +1059,32 @@ class Repository:
     # -- rulesets --------------------------------------------------------------------------------
 
     def maintainers(self):
-        try:
-            people = self.api.pages(f"{self.path}/collaborators?affiliation=all")
-        except RuntimeError as error:
-            self.note(
-                f"could not count maintainers, so reviews stay as one maintainer needs: {error}"
+        """How many people can push, and so review each other's changes. Where GitHub refuses the
+        list with 403 or 404, the count is unknown: a ruleset the run creates gets one maintainer's
+        reviews, an existing one keeps its own, and a note says so. Any other failure is an error,
+        and None, so the rulesets stay as they are."""
+        people, page = [], 1
+        while True:
+            status, data = self.api.get(
+                f"{self.path}/collaborators?affiliation=all&per_page=100&page={page}"
             )
-            return 1
+            if status in (403, 404):
+                self.reviews_unknown = True
+                self.note(
+                    f"could not count maintainers ({status} {message(data)}), so a ruleset the run "
+                    "creates gets one maintainer's reviews and the existing ones keep theirs"
+                )
+                return 1
+            if status != 200 or not isinstance(data, list):
+                self.error(
+                    "could not count maintainers, so the rulesets stay as they are: "
+                    f"{status} {message(data)}"
+                )
+                return None
+            people += data
+            if len(data) < 100:
+                break
+            page += 1
         return sum(
             1
             for p in people
@@ -998,9 +1092,13 @@ class Repository:
         )
 
     def required_checks(self):
-        """The checks the rulesets require, named as the default branch's workflows report them."""
+        """The checks the rulesets require, named as the default branch's workflows report them.
+        None when those workflows, or a shared workflow one of them calls, cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
         checks = set()
-        for path, wf in self.default_branch_workflows():
+        for path, wf in workflows:
             on = wf.get("on", wf.get(True))
             events = on if isinstance(on, (list, dict)) else [on]
             if "pull_request" not in events:
@@ -1043,7 +1141,14 @@ class Repository:
                     source = (
                         f"repos/{DOT_GITHUB_REPOSITORY}/contents/{called_path}?ref={quoted_ref}"
                     )
-                    hub_wf = read_yaml(self.api, source)
+                    try:
+                        hub_wf = read_yaml(self.api, source)
+                    except (RuntimeError, ValueError) as error:
+                        self.error(
+                            f"could not read {called_path} from {DOT_GITHUB_REPOSITORY} at {ref}, "
+                            f"so the rulesets stay as they are: {error}"
+                        )
+                        return None
                     for hub_key, hub_job in ((hub_wf or {}).get("jobs") or {}).items():
                         if hub_key in CHECK_JOBS[called.group(1)]:
                             checks.add(f"{caller} / {(hub_job or {}).get('name') or hub_key}")
@@ -1054,40 +1159,74 @@ class Repository:
         return sorted(checks)
 
     def rulesets(self):
-        status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
-        if status != 200:
+        # A failed read is never taken for a missing ruleset, which the run would create again.
+        # Only two answers mean something here, a private repository's 403 for the list and a 404
+        # for one ruleset, and any other failure leaves every ruleset as it is.
+        status, listed = self.listed_rulesets()
+        if status == 403 and not self.public:
+            # GitHub Free gives a personal account's private repository no rulesets.
             self.note(
                 f"could not read rulesets ({status} {message(listed)}); a private repository needs "
                 "GitHub Pro for them, and follows Branch Protection without enforcement"
             )
+            return
+        unread = "could not read rulesets, so they stay as they are"
+        if status != 200 or not isinstance(listed, list):
+            self.error(f"{unread}: {status} {message(listed)}")
             return
         existing = {}
         for item in listed:
             status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
             if status == 200:
                 existing[full["name"]] = full
+            elif status != 404:  # a 404 is one deleted since the list, so missing
+                # A private repository's own rulesets are its own, so its error names none.
+                which = f"'{item.get('name')}'" if self.public else "one of them"
+                self.error(f"{unread}: {status} {message(full)} for {which}")
+                return
         # GitHub lists a branch a ruleset covers as protected too, so ask each one for its classic
-        # protection, which answers 404 where only rulesets hold it.
+        # protection, which answers 404 where only rulesets hold it. Nothing is written from these
+        # reads, so one that fails is a note, never taken for no classic protection.
         status, protected = self.api.get(f"{self.path}/branches?protected=true&per_page=100")
-        classic = []
-        for branch in protected if status == 200 else []:
+        if status != 200 or not isinstance(protected, list):
+            self.note(
+                f"could not check for classic branch protection ({status} {message(protected)})"
+            )
+            protected = []
+        classic, unchecked, answer = [], [], None
+        for branch in protected:
             quoted = urllib.parse.quote(branch["name"], safe="")
-            if self.api.get(f"{self.path}/branches/{quoted}/protection")[0] == 200:
+            held, data = self.api.get(f"{self.path}/branches/{quoted}/protection")
+            if held == 200:
                 classic.append(branch["name"])
+            elif held != 404:
+                unchecked.append(branch["name"])
+                answer = answer or f"{held} {message(data)}"
         if classic:
             self.note(
                 "classic branch protection still holds "
                 + self.named(classic, "branch", "branches")
                 + ": convert it to a ruleset, then delete it (Branch Protection)"
             )
+        if unchecked:
+            self.note(
+                f"could not check {self.named(unchecked, 'branch', 'branches')} for classic branch "
+                f"protection ({answer})"
+            )
         maintainers = self.maintainers()
+        if maintainers is None:
+            return  # an error says the maintainers could not be counted
         checks = self.required_checks()
+        if checks is None:
+            return  # an error names the workflow that could not be read
         if not checks:
             self.note(
                 "no workflow on the default branch reports a required check, so the rulesets leave "
                 "the status checks rule out"
             )
         codeql = self.public and self.codeql_languages()
+        if codeql is None:
+            return  # an error says CodeQL default setup could not be read
         archiving = self.repo["default_branch"] == "Archived"
         signatures_noted = False
         for want in desired_rulesets(checks, maintainers, codeql):
@@ -1119,7 +1258,7 @@ class Repository:
                     want,
                 )
                 continue
-            merged = merge_ruleset(have, want)
+            merged = merge_ruleset(have, want, keep_reviews=self.reviews_unknown)
             removed = sorted(
                 {r["type"] for r in have.get("rules", [])} - {r["type"] for r in merged["rules"]}
             )
@@ -1170,14 +1309,35 @@ class Repository:
 
     def codeql_languages(self):
         """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull
-        requests, or default setup once it has found a language."""
+        requests, or default setup once it has found a language. None when default setup cannot be
+        read, which an error says."""
+        advanced = self.advanced_codeql()
         for path, wf in self.default_branch_workflows():
-            if path in self.advanced_codeql():
+            if path in advanced:
                 on = wf.get("on", wf.get(True))
                 if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
                     return True
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
-        return status == 200 and setup.get("state") == "configured" and bool(setup.get("languages"))
+        if status != 200:
+            # Only a public repository asks, and there GitHub always gives default setup, so any
+            # other answer leaves it unknown whether the integration ruleset should require code
+            # scanning.
+            self.error(
+                "could not read CodeQL default setup, so the rulesets stay as they are: "
+                f"{status} {message(setup)}"
+            )
+            return None
+        if setup.get("state") == "configured" and setup.get("languages"):
+            return True
+        if not advanced:
+            # Default setup finds the languages in its first analysis, after this run, so only a
+            # later run can add the rule.
+            self.note(
+                "CodeQL default setup has found no language yet, so Integration leaves out code "
+                "scanning: start another run once CodeQL's first analysis has finished (Branch "
+                "Protection)"
+            )
+        return False
 
     def run(self):
         # Actions comes before security, since CodeQL default setup needs Actions on.
@@ -1205,19 +1365,25 @@ def job_contexts(name, job):
 
 
 def read_yaml(api, path):
-    """A YAML file from the contents API, parsed with the runner's yq."""
+    """A YAML file from the contents API, parsed with the runner's yq. A file GitHub does not
+    give raises RuntimeError with GitHub's answer, and one yq cannot parse raises ValueError with
+    yq's."""
     status, text = api.get(path, accept="application/vnd.github.raw+json")
-    if status != 200 or not isinstance(text, str):
+    if status != 200:
+        raise RuntimeError(f"{status} {message(text)}")
+    if not isinstance(text, str):
         return None
     if not shutil.which("yq"):
         sys.exit("yq is missing from the runner, so the workflows cannot be read")
     r = subprocess.run(
         ["yq", "--output-format=json", "."], input=text, capture_output=True, text=True
     )
-    try:
-        return json.loads(r.stdout) if r.returncode == 0 else None
-    except ValueError:
-        return None
+    if r.returncode:
+        # The runner's yq refuses some valid YAML too, such as .inf or an integer beyond 64 bits,
+        # and says why on stderr.
+        said = " ".join(r.stderr.split())[:300]
+        raise ValueError(f"yq exited with {r.returncode}" + (f": {said}" if said else ""))
+    return json.loads(r.stdout)  # a ValueError too, where yq gives more than one document
 
 
 def pull_request_rule(methods, maintainers, existing=None):
@@ -1332,9 +1498,11 @@ def desired_rulesets(checks, maintainers, codeql):
     ]
 
 
-def merge_ruleset(have, want):
+def merge_ruleset(have, want, keep_reviews=False):
     """The wanted ruleset, keeping what the repository added: extra required checks, a higher
-    approval count where approvals are required, and rules Branch Protection does not rule out."""
+    approval count where approvals are required, and rules Branch Protection does not rule out.
+    With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
+    review settings the count decides as they are."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1345,7 +1513,16 @@ def merge_ruleset(have, want):
             for c in old["parameters"].get("required_status_checks", []):
                 if c["context"] not in names:
                     rule["parameters"]["required_status_checks"].append(c)
-        if rule["type"] == "pull_request" and old:
+        if rule["type"] == "pull_request" and old and keep_reviews:
+            kept = old.get("parameters") or {}
+            for key in (
+                "required_approving_review_count",
+                "require_code_owner_review",
+                "require_last_push_approval",
+            ):
+                if key in kept:
+                    rule["parameters"][key] = kept[key]
+        elif rule["type"] == "pull_request" and old:
             count = (old.get("parameters") or {}).get("required_approving_review_count") or 0
             if (
                 rule["parameters"]["required_approving_review_count"]
@@ -1462,11 +1639,13 @@ def main():
         def names(repo):
             return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
 
+        # Only the names that match nothing, since the input can hold others that match.
         unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
         if unknown:
             sys.exit(
-                "::error title=Repository settings::The repositories input names none of the "
-                f"account's repositories: {', '.join(unknown)}. Nothing was read or changed."
+                "::error title=Repository settings::The repositories input names "
+                f"{', '.join(unknown)}, which no repository of the account matches. Nothing was "
+                "read or changed."
             )
         repos = [r for r in repos if names(r) & wanted]
 
