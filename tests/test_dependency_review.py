@@ -1,5 +1,6 @@
 """Dependency Review: whether a pull request is a promotion, found by running the step's script as
-the workflow runs it, and what the later steps make of the answer, read from the workflow file."""
+the workflow runs it, and what the later steps make of the answer, read from the workflow file, as
+is whether the job runs at all."""
 
 import json
 import re
@@ -8,6 +9,7 @@ import unittest
 
 from fake_api import needs_yq
 from fake_gh import WORKFLOWS, run, step
+from test_workflows import Context, read, runs
 
 ENV = {
     "REPOSITORY": "owner/repo",
@@ -64,6 +66,23 @@ class DependencyReview(unittest.TestCase):
         self.script, _ = step("dependency-review.yml", "review", "Find whether this is a promotion")
         steps = review_steps()
         self.review, self.check = steps[REVIEW], steps.get(CHECK)
+
+    def test_the_job_runs_only_on_a_public_repository_s_pull_requests(self):
+        """In a private repository, dependency review runs only with GitHub Code Security or GitHub
+        Advanced Security, which no personal account can buy, so the job skips one, and no input
+        can run it there."""
+        job = read(WORKFLOWS / "dependency-review.yml")["jobs"]["review"]
+        self.assertNotIn("inputs.", str(job["if"]))
+        cases = {
+            "a pull request in a public repository": ("pull_request", False, True),
+            "a pull request in a private repository": ("pull_request", True, False),
+            "a push to a public repository": ("push", False, False),
+        }
+        for case, (event, private, runs_it) in cases.items():
+            with self.subTest(case):
+                repository = Context(private=private)
+                github = Context(event_name=event, event=Context(repository=repository))
+                self.assertIs(runs(job["if"], github), runs_it)
 
     def test_a_promotion_continues_past_what_warn_only_still_fails(self):
         """warn-only leaves the action failing on a license it cannot resolve, so the step
