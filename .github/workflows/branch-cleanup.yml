@@ -9,7 +9,9 @@ on:
   workflow_call:
     inputs:
       long-lived-branches:
-        description: Comma-separated branches that are never deleted.
+        description: >-
+          Comma-separated branches that are never deleted. Empty for none, though the default
+          branch is never deleted either way.
         type: string
         required: false
         default: Experimental, Development, Preview, Release, Archived

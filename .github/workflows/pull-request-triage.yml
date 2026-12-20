@@ -38,12 +38,13 @@ on:
       labels:
         description: >-
           The five size labels from smallest to largest, comma-separated. Each must already exist
-          in the repository.
+          in the repository. Any other count, empty included, fails the job.
         type: string
         required: false
         default: 'size: extra small, size: small, size: medium, size: large, size: extra large'
       lockfiles:
-        description: Newline-separated file names left out of the count wherever they sit.
+        description: >-
+          Newline-separated file names left out of the count wherever they sit. Empty for none.
         type: string
         required: false
         default: |-
@@ -73,14 +74,15 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions, which are not sized and take
-          only promotion-label.
+          only promotion-label. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
       type-labels:
         description: >-
           Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
-          none.
+          none, and empty adds none for any title. A Dependabot fix of an alert takes the label
+          security pairs with, or type: security if security is left out.
         type: string
         required: false
         default: |-
@@ -98,7 +100,8 @@ on:
           security=type: security
       no-release-types:
         description: >-
-          Comma-separated title types that change nothing that ships, so take 'semver: none'.
+          Comma-separated title types that change nothing that ships, so take 'semver: none'. Empty
+          for none.
         type: string
         required: false
         default: docs, test, ci
@@ -195,6 +198,13 @@ jobs:
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
           lockfiles = {l.strip() for l in os.environ["LOCKFILES"].splitlines() if l.strip()}
+          # Each line is one name, so a comma most likely joins two, which as one line match no
+          # file. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for line in os.environ["LOCKFILES"].splitlines():
+              if "," in line:
+                  shown = line.strip().replace("%", "%25")
+                  print(f"::warning title=Pull request size::The lockfiles line '{shown}' holds a comma, but each line is one file name. Write one file name a line.")
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           labels = [l.strip() for l in os.environ["LABELS"].split(",")]
           rows = []  # each pull request a scheduled run sized, for the summary
@@ -789,6 +799,16 @@ jobs:
               return ([f"{done[0]} {code(l)}" for l in added] + [f"{done[1]} {code(l)}" for l in removed]
                       + [f"{code(l)} was already gone" for l in gone]
                       + [f"{code(l)} does not exist here, so it was not added" for l in missing])
+
+          # Each line of these is one entry, so a comma most likely joins two: a pair then gives
+          # its type the rest of the line as its label, and a pattern matches no file. A line holds
+          # no line break, and a workflow command's message turns %25 back into %, so only that is
+          # escaped.
+          for option, variable, noun in (("type-labels", "TYPE_LABELS", "pair"), ("shipped-paths", "SHIPPED", "pattern")):
+              for entry in os.environ[variable].splitlines():
+                  if "," in entry:
+                      warn(f"The {option} line '{entry.strip().replace('%', '%25')}' holds a comma, but each line is one {noun}. Write one {noun} a line.",
+                           f"The {code(option)} line {code(entry.strip())} holds a comma, but each line is one {noun}. Write one {noun} a line.")
 
           if os.environ["EVENT"] == "pull_request":
               number, title = os.environ["NUMBER"], os.environ["TITLE"]

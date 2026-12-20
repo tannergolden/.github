@@ -595,15 +595,67 @@ class ProseLint(unittest.TestCase):
             "- **Banned phrases:** none, since the banned-phrases input is empty", summary
         )
 
-    def test_no_files_is_nothing_to_do(self):
-        result = self.job(INCLUDE="docs/none/**/*.md", EXCLUDE="vendor/**").run()
+    def test_globs_are_read_without_the_space_around_them(self):
+        job = self.job(INCLUDE="  **/*.md \n \n\t**/*.mdx\t", EXCLUDE=" docs/notes.mdx \n")
+        summary = job.run().summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 2 files\n"), summary)
+        self.assertIn("- **Include:** `**/*.md`, `**/*.mdx`\n", summary)
+        self.assertIn("- **Exclude:** `docs/notes.mdx`, `**/node_modules/**`\n", summary)
+        self.assertIn("- `README.md`\n- `docs/guide.md`\n\n</details>", summary)
+
+    def test_an_include_that_matches_no_file_warns(self):
+        job = self.job(INCLUDE="docs/none/**/*.md", EXCLUDE="vendor/**")
+        result = job.run()
         self.assertEqual(
             result.summary,
-            "### ➖ Prose lint: no files to check\n\n"
-            "No tracked file matches these globs, so there is nothing to check.\n\n"
+            "### ⚠️ Prose lint: include matches no file\n\n"
+            "No tracked file matches the include globs, so no file was checked.\n\n"
             "- **Include:** `docs/none/**/*.md`\n"
             "- **Exclude:** `vendor/**`, `**/node_modules/**`\n",
         )
+        self.assertIn(
+            "::warning title=Prose lint::No tracked file matches the include globs, so no file "
+            "was checked.\n",
+            job.results["files"].log,
+        )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one glob, so a comma most likely joins two, which as one match nothing.
+        job = self.job(INCLUDE="**/*.md, docs/**\n**/*.mdx", EXCLUDE="vendor/**,dist/**\n50%,x")
+        job.run()
+        log = job.results["files"].log
+        for name, line in (
+            ("include", "**/*.md, docs/**"),
+            ("exclude", "vendor/**,dist/**"),
+            ("exclude", "50%25,x"),
+        ):
+            self.assertIn(
+                f"::warning title=Prose lint::The {name} line '{line}' holds a comma, but each "
+                "line is one glob. Write one glob a line.\n",
+                log,
+            )
+        self.assertEqual(log.count("holds a comma"), 3, log)
+
+    def test_no_files_is_nothing_to_do(self):
+        # Exclude leaves out every file include matches, or include names no glob, which checks
+        # no file rather than every one Git tracks.
+        cases = {
+            "all excluded": ("docs/**/*.md", "docs/**", "`docs/**/*.md`", "`docs/**`, "),
+            "no glob": ("", "", "nothing", ""),
+            "only space": (" \n\t", "", "nothing", ""),
+        }
+        for case, (include, exclude, included, excluded) in cases.items():
+            with self.subTest(case):
+                job = self.job(INCLUDE=include, EXCLUDE=exclude)
+                result = job.run()
+                self.assertEqual(
+                    result.summary,
+                    "### ➖ Prose lint: no files to check\n\n"
+                    "No tracked file matches these globs, so there is nothing to check.\n\n"
+                    f"- **Include:** {included}\n"
+                    f"- **Exclude:** {excluded}`**/node_modules/**`\n",
+                )
+                self.assertNotIn("::warning", job.results["files"].log)
 
     def test_a_failed_setup_step_means_no_check_ran(self):
         script, _ = step(WORKFLOW, "prose-lint", "Summarize")

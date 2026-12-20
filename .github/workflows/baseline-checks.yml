@@ -26,7 +26,8 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions, or the back-merge. Their
-          secret scan reads the configuration the pull request carries, not the base's.
+          secret scan reads the configuration the pull request carries, not the base's. Empty for
+          none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -53,7 +54,7 @@ on:
       required-files:
         description: >-
           Newline-separated files every repository holds at its root. LICENSE is left to License
-          Check, since a repository without a license holds none.
+          Check, since a repository without a license holds none. Empty requires none.
         type: string
         required: false
         default: |-
@@ -65,7 +66,7 @@ on:
       never-committed:
         description: >-
           Newline-separated Git pathspec globs of files that are never committed, such as dependency
-          folders, local environment files and personal OS files.
+          folders, local environment files and personal OS files. Empty for none.
         type: string
         required: false
         default: |-
@@ -77,7 +78,7 @@ on:
       allowed-committed:
         description: >-
           Newline-separated Git pathspec globs that never-committed leaves alone, such as the
-          committed .env.example that names each variable.
+          committed .env.example that names each variable. Empty for none.
         type: string
         required: false
         default: |-
@@ -363,7 +364,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             source_ref="$BASE_SHA"
             if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] \
-              && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+              && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
               source_ref=""
             fi
           fi
@@ -993,6 +994,15 @@ jobs:
               sys.__excepthook__(kind, error, trace)
 
           sys.excepthook = crashed
+          # Each line is one entry, so a comma most likely joins two, which as one line match
+          # nothing. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for name, key, noun in (("required-files", "REQUIRED", "file"), ("never-committed", "NEVER", "glob"),
+                                  ("allowed-committed", "ALLOWED", "glob")):
+              for line in lines(key):
+                  if "," in line:
+                      shown = line.replace("%", "%25")
+                      print(f"::warning title=Repository hygiene::The {name} line '{shown}' holds a comma, but each line is one {noun}. Write one {noun} a line.")
           problems = []  # (path, line, message)
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 

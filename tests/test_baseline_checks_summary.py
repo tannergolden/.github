@@ -432,6 +432,18 @@ class Gitleaks(unittest.TestCase):
             "- **Ignore file:** `.gitleaksignore` from the checked-out merge", result.summary
         )
 
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.scan(HEAD_REF=head, LONG_LIVED=written)
+                self.assertIn(
+                    "- **Configuration:** `.gitleaks.toml` from the checked-out merge, which this "
+                    "promotion carries",
+                    result.summary,
+                )
+
     def test_without_a_configuration_the_default_rules_are_named(self):
         self.repo.git("rm", "-q", ".gitleaks.toml")
         self.repo.git("commit", "-q", "-m", "chore: drop the configuration")
@@ -1124,6 +1136,26 @@ class RepositoryHygiene(unittest.TestCase):
             "- **Never committed:** `**/node_modules/**`, `**/.env`, except `**/.env.example`\n"
             "- **Size limit:** 1,000 bytes a file, unless Git LFS holds it\n",
         )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two, which as one match nothing.
+        self.repo.commit(GOOD)
+        result = self.check(
+            REQUIRED="README.md, .gitignore",
+            NEVER="**/node_modules/**\n**/.env,**/50%.log",
+            ALLOWED="**/.env.example, **/.env.sample",
+        )
+        for name, line, noun in (
+            ("required-files", "README.md, .gitignore", "file"),
+            ("never-committed", "**/.env,**/50%25.log", "glob"),
+            ("allowed-committed", "**/.env.example, **/.env.sample", "glob"),
+        ):
+            self.assertIn(
+                f"::warning title=Repository hygiene::The {name} line '{line}' holds a comma, "
+                f"but each line is one {noun}. Write one {noun} a line.\n",
+                result.log,
+            )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
 
     def test_on_a_pull_request_it_names_the_merge_commit_it_checked(self):
         head = self.repo.commit(GOOD)

@@ -142,6 +142,20 @@ class SignOff(unittest.TestCase):
             "- **Exempt accounts:** `ci-bot`\n",
         )
 
+    def test_a_bot_sign_off_line_with_a_comma_is_warned_about(self):
+        # Each line is one pair, so a comma most likely joins two, and the second then becomes
+        # part of the first's address.
+        pairs = "dependabot[bot]=support@github.com, x[bot]=50%@example.com\ny[bot]=y@example.com"
+        result = self.check([signed(1)], BOT_SIGN_OFFS=pairs)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Sign-off::The bot-sign-offs line 'dependabot[bot]=support@github.com, "
+            "x[bot]=50%25@example.com' holds a comma, but each line is one pair. Write one pair a "
+            "line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 1, result.log)
+
     def test_each_problem_is_a_row_linked_to_its_commit(self):
         commits = [
             signed(1, ""),
@@ -228,6 +242,18 @@ class SignOff(unittest.TestCase):
             f"- **Pull request:** {PULL}, from `Development`\n"
             "- **Long-lived branches:** `Experimental`, `Development`, `Preview`, `Release`\n",
         )
+
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.check(HEAD_REF=head, LONG_LIVED=written)
+                self.assertEqual((result.code, result.calls), (0, []))
+                self.assertTrue(
+                    result.summary.startswith("### ➖ Sign-off: a promotion, nothing to check\n"),
+                    result.summary,
+                )
 
     def test_a_run_that_checks_no_commit_says_why(self):
         cases = [
@@ -454,6 +480,19 @@ class ConventionalCommits(unittest.TestCase):
             result.summary,
         )
         self.assertNotIn("<details>", result.summary)
+
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.check(HEAD_REF=head, LONG_LIVED=written)
+                self.assertEqual((result.code, result.calls), (0, []))
+                self.assertIn(
+                    "- **Commits checked:** none: a promotion's commits were checked when they "
+                    "merged\n",
+                    result.summary,
+                )
 
     def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
         result = self.check(COMMITS="300")
