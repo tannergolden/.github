@@ -294,7 +294,9 @@ jobs:
               icon = "❌"
               words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
               lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
-                       " add the fingerprint its annotation gives to `.gitleaksignore`.")
+                       " add the entry its annotation gives to `.gitleaksignore`: it names no commit, so it can still"
+                       " match after a squash merge or a rebase. For a value that recurs, add an allowlist to the"
+                       " Gitleaks configuration instead.")
               rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
               # Each finding's email, author and secret stay out: the summary is as public as the repository.
               rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
@@ -450,7 +452,9 @@ jobs:
                   range=new
                 fi
                 ;;
-              schedule) ;;
+              # A manual run, such as one of the Schedule caller, scans the full history as the
+              # schedule does, so neither needs a notice.
+              schedule | workflow_dispatch) ;;
               *)
                 echo "::notice title=Secret scan::'${EVENT}' names no range of new commits, so the whole history is scanned."
                 ;;
@@ -502,9 +506,12 @@ jobs:
           with open(sys.argv[1], "w", encoding="utf-8") as report:
               json.dump(findings, report)
           for f in findings:
-              # .gitleaksignore matches Gitleaks' own fingerprint, which keeps any b/ dropped above.
-              fingerprint = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {fingerprint} to .gitleaksignore.")
+              # .gitleaksignore matches Gitleaks' own fingerprint, commit:file:rule:line, which keeps
+              # any b/ dropped above, or the same without its commit. A squash merge or a rebase gives
+              # the change a new commit, so the entry given leaves the commit out.
+              entry = f["Fingerprint"].removeprefix(f"{f['Commit']}:")
+              entry = entry.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
@@ -837,7 +844,11 @@ jobs:
               else:
                   z = "✅", f"no findings in {plural(len(audited), 'file')}" if audited else "no findings", []
 
-          lead = "Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+          # actionlint also runs the shellcheck on the runner's PATH, which no step here pins, on each
+          # run: script.
+          lead = ("Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+                  " actionlint also checks each `run:` script with the runner's shellcheck, whose findings a repository can ignore"
+                  " in `.github/actionlint.yaml`.")
           if env["INSTALL"] != "success":
               icon, words = "❌", "could not finish"
               lead += (" Installing them failed, so neither ran; the log of that step says why." if env["INSTALL"] == "failure"
@@ -1015,6 +1026,14 @@ jobs:
               if path in tracked:
                   problems.append((path, 0, "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"))
 
+          # README: GitHub shows the first it finds in .github/, the root, then docs/, named README in
+          # any case, with any extension or none. So one directly in .github/ shows in place of the
+          # root's, while one in docs/ shows only when the root has none.
+          for path in sorted(tracked):
+              folder, _, name = path.rpartition("/")
+              if folder == ".github" and os.path.splitext(name)[0].lower() == "readme":
+                  problems.append((path, 0, "a README belongs at the root; GitHub would show this one in place of the root's"))
+
           if ".gitattributes" in tracked:
               rules = [(n, l.strip()) for n, l in enumerate(open(".gitattributes", encoding="utf-8"), 1)
                        if l.strip() and not l.lstrip().startswith("#")]
@@ -1065,10 +1084,12 @@ jobs:
                   problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it"))
 
           # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
+          # The rule is for text files: attributes that unset text, as binary does, list as -text,
+          # and Git then stores the file's bytes as they are, so renormalizing would change nothing.
           for entry in filter(None, git("ls-files", "-z", "--eol").split("\0")):
               info, path = entry.split("\t", 1)
               index_eol, _, attrs = info.split()[0], None, info.partition("attr/")[2]
-              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs:
+              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs and attrs.split() != ["-text"]:
                   problems.append((path, 0, f"is stored with {index_eol[2:].upper()} line endings; text files are stored with LF"))
 
           def esc(value):

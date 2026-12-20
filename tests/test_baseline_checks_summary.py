@@ -260,7 +260,9 @@ class Gitleaks(unittest.TestCase):
         self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 2 leaks in 2 commits\n"))
         self.assertIn(
             "Revoke each credential first, then remove it from the history. If one is not a "
-            "credential, add the fingerprint its annotation gives to `.gitleaksignore`.",
+            "credential, add the entry its annotation gives to `.gitleaksignore`: it names no "
+            "commit, so it can still match after a squash merge or a rebase. For a value that "
+            "recurs, add an allowlist to the Gitleaks configuration instead.",
             result.summary,
         )
         commit = f"[`{'c' * 12}`]({SERVER}/owner/repo/commit/{'c' * 64})"
@@ -272,10 +274,12 @@ class Gitleaks(unittest.TestCase):
         )
         for private in ("Ada Example", "ada@example.com", "REDACTED", "feat: add the settings"):
             self.assertNotIn(private, result.summary)
-        # The annotations stay as they were.
+        # Each annotation gives the entry that ignores its finding, which names no commit.
         self.assertIn(
             "::error file=app/.env,line=3,title=Secret scan::test-marker in commit cccccccccccc. "
-            "Revoke the credential first, then remove it.",
+            "Revoke the credential first, then remove it. If it is not a credential, add "
+            "app/.env:test-marker:3 to .gitleaksignore; for a value that recurs, add an allowlist "
+            "to the Gitleaks configuration instead.\n",
             result.log,
         )
 
@@ -415,6 +419,21 @@ class Gitleaks(unittest.TestCase):
                 )
                 self.assertIn("- **Range:** the full history, `--all`", result.summary)
                 self.assertIn("- **Commits in range:** 3", result.summary)
+
+    def test_a_manual_run_scans_the_full_history_without_a_notice(self):
+        # A manual run, such as one of the Schedule caller, scans the full history as the schedule
+        # does. Any other event that names no range of commits scans it too, and says so.
+        notice = (
+            "::notice title=Secret scan::'merge_group' names no range of new commits, so the whole "
+            "history is scanned.\n"
+        )
+        for event, said in (("workflow_dispatch", ""), ("schedule", ""), ("merge_group", notice)):
+            with self.subTest(event):
+                result = self.scan(EVENT=event)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.log.count("::notice"), 1 if said else 0, result.log)
+                self.assertIn(said, result.log)
+                self.assertIn("- **Range:** the full history, `--all`", result.summary)
 
     def test_the_configuration_and_ignore_file_name_where_they_came_from(self):
         self.repo.commit({".gitleaksignore": "c" * 64 + ":cfg.ini:test-marker:1\n"})
@@ -815,7 +834,9 @@ class WorkflowLint(unittest.TestCase):
             summary,
             "### ✅ Workflow lint: no problems in 3 files\n\n"
             "Checked the GitHub Actions files with actionlint, for syntax and expression errors, "
-            "and with zizmor, for security flaws.\n\n"
+            "and with zizmor, for security flaws. actionlint also checks each `run:` script with "
+            "the runner's shellcheck, whose findings a repository can ignore in "
+            "`.github/actionlint.yaml`.\n\n"
             "- **Files checked:** 3\n"
             "- **actionlint:** 1.7.12\n"
             "- **zizmor:** 1.33.1, persona `regular`, minimum severity `low`, offline\n\n"
@@ -1122,6 +1143,24 @@ class RepositoryHygiene(unittest.TestCase):
     def check(self, cwd=None, **env):
         return run(self.script, {**HYGIENE, **env}, cwd=cwd or self.repo.path)
 
+    def store_as_is(self, files):
+        """Commits files with their bytes as they are, as Git holds a file committed before the
+        attributes that would convert it, until it is renormalized."""
+        for name, content in files.items():
+            (self.repo.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo.path / name).write_bytes(content)
+            blob = self.repo.git("hash-object", "-w", "--no-filters", name)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+
+    def problems(self, result):
+        """The problems a run annotated, as (file, message), in the order it found them."""
+        return re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+
     def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
         head = self.repo.commit(GOOD)
         result = self.check()
@@ -1196,6 +1235,140 @@ class RepositoryHygiene(unittest.TestCase):
             "LF |\n",
             result.summary,
         )
+
+    def test_a_file_whose_attributes_unset_text_keeps_its_line_endings(self):
+        # binary unsets text, as -text does, so Git stores the file's bytes as they are, CRLF or
+        # mixed, and renormalizing would change nothing. A text file stored with CRLF still fails.
+        attributes = "* text=auto eol=lf\n*.svg binary\n*.csv -text\n"
+        self.repo.commit(
+            {
+                **GOOD,
+                ".gitattributes": attributes,
+                "logo.svg": "<svg>\r\n</svg>\r\n",
+                "data.csv": "a,b\r\nc,d\n",
+            }
+        )
+        self.store_as_is({"notes.txt": b"a\r\nb\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        crlf = "is stored with CRLF line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", crlf)])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 1 problem in 1 file\n")
+        )
+
+    def test_a_file_whose_attributes_set_eol_crlf_may_be_stored_with_crlf(self):
+        # A file that must keep CRLF takes text eol=crlf, which Git stores with LF. One that Git
+        # still stores with CRLF, from before its rule came, passes too.
+        attributes = "* text=auto eol=lf\n*.bat text eol=crlf\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "run.bat": "@echo off\r\n"})
+        self.store_as_is({"old.bat": b"@echo off\r\n"})
+        stored = self.repo.git("ls-files", "--eol", "run.bat", "old.bat").splitlines()
+        self.assertEqual([line.split()[0] for line in stored], ["i/crlf", "i/lf"], stored)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Repository hygiene: no problems in 6 files\n")
+        )
+
+    def test_a_readme_directly_in_dot_github_fails(self):
+        # GitHub shows the first README it finds in .github/, the root, then docs/, in any case and
+        # with any extension or none, so one directly in .github/ shows in place of the root's. One
+        # in docs/ shows only when the root has none, and one deeper in .github/ never shows.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".github/README.md": "# Repository\n",
+                ".github/readme": "Repository\n",
+                ".github/ISSUE_TEMPLATE/README.md": "# Forms\n",
+                "docs/README.md": "# Documentation\n",
+            }
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        readme = "a README belongs at the root; GitHub would show this one in place of the root's"
+        self.assertEqual(
+            self.problems(result), [(".github/README.md", readme), (".github/readme", readme)]
+        )
+        self.assertIn(
+            "| `.github/README.md` |  | a README belongs at the root; GitHub would show this one "
+            "in place of the root's |\n",
+            result.summary,
+        )
+
+    def test_a_codeowners_in_dot_github_or_docs_fails(self):
+        # GitHub reads the first CODEOWNERS it finds in .github/, the root, then docs/, so one in
+        # .github/ takes the root's place, and one in docs/ is never read.
+        owners = "* @owner\n"
+        self.repo.commit(
+            {**GOOD, "CODEOWNERS": owners, ".github/CODEOWNERS": owners, "docs/CODEOWNERS": owners}
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        placed = (
+            "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"
+        )
+        self.assertEqual(
+            self.problems(result), [(".github/CODEOWNERS", placed), ("docs/CODEOWNERS", placed)]
+        )
+
+    def test_a_tracked_file_an_ignore_rule_matches_fails(self):
+        # Git keeps tracking a file added before its ignore rule, or added with --force. A file a
+        # ! rule takes back out of the ignore rules passes.
+        self.repo.commit({**GOOD, ".gitignore": "*.log\n!keep.log\n", "keep.log": "kept\n"})
+        (self.repo.path / "debug.log").write_text("debug\n", encoding="utf-8")
+        self.repo.git("add", "--force", "debug.log")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.problems(result), [("debug.log", "is tracked although an ignore rule matches it")]
+        )
+
+    def test_an_allowed_committed_glob_keeps_a_file_never_committed_matches(self):
+        # A never-committed glob matches at any depth, and an allowed-committed glob takes a file
+        # back out, such as the committed .env.example that names each variable.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".env": "TOKEN=x\n",
+                ".env.example": "TOKEN=\n",
+                "app/.env.local": "TOKEN=x\n",
+                "app/.env.example": "TOKEN=\n",
+            }
+        )
+        result = self.check(NEVER="**/.env*", ALLOWED="**/.env.example")
+        self.assertEqual(result.code, 1, result.log)
+        never = (
+            "is never committed: dependency folders, local environment and OS files stay out of Git"
+        )
+        self.assertEqual(self.problems(result), [(".env", never), ("app/.env.local", never)])
+
+    def test_a_file_git_lfs_holds_is_measured_by_its_pointer(self):
+        # Git LFS keeps a file's content outside Git, which holds a small pointer in its place, so
+        # the size limit reads the pointer, even where the checkout fetched the content. A file Git
+        # holds itself over the limit still fails.
+        attributes = "* text=auto eol=lf\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "big.txt": "x" * 2000})
+        pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 5000\n"
+        self.store_as_is({"video.bin": pointer.encode()})
+        (self.repo.path / "video.bin").write_bytes(b"\0" * 5000)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        over = (
+            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it"
+        )
+        self.assertEqual(self.problems(result), [("big.txt", over)])
+
+    def test_a_text_file_stored_with_mixed_line_endings_fails(self):
+        # A text file committed before it was renormalized can hold CRLF on some lines and LF on
+        # others.
+        self.repo.commit(GOOD)
+        self.store_as_is({"notes.txt": b"a\r\nb\nc\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        mixed = "is stored with MIXED line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", mixed)])
 
     def test_editorconfig_problems_point_at_the_line_to_change(self):
         # A wrong value is shown at its own line, a missing root at the section it goes before,

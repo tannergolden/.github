@@ -56,8 +56,8 @@ and the settings it ran with. A list or table there stops at 50 entries, then sa
 The `secret-scan` job checks out the full history and installs Gitleaks, pinned and checked against
 its SHA-256. It reads only Git history, and refuses a repository that is not SHA-256, as
 [The Universal Rules][universal-rules] set. Gitleaks reads the configuration file
-`config-path` chooses, and `.gitleaksignore`, which lists the fingerprints of findings that are not
-credentials. The scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
+`config-path` chooses, and `.gitleaksignore`, which lists findings that are not credentials. The
+scan ignores a `gitleaks:allow` comment, since it sits in the change itself.
 
 Which commits it scans, and which copy of those files it reads, depend on the event:
 
@@ -73,8 +73,10 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
   that creates a branch or tag, or moves one from a commit the clone lacks, scans the commits no
   other branch holds. A push that deletes one has nothing to scan, and passes.
 - **On the schedule**, or with `scan-full-history`, it scans every commit on every branch and tag.
-- **On any other event**, such as `workflow_dispatch`, which names no range of commits, it scans the
-  full history, with a notice that says so.
+- **On a manual run**, `workflow_dispatch`, it scans every commit too, so a manual run of the
+  `⏰ Schedule` caller scans as the schedule does.
+- **On any other event**, which names no range of commits, it scans the full history, with a
+  notice that says so.
 
 On a pull request, it also tries the configuration the pull request would merge, when that copy
 differs from the base's. Once merged, a copy Gitleaks cannot load, or the loss of the file
@@ -87,14 +89,25 @@ Each merge's own changes are scanned too, such as a conflict resolution. The ste
 before Gitleaks runs, since Gitleaks reports no leaks when its own `git log` fails. So a range Git
 cannot list fails the scan. The job fails on:
 
-- A finding, with an error annotation at its file and line that names its rule, commit and
-  fingerprint.
+- A finding, with an error annotation at its file and line that names its rule and commit, and the
+  entry that ignores it.
 - A repository that is not SHA-256.
 - A `config-path` that names a missing file.
 - A pull request whose copy of the configuration does not load, or that removes the file
   `config-path` names.
 - A range of commits that Git cannot list.
 - Gitleaks stopping on an error, or any step stopping before the scan ends.
+
+A finding's annotation gives the line of `.gitleaksignore` that ignores it, `<file>:<rule>:<line>`:
+Gitleaks' fingerprint without its commit. It matches that rule at that line of that file in any
+commit, so it still matches after a squash merge or a rebase gives the change a new commit, if the
+value stays on the same line. If it moves, as when a later commit of the pull request adds lines
+above it, the scan of the push fails again, and its annotation gives the new entry. The same happens
+to a value added while resolving a merge's conflict: Gitleaks names its file with `b/` in front
+there, but not in the commit a squash merge makes, which is no merge. A value that recurs, such as a
+test token in many files, goes in an `[[allowlists]]` table in the configuration instead. A
+configuration made for one keeps Gitleaks' default rules only with `[extend]` and
+`useDefault = true`: without them it holds no rules, and the scan finds nothing.
 
 It writes nothing to the repository: its results go to annotations, its summary and the
 `leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
@@ -114,7 +127,12 @@ configuration files.
 
 - **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
   under `.github/workflows/`, hidden and nested ones too. It lets the `vulnerability-alerts`
-  permission scope through, which its pinned release predates.
+  permission scope through, which its pinned release predates. It also checks each `run:` script
+  with shellcheck, and reports each of its findings under the rule `shellcheck`, with shellcheck's
+  code, such as `SC2086`, in the message. That shellcheck is the one the runner image carries: this
+  workflow neither pins it nor checks it against a hash, so a new image can bring new findings. To
+  keep a finding on purpose, put a `# shellcheck disable=<code>` line in the script, or an `ignore`
+  pattern under `paths` in `.github/actionlint.yaml`.
 - **zizmor** runs only once actionlint passes, and audits for security flaws: unpinned actions,
   injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
   `zizmor-min-severity` set how strict it is.
@@ -130,12 +148,13 @@ which the summary flags with ⚠️, and which alone does not fail the job. The 
   before zizmor runs.
 - A tool, or the install, stopping before it finishes.
 
-Only the schedule changes how it runs:
+Only `zizmor-online` changes how it runs, and of this repository's callers only `⏰ Schedule` turns
+it on:
 
-- **On the schedule**, zizmor also runs its online audits, which the `⏰ Schedule` caller turns on.
-  They ask GitHub about each action a workflow uses, with the job's token. So a scheduled run can
-  fail on a tree that has not changed.
-- **On any other event**, zizmor runs offline and asks GitHub nothing, so a pull request's result
+- **On the schedule, or a manual run of the `⏰ Schedule` caller**, zizmor also runs its online
+  audits, which ask GitHub about each action a workflow uses, with the job's token. So a manual run
+  lints as the schedule does, and either can fail on a tree that has not changed.
+- **On any other call**, zizmor runs offline and asks GitHub nothing, so a pull request's result
   depends only on what it changes. A promotion, and a pull request from a fork or from Dependabot,
   run it as any other pull request does.
 
@@ -153,6 +172,9 @@ error annotation on its file, and on its line where the check knows it. The job 
 
 - A file `required-files` lists that the root lacks.
 - A `CODEOWNERS` in `.github/` or `docs/`.
+- A README directly in `.github/`, named `README` in any case, with any extension or none, which
+  GitHub would show in place of the root's. One in `docs/` passes, since GitHub shows it only when
+  the root has none.
 - A `.gitattributes` whose first rule, past comments and blank lines, is not `* text=auto eol=lf`.
 - An `.editorconfig` without `root = true` before its first section, or whose `[*]` section lacks
   `charset = utf-8`, `end_of_line = lf`, `insert_final_newline = true` or
@@ -161,7 +183,9 @@ error annotation on its file, and on its line where the check knows it. The job 
 - A tracked file a `never-committed` glob matches, unless an `allowed-committed` glob also matches
   it.
 - A tracked file larger than `max-file-bytes`, unless Git LFS holds it.
-- A file Git stores with CRLF or mixed line endings, unless its attributes set `eol=crlf`.
+- A text file Git stores with CRLF or mixed line endings, unless its attributes set `eol=crlf`. The
+  rule covers text files only, so it leaves alone a file whose attributes unset `text`, as `binary`
+  and `-text` do: Git keeps such a file's bytes as they are.
 
 Which commit it checks depends on the event:
 
@@ -260,7 +284,7 @@ jobs:
 | The run says                                                                                                                       | Because                                                                                                                           | Do this                                                                                                                                                                              |
 | :--------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `❌ Gitleaks: <n> leaks in <m> commits`                                                                                            | Gitleaks found a credential in a scanned commit, and each finding has an annotation                                               | Revoke each credential first, then remove it, as [When A Secret Leaks][leaks] sets out                                                                                               |
-| `If it is not a credential, add <fingerprint> to .gitleaksignore.`                                                                 | The finding is a false positive or a test value                                                                                   | Add the fingerprint to `.gitleaksignore`. A topic pull request reads the base commit's copy, as the summary's **Ignore file** line shows, so merge that change first                 |
+| `If it is not a credential, add <file>:<rule>:<line> to .gitleaksignore`                                                           | The finding is a false positive or a test value                                                                                   | Add the entry, or put a value that recurs in an allowlist, as [Gitleaks](#gitleaks) sets out. A topic pull request reads both files from its base commit, so merge that change first |
 | `This repository is not SHA-256, which this workflow requires.`                                                                    | The repository uses SHA-1 object IDs                                                                                              | Use a SHA-256 repository, as [The Universal Rules][universal-rules] expect                                                                                                           |
 | `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                   |
 | `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                  |
@@ -268,7 +292,7 @@ jobs:
 | `The base commit's <path> does not load, so this pull request is scanned with Gitleaks' default rules.`                            | The base's configuration does not load, such as one a newer Gitleaks rejects, so the scan uses the default rules                  | Fix the configuration in a pull request of its own. Until it merges, each pull request is scanned with the default rules                                                             |
 | `Git cannot list the commits to scan (<range>), so none were scanned.`                                                             | Git could not list the range the event names, such as one with a commit the clone lacks                                           | Read Git's error in the step's log, beside the range the summary gives                                                                                                               |
 | `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                       |
-| `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow                                                                       | Fix each error at the file and line its annotation gives                                                                                                                             |
+| `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow, or shellcheck, which it runs, found a problem in a `run:` script     | Fix each error at the file and line its annotation gives. To keep a shellcheck finding on purpose, ignore it as [Workflow Lint](#workflow-lint) sets out                             |
 | `actionlint found problems, so zizmor, which runs after it, did not run.`                                                          | zizmor runs only once actionlint passes                                                                                           | Fix actionlint's errors first; the next run shows zizmor's findings                                                                                                                  |
 | `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives. A `uses:` that pins `.github` passes once `.github/zizmor.yml` lets it through, as [Pinning A Release][pinning] sets out |
 | `zizmor-persona must be regular, pedantic or auditor.` or `zizmor-min-severity must be informational, low, medium or high.`        | The caller passes a value the input does not take                                                                                 | Pass a value the message lists, or leave the input out                                                                                                                               |
@@ -277,12 +301,13 @@ jobs:
 | `The <input> line '<line>' holds a comma, but each line is one <entry>. Write one <entry> a line.`                                 | A `required-files`, `never-committed` or `allowed-committed` line holds a comma: most likely two entries, read as one             | Write one entry a line. A name or glob that holds a comma on purpose matches as written                                                                                              |
 | `<file> is missing from the repository's root`                                                                                     | `required-files` lists a file the commit does not hold at its root                                                                | Add the file at the root, as [What Every Repository Holds][holds] lists                                                                                                              |
 | `CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it`                                             | A `CODEOWNERS` sits in `.github/` or `docs/`                                                                                      | Keep one `CODEOWNERS`, at the root, as [Code Owners][code-owners] sets out                                                                                                           |
+| `a README belongs at the root; GitHub would show this one in place of the root's`                                                  | A file named `README`, in any case and with any extension or none, sits directly in `.github/`                                    | Keep the README at the root, and move or remove this one, as [The README][readme] sets out                                                                                           |
 | `the first rule must be '* text=auto eol=lf'`                                                                                      | Another rule comes first in `.gitattributes`                                                                                      | Make `* text=auto eol=lf` the first rule, as [Line Endings & File Types][line-endings] sets out                                                                                      |
 | `it needs 'root = true' before its first section` or `its [*] section needs '<key> = <value>'`                                     | `.editorconfig` lacks a line that [Editor Settings][editor-settings] gives every repository                                       | Add the line the message quotes                                                                                                                                                      |
 | `is tracked although an ignore rule matches it`                                                                                    | Git tracks a file that an ignore rule matches                                                                                     | Untrack it with `git rm --cached <path>`, or re-include it with a `!` rule, as [When Something Slips Through][slips] sets out                                                        |
 | `is never committed: dependency folders, local environment and OS files stay out of Git`                                           | A `never-committed` glob matches the file, and no `allowed-committed` glob does                                                   | Take it out of Git, as [What Never Gets Committed][never] sets out                                                                                                                   |
 | `is <size> bytes, over <limit>: a release asset, Git LFS or storage outside Git holds it`                                          | The file is larger than `max-file-bytes`, and Git LFS does not hold it                                                            | Move it to one of those places, as [Large Files][large-files] sets out                                                                                                               |
-| `is stored with CRLF line endings; text files are stored with LF`                                                                  | Git stores the file with CRLF, or mixed, line endings, and no `eol=crlf` attribute covers it                                      | Run `git add --renormalize .` and commit, as [When Something Slips Through][slips] sets out                                                                                          |
+| `is stored with CRLF line endings; text files are stored with LF`                                                                  | Git stores a text file with CRLF, or mixed, line endings, and no `eol=crlf` attribute covers it                                   | Run `git add --renormalize .` and commit, as [When Something Slips Through][slips] sets out                                                                                          |
 | `the command <command> failed with <error>.`                                                                                       | A Git command the hygiene check runs failed, and the summary quotes Git's error                                                   | Fix what Git's error names                                                                                                                                                           |
 | `it stopped with <error>.`                                                                                                         | The hygiene check hit an error it does not expect, such as a `.gitattributes` or `.editorconfig` that is not UTF-8                | Read the traceback in the step's log, and save any such file as UTF-8                                                                                                                |
 | `could not finish`, with `… log says why.`                                                                                         | A step stopped before the check ended: a checkout, an install or the check itself                                                 | Read the log of the step the summary names                                                                                                                                           |
@@ -311,6 +336,7 @@ jobs:
 [runners]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#runners-caches--provenance
 [hygiene]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md
 [holds]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[readme]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-readme
 [line-endings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#line-endings--file-types
 [editor-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#editor-settings
 [code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners

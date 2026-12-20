@@ -22,7 +22,9 @@ MARKER = "LEAK-FOR-TEST"
 # Gitleaks' patch parser, it reads a file's diff --git header up to the first line it does not
 # know, such as the remerge CONFLICT line git log --remerge-diff puts there for a file with a
 # conflict in a merge, and then reads the ---/+++ lines below as a plain patch's, keeping their b/.
-# Each leak's fingerprint, which .gitleaksignore matches, is Gitleaks': commit:file:rule:line.
+# Each leak's fingerprint is Gitleaks': commit:file:rule:line. Like Gitleaks, it leaves out a leak
+# whose fingerprint, or the same without its commit, a line of the .gitleaksignore in the
+# --gitleaks-ignore-path folder gives, past blank lines and comments.
 FAKE_GITLEAKS = """
 import json, os, re, subprocess, sys
 
@@ -50,6 +52,12 @@ for text in out.stdout.splitlines() if out.returncode == 0 else []:
         line += 1
     elif not text.startswith(KNOWN):
         git = False
+ignore = os.path.join(args[args.index("--gitleaks-ignore-path") + 1], ".gitleaksignore")
+if os.path.exists(ignore):
+    with open(ignore, encoding="utf-8") as entries:
+        listed = {e.strip() for e in entries if e.strip() and not e.strip().startswith("#")}
+    findings = [f for f in findings if f["Fingerprint"] not in listed
+                and f"{f['File']}:{f['RuleID']}:{f['StartLine']}" not in listed]
 with open(os.environ["FAKE_GITLEAKS_LOG"], "a", encoding="utf-8") as scanned:
     scanned.write(f"{commits}\\n")
 if findings:
@@ -230,9 +238,10 @@ class SecretScanRange(unittest.TestCase):
             ],
         )
 
-    def test_the_annotation_gives_the_fingerprint_gitleaksignore_matches(self):
-        # Gitleaks matches .gitleaksignore against its own fingerprint, which keeps the b/ it puts
-        # before a file with a conflict, so the annotation gives that fingerprint, escaped.
+    def test_the_annotation_gives_the_entry_gitleaksignore_matches_without_the_commit(self):
+        # Gitleaks matches .gitleaksignore against its own fingerprint, or the same without its
+        # commit, and both keep the b/ it puts before a file with a conflict, so the annotation
+        # gives the fingerprint without its commit, escaped.
         self.repo.commit("base", {"config.txt": "value = a\n"})
         self.repo.git("switch", "-q", "-c", "side")
         self.repo.commit("side", {"config.txt": "value = b\n"})
@@ -244,17 +253,45 @@ class SecretScanRange(unittest.TestCase):
         result, _ = self.scan(BEFORE=before, AFTER=after)
         self.assertEqual(result.code, 1, result.log)
         found = re.findall(
-            r"^::error file=([^,]+),.* If it is not a credential, add (\S+) to \.gitleaksignore\.$",
+            r"^::error file=([^,]+),.*::test in commit (\w+)\. .* If it is not a credential, "
+            r"add (\S+) to \.gitleaksignore;",
             result.log,
             re.M,
         )
         self.assertEqual(
             sorted(found),
             [
-                ("100%25.txt", f"{after}:100%25.txt:test:1"),
-                ("config.txt", f"{merge}:b/config.txt:test:1"),
+                ("100%25.txt", after[:12], "100%25.txt:test:1"),
+                ("config.txt", merge[:12], "b/config.txt:test:1"),
             ],
         )
+
+    def test_the_entry_the_annotation_gives_still_matches_after_a_squash_merge(self):
+        # A topic pull request reads .gitleaksignore from its base commit, so the entry merges
+        # first. A squash merge then gives the change a new commit, which the push's scan reads,
+        # so an entry that named the pull request's commit would stop matching once it merged.
+        self.repo.commit("base", {"base.txt": "base\n"})
+        self.repo.git("switch", "-q", "-c", "feat/x")
+        self.repo.commit("one", {"k.txt": f"one\nkey = {MARKER}\n"})
+        head = self.repo.commit("two", {"two.txt": "two\n"})
+        self.repo.git("switch", "-q", "main")
+        base = self.repo.git("rev-parse", "HEAD")
+        result, _ = self.scan(EVENT="pull_request", BASE_SHA=base, HEAD_SHA=head)
+        self.assertEqual(result.code, 1, result.log)
+        entry = re.search(r"If it is not a credential, add (\S+) to \.gitleaksignore\b", result.log)
+        base = self.repo.commit("ignore", {".gitleaksignore": f"{entry[1]}\n"})
+        self.repo.git("merge", "-q", "--squash", "feat/x")
+        squash = self.repo.commit("squash")
+        cases = {
+            "the pull request": (dict(EVENT="pull_request", BASE_SHA=base, HEAD_SHA=head), 2),
+            "the push of its squash merge": (dict(REF_NAME="main", BEFORE=base, AFTER=squash), 1),
+        }
+        for case, (env, commits) in cases.items():
+            with self.subTest(case):
+                result, scanned = self.scan(**env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(scanned, commits)
+                self.assertEqual(result.outputs, "leaks-found=0\n")
 
 
 @needs_yq
