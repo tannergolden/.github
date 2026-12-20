@@ -95,9 +95,10 @@ There is no bug bounty or other payment for reports.
 
 ### 4. Credit For Reporters
 
-If this repository is public, the vulnerability is published as a security advisory once the fix
-ships, and the advisory credits you unless you would rather stay anonymous. Say in the report how
-you'd like to be credited.
+If this repository is public and users must act, such as by updating, the vulnerability is
+published as a security advisory once the fix ships, and the advisory credits you unless you would
+rather stay anonymous. Otherwise you're credited the same way where the fix is announced, such as in
+the release notes. Say in the report how you'd like to be credited.
 
 ---
 
@@ -122,12 +123,12 @@ Every repository on the account has:
 
 - **Dependabot alerts and security updates**, which warn of a dependency with a known vulnerability
   or one that is malware, and open a pull request that moves it to a fixed version.
-- **Dependency review**, which flags a vulnerable dependency a pull request adds.
-- **Secret scanning**, which looks for committed credentials in every pull request and push.
+- **Secret scanning** of every pull request and push, for committed credentials, once the
+  repository calls the account's shared checks.
 
 A public repository also turns on private vulnerability reporting, GitHub's secret scanning with
-push protection, and code scanning with CodeQL. Check this repository's **Security** tab for what is
-active here.
+push protection, code scanning with CodeQL, and dependency review, which flags a vulnerable
+dependency a pull request adds. Check this repository's **Security** tab for what is active here.
 
 ---
 

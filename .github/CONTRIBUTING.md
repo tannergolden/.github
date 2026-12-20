@@ -71,7 +71,9 @@ every issue, discussion, pull request, review and commit.
 ### 3. Branching
 
 - **Start from the default branch and open the pull request into it.** Other long-lived branches
-  take promotions, not topic branches.
+  take promotions, not topic branches, unless the change is a spike or a hotfix, as
+  [Branching Strategy & Workflow](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-topic-branches)
+  sets out.
 - **Name the branch `<type>/<topic>`**: a commit type below, then what the work is, as in
   `feat/sign-in-page` or `fix/login-error`.
 - **Never name it after who or which tool made it.** Made-up names like
@@ -99,8 +101,8 @@ write the changelog, so the format matters.
   was made, not only what it does.
 - **Breaking change**: a `!` before the title's colon, and a `BREAKING CHANGE:` footer saying what
   breaks.
-- **Footers**, in this order: `BREAKING CHANGE:`, `Refs:`, `Closes:`, any `Co-Authored-By:`, then
-  your `Signed-off-by:` last.
+- **Footers**, in this order: `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:`
+  lines and your `Signed-off-by:`, in either order, last.
 
 ### Before You Push
 
@@ -146,7 +148,10 @@ This is a rule, not a preference:
 
 ### Workflow Authoring
 
-- **Every workflow runs on an event or a schedule**, never a manual trigger.
+- **Every workflow runs on an event or a schedule**, never a manual trigger, except the account's
+  settings workflow and the `⏰ Schedule` caller, as
+  [Continuous Integration & Delivery](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause)
+  allows.
 - **Grant nothing by default**: open with `permissions: {}`, and give each job only what it needs,
   with a comment that says why.
 - **Pin every action from another repository to a full commit SHA**, with its version in a comment.
@@ -192,7 +197,7 @@ A commit an AI helped with ends like this:
 
 ```text
 Co-Authored-By: <model> <vendor no-reply address>
-Signed-off-by: Your Name <you@example.com>
+Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 ```
 
 ---
@@ -215,7 +220,8 @@ Signed-off-by: Your Name <you@example.com>
   One with no description may be closed.
 - **Sign off every commit.** A `Signed-off-by:` line certifies the Developer Certificate of
   Origin: that you wrote the change or have the right to submit it. Git adds it from your git
-  identity:
+  identity, so set `git config user.email` to your ID-based GitHub no-reply address,
+  `ID+USERNAME@users.noreply.github.com`, before you run:
 
   ```bash
   git commit -s
@@ -223,9 +229,9 @@ Signed-off-by: Your Name <you@example.com>
 
 ### 2. CI Gating
 
-- **Every pull request runs this repository's checks**, on the result of merging it into its base
-  branch: lint, test, build and the checks every repository on the account shares, such as the
-  secret scan and the commit title check.
+- **Every pull request runs the checks this repository has set up**, on the result of merging it
+  into its base branch: its own lint, test and build, and the account's shared checks, such as the
+  secret scan and the commit title check, where it calls them.
 - **Every required check must pass before it merges.** Fix a failing check before you ask for
   review. A re-run tells you whether a failure is flaky; it never fixes one.
 

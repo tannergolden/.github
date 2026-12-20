@@ -32,8 +32,9 @@ _Usable by everyone, whatever they use to get around._
 
 Anyone should be able to use this repository, its code and docs, with a keyboard alone, a screen
 reader, magnification, voice control or anything else. Where it has a user interface, it aims to
-meet the current Web Content Accessibility Guidelines at level AA. Where it doesn't, the aim is the
-same: plain words, text that tools can read, and nothing that works only by sight, color or mouse.
+meet the [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/) at level
+AA. Where it doesn't, the aim is the same: plain words, text that tools can read, and nothing that
+works only by sight, color or mouse.
 
 ---
 
@@ -41,8 +42,9 @@ same: plain words, text that tools can read, and nothing that works only by sigh
 
 Report anything you can't use, read or reach the way you work, even if you're not sure it counts:
 
-- **In a new issue here**, if this repository's issues are on.
-- **In this repository's discussions**, if its issues are off.
+- **In a new issue here**, if you can open one.
+- **In this repository's discussions**, in the **General** category, if you can't open an issue here
+  (issues are off or open only to collaborators).
 - **Privately**, through any contact listed on the [@tannergolden](https://github.com/tannergolden)
   profile, if you'd rather not post in public.
 
