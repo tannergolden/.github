@@ -1,13 +1,15 @@
 """A fake GitHub API for the settings script's tests, so they run with no network and no token.
 
-The script reads its settings from the environment when it is imported, so each test loads a fresh
-copy of it with the environment it needs, then puts the environment back.
+The script reads its settings from the environment, and its repositories input from an event file,
+when it is imported, so each test loads a fresh copy of it with the environment and event it needs,
+then puts the environment back.
 """
 
 import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -31,20 +33,25 @@ needs_yq = unittest.skipUnless(
 
 
 def load(apply=False, repositories="", remove=False):
-    """A fresh copy of the script, imported with this run's inputs."""
-    env = {
-        "OWNER": OWNER,
-        "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
-        "APPLY": "true" if apply else "false",
-        "REPOSITORIES": repositories,
-        "REMOVE_RULESETS": "true" if remove else "false",
-    }
-    with mock.patch.dict(os.environ, env):
-        # A step summary from the environment, as in CI, would collect the tests' output.
-        os.environ.pop("GITHUB_STEP_SUMMARY", None)
-        spec = importlib.util.spec_from_file_location("repository_settings", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+    """A fresh copy of the script, imported with this run's inputs. The repositories input comes in
+    an event file, as a run started by hand gets it."""
+    with tempfile.TemporaryDirectory() as folder:
+        event = os.path.join(folder, "event.json")
+        with open(event, "w", encoding="utf-8") as f:
+            json.dump({"inputs": {"repositories": repositories}}, f)
+        env = {
+            "OWNER": OWNER,
+            "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
+            "APPLY": "true" if apply else "false",
+            "REMOVE_RULESETS": "true" if remove else "false",
+            "GITHUB_EVENT_PATH": event,
+        }
+        with mock.patch.dict(os.environ, env):
+            # A step summary from the environment, as in CI, would collect the tests' output.
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            spec = importlib.util.spec_from_file_location("repository_settings", SCRIPT)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
     module.SUMMARY = os.devnull
     return module
 

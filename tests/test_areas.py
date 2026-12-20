@@ -1,11 +1,24 @@
 """Each settings area a run checks: features and merging, who may open issues and pull requests,
-security, Actions and labels, in a dry run and when applying."""
+security, Actions and labels, in a dry run and when applying, and what a private repository's
+notes and errors leave out of the public log."""
 
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from fake_api import DOT_GITHUB, OWNER, Fake, area, base_routes, in_line_labels, load, repo
+from fake_api import (
+    DEFAULT_BRANCH,
+    DOT_GITHUB,
+    OWNER,
+    Fake,
+    area,
+    base_routes,
+    in_line_labels,
+    in_line_rulesets,
+    load,
+    needs_yq,
+    repo,
+)
 
 
 def ruleset_listing(*names):
@@ -569,6 +582,142 @@ class Labels(unittest.TestCase):
         run = area(m, Fake(routes), repo(m), "labels")
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+
+
+class PrivateNames(unittest.TestCase):
+    """A run's notes, errors and changes reach its public summary, and its notes and errors its log
+    too, so a private repository's never hold its name, and count its workflows, branches, checks
+    and outside actions rather than name them."""
+
+    def setUp(self):
+        self.m = load()
+
+    def private(self, routes=None, files=None):
+        data = repo(self.m, public=False, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
+        return self.m.Repository(Fake(routes, files=files), data, "private repository 3")
+
+    def test_an_error_that_repeats_its_name_gives_its_number(self):
+        routes = base_routes()
+        message = f"Could not resolve to a Repository with the name '{OWNER}/hollow-quince'."
+        routes["actions/permissions"] = (404, {"message": message})
+        run = self.private(routes)
+        run.actions()
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read the Actions permissions: 404 Could not resolve to a Repository "
+                "with the name 'private repository 3'."
+            ],
+        )
+
+    def test_a_note_that_repeats_its_name_gives_its_number(self):
+        routes = base_routes()
+        routes["actions/permissions/workflow"] = (403, {"message": "HOLLOW-QUINCE is locked"})
+        run = self.private(routes)
+        run.actions()
+        self.assertEqual(
+            run.notes,
+            ["could not read the workflow token's permissions: 403 private repository 3 is locked"],
+        )
+
+    def test_only_its_name_as_a_whole_word_is_replaced(self):
+        routes = base_routes()
+        routes["actions/permissions"] = (
+            404,
+            {"message": "Hollow-Quince is not hollow-quinces or hollow-quince2"},
+        )
+        run = self.private(routes)
+        run.actions()
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read the Actions permissions: 404 private repository 3 is not "
+                "hollow-quinces or hollow-quince2"
+            ],
+        )
+
+    def test_a_public_repository_s_error_keeps_its_name(self):
+        message = f"Could not resolve to a Repository with the name '{OWNER}/hollow-quince'."
+        routes = base_routes()
+        routes["actions/permissions"] = (404, {"message": message})
+        data = repo(self.m, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
+        run = area(self.m, Fake(routes), data, "actions")
+        self.assertEqual(run.errors, [f"could not read the Actions permissions: 404 {message}"])
+
+    @needs_yq
+    def test_a_filtered_workflow_is_not_named(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/deploy-to-staging.yml"
+        filtered = (
+            "on:\n  pull_request:\n    paths: ['src/**']\n"
+            "jobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+        )
+        run = self.private(files={f"{workflow}@{DEFAULT_BRANCH}": filtered})
+        self.assertEqual(run.required_checks(), [])
+        self.assertEqual(
+            run.notes,
+            [
+                "a workflow filters its pull_request trigger by paths, so no ruleset requires its "
+                "checks: every required check runs on every pull request (Branch Protection)"
+            ],
+        )
+
+    def test_classic_protection_gives_how_many_branches(self):
+        for held, said in (
+            (["Development"], "1 branch"),
+            (["Development", "hotfix/login"], "2 branches"),
+        ):
+            with self.subTest(held=held):
+                routes = base_routes()
+                routes["branches"] = (200, [{"name": name} for name in held])
+                for name in held:
+                    routes[f"branches/{name.replace('/', '%2F')}/protection"] = (200, {"url": "x"})
+                run = self.private(routes)
+                run.rulesets()
+                self.assertIn(
+                    f"classic branch protection still holds {said}: convert it to a ruleset, "
+                    "then delete it (Branch Protection)",
+                    run.notes,
+                )
+                self.assertFalse(any("hotfix" in note for note in run.notes), run.notes)
+
+    def test_a_stale_check_gives_how_many_checks(self):
+        routes = base_routes()
+        saved = in_line_rulesets(self.m, checks=["deploy-staging", "e2e"], codeql=False)
+        routes["rulesets"] = (200, saved)
+        run = self.private(routes)
+        run.rulesets()
+        self.assertIn(
+            "ruleset 'Integration' requires 2 checks, which no workflow on the default branch "
+            "reports, so a pull request waits on it: rename or remove it",
+            run.notes,
+        )
+        named = [n for n in run.notes if "deploy-staging" in n or "e2e" in n]
+        self.assertEqual(named, [])
+
+    @needs_yq
+    def test_its_allowed_actions_line_names_only_the_owner_s_pattern(self):
+        workflow = f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}"
+        uses = (
+            "on: push\njobs:\n  build:\n    runs-on: x\n    steps:\n"
+            "      - uses: other/action@abc\n"
+        )
+        for have, said in (
+            ([], f"{OWNER}/* and 1 outside action"),
+            ([f"{OWNER}/*", "other/action@*"], "the list as it is"),
+        ):
+            with self.subTest(have=have):
+                routes = base_routes()
+                routes["actions/permissions/selected-actions"] = (
+                    200,
+                    {
+                        "github_owned_allowed": False,
+                        "verified_allowed": False,
+                        "patterns_allowed": have,
+                    },
+                )
+                run = self.private(routes, files={workflow: uses})
+                run.selected_actions(True)
+                self.assertEqual(run.changes, [f"Would allow GitHub's actions, plus {said}"])
 
 
 if __name__ == "__main__":

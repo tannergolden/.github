@@ -247,9 +247,9 @@ class Context(SimpleNamespace):
 
 def runs(condition, github, inputs=None, status="success"):
     """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
-    shared workflows use: comparisons, `!`, `&&`, `||`, contains(), fromJSON() and the status
-    functions, after the jobs before it ended in this status: success, failure or cancelled. A
-    condition that names no status function gets success() added, as GitHub adds it."""
+    workflows here use: comparisons, `!`, `&&`, `||`, contains(), format(), fromJSON() and the
+    status functions, after the jobs before it ended in this status: success, failure or cancelled.
+    A condition that names no status function gets success() added, as GitHub adds it."""
     text = "success()" if condition is None else str(condition).strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
@@ -266,6 +266,8 @@ def runs(condition, github, inputs=None, status="success"):
         "cancelled": lambda: status == "cancelled",
         "fromJSON": json.loads,
         "contains": lambda within, item: item in within,
+        # {0} takes the first value, and null reads as an empty string.
+        "format": lambda text, *values: text.format(*("" if v is None else v for v in values)),
         "true": True,
         "false": False,
         "null": None,
@@ -548,6 +550,46 @@ class StepEnvironments(unittest.TestCase):
                 with self.subTest(workflow=path.name, env=name):
                     self.assertTrue(reads_name(in_workflow, name), f"no step reads {name}")
         self.assertTrue(checked, "found no run step to check")
+
+
+@needs_yq
+class SettingsInput(unittest.TestCase):
+    def test_the_repositories_input_never_passes_through_an_env_block(self):
+        """The runner prints a step's env: block in the public log before the settings script
+        masks anything, so the script reads the input from the event instead."""
+        workflow = read(WORKFLOWS / ".github-settings.yml")
+        blocks = [workflow.get("env")]
+        for job in (workflow.get("jobs") or {}).values():
+            blocks += [job.get("env")] + [step.get("env") for step in job.get("steps") or []]
+        passed = [
+            name
+            for block in blocks
+            for name, value in (block or {}).items()
+            if "inputs.repositories" in str(value)
+        ]
+        self.assertEqual(passed, [])
+
+
+@needs_yq
+class SettingsGuard(unittest.TestCase):
+    def test_the_settings_job_runs_only_on_the_default_branch_itself(self):
+        """The job holds the administrator token, and a tag can share the default branch's
+        name."""
+        job = read(WORKFLOWS / ".github-settings.yml")["jobs"]["settings"]
+        repository = Context(default_branch=DEFAULT_BRANCH)
+        for ref, expected in (
+            (f"refs/heads/{DEFAULT_BRANCH}", True),
+            (f"refs/tags/{DEFAULT_BRANCH}", False),
+            ("refs/heads/Experimental", False),
+        ):
+            github = Context(
+                event_name="workflow_dispatch",
+                ref=ref,
+                ref_name=ref.split("/", 2)[2],
+                event=Context(repository=repository),
+            )
+            with self.subTest(ref=ref):
+                self.assertEqual(runs(job.get("if"), github), expected)
 
 
 @needs_yq

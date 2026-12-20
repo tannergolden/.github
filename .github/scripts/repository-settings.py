@@ -2,12 +2,19 @@
 
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels,
-reports what differs, and, when APPLY is true, changes it. REPOSITORIES limits a run to the
-repositories it names, and REMOVE_RULESETS deletes the rulesets it creates instead. Run by the
-Settings workflow.
+reports what differs, and, when APPLY is true, changes it. The workflow's repositories input
+limits a run to the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates
+instead. Run by the Settings workflow.
 
-Private repositories are named in the log and the summary only by a number, since the logs
-are public; their names are also masked, in case an error message repeats one.
+Private repositories are named in the log and the summary only by a number, since the logs are
+public. A private repository's notes count the workflows, branches and checks they mean rather
+than name them, the change that allows its actions counts the outside ones its workflows use, and
+its number takes the place of its name wherever a note or an error repeats it. Its full name,
+owner/name, is also masked. Its name alone is not: the runner hides a masked value wherever it
+appears, even inside other words, so a short name masked alone would leave gaps across the whole
+log that show what it is. The repositories input comes from the event file, not the step's env:
+block, which the runner prints before anything is masked, and a private repository named there by
+its own name stops the run.
 """
 
 import base64
@@ -19,16 +26,27 @@ import subprocess
 import sys
 import urllib.parse
 
+
+def dispatch_input(name):
+    """An input of the run, from the event file GITHUB_EVENT_PATH names, or empty without one. A
+    step's env: block would carry it too, but the runner prints that block in the public log before
+    the script can mask anything."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as event:
+        return str((json.load(event).get("inputs") or {}).get(name) or "")
+
+
 OWNER = os.environ["OWNER"]
 DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
 # Delete the rulesets the run creates, and read or change nothing else.
 REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
-# Only these repositories, by name or by the summary's "private repository N"; empty is every one.
+# Only these repositories: a public one by its name, alone or after its owner's, and a private one
+# only by the summary's "private repository N", since the log is public. Empty is every one.
 REPOSITORIES = [
-    entry.strip()
-    for entry in re.split(r"[,\n]", os.environ.get("REPOSITORIES", ""))
-    if entry.strip()
+    entry.strip() for entry in re.split(r"[,\n]", dispatch_input("repositories")) if entry.strip()
 ]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
@@ -445,6 +463,11 @@ class Repository:
         self.api, self.repo, self.label = api, repo, label
         self.path = f"repos/{repo['full_name']}"
         self.public = not repo["private"]
+        # Its name, alone or after its owner's, in any case and as a whole word, for redact().
+        owner, _, name = repo["full_name"].partition("/")
+        self.own_name = re.compile(
+            rf"(?<!\w)(?:{re.escape(owner)}/)?{re.escape(name)}(?!\w)", re.IGNORECASE
+        )
         self.changes, self.notes, self.errors = [], [], []
         self.workflows = None
         self.set_up = None  # whether an earlier run set the repository up
@@ -463,11 +486,28 @@ class Repository:
         if status in ok:
             self.changes.append(f"Did {what}")
             return True
-        self.errors.append(f"{what}: {status} {message(data)}")
+        self.error(f"{what}: {status} {message(data)}")
         return False
 
     def note(self, text):
-        self.notes.append(text)
+        self.notes.append(self.redact(text))
+
+    def error(self, text):
+        self.errors.append(self.redact(text))
+
+    def redact(self, text):
+        """TEXT as the public log may show it. In a private repository, its label stands in for
+        its name wherever GitHub's answer or an error repeats it. Only the name as a whole word is
+        replaced, so a longer word that holds it stays as it is."""
+        return text if self.public else self.own_name.sub(lambda _: self.label, text)
+
+    def named(self, names, one, many):
+        """NAMES joined for a public repository. A private repository's branch, check and outside
+        action names are its own, so for one only how many there are, as '1 branch' or
+        '2 branches'."""
+        if self.public:
+            return ", ".join(names)
+        return f"{len(names)} {one if len(names) == 1 else many}"
 
     # -- reading ---------------------------------------------------------------------------------
 
@@ -650,7 +690,7 @@ class Repository:
             )
             self.changes.append(f"Did {what}")
         except RuntimeError as error:
-            self.errors.append(f"{what}: {error}")
+            self.error(f"{what}: {error}")
 
     def issue_creation(self):
         # Only collaborators open issues, unless the owner opened them to everyone by hand.
@@ -682,7 +722,7 @@ class Repository:
             )
             self.changes.append(f"Did {what}")
         except RuntimeError as error:
-            self.errors.append(f"{what}: {error}")
+            self.error(f"{what}: {error}")
 
     def security(self):
         toggles = [
@@ -759,7 +799,7 @@ class Repository:
     def actions(self):
         status, perms = self.api.get(f"{self.path}/actions/permissions")
         if status != 200:
-            self.errors.append(f"could not read the Actions permissions: {status} {message(perms)}")
+            self.error(f"could not read the Actions permissions: {status} {message(perms)}")
             return
         want = {
             "enabled": True,
@@ -831,7 +871,7 @@ class Repository:
         )
         if status != 200:
             # Writing now would replace the patterns already set with only the computed ones.
-            self.errors.append(
+            self.error(
                 f"could not read the allowed actions, so they stay as they are: {status} "
                 f"{message(have)}"
             )
@@ -867,8 +907,17 @@ class Repository:
             or have.get("github_owned_allowed") is not True
             or have.get("verified_allowed") is not False
         ):
+            plus = ", ".join(missing)
+            if not self.public:
+                # A private repository's outside actions and reusable workflows are its own, so its
+                # line counts them. The account's own pattern names nothing private.
+                outside = [p for p in missing if p != f"{OWNER}/*"]
+                parts = [p for p in missing if p not in outside]
+                if outside:
+                    parts.append(self.named(outside, "outside action", "outside actions"))
+                plus = " and ".join(parts)
             self.change(
-                f"allow GitHub's actions, plus {', '.join(missing) or 'the list as it is'}",
+                f"allow GitHub's actions, plus {plus or 'the list as it is'}",
                 "PUT",
                 f"{self.path}/actions/permissions/selected-actions",
                 want,
@@ -904,7 +953,7 @@ class Repository:
         try:
             have = {label["name"].lower(): label for label in self.api.pages(f"{self.path}/labels")}
         except RuntimeError as error:
-            self.errors.append(f"could not read the labels: {error}")
+            self.error(f"could not read the labels: {error}")
             return
         for name, color, description in LABELS:
             label = have.get(name.lower())
@@ -964,8 +1013,10 @@ class Repository:
             )
             if filters:
                 # A filtered workflow skips some pull requests, and its check then waits forever.
+                # A private repository's workflow files are its own, so its note names none.
+                workflow = path if self.public else "a workflow"
                 self.note(
-                    f"{path} filters its pull_request trigger by {', '.join(filters)}, so no "
+                    f"{workflow} filters its pull_request trigger by {', '.join(filters)}, so no "
                     "ruleset "
                     "requires its checks: every required check runs on every pull request (Branch "
                     "Protection)"
@@ -1026,7 +1077,7 @@ class Repository:
         if classic:
             self.note(
                 "classic branch protection still holds "
-                + ", ".join(classic)
+                + self.named(classic, "branch", "branches")
                 + ": convert it to a ruleset, then delete it (Branch Protection)"
             )
         maintainers = self.maintainers()
@@ -1081,9 +1132,9 @@ class Repository:
             stale = stale_checks(have, checks)
             if stale:
                 self.note(
-                    f"ruleset '{want['name']}' requires {', '.join(stale)}, which no workflow on "
-                    "the "
-                    "default branch reports, so a pull request waits on it: rename or remove it"
+                    f"ruleset '{want['name']}' requires {self.named(stale, 'check', 'checks')}, "
+                    "which no workflow on the default branch reports, so a pull request waits on "
+                    "it: rename or remove it"
                 )
             extra = sorted(
                 {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
@@ -1106,7 +1157,7 @@ class Repository:
         """Delete the rulesets the run creates, by name, and leave a repository's own ones."""
         status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
         if status != 200:
-            self.errors.append(f"could not read rulesets: {status} {message(listed)}")
+            self.error(f"could not read rulesets: {status} {message(listed)}")
             return
         ours = {r["name"] for r in desired_rulesets([], 1, False)}
         for item in listed:
@@ -1140,7 +1191,7 @@ class Repository:
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest
-                self.errors.append(f"{area.__name__}: {error}")
+                self.error(f"{area.__name__}: {error}")
 
 
 def job_contexts(name, job):
@@ -1375,12 +1426,13 @@ def main():
         for r in api.pages("user/repos?affiliation=owner&visibility=all&sort=full_name")
         if r["owner"]["login"].lower() == OWNER.lower()
     ]
-    # Mask every private name before anything else is printed.
+    # Mask each private repository's full name before anything else is printed. Its name alone is
+    # left unmasked: the runner would hide it inside every word that holds it, all through the log,
+    # and the gaps would show it. Repository.redact keeps it out of the notes and errors instead.
     private_number = {}
     for repo in sorted((r for r in repos if r["private"]), key=lambda r: r["id"]):
         private_number[repo["id"]] = len(private_number) + 1
         print(f"::add-mask::{repo['full_name']}")
-        print(f"::add-mask::{repo['name']}")
 
     def label(repo):
         return (
@@ -1391,11 +1443,25 @@ def main():
 
     total = len(repos)
     if REPOSITORIES:
-        # A private repository may be named by its number, which keeps its name off the run page.
+        wanted = {entry.lower() for entry in REPOSITORIES}
+        # A private repository is named by its number, which keeps its name off the public log. One
+        # named by its own name stops the run, and the error gives only its number.
+        by_name = [
+            label(r)
+            for r in sorted(repos, key=lambda r: r["id"])
+            if r["private"] and wanted & {r["full_name"].lower(), r["name"].lower()}
+        ]
+        if by_name:
+            which = ", ".join(by_name)
+            sys.exit(
+                f"::error title=Repository settings::The repositories input names {which} by "
+                "name, and the public log must never show a private repository's name. Write "
+                f"{which} instead. Nothing was read or changed."
+            )
+
         def names(repo):
             return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
 
-        wanted = {entry.lower() for entry in REPOSITORIES}
         unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
         if unknown:
             sys.exit(
@@ -1440,7 +1506,7 @@ def main():
             try:
                 run.remove_rulesets()
             except Exception as error:  # one repository failing never stops the rest
-                run.errors.append(f"remove_rulesets: {error}")
+                run.error(f"remove_rulesets: {error}")
         else:
             run.run()
         out.write(f"### {name}\n\n")

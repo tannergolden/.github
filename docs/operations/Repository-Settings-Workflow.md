@@ -61,7 +61,9 @@ To set the token up, or to replace one that has expired:
 1. Create the token under **Settings > Developer settings > Personal access tokens > Fine-grained
    tokens**, with the values above.
 2. In this repository, open **Settings > Environments**, and create `repository-settings` if it is
-   missing, with **Deployment branches and tags** limited to the default branch.
+   missing. Set its **Deployment branches and tags** to **Selected branches and tags**, with one
+   rule of ref type **Branch** that names the default branch. A tag can share the branch's name,
+   and a rule of ref type Branch never matches a tag.
 3. Save the token in that environment as the secret `REPOSITORY_SETTINGS_TOKEN`.
 
 An environment secret reaches only the jobs that name its environment, and only on the branches the
@@ -72,7 +74,8 @@ environment allows, so no pull request's run can read it.
 ## 🚀 Running It
 
 1. In this repository, open **Actions > ⚙️ Settings > Run workflow**.
-2. Leave **Use workflow from** on the default branch: from any other branch, the job is skipped.
+2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
+   is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
 4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
@@ -86,7 +89,10 @@ environment allows, so no pull request's run can read it.
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
-public run page. A name the run cannot find stops it before it reads or changes anything.
+public run page. A name the run cannot find stops it before it reads or changes anything, and the
+error repeats that name. So does a private repository named by its own name, but its error gives
+only its label: the run reads the input from its event, which the runner does not print, so the log
+never shows the name.
 
 - **Run it when you create a repository**, before its first pull request, and again whenever one of
   the three standards changes.
@@ -161,21 +167,36 @@ In the two settings modes, the summary ends with **Set by hand**: what the run l
 since GitHub offers no API for most of it, and the default branch moves only with the repository's
 phase.
 
+This repository's run logs are public, so the summary and the log name a private repository only as
+`private repository` and a number, such as `private repository 2`:
+
+- **Its lines count what they would name.** Where a public repository's line names a workflow file,
+  branches, checks or the outside actions and reusable workflows it allows, a private repository's
+  says `a workflow`, `2 branches`, `1 check` or `2 outside actions`.
+- **Its number stands in for its name** wherever a note or an error holds it, alone or as
+  `owner/name`, as GitHub's answers sometimes do.
+- **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
+  value wherever it appears, even inside other words, so a short name masked alone would leave gaps
+  all through the log that show what it is.
+
 ---
 
 ## 🧯 Troubleshooting
 
 | What you see                                                                    | Why                                                                    | What to do                                                                      |
 | :------------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
-| The job shows as skipped                                                        | The run started from a branch other than the default branch            | Start it again from the default branch                                          |
+| The job shows as skipped                                                        | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                          |
 | `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`        | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                            |
 | The run stops with `listing failed with 401`                                    | The token expired or was revoked                                       | Create a new token and replace the secret                                       |
 | A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                       |
 | `❌ could not read it (…)`                                                      | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again              |
 | `The repositories input names none of the account's repositories`               | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label |
+| `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place   |
 | `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
 | `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
+| `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
+| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
 
 ---
 

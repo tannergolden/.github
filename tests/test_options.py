@@ -1,8 +1,20 @@
 """main(): which repositories a run reads, what its summary and log say, and how it exits."""
 
+import os
 import unittest
+from unittest import mock
 
-from fake_api import OWNER, Account, base_routes, in_line_labels, in_line_rulesets, load, run_main
+from fake_api import (
+    DEFAULT_BRANCH,
+    OWNER,
+    Account,
+    base_routes,
+    in_line_labels,
+    in_line_rulesets,
+    load,
+    needs_yq,
+    run_main,
+)
 
 OURS = ("Integration", "Preview", "Release", "Experimental", "Release tags")
 
@@ -61,6 +73,33 @@ class Scope(unittest.TestCase):
         self.assertIn("Nothing was read or changed", code)
         self.assertFalse(any(path.startswith("repos/") for _, path, _ in account.fake.calls))
         self.assertEqual(summary, "")
+
+    def test_a_private_repository_named_by_its_own_name_stops_the_run_unread(self):
+        for entry in ("secret", f"{OWNER}/secret", "SECRET"):
+            with self.subTest(entry=entry):
+                m = load(repositories=f"{OWNER}/b, {entry}")
+                account = Account(m, names=("b", "secret"), private=("secret",))
+                code, summary, log = run_main(m, account)
+                self.assertEqual(
+                    code,
+                    "::error title=Repository settings::The repositories input names private "
+                    "repository 1 by name, and the public log must never show a private "
+                    "repository's name. Write private repository 1 instead. Nothing was read or "
+                    "changed.",
+                )
+                self.assertFalse(
+                    any(path.startswith("repos/") for _, path, _ in account.fake.calls)
+                )
+                self.assertEqual(summary, "")
+                self.assertEqual(log.splitlines(), [f"::add-mask::{OWNER}/secret"])
+
+    def test_the_input_comes_from_the_event_and_never_the_environment(self):
+        # Set in a step's env: block, the runner would print it in the public log.
+        with mock.patch.dict(os.environ, {"REPOSITORIES": f"{OWNER}/b"}):
+            m = load(repositories=f"{OWNER}/a")
+            code, summary, _ = run_main(m, Account(m))
+        self.assertEqual(repository_sections(summary), [f"{OWNER}/a", "Set by hand"])
+        self.assertEqual(code, 0)
 
 
 class Summary(unittest.TestCase):
@@ -142,10 +181,90 @@ class PrivateNames(unittest.TestCase):
         self.assertIn("### private repository 1\n", self.summary)
         self.assertNotIn("secret", self.summary)
 
-    def test_its_names_are_masked_before_anything_else_is_printed(self):
+    def test_only_its_full_name_is_masked_before_anything_else_is_printed(self):
+        # The runner hides a masked value inside every word that holds it, so its name masked
+        # alone would leave gaps all through the log that show it.
         lines = self.log.splitlines()
-        self.assertEqual(lines[:2], [f"::add-mask::{OWNER}/secret", "::add-mask::secret"])
-        self.assertNotIn("secret", "\n".join(lines[2:]))
+        self.assertEqual(lines[0], f"::add-mask::{OWNER}/secret")
+        self.assertEqual([line for line in lines if line.startswith("::add-mask::")], lines[:1])
+        self.assertNotIn("secret", "\n".join(lines[1:]))
+
+    def test_a_note_or_an_error_that_repeats_its_name_shows_its_number(self):
+        m = load()
+        routes = base_routes()
+        message = f"Could not resolve to a Repository with the name '{OWNER}/hollow-quince'."
+        routes["actions/permissions"] = (404, {"message": message})
+        routes["rulesets"] = (
+            403,
+            {"message": "Upgrade to GitHub Pro or make Hollow-Quince public"},
+        )
+        account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",), routes=routes)
+        code, summary, log = run_main(m, account)
+        self.assertIn(
+            "- ❌ could not read the Actions permissions: 404 Could not resolve to a Repository "
+            "with the name 'private repository 1'.\n",
+            summary,
+        )
+        self.assertIn(
+            "- ⚠️ could not read rulesets (403 Upgrade to GitHub Pro or make private repository 1 "
+            "public); ",
+            summary,
+        )
+        printed = log.splitlines()[1:]  # after the mask
+        self.assertNotIn("quince", (summary + "\n".join(printed)).lower())
+        self.assertEqual(code, 1)
+
+    @needs_yq
+    def test_its_outside_actions_are_counted_and_still_allowed(self):
+        # The change line reaches the summary, and the log too when GitHub refuses it. The body of
+        # the call, which neither shows, still names each one.
+        workflow = """on: push
+jobs:
+  call:
+    uses: someone/tools/.github/workflows/build.yml@abc
+  step:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: other/action/sub@abc
+"""
+        line = "allow GitHub's actions, plus 2 outside actions"
+        for refused, said in ((False, f"- Did {line}\n"), (True, f"- ❌ {line}: 500 x\n")):
+            with self.subTest(refused=refused):
+                m = load(apply=True)
+                account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",))
+                account.fake.files = {
+                    f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}": workflow
+                }
+                if refused:
+                    account.fake.write_failures = {
+                        ("PUT", "selected-actions"): (500, {"message": "x"})
+                    }
+                _, summary, log = run_main(m, account)
+                self.assertIn(said, summary)
+                if refused:
+                    self.assertIn(f"private repository 1: {line}: 500 x\n", log)
+                shown = summary + log
+                self.assertNotIn("other/action", shown)
+                self.assertNotIn("someone/tools", shown)
+                puts = [
+                    body
+                    for method, path, body in account.fake.calls
+                    if method == "PUT" and path.endswith("/selected-actions")
+                ]
+                self.assertEqual(
+                    puts,
+                    [
+                        {
+                            "github_owned_allowed": True,
+                            "verified_allowed": False,
+                            "patterns_allowed": [
+                                "other/action@*",
+                                "someone/tools/.github/workflows/build.yml@*",
+                                f"{OWNER}/*",
+                            ],
+                        }
+                    ],
+                )
 
 
 class RemoveRulesets(unittest.TestCase):

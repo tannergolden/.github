@@ -6,8 +6,11 @@ name: ⚙️ Settings
 # to apply. Its mode can instead list or delete the rulesets it creates, and a run can be limited
 # to the repositories it names. Changing settings takes an administrator token, which GITHUB_TOKEN
 # can never be, so it reads one fine-grained token from the repository-settings environment, which
-# only the default branch may use. This repository's logs are public, so a private repository
-# appears in them only as a number, and the repositories input names one the same way.
+# only the default branch may use. This repository's logs are public, so the run names a private
+# repository only by a number, masks its owner/name, and counts the workflows, branches, checks and
+# outside actions its lines would name. The repositories input names one the same way: the script
+# reads it from the event, which the runner does not print, stops on a private repository's own
+# name, and repeats only names that match no repository.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
@@ -25,8 +28,8 @@ on:
           - Remove the rulesets
       repositories:
         description: >-
-          Repositories, comma-separated. Empty covers all; name a private one as "private
-          repository 2".
+          Repositories, comma-separated. Empty covers all. The public log can show this value, so
+          name a private one only as "private repository 2".
         type: string
         required: false
         default: ''
@@ -41,8 +44,9 @@ concurrency:
 jobs:
   settings:
     name: Repository settings
-    # The token is used only by the reviewed workflow on the default branch.
-    if: github.ref_name == github.event.repository.default_branch
+    # The token is used only by the reviewed workflow on the default branch. The full ref keeps out
+    # a tag that shares the branch's name.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: repository-settings
@@ -67,5 +71,6 @@ jobs:
           REMOVE_RULESETS: >-
             ${{ inputs.mode == 'List the rulesets to remove'
             || inputs.mode == 'Remove the rulesets' }}
-          REPOSITORIES: ${{ inputs.repositories }}
+        # The script reads the repositories input from the event. Set in env:, it would be printed
+        # in the public log before the script masks anything.
         run: python3 -I .github/scripts/repository-settings.py
