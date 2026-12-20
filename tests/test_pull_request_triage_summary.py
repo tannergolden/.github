@@ -284,6 +284,27 @@ class SizeLabel(unittest.TestCase):
             "- **Label:** `size: medium` does not exist here, so none was added", result.summary
         )
 
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with no size label.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.size(routes=[failing, *self.routes([changed("a.py", 60)])])
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request size::The call GET "
+            "repos/owner/repo/labels/size%253A%2520medium failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Size label: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/size%3A%20medium` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+
     def test_an_extra_large_pull_request_fails_where_the_caller_asks(self):
         result = self.size([changed("a.py", 1500)], FAIL_ON_EXTRA_LARGE="true")
         self.assertEqual(result.code, 1)
@@ -739,6 +760,27 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn("- **Labels now:** none", result.summary)
 
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with the label left off.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.label([], failing, TITLE="fix: 🐛 a", INHERITED="")
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request labels::The call GET "
+            "repos/owner/repo/labels/semver%253A%2520patch failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Type and semver labels: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/semver%3A%20patch` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+
     def test_a_dependabot_fix_takes_the_security_label(self):
         result = self.label(
             [],
@@ -907,7 +949,9 @@ class TypeAndSemverLabels(unittest.TestCase):
             pull(61, updated_at="2026-10-01T00:00:00Z", merged_at="2026-10-01T00:00:00Z"),
         ]
         release = {"tag_name": "v1.2.0", "published_at": "2026-11-01T10:00:00Z"}
-        result = self.schedule(open_pulls, merged, route(r"/releases/latest$", release))
+        commit = {"commit": {"committer": {"date": "2026-10-31T16:00:00Z"}}}
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule(open_pulls, merged, latest, [route(r"/commits/v1\.2\.0$", commit)])
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(
             result.summary.startswith(
@@ -917,7 +961,8 @@ class TypeAndSemverLabels(unittest.TestCase):
         for fact in (
             "- **Open pull requests:** 55, 54 changed",
             "- **Merged since the latest release:** 1, 0 changed",
-            "- **Latest release:** `v1.2.0`, published `2026-11-01T10:00:00Z`",
+            "- **Latest release:** `v1.2.0`, counted from its commit's date, "
+            "`2026-10-31T16:00:00Z`",
         ):
             self.assertIn(fact, result.summary)
         self.assertIn(
@@ -934,6 +979,80 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary,
         )
         self.assertNotIn(f"[#61]({PULL}/61)", result.summary)
+
+    def test_merged_ones_count_from_the_date_of_the_release_s_commit(self):
+        # The release holds no pull request merged after its tag's commit was made. Its created_at
+        # is when its annotated tag was made, and it was published later still. Pull request 62
+        # merged after the commit but before the tag, so the sweep labels it for the next release.
+        # Pull request 63 merged before the commit was made, though after the commit's author date.
+        release = {
+            "tag_name": "v1.2.0",
+            "created_at": "2026-12-15T00:38:11Z",
+            "published_at": "2026-12-15T00:44:46Z",
+        }
+        dates = {
+            "author": {"date": "2026-12-13T08:00:00Z"},
+            "committer": {"date": "2026-12-14T11:21:34Z"},
+        }
+        commit = route(r"/commits/v1\.2\.0$", {"commit": dates})
+        merged = [
+            pull(62, updated_at="2026-12-14T18:00:00Z", merged_at="2026-12-14T18:00:00Z"),
+            pull(63, updated_at="2026-12-14T09:00:00Z", merged_at="2026-12-14T09:00:00Z"),
+        ]
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule(merged=merged, latest=latest, extra=[commit])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "#### Merged since the latest release (1)\n\n| Pull request | Change | Labels now |\n"
+            f"| --- | --- | --- |\n| [#62]({PULL}/62) | Added `semver: patch`; Added `type: bug` | "
+            "`semver: patch`, `type: bug` |\n",
+            result.summary,
+        )
+        self.assertNotIn(f"[#63]({PULL}/63)", result.summary)
+        self.assertIn(
+            "- **Latest release:** `v1.2.0`, counted from its commit's date, "
+            "`2026-12-14T11:21:34Z`\n",
+            result.summary,
+        )
+
+    def test_an_unreadable_release_commit_leaves_the_merged_ones_unchecked(self):
+        # With no date for the release's commit, the job cannot tell which merged pull requests the
+        # release holds, so it warns and labels only the open ones, as with an unreadable release.
+        release = {
+            "tag_name": "v1.2.0",
+            "created_at": "2026-12-15T00:38:11Z",
+            "published_at": "2026-12-15T00:44:46Z",
+        }
+        failing = route(r"/commits/v1\.2\.0$", status=1, stderr="gh: Server Error (HTTP 502)")
+        merged = [pull(60, updated_at="2026-12-16T00:00:00Z", merged_at="2026-12-16T00:00:00Z")]
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule([pull(1)], merged, latest, [failing])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Type and semver labels: checked 1 pull request, 1 changed\n\nLabeled each "
+                "open pull request by its title, the issues it closes and, for Dependabot, the "
+                "alerts it fixes. It labeled no merged pull request, since the latest release's "
+                "commit could not be read.\n"
+            )
+        )
+        self.assertIn(
+            "- **Merged since the latest release:** not checked, since the latest release's commit "
+            "could not be read\n",
+            result.summary,
+        )
+        self.assertIn(
+            "- **Latest release:** `v1.2.0`, whose commit could not be read, so no merged pull "
+            "request was labeled\n",
+            result.summary,
+        )
+        self.assertIn(
+            "#### Warnings (1)\n\n- The latest release's commit could not be read, so merged pull "
+            "requests were not labeled.\n",
+            result.summary,
+        )
+        self.assertNotIn(f"[#60]({PULL}/60)", result.summary)
+        self.assertFalse(result.called("GET", "pulls?state=closed"))
 
     def test_a_schedule_swaps_the_type_label_another_title_set(self):
         # A title changed in a run that could not write: the schedule swaps its type label.
