@@ -111,6 +111,22 @@ Before you give a repository its own copy:
   [Community Health Files][hygiene-health] sets out, so a change here keeps reaching it.
 - **Keep an accessibility report among its own issue forms**, as [Reports & Fixes][a11y-reports]
   requires, since GitHub then serves none of the forms here.
+- **Replace the defaults that link the one you replace.** A default the repository still takes
+  links the account's copy by full address, and that copy's note tells the reader to follow the
+  repository's own. So a repository with its own `SECURITY.md`, `SUPPORT.md` or `ACCESSIBILITY.md`
+  keeps its own `ISSUE_TEMPLATE/` too, whose links point at its own copies. One with its own
+  `SECURITY.md` keeps its own copy of each of these it takes from here, since each links the
+  account's:
+  - [`pull_request_template.md`](../../.github/pull_request_template.md)
+  - [`CONTRIBUTING.md`](../../.github/CONTRIBUTING.md)
+  - [`GOVERNANCE.md`](../../.github/GOVERNANCE.md), which a repository takes only through a link,
+    such as the contributing guide's
+  - [`SUPPORT.md`](../../.github/SUPPORT.md)
+  - [`config.yml`](../../.github/ISSUE_TEMPLATE/config.yml) and each issue form in
+    `ISSUE_TEMPLATE/`
+  - [`general.yml`](../../.github/DISCUSSION_TEMPLATE/general.yml),
+    [`ideas.yml`](../../.github/DISCUSSION_TEMPLATE/ideas.yml) and
+    [`q-a.yml`](../../.github/DISCUSSION_TEMPLATE/q-a.yml) in `DISCUSSION_TEMPLATE/`
 
 ---
 
