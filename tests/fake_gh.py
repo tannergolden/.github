@@ -121,10 +121,14 @@ def run(script, env, routes=(), cwd=None):
             "RUNNER_TEMP": str(temp),
             **{k: str(v) for k, v in env.items()},
         }
+        # A runner gives a step no input, so the step reads from /dev/null. The tests that set
+        # BASH_ENV need it too: when its input is a socket, as some shells pass on, bash -c takes
+        # itself for a remote shell, reads ~/.bashrc in its place and skips BASH_ENV.
         process = subprocess.run(
             ["bash", "-e", "-c", script],
             env=full,
             cwd=cwd or folder,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,

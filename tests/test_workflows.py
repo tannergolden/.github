@@ -400,6 +400,27 @@ class GroupedWorkflows(unittest.TestCase):
 
 
 @needs_yq
+class IsolatedPython(unittest.TestCase):
+    """A shared workflow calls python3 only with -I. Without it, python3 - and python3 -m put the
+    current directory, in many steps the caller's checkout, first on sys.path, so a json.py or
+    venv.py at the repository's root would load in place of the standard library's."""
+
+    def test_every_python3_call_in_a_shared_workflow_runs_isolated(self):
+        _, shared = workflows()
+        calls = 0
+        for name, workflow in shared.items():
+            for job_id, job in (workflow.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    script = step.get("run") or ""
+                    for found in re.finditer(r"\bpython3?\b", script):
+                        call = script[found.start() :].partition("\n")[0]
+                        calls += 1
+                        with self.subTest(workflow=name, job=job_id, step=step.get("name")):
+                            self.assertRegex(call, r"^python3 -I\b", "call python3 -I")
+        self.assertTrue(calls, "found no python3 call to check")
+
+
+@needs_yq
 class CallerConcurrency(unittest.TestCase):
     def test_the_sweeps_run_one_at_a_time_however_they_start(self):
         """Every sweep acts on the whole repository, so a run by hand that overlaps a scheduled

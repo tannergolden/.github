@@ -78,7 +78,7 @@ jobs:
           PREFIX: ${{ inputs.status-prefix }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, subprocess, sys, urllib.parse
 
           repo, server = os.environ["REPOSITORY"], os.environ["SERVER"]
