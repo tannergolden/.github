@@ -74,7 +74,7 @@ It holds the tag to these rules, in this order, and refuses it at the first one 
 - **The tag is signed.** Where `require-signed-tag` is on, the tag is annotated, not lightweight,
   and GitHub shows its signature as Verified, as [Tags][tags] sets.
 - **It sits on its branch.** A release's commit is on `release-branch`, and a candidate's on
-  `prerelease-branch`.
+  `prerelease-branch`. Where the repository has no such branch, the refusal says so.
 - **A candidate holds every hotfix.** Its commit holds every commit on the release branch, merges
   aside, so a hotfix not yet merged back refuses it. Before the release branch exists, or where
   candidates and releases share one branch, there is no hotfix to hold, and the summary says so.
@@ -84,18 +84,21 @@ It holds the tag to these rules, in this order, and refuses it at the first one 
 - **A promotion lands by merge commit.** A squashed or rebased promotion copies the code alone,
   onto a commit with a single parent, as a hotfix's squash commit has, and leaves the release
   branch without the commits the candidates sit on. So a release with the code of its version's
-  last released candidate must hold that candidate's commit too. Where the release and pre-release
-  branches differ, and no stable version has a release yet, there is no release to hotfix, so a
-  release's commit with a single parent must be one that `prerelease-branch` holds, or the default
-  branch where it is not the release branch, as when the release branch was made from it. This
-  comes before the rules for the version's step, so a squash is not taken for a hotfix.
+  last released candidate must hold that candidate's commit too. Before any stable version has a
+  release, there is no release to hotfix. Until then, where the pre-release branch exists and is
+  not the release branch, a release's single-parent commit must be one that `prerelease-branch`
+  holds. A commit the default branch holds passes too, where that branch is not the release
+  branch, as when the release branch was made from it. This comes before the rules for the
+  version's step, so a squash is not taken for a hotfix.
 - **It moves one step.** The version is one step from the highest stable version tag, with a
   release or without: one number up by one, and those after it reset to 0. With no stable version
   tag yet, it is the first release, `v0.1.0` or `v1.0.0`, or `v1.0.0` alone once a candidate of it
   has a release.
 - **A hotfix is a patch.** Where the release and pre-release branches differ, a release whose
   commit has a single parent is a hotfix's squash commit, not a promotion's merge commit. Its
-  version must be the next patch.
+  version must be the next patch. Where the pre-release branch does not exist, nothing is promoted
+  from it, so a single parent marks neither a hotfix nor, for a first release, a squashed promotion,
+  and the summary says why.
 - **Candidates count up.** A candidate's N is one more than the highest among its version's
   candidate tags, with a release or without.
 - **A release holds its last candidate's code.** Where its version has released candidates, the
@@ -205,8 +208,8 @@ The check sets `version`, `previous-tag` and `bump` once the tag passes, and the
 
 | Input                | Type    | Default          | Description                                                                                                                                                                                                                                                                |
 | :------------------- | :------ | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `release-branch`     | string  | Empty            | The branch every release tag must sit on, such as Release. Empty uses the repository's default branch.                                                                                                                                                                     |
-| `prerelease-branch`  | string  | Empty            | The branch every pre-release tag, such as v1.5.0-rc.1, must sit on, such as Preview. Empty uses the release branch.                                                                                                                                                        |
+| `release-branch`     | string  | `Release`        | The branch releases are tagged on: a release tag elsewhere is refused. Empty uses the repository's default branch.                                                                                                                                                         |
+| `prerelease-branch`  | string  | `Preview`        | The branch release candidates, such as v1.5.0-rc.1, are tagged on: a candidate elsewhere is refused. Empty uses the release branch.                                                                                                                                        |
 | `require-signed-tag` | boolean | `true`           | Refuse a tag that is lightweight, unsigned or not Verified by GitHub.                                                                                                                                                                                                      |
 | `allow-prerelease`   | boolean | `true`           | Accept a pre-release version, such as v1.5.0-rc.1, and mark its release as one.                                                                                                                                                                                            |
 | `draft`              | boolean | `true`           | Leave the release as a draft for a person to read and publish. False publishes it at once.                                                                                                                                                                                 |
@@ -249,13 +252,27 @@ request gets, as [Pull Requests From Forks][forks] sets out.
 
 A repository calls it from its 🏷️ Release Tag caller, `release-tag.yml`, on each pushed version tag,
 at a release's commit, as [Pinning A Release][pinning] sets out. This is the calling job, and its
-name is the first half of the job's check name, `release / Release`. It needs no input. A
-repository whose tags sit on `Release` and `Preview`, as [Tags][tags] sets, passes them as
-`release-branch` and `prerelease-branch`, as this repository's caller does. A repository that
-passes `shipped-paths` to Pull Request Triage passes the same patterns here, as this repository's
-caller does too, so a commit no pull request merged counts by the files it changes. One that passes
+name is the first half of the job's check name, `release / Release`. It needs no input where tags
+sit on `Release` and `Preview`, as [Tags][tags] sets: `release-branch` and `prerelease-branch`
+default to them, as Pull Request Triage's inputs of those names do. A repository that passes
+`shipped-paths` to Pull Request Triage passes the same patterns here, as this repository's caller
+does, so a commit no pull request merged counts by the files it changes. One that passes
 `no-release-types` to Pull Request Triage passes the same list here, so the version note and the
 check count each title alike.
+
+Where tags sit elsewhere, the table below says what a repository passes. An empty `release-branch`
+uses the default branch, and an empty `prerelease-branch` the release branch.
+
+| Where tags sit                                         | With neither input                                            | What to pass                                                          |
+| :----------------------------------------------------- | :------------------------------------------------------------ | :-------------------------------------------------------------------- |
+| Releases on `Release`, with no `Preview` or candidates | Each release is checked, with no hotfix counted               | Nothing                                                               |
+| Both on `Release`                                      | Each candidate is refused, as it must sit on `Preview`        | `prerelease-branch: Release`                                          |
+| Releases elsewhere, candidates on `Preview`            | Each release is refused, as it must sit on `Release`          | `release-branch` naming their branch, or empty for the default branch |
+| Both on another branch, such as the default branch     | Each tag is refused, as it must sit on `Release` or `Preview` | Its name as both, or both empty for the default branch                |
+
+The rule **A hotfix is a patch** under [Release](#release) says when a release counts as a hotfix.
+A repository that passes either branch to Pull Request Triage passes the same here, so the version
+note and the check read the same branches.
 
 <!-- generated by tests/doc_blocks.py from release.yml: calling-job -->
 
@@ -290,6 +307,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `<tag> is a lightweight tag. Release tags are annotated and signed: git tag -s.`                                                                                                   | The tag is lightweight, and `require-signed-tag` is on                                                                                       | Tag the commit with `git tag -s`, as [Tags][tags] shows                                                                                                     |
 | `GitHub does not show <tag> as Verified (<reason>).`                                                                                                                               | The tag is not signed, or GitHub cannot verify its signature, for the reason it gives                                                        | Add the key you sign with to your GitHub account, as [Signed Commits][signed] sets out, and tag with `git tag -s`                                           |
 | `<tag> is not on <branch>, the branch a tag like it must sit on.`                                                                                                                  | The tag's commit is not on `release-branch`, for a release, or on `prerelease-branch`, for a candidate                                       | Tag the commit the merge left on that branch, as [Tags][tags] sets                                                                                          |
+| `<tag> must sit on <branch>, but the repository has no such branch. Pass the branches it tags on as release-branch and prerelease-branch, or both empty for its default branch.`   | The branch the tag must sit on does not exist, as in a repository that tags on its default branch alone and passes neither input             | Pass `release-branch: ''` and `prerelease-branch: ''` to tag on the default branch, or pass the branches the repository tags on, or create them             |
 | `<tag> lacks <n> hotfix commit(s) on the release branch, such as '<subject>'. Merge the release branch back into the development branch and promote it, then tag a new candidate.` | A hotfix on the release branch has not been merged back, so the candidate lacks it                                                           | Merge the release branch back as [Hotfixes][branch-hotfixes] sets out, promote it, then tag the next candidate                                              |
 | `<tag> is not above <released>, which is released already. A version only grows, and is never reused.`                                                                             | A version with a release ranks the same as the tag, or above it                                                                              | Tag a version above `<released>`, one step from the highest stable version tag                                                                              |
 | `<tag> does not hold the commit <candidate> was tagged on, as when its promotion was squashed or rebased. Promote with a merge commit, and tag that merge commit.`                 | The promotion was squashed or rebased: the release has the code of `<candidate>`, the last released candidate, but not its commit            | Delete the refused tag, push a merge commit over the squash with the ruleset off for that one push, as [Branching Strategy][squashed] sets out, and tag it  |
@@ -299,7 +317,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `<tag> would be the first release, which is v1.0.0, since a candidate of it is released already.`                                                                                  | No stable version tag exists yet, and a `v1.0.0` candidate has a release                                                                     | Tag `v1.0.0`                                                                                                                                                |
 | `<tag> would be the first release, which is v0.1.0, or v1.0.0 when others already run it in production or build on its public API.`                                                | No stable version tag exists yet, and the tag is not `v0.1.0`, `v1.0.0` or a candidate of either                                             | Tag `v0.1.0`, or `v1.0.0`, as [Initial Development][initial] sets                                                                                           |
 | `<tag> does not follow <highest> by one step: raise one number by one and reset the numbers after it to 0.`                                                                        | The version is not one step from `<highest>`, the highest stable version tag, with a release or without                                      | Tag the next major, minor or patch version after `<highest>`                                                                                                |
-| `<tag> is on a hotfix, which is a patch release: tag v<version>.`                                                                                                                  | The tag's commit has a single parent on the release branch, so it is a hotfix, and the version is not the next patch                         | Tag the version the message names                                                                                                                           |
+| `<tag> is on a hotfix, which is a patch release: tag v<version>.`                                                                                                                  | The tag's commit has a single parent on the release branch, so it is a hotfix, and the version is not the next patch                         | Tag the version the message names. Where releases and candidates share one branch, pass it as `prerelease-branch` too                                       |
 | `<tag> is not the next candidate for <version>: tag v<version>-rc.<n>.`                                                                                                            | The candidate's N is not one more than the highest among its version's candidate tags                                                        | Tag the candidate the message names                                                                                                                         |
 | `<tag> does not hold the code <candidate> was validated with. Tag a new candidate from the pre-release branch, and release that.`                                                  | The release's tree differs from that of `<candidate>`, the last released candidate, as when a change reached the pre-release branch after it | Tag a candidate on the pre-release branch and validate it, then tag the release                                                                             |
 | `Nothing since <previous> changes what ships (<n> commit(s), each <types>, or labeled 'semver: none'), so there is nothing to release.`                                            | No change since the previous release counts for a release: each has a title type `no-release-types` names, or a `semver: none` label         | Tag again once a change that ships has merged                                                                                                               |

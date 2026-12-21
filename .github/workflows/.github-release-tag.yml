@@ -32,8 +32,6 @@ jobs:
       pull-requests: read # read the semver label of each pull request the release holds
     uses: ./.github/workflows/release.yml
     with:
-      release-branch: Release
-      prerelease-branch: Preview
       # The same patterns the pull request caller passes to Pull Request Triage, so a commit no
       # pull request merged counts by the files it changes as a pull request does.
       shipped-paths: |-

@@ -10,18 +10,18 @@ on:
     inputs:
       release-branch:
         description: >-
-          The branch every release tag must sit on, such as Release. Empty uses the repository's
-          default branch.
+          The branch releases are tagged on: a release tag elsewhere is refused. Empty uses the
+          repository's default branch.
         type: string
         required: false
-        default: ''
+        default: Release
       prerelease-branch:
         description: >-
-          The branch every pre-release tag, such as v1.5.0-rc.1, must sit on, such as Preview.
-          Empty uses the release branch.
+          The branch release candidates, such as v1.5.0-rc.1, are tagged on: a candidate elsewhere
+          is refused. Empty uses the release branch.
         type: string
         required: false
-        default: ''
+        default: Preview
       require-signed-tag:
         description: Refuse a tag that is lightweight, unsigned or not Verified by GitHub.
         type: boolean
