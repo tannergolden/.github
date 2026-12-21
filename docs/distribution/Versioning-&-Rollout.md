@@ -48,9 +48,9 @@ The `lint` job of every pull request into this repository runs
 [`workflow-interface.py`](../../.github/scripts/workflow-interface.py). It compares each universal
 workflow on the pull request's base with the same file on its head, and fails when a change could
 break a caller and the pull request does not say it is breaking. What it compares is what a calling
-job depends on:
+job depends on. It fails on each change below but the last, which it cannot see:
 
-| It fails when                                                         | Since                                                                                             |
+| A caller breaks when                                                  | Since                                                                                             |
 | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
 | A workflow is removed or renamed, or can no longer be called          | Every call to it fails                                                                            |
 | An input or secret is removed or renamed, or becomes required         | A call that passes it, or leaves it out, fails                                                    |
@@ -59,15 +59,18 @@ job depends on:
 | An output is removed or renamed                                       | A caller that reads it gets nothing                                                               |
 | The calling job must grant a permission it did not, or a higher level | The call fails until each caller grants it                                                        |
 | A job is removed or renamed, or its matrix changes                    | Its check is renamed, and a ruleset that requires the old name waits for a check that never comes |
+| A job ID that `CHECK_JOBS` names is removed or renamed                | The settings workflow finds each check to require by its job's ID, and skips one it cannot find   |
+| An input is read another way, such as a list now split at newlines    | A value in the old form fails, or now means something else                                        |
 
 A changed default fails nothing. The run warns instead, since the change breaks only a caller that
 relied on the old default.
 
 A pull request the check flags passes in one of three ways, and the run lists each change it passed:
 
-- **It says it is breaking**, with a `!` before the colon of its title or a `BREAKING CHANGE:`
-  footer in its description, as [Conventional Commits][conventional] marks one. Pull Request Triage
-  then labels it `semver: major`.
+- **It says it is breaking**, with a `!` before the colon of its title and a `BREAKING CHANGE:`
+  footer in its description, as [Conventional Commits][conventional] marks one. The check counts
+  either mark, since [Conventional commits](Pull-Request-Checks.md#conventional-commits) fails a
+  pull request that has one without the other. Pull Request Triage then labels it `semver: major`.
 - **It says why no caller breaks**, with a line in its description's Validation section that starts
   `Not breaking:` and gives the reason, such as a renamed job that no ruleset requires.
   [Validation][pr-validation] asks for that line.
@@ -77,6 +80,10 @@ A pull request the check flags passes in one of three ways, and the run lists ea
 The check reads the description as
 [Pull Request Checks](Pull-Request-Checks.md#conventional-commits) does, so a footer or a
 `Not breaking:` line in an HTML comment or a code fence counts for nothing.
+
+The names it lists come from the head's workflow files, and the reason from the description, so the
+summary shows them with their Markdown escaped. The log lists them with workflow commands stopped,
+and each warning and error escapes their line breaks, so none can run a workflow command.
 
 A topic pull request runs the base's copy of the script, so a pull request that edits the script
 cannot loosen the check on itself. A promotion runs the copy it carries.
@@ -165,7 +172,7 @@ comment, as [Pinning A Release][pinning] sets out:
 - [Releases & Versioning][releases]: version numbers, tags, release notes, and rolling back.
 - [Universal Workflows][universal]: how a repository pins this repository, and which changes break
   a caller.
-- [Conventional Commits][conventional]: how a title or footer marks a breaking change.
+- [Conventional Commits][conventional]: how a title and footer mark a breaking change.
 - [Dependency Management][dependabot]: how Dependabot keeps every pin current.
 - [Repository Settings Workflow](../operations/Repository-Settings-Workflow.md): how the shared
   settings, labels and rulesets reach every repository.

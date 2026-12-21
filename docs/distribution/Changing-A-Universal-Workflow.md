@@ -176,16 +176,50 @@ calling job grant more, which breaks each caller that does not.
    workflow's jobs ask for, and the workflow can only lower it.
 4. **Run the breaking-change check** to see whether the change could break a caller.
 
+### Renaming A Required Job
+
+A job's `name:` names its check, so a new `name:` on a job that `CHECK_JOBS` names renames a check
+the rulesets require: here at once, and in each other repository once its pin moves. A new ID alone
+keeps the check's name, and [Checking The Interface](#-checking-the-interface) covers it.
+
+1. **Mark the pull request breaking.** The breaking-change check flags the old name as removed or
+   renamed. A repository whose rulesets require it waits on it once its pin moves, as
+   [The Checks The Calls Report](Calling-The-Workflows.md#-the-checks-the-calls-report) sets out.
+2. **Swap the name in the Integration ruleset right before you merge.** This repository's callers
+   call the workflow by local path, so a pull request reports the name its merge with its base
+   holds, and this one waits on the old name. Under **Require status checks to pass**, replace the
+   old name with the new one: adding the new name alone leaves the pull request waiting. Never
+   bypass the ruleset to land it, as [Setting & Changing The Rulesets][setting-rulesets] sets. Each
+   other open pull request into the default branch then waits on the new name until a push runs its
+   checks again, such as **Update branch**. One into Experimental, which the ruleset also guards,
+   waits until Experimental holds the rename.
+3. **Swap it in the Preview and Release rulesets**, each right before the promotion that carries
+   the rename into that branch merges. A promotion reports only the new name, and a pull request
+   into a branch without the rename, such as a hotfix into Release, only the old one.
+4. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once the
+   rename is on Release. It requires the default branch's names in every ruleset, so an earlier run
+   requires the new name in Preview and Release before they report it.
+
 ---
 
 ## ✅ Checking The Interface
 
 The `lint` job runs [`workflow-interface.py`](../../.github/scripts/workflow-interface.py) on every
 pull request here. It compares each universal workflow's inputs, outputs, secrets, the permissions
-its calling job must grant, and its job names on the base and on the head. It fails when a change
-could break a caller and the pull request does not say so. A changed default only warns.
+its calling job must grant, its job names, and the IDs of the jobs `CHECK_JOBS` names, on the base
+and on the head. It fails when a change could break a caller and the pull request does not say so.
+A changed default only warns.
 [The Breaking-Change Check](Versioning-&-Rollout.md#-the-breaking-change-check) lists each change it
 fails on, and why.
+
+A required job's ID is part of the interface, though no caller writes it: the settings workflow
+finds each check it requires by its job's ID, in the workflow file at each repository's pin. The
+check reads `CHECK_JOBS` from the base's `repository-settings.py`.
+
+The check compares an input only by its type, whether it is required, and its default. A change in
+how the workflow reads an input, such as a list now split at newlines rather than commas, breaks a
+call that passes the old form, and the check cannot see it: mark it breaking yourself, as step 2
+below sets.
 
 A run that finds nothing prints
 `No reusable workflow changed in a way that could break a caller.` When the check flags a change:
@@ -259,7 +293,8 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
    [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets out.
 5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** once a change to
    `CHECK_JOBS` reaches the default branch. A run sets the checks each ruleset requires, reading
-   each job's name from this repository at the commit or tag the call pins.
+   each job's name from this repository at the commit or tag the call pins. A renamed required job
+   takes the steps in [Renaming A Required Job](#renaming-a-required-job).
 
 Other repositories take the change only when their pins move to a release that holds it.
 [Cutting A Release](Versioning-&-Rollout.md#-cutting-a-release) sets out how this repository cuts
@@ -289,6 +324,7 @@ one.
 [conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
 [breaking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-breaking-changes
 [pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
+[setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
 
 ---
 

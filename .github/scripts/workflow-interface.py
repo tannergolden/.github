@@ -4,24 +4,33 @@ breaking.
 
 The interface of a reusable workflow is what a calling job depends on: its inputs, outputs and
 secrets, the permissions the calling job must grant, and the names of its jobs, which name the
-checks a caller's rulesets require. A pull request says it is breaking with a '!' before the colon
-of its title or a 'BREAKING CHANGE:' footer in its description, as Conventional Commits sets, which
-Pull Request Labels turns into 'semver: major'. A line in the description's Validation section that
-starts with 'Not breaking:' and gives a reason passes a change the check would flag, such as
-renaming a job no caller requires, and the run lists what it passed. The description is read as
-GitHub shows it, by the description rule below, so a line in an HTML comment or a code fence
-counts for neither.
+checks a caller's rulesets require. It also holds the IDs of the jobs that CHECK_JOBS in
+repository-settings.py names: the settings workflow finds each check it requires by its job's ID,
+in the workflow file at a repository's pin.
+
+A pull request says it is breaking with a '!' before the colon of its title and a 'BREAKING CHANGE:'
+footer in its description, as Conventional Commits in tannergolden/standards sets. This check counts
+either mark, since Conventional commits in Pull Request Checks fails a pull request that has one
+without the other, and the Type and semver labels job of Pull Request Triage turns either into
+'semver: major'. A line in the description's Validation section that starts with 'Not breaking:'
+and gives a reason passes a change the check would flag, such as renaming a job no caller requires,
+and the run lists what it passed. The description is read as GitHub shows it, by the description
+rule below, so a line in an HTML comment or a code fence counts for neither.
 
 A promotion, or the back-merge, runs with PROMOTION=true. It carries only changes that topic pull
 requests brought, and each was judged when it merged, so the run lists them and passes: judging
 them again would fail a pull request that has no branch of its own to take a fix.
 
-Reads the workflow files with git and the yq GitHub's runners carry; calls no API.
+Reads the workflow files with git and the yq GitHub's runners carry, and CHECK_JOBS from the base's
+repository-settings.py with git; calls no API.
 """
 
+import ast
+import difflib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -31,6 +40,8 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 BREAKING_TITLE = re.compile(r"^[a-z]+(?:\([^()]*\))?!: \S")
 BREAKING_FOOTER = re.compile(r"^BREAKING CHANGE: \S", re.M)
 NOT_BREAKING = re.compile(r"^Not breaking: *(\S.*)$", re.M)
+# The settings script, whose CHECK_JOBS names the jobs each ruleset requires a check of.
+SETTINGS = ".github/scripts/repository-settings.py"
 
 
 def parse(text):
@@ -98,6 +109,8 @@ def interface(doc):
             )
             for job_id, job in jobs.items()
         },
+        # The settings workflow finds a job whose check a ruleset requires by its ID.
+        "jobs": set(jobs),
     }
 
 
@@ -105,8 +118,39 @@ def level_name(level):
     return next(name for name, value in LEVELS.items() if value == level)
 
 
-def compare(old, new):
-    """The changes from old to new that could break a caller, and the ones to point out."""
+def quoted_lines(lines):
+    """LINES quoted as a list in words: 'a', or 'a' and 'b', or 'a', 'b' and 'c'."""
+    shown = [repr(line) for line in lines]
+    return f"{', '.join(shown[:-1])} and {shown[-1]}" if len(shown) > 1 else shown[0]
+
+
+def default_change(old, new):
+    """How an input's default changed, in words. A default of more than one line, such as a list,
+    gives only the lines added and removed: the whole of both would fill the warning."""
+    both = isinstance(old, str) and isinstance(new, str)
+    before, after = (old.splitlines(), new.splitlines()) if both else ([], [])
+    if len(before) < 2 and len(after) < 2:
+        return f"changed its default from {old!r} to {new!r}"
+    added, removed = [], []
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, start, end, new_start, new_end in matcher.get_opcodes():
+        if tag in ("replace", "delete"):
+            removed += before[start:end]
+        if tag in ("replace", "insert"):
+            added += after[new_start:new_end]
+    if not added and not removed:
+        return "changed only the line breaks of its default"
+    parts = []
+    if added:
+        parts.append(f"adding the line{'s' * (len(added) > 1)} {quoted_lines(added)}")
+    if removed:
+        parts.append(f"removing the line{'s' * (len(removed) > 1)} {quoted_lines(removed)}")
+    return "changed its default, " + ", and ".join(parts)
+
+
+def compare(old, new, required_jobs=()):
+    """The changes from old to new that could break a caller, and the ones to point out.
+    REQUIRED_JOBS holds the IDs of the jobs CHECK_JOBS names in the workflow."""
     breaking, notes = [], []
     if new is None:
         return ["it can no longer be called: its workflow_call trigger is gone"], notes
@@ -121,8 +165,8 @@ def compare(old, new):
             breaking.append(f"input '{name}' changed type from {spec['type']} to {now['type']}")
         if now["default"] != spec["default"]:
             notes.append(
-                f"input '{name}' changed its default from {spec['default']!r} to "
-                f"{now['default']!r}: breaking if a caller that relied on it now fails"
+                f"input '{name}' {default_change(spec['default'], now['default'])}: breaking if a "
+                "caller that relied on it now fails"
             )
     for name, spec in new["inputs"].items():
         if name not in old["inputs"] and spec["required"]:
@@ -150,6 +194,14 @@ def compare(old, new):
             breaking.append(f"job '{name}' is removed or renamed, which renames its check")
         elif new["checks"][name] != matrix:
             breaking.append(f"job '{name}' changed its matrix, which renames its checks")
+    # A renamed ID keeps the check's name, but at each pin where the two differ the settings
+    # workflow finds no job by the ID CHECK_JOBS names, so a ruleset it creates there goes without
+    # the check. One that already requires it keeps it.
+    for job_id in sorted((set(required_jobs) & old["jobs"]) - new["jobs"]):
+        breaking.append(
+            f"job ID '{job_id}' is removed or renamed, and the settings workflow finds its "
+            "required check by that ID"
+        )
     return breaking, notes
 
 
@@ -300,9 +352,10 @@ def validation_sections(lines):
 
 
 def declared(title, body):
-    """Whether the pull request says it is breaking, as Conventional Commits marks it: a '!' in
-    its title, or a 'BREAKING CHANGE:' footer in its description as the description rule reads
-    it."""
+    """Whether the pull request says it is breaking: a '!' in its title, or a 'BREAKING CHANGE:'
+    footer in its description as the description rule reads it. Conventional Commits marks a break
+    with both, and either counts here, since Conventional commits in Pull Request Checks fails a
+    pull request that has one without the other."""
     footer = BREAKING_FOOTER.search(description_text(body or ""))
     return bool(BREAKING_TITLE.match(title or "") or footer)
 
@@ -320,15 +373,33 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
+def exists(base, path):
+    """Whether BASE holds PATH. A read that fails stops the check, as every git read here does,
+    rather than count the path as missing."""
+    return bool(git("ls-tree", "--full-tree", "--name-only", base, "--", path).strip())
+
+
+def check_jobs(text):
+    """CHECK_JOBS from TEXT, the settings script: {a workflow file's name without its extension:
+    the IDs of its jobs whose checks the rulesets require}. Read as written, never run."""
+    for node in ast.parse(text).body:
+        names = [getattr(target, "id", "") for target in getattr(node, "targets", [])]
+        if isinstance(node, ast.Assign) and names == ["CHECK_JOBS"]:
+            return {name: set(ids) for name, ids in ast.literal_eval(node.value).items()}
+    raise ValueError(f"{SETTINGS} sets no CHECK_JOBS")
+
+
 def changes(base, folder):
     """{workflow path: (breaking, notes)} for each workflow on base that callers can call."""
     found = {}
     git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")  # a base that is no commit fails
     # A base without the folder, such as a long-lived branch still at its empty first commit,
     # holds no workflow a caller could call, so no change can break one.
-    exists = subprocess.run(["git", "cat-file", "-e", f"{base}:{folder}"], capture_output=True)
-    if exists.returncode:
+    if not exists(base, folder):
         return found
+    # The jobs whose checks the base's settings script requires, by ID. It runs from the default
+    # branch, so whichever ID its CHECK_JOBS names, a pin that holds the other has no job by it.
+    required = check_jobs(git("show", f"{base}:{SETTINGS}")) if exists(base, SETTINGS) else {}
     for path in git("ls-tree", "--name-only", f"{base}:{folder}").split():
         if not path.endswith((".yml", ".yaml")):
             continue
@@ -341,8 +412,47 @@ def changes(base, folder):
         if not head.exists():
             found[full] = (["the workflow is removed or renamed"], [])
         else:
-            found[full] = compare(old, new)
+            found[full] = compare(old, new, required.get(Path(path).stem, ()))
     return found
+
+
+# The names in each change come from the head's workflow files and a 'Not breaking:' reason from
+# the description, both the pull request author's, so each is printed escaped.
+
+
+def command_text(value):
+    """VALUE as a workflow command's message, which a CR or LF would end. The runner reads each
+    escape back."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def command_property(value):
+    """VALUE as a workflow command's property, such as file=, which a ':' or ',' would end."""
+    return command_text(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def code(value):
+    """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+    value = " ".join(str(value).split()) or " "
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+    pad = " " if value[0] == "`" or value[-1] == "`" else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def plain(value):
+    """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+
+
+def logged(lines):
+    """Untrusted text for the log, a line each with its control characters escaped. The runner
+    reads a line that starts with :: as a workflow command, and ##[ anywhere in a line too, so
+    commands stay stopped while the lines print, under a random token no line can hold."""
+    token = secrets.token_hex(16)
+    print(f"::stop-commands::{token}")
+    for line in lines:
+        print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+    print(f"::{token}::")
 
 
 def main():
@@ -356,33 +466,37 @@ def main():
     breaking = [(path, b) for path, (items, _) in found.items() for b in items]
     for path, (_, notes) in found.items():
         for note in notes:
-            print(f"::warning file={path},title=Workflow interface::{note}")
+            where = command_property(path)
+            print(f"::warning file={where},title=Workflow interface::{command_text(note)}")
     summary = ["### Workflow interface", ""]
+    heading = None
     if not breaking:
         print("No reusable workflow changed in a way that could break a caller.")
         summary.append("No change could break a caller.")
     elif promotion:
-        print("A promotion: each change was judged on the topic pull request that brought it:")
+        heading = "A promotion: each change was judged on the topic pull request that brought it:"
         summary.append("A promotion, each change judged on the topic pull request that brought it:")
     elif declared(title, body):
-        print("The pull request says it is breaking, so these changes are expected:")
+        heading = "The pull request says it is breaking, so these changes are expected:"
         summary.append("Breaking, as the pull request says:")
     else:
         reason = not_breaking(body)
         if reason:
-            print(f"Passed as not breaking: {reason}")
-            summary.append(f"Passed as not breaking ({reason}):")
+            heading = f"Passed as not breaking: {reason}"
+            summary.append(f"Passed as not breaking ({plain(reason)}):")
         else:
             summary.append("Breaking, but the pull request does not say so:")
     for path, item in breaking:
-        summary.append(f"- `{path}`: {item}")
-        print(f"- {path}: {item}")
+        summary.append(f"- {code(path)}: {plain(item)}")
+    if breaking:
+        logged(([heading] if heading else []) + [f"- {path}: {item}" for path, item in breaking])
     with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
         out.write("\n".join(summary) + "\n")
     passed = promotion or declared(title, body) or not_breaking(body)
     if breaking and not passed:
         for path, item in breaking:
-            print(f"::error file={path},title=Workflow interface::{item}")
+            where = command_property(path)
+            print(f"::error file={where},title=Workflow interface::{command_text(item)}")
         print(
             "::error title=Workflow interface::These changes can break a caller. Mark the pull "
             "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' footer, "

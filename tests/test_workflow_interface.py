@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -12,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fake_api import needs_yq
+from fake_api import load, needs_yq
 from fake_gh import step
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,19 @@ def breaking(old, new):
     return wi.compare(wi.interface(old), wi.interface(new))[0]
 
 
+def stopped(log):
+    """The lines of LOG printed while workflow commands were stopped, and the lines outside."""
+    inside, outside, token = [], [], None
+    for line in log.splitlines():
+        if token is None and (started := re.fullmatch(r"::stop-commands::([0-9a-f]{32})", line)):
+            token = started[1]
+        elif token is not None and line == f"::{token}::":
+            token = None
+        else:
+            (outside if token is None else inside).append(line)
+    return inside, outside
+
+
 class Interface(unittest.TestCase):
     def test_only_a_workflow_with_workflow_call_has_one(self):
         self.assertIsNone(wi.interface(workflow(on={"push": None})))
@@ -44,17 +58,16 @@ class Interface(unittest.TestCase):
         self.assertIsNotNone(wi.interface(workflow(on="workflow_call")))
 
     def test_permissions_are_the_most_any_job_asks_for(self):
-        doc = workflow(
-            jobs={
-                "a": {"permissions": {"contents": "read", "issues": "write"}},
-                "b": {"permissions": {"contents": "write"}},
-                "c": {},
-            }
-        )
-        doc["permissions"] = {"actions": "read"}
-        self.assertEqual(
-            wi.interface(doc)["permissions"], {"contents": 2, "issues": 2, "actions": 1}
-        )
+        a = {"permissions": {"contents": "read", "issues": "write"}}
+        b = {"permissions": {"contents": "write"}}
+        # In both orders, so the most any job asks for wins, not the last job's level.
+        for jobs in ({"a": a, "b": b, "c": {}}, {"b": b, "a": a, "c": {}}):
+            with self.subTest(order=list(jobs)):
+                doc = workflow(jobs=jobs)
+                doc["permissions"] = {"actions": "read"}
+                self.assertEqual(
+                    wi.interface(doc)["permissions"], {"contents": 2, "issues": 2, "actions": 1}
+                )
         self.assertEqual(
             wi.interface(workflow(jobs={"a": {"permissions": "read-all"}}))["permissions"],
             {"*": 1},
@@ -63,6 +76,14 @@ class Interface(unittest.TestCase):
     def test_a_job_is_named_by_its_name_or_else_its_id(self):
         doc = workflow(jobs={"size": {"name": "Size label"}, "test": {}})
         self.assertEqual(set(wi.interface(doc)["checks"]), {"Size label", "test"})
+        self.assertEqual(wi.interface(doc)["jobs"], {"size", "test"})
+
+    def test_check_jobs_is_read_from_the_settings_script_as_written(self):
+        # The script reads its settings from the environment when it runs, so it is never run.
+        text = 'import os\nOWNER = os.environ["OWNER"]\nCHECK_JOBS = {\n    "a": {"x", "y"},\n}\n'
+        self.assertEqual(wi.check_jobs(text), {"a": {"x", "y"}})
+        with self.assertRaises(ValueError):
+            wi.check_jobs("CHECKS = {}\n")
 
 
 class Breaking(unittest.TestCase):
@@ -92,6 +113,31 @@ class Breaking(unittest.TestCase):
         found, notes = wi.compare(wi.interface(old), wi.interface(new))
         self.assertEqual(found, [])
         self.assertIn("input 'a' changed its default from 10 to 20", notes[0])
+
+    def test_a_default_of_many_lines_is_pointed_out_by_the_lines_that_changed(self):
+        # A list can run to 70 lines, and the whole of both defaults would fill the warning.
+        lines = [f"phrase {n}" for n in range(70)]
+        old = workflow(inputs={"a": {"type": "string", "default": "\n".join(lines) + "\n"}})
+        edited = [*lines[:3], "new phrase", *lines[4:], "last phrase"]
+        new = workflow(inputs={"a": {"type": "string", "default": "\n".join(edited) + "\n"}})
+        found, notes = wi.compare(wi.interface(old), wi.interface(new))
+        self.assertEqual(found, [])
+        self.assertEqual(
+            notes,
+            [
+                "input 'a' changed its default, adding the lines 'new phrase' and 'last phrase', "
+                "and removing the line 'phrase 3': breaking if a caller that relied on it now fails"
+            ],
+        )
+        # Only the last line break gone: no line is added or removed.
+        new = workflow(inputs={"a": {"type": "string", "default": "\n".join(lines)}})
+        self.assertEqual(
+            wi.compare(wi.interface(old), wi.interface(new))[1],
+            [
+                "input 'a' changed only the line breaks of its default: breaking if a caller "
+                "that relied on it now fails"
+            ],
+        )
 
     def test_removing_an_output_breaks_and_adding_one_does_not(self):
         old = workflow(outputs={"a": {}, "b": {}})
@@ -143,6 +189,32 @@ class Breaking(unittest.TestCase):
             ["job 'Size label' is removed or renamed, which renames its check"],
         )
         self.assertEqual(breaking(old, workflow(jobs={"b": {"name": "Size label"}, "c": {}})), [])
+
+    def test_removing_or_renaming_a_required_job_s_id_breaks(self):
+        # The settings workflow finds each check a ruleset requires by its job's ID, so after a
+        # renamed ID a ruleset it creates goes without the check, though the check's name stays.
+        # Any other job's ID may change.
+        old = workflow(jobs={"commit-lint": {"name": "Commits"}, "label": {"name": "Label"}})
+        new = workflow(
+            jobs={"conventional-commits": {"name": "Commits"}, "labels": {"name": "Label"}}
+        )
+        message = (
+            "job ID 'commit-lint' is removed or renamed, and the settings workflow finds its "
+            "required check by that ID"
+        )
+        required = {"commit-lint", "sign-off"}
+        found, _ = wi.compare(wi.interface(old), wi.interface(new), required)
+        self.assertEqual(found, [message])
+        self.assertEqual(breaking(old, new), [])
+        found, _ = wi.compare(wi.interface(old), wi.interface(workflow(jobs={})), required)
+        self.assertEqual(
+            found,
+            [
+                "job 'Commits' is removed or renamed, which renames its check",
+                "job 'Label' is removed or renamed, which renames its check",
+                message,
+            ],
+        )
 
     def test_adding_or_changing_a_matrix_renames_a_job_s_checks(self):
         old = workflow(jobs={"test": {}})
@@ -318,6 +390,17 @@ class DescriptionRule(unittest.TestCase):
         body = f"## Validation\n\nNot verified: nothing.\n\nRisk\n----\n\n{line}"
         self.assertIsNone(wi.not_breaking(body))
 
+    def test_the_unedited_template_says_nothing(self):
+        # Its Validation section names the line only in a comment that asks for one.
+        template = ROOT / ".github" / "pull_request_template.md"
+        self.assertIsNone(wi.not_breaking(template.read_text(encoding="utf-8")))
+
+    def test_a_not_breaking_line_must_start_a_line_of_its_own(self):
+        # As the template asks: a list item, or a sentence that holds the words, says nothing.
+        for line in ("- Not breaking: no caller requires it.", "So. Not breaking: none needs it."):
+            with self.subTest(line=line):
+                self.assertIsNone(wi.not_breaking(f"## Validation\n\n{line}"))
+
 
 @needs_yq
 class Repository(unittest.TestCase):
@@ -352,7 +435,9 @@ class Repository(unittest.TestCase):
         return self.git("rev-parse", "HEAD").strip()
 
     def run_main(self, base, title="ci(x): 👷 change", body="", promotion="false"):
+        """The exit code and the log, with the run's summary in self.summary."""
         summary = self.path.parent / (self.path.name + "-summary.md")
+        summary.unlink(missing_ok=True)
         self.addCleanup(summary.unlink, missing_ok=True)
         env = {
             "BASE": base,
@@ -373,16 +458,19 @@ class Repository(unittest.TestCase):
                     code = exit.code
         finally:
             os.chdir(cwd)
+        self.summary = summary.read_text(encoding="utf-8")
         return code, stdout.getvalue()
 
-    def reusable(self, extra_input=None, job="Check"):
+    def reusable(self, extra_input=None, job="Check", job_id="check", default=None, required=False):
         lines = ["on:", "  workflow_call:", "    inputs:", "      depth:", "        type: number"]
         if extra_input:
             lines += [f"      {extra_input}:", "        type: string"]
+            lines += [f"        default: {default}"] if default is not None else []
+            lines += ["        required: true"] if required else []
         lines += [
             "permissions: {}",
             "jobs:",
-            "  check:",
+            f"  {job_id}:",
             f"    name: {job}",
             "    runs-on: ubuntu-24.04",
             "    permissions:",
@@ -432,6 +520,77 @@ class Repository(unittest.TestCase):
                 self.assertEqual(code, 1, log)
                 self.assertNotIn("Passed as not breaking", log)
 
+    def test_a_required_job_s_id_comes_from_the_base_s_check_jobs(self):
+        # With no settings script on the base, no ruleset requires a job by its ID.
+        self.write("shared.yml", self.reusable())
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job_id="checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 0, log)
+        self.write("shared.yml", self.reusable())
+        scripts = self.path / ".github" / "scripts"
+        scripts.mkdir()
+        (scripts / "repository-settings.py").write_text(
+            'CHECK_JOBS = {\n    "shared": {"check"},\n    "other": {"lint"},\n}\n'
+        )
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job_id="checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        self.assertIn(
+            "::error file=.github/workflows/shared.yml,title=Workflow interface::job ID 'check' is "
+            "removed or renamed, and the settings workflow finds its required check by that ID",
+            log,
+        )
+        # An ID that only another workflow's entry names is not required of this one.
+        self.write("shared.yml", self.reusable(job="Lint", job_id="lint"))
+        base = self.commit()
+        self.write("shared.yml", self.reusable(job="Lint", job_id="lint-all"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 0, log)
+
+    def test_a_name_or_reason_from_the_pull_request_starts_no_workflow_command(self):
+        # The head's workflow files and the description are the pull request author's. The runner
+        # reads a line that starts with '::' as a workflow command, and '##[' anywhere in a line,
+        # so a line break in a name, or '##[' in a reason, could otherwise run one.
+        crafted = '"c\\n::warning::INJECTED"'
+        self.write("shared,x.yml", self.reusable(extra_input=crafted, default="a"))
+        base = self.commit()
+        self.write("shared,x.yml", self.reusable(extra_input=crafted, default="b", required=True))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        inside, outside = stopped(log)
+        self.assertIn(
+            "- .github/workflows/shared,x.yml: input 'c\\x0a::warning::INJECTED' is now required",
+            inside,
+        )
+        where = "file=.github/workflows/shared%2Cx.yml,title=Workflow interface"
+        self.assertEqual(
+            outside,
+            [
+                f"::warning {where}::input 'c%0A::warning::INJECTED' changed its default from 'a' "
+                "to 'b': breaking if a caller that relied on it now fails",
+                f"::error {where}::input 'c%0A::warning::INJECTED' is now required",
+                "::error title=Workflow interface::These changes can break a caller. Mark the pull "
+                "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' "
+                "footer, or, if no caller depends on what changed, add a line to the description's "
+                "Validation section that starts with 'Not breaking:' and says why.",
+            ],
+        )
+        self.assertIn(
+            "- `.github/workflows/shared,x.yml`: input 'c ::warning::INJECTED' is now required",
+            self.summary,
+        )
+        body = "## Validation\n\nNot breaking: ##[warning]spoof <b>x</b>"
+        code, log = self.run_main(base, body=body)
+        self.assertEqual(code, 0, log)
+        inside, outside = stopped(log)
+        self.assertEqual(inside[0], "Passed as not breaking: ##[warning]spoof <b>x</b>")
+        self.assertFalse([line for line in outside if not line.startswith("::warning ")])
+        self.assertIn(
+            "Passed as not breaking (\\#\\#\\[warning\\]spoof \\<b\\>x\\</b\\>):", self.summary
+        )
+
     def test_a_promotion_lists_what_it_carries_and_passes(self):
         # Each change was judged on the topic pull request that brought it, and a promotion has
         # no branch of its own to take a fix, so it is not judged again.
@@ -459,6 +618,19 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1, log)
         self.assertIn("the workflow is removed or renamed", log)
 
+    def test_a_yaml_workflow_is_compared_as_a_yml_one_is(self):
+        # GitHub runs a workflow file named .yaml as it runs one named .yml.
+        self.write("shared.yaml", self.reusable())
+        base = self.commit()
+        self.write("shared.yaml", self.reusable(job="Checks"))
+        code, log = self.run_main(base)
+        self.assertEqual(code, 1, log)
+        self.assertIn(
+            "::error file=.github/workflows/shared.yaml,title=Workflow interface::"
+            "job 'Check' is removed or renamed, which renames its check\n",
+            log,
+        )
+
     def test_a_base_with_no_workflows_has_nothing_a_change_can_break(self):
         # A long-lived branch still at its empty first commit, as Preview is before its first
         # promotion, holds no workflow a caller could call.
@@ -474,6 +646,26 @@ class Repository(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_main("0" * 64)
 
+    def test_a_read_that_fails_stops_the_check(self):
+        # An object missing from the base, as in a broken clone, is no missing file: the run
+        # stops, where it would pass as if the base held no settings script, or no workflows.
+        self.write("shared.yml", self.reusable())
+        settings = self.path / ".github" / "scripts" / "repository-settings.py"
+        settings.parent.mkdir()
+        settings.write_text('CHECK_JOBS = {"shared": {"check"}}\n')
+        with_settings = self.commit()
+        settings.unlink()
+        without_settings = self.commit()
+        for base, path in (
+            (with_settings, ".github/scripts/repository-settings.py"),
+            (without_settings, ".github/workflows"),
+        ):
+            with self.subTest(path=path):
+                found = self.git("rev-parse", f"{base}:{path}").strip()
+                (self.path / ".git" / "objects" / found[:2] / found[2:]).unlink()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.run_main(base)
+
 
 @needs_yq
 class ThisRepository(unittest.TestCase):
@@ -487,6 +679,10 @@ class ThisRepository(unittest.TestCase):
                 else:
                     self.assertIsNotNone(found)
                     self.assertTrue(found["checks"])
+
+    def test_check_jobs_reads_as_the_settings_script_holds_it(self):
+        text = (ROOT / wi.SETTINGS).read_text(encoding="utf-8")
+        self.assertEqual(wi.check_jobs(text), load().CHECK_JOBS)
 
 
 if __name__ == "__main__":
