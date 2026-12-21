@@ -349,7 +349,7 @@ LABELS = [
         "📈 Tracking, data logging, or business intelligence.",
     ),
     ("area: i18n", "0052cc", "🌍 Internationalization, translations, or localization."),
-    ("accessibility", "f143ab", "Barrier affecting people with disabilities"),
+    ("accessibility", "c21c7a", "Barrier affecting people with disabilities"),
     ("bug", "d73a4a", "Something isn't working"),
     ("documentation", "0075ca", "Improvements or additions to documentation"),
     ("duplicate", "cfd3d7", "This issue or pull request already exists"),
@@ -357,7 +357,7 @@ LABELS = [
     ("good first issue", "7057ff", "Good for newcomers"),
     ("help wanted", "008672", "Extra attention is needed"),
     ("invalid", "e4e669", "This doesn't seem right"),
-    ("question", "d876e3", "Further information is requested"),
+    ("question", "d876e3", "Asks rather than reports; points to Q&A and closes"),
     ("wontfix", "ffffff", "This will not be worked on"),
     ("dependencies", "0366d6", "Pull requests that update a dependency file"),
     (
@@ -377,6 +377,9 @@ LABELS = [
 BY_HAND = [
     "Dependabot malware alerts: Settings > Code security > Dependabot > Malware alerts, in every "
     "repository.",
+    "GitHub's preset Dependabot rule 'Dismiss package malware alerts': "
+    "Settings > Advanced Security > Dependabot > Dependabot rules, kept off in every repository "
+    "(Dependency Management).",
     "The account's Code security settings: dependency graph, Dependabot alerts and security "
     "updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",

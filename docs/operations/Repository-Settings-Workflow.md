@@ -32,10 +32,9 @@ the account owns. Three standards set every value it applies, and the reason for
 - [Branch Protection][branch-protection]: the rulesets, and the checks they require.
 - [Repository Labels][repository-labels]: the labels every repository shares.
 
-It is the one workflow on the account a person starts by hand, as
-[Every Run Has A Cause][every-run] allows, and nothing calls it, so no other repository holds a
-caller for it. A run reports what differs, and changes it only when its mode says to apply. This
-page says how a run works, and the standards say what it sets.
+A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
+no other repository holds a caller for it. A run reports what differs, and changes it only when its
+mode says to apply. This page says how a run works, and the standards say what it sets.
 
 ---
 
@@ -98,7 +97,8 @@ never shows the name.
   the three standards changes. In a public repository that uses CodeQL default setup, run it once
   more after CodeQL's first analysis has finished: until default setup has found a language, the
   integration ruleset leaves out code scanning, and the summary says so.
-- **One run at a time.** A run started while another is going waits for it to finish.
+- **One run at a time.** A run started while another is going waits for it, and a later start
+  replaces any run still waiting.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
   repository creates its rulesets again. The removal leaves Release tags, which guards only version
   tags, so that run can still tell the repository was set up, and leaves who may open issues and
