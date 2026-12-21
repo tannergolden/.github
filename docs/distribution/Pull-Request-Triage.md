@@ -33,7 +33,8 @@ out. Each job asks for its own permissions and reads its own inputs.
 - **Type and semver labels** gives it the `type:` its title names and the one `semver:` label it
   calls for, as [Labeling A Pull Request][labels-pull-request] sets.
 - **Release preview** comments on each promotion and hotfix pull request with the version to tag
-  once it merges, as [Cutting A Release][cutting] sets.
+  once it merges, as [Cutting A Release][cutting] sets. It runs after Type and semver labels,
+  whatever that job ended in, so a hotfix's note reads the `semver:` label the run left.
 
 Each job runs on a `pull_request` event, on the schedule, and when a person starts a run by hand.
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, and both pass
@@ -195,8 +196,9 @@ Release preview comments on each promotion and hotfix pull request with the vers
 merges, and the commands that tag it. It works the version out with
 [`release-version.py`](../../.github/scripts/release-version.py), the script the release workflow
 checks each tag with. It runs the copy at the commit the run resolved this workflow to, as the run's
-referenced workflows list it. So the note and that commit's check agree. Where the list also holds
-the caller's own workflow of the same name, it takes the other, and the summary names both.
+referenced workflows list it. So the note follows that commit's check, save for a draft release,
+which it cannot see. Where the list also holds the caller's own workflow of the same name, it takes
+the other, and the summary names both.
 
 It writes a note on these pull requests, and on no other:
 
@@ -209,15 +211,19 @@ It writes a note on these pull requests, and on no other:
 A pull request from a fork gets no note, whatever its branches. Dependabot's pull request into the
 development branch is a topic pull request, so it gets none either. With `prerelease-branch` and
 `release-branch` naming one branch, no pull request counts as a hotfix. With either empty, no pull
-request gets a note.
+request gets a note. On a pull request event, the job reads the branches from the event first. For
+a pull request that gets no note, it ends there, before it checks out the repository or looks for
+the script, and its summary says why. One whose base just moved off `prerelease-branch` or
+`release-branch` goes on, so a note it had can say it no longer applies.
 
 The job reads the version tags from the checkout, and which of them have a release through the API.
-The previous release is the highest version tag with a release, candidates aside. A promotion counts
-each commit since then by the `semver:` label of the pull request that squash-merged it. Where no
-pull request did, or it carries none, the commit counts by its own message. A commit no pull
-request merged that changes a file `shipped-paths` matches counts as at least a patch, whatever its
-title, as the pull request's label would. A hotfix counts as one change, by its own labels and
-title.
+The previous release is the highest version tag with a published release, candidates aside. A
+promotion counts each commit since then by the `semver:` label of the pull request that
+squash-merged it. Where no pull request did, or it carries none, the commit counts by its own
+message, and a title type `no-release-types` names counts as nothing, as the release workflow
+counts it. A commit no pull request merged that changes a file `shipped-paths` matches counts as at
+least a patch, whatever its title, as the pull request's label would. A hotfix counts as one change,
+by its own labels and title.
 
 The note steps up from the highest version tag, candidates aside. It takes the smallest step that
 moves as far from the previous release as the changes call for, and reaches the version of any
@@ -228,25 +234,55 @@ the next version is `0.1.0`, or `1.0.0` once a candidate of it is released, as
 
 The note takes one of these headings:
 
-| Heading                             | When                                                                                    | It says                                                                                                                        |
-| :---------------------------------- | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| `Next version: <tag>`               | A version passes the release check                                                      | What the merge makes, and the commands that tag the commit it leaves and push the tag                                          |
-| `Hold: merge the hotfix back first` | A promotion lacks a commit the release branch holds, such as a hotfix                   | Merge the release branch back into the development branch by pull request, then promote it                                     |
-| `Nothing to release`                | Every change since the previous release is docs, tests or CI, or labeled `semver: none` | It can merge without a tag                                                                                                     |
-| `No version yet`                    | No version passes the release check                                                     | Why, such as a hotfix that calls for more than a patch, or a pre-release branch that moved on from its last released candidate |
+| Heading                             | When                                                                                                            | It says                                                                                                                                                          |
+| :---------------------------------- | :-------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Next version: <tag>`               | A version passes the release check                                                                              | What the merge makes, and the commands that tag the commit it leaves and push the tag                                                                            |
+| `Hold: merge the hotfix back first` | A promotion lacks a commit the release branch holds, such as a hotfix                                           | Merge the release branch back into the development branch by pull request, then promote it                                                                       |
+| `Nothing to release`                | Every change since the previous release has a title type `no-release-types` names, or is labeled `semver: none` | It can merge without a tag                                                                                                                                       |
+| `No version yet`                    | No version passes the release check, or a tag the note waits on has no published release, as below              | Why, such as a hotfix that calls for more than a patch, a pre-release branch that moved on from its last released candidate, or a draft release to publish first |
+| `No version note`                   | A pull request that had a note is now no promotion or hotfix, as when its base moved                            | Why it gets no note now, and that the version it gave before no longer applies                                                                                   |
 
-Below every heading but the hold, the note lists each change since the previous release. It gives
-the step each counts as, and whether its label or its title set it, and for a commit no pull
-request merged, when a shipped file it changes made it a patch. It says so instead when this is the
-first release. [Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the
-rest of cutting the release.
+Below every heading but the hold and `No version note`, the note lists each change since the
+previous release. It gives the step each counts as, and whether its label or its title set it, and
+for a commit no pull request merged, when a shipped file it changes made it a patch. It says so
+instead when this is the first release. With a version tag in place, candidates aside, but none with
+a published release, it says the next version steps past the highest instead, since it is no first
+version. With only candidates tagged, and the note waiting on one with no published release, it says
+the first version waits on that candidate. A commit's subject shows in the list with its Markdown
+escaped and each mention broken by a zero-width space, and in the hold as code, so it cannot add a
+link, a tag, a mention or a comment to the note.
+[Versioning & Rollout](Versioning-&-Rollout.md#-cutting-a-release) covers the rest of cutting the
+release.
 
 - **One note per pull request.** The note is a comment marked `<!-- release-version-note -->`. Each
-  run edits the comment a bot left with that marker, leaves it alone when nothing changed, and adds
-  one only when there is none. It never edits a person's comment, even one that quotes the marker.
-- **A draft release does not count.** The job cannot see a draft release, so it counts a tag whose
-  release is still a draft as refused until that release is published. The tag's number stays
-  taken, and the next version moves past it.
+  run edits the comment `github-actions[bot]` left with that marker, leaves it alone when nothing
+  changed, and adds one only when there is none. It never edits anyone else's comment, a person's or
+  another app's, even one that quotes the marker.
+- **A note that no longer applies says so.** When an open pull request's base moves, so that it is
+  no promotion or hotfix, its note becomes `No version note`, which says why the version it gave no
+  longer applies. One that had no note gets none, and a closed pull request keeps its note. The run
+  for the event that moved the base does this, and when the base moved to the other of
+  `prerelease-branch` and `release-branch`, so does the next scheduled run, or one a person starts
+  by hand, which reads every open pull request into those two. A later event's run has no base
+  change to go on. A caller that cancels a superseded run, as the
+  [🔀 Pull Request caller](../references/Callers.md#-pull-request) does, cancels that run when
+  another event, such as a push, follows before it ends. A note whose new base is neither of the two
+  then stays: run the cancelled run again, since its event still holds the base change, or delete
+  the note.
+- **A tag with no published release holds the note.** The release check counts a draft release, but
+  the job cannot see one, so it cannot tell a draft from a tag the check refused. The note gives no
+  version while one of these tags has no published release: the highest version tag, the highest
+  once candidates are set aside, and the latest candidate of the version a release or hotfix makes.
+  A promotion into `prerelease-branch` does not wait on the highest version tag when that ranks
+  below the candidate it would give, since the candidate rises above that tag whether its release is
+  a draft or it was refused. Once a version tag is in place, candidates aside, a hotfix does not
+  wait on a later version's candidate, which the check does not measure a hotfix against. Whether
+  any other tag's release is a draft changes nothing the check decides about the version the note
+  gives, so it holds nothing. The note says to publish the draft, or for a refused tag, to delete
+  it. It also offers to keep the tag and tag the next version past it, which it names, when there is
+  one and no other tag with no published release ranks above the previous release, or, with no
+  previous release, when there is no other such tag at all, since a draft among them could refuse
+  that version too.
 - **On the schedule**, it reads every open pull request into `prerelease-branch` or
   `release-branch`, and brings the note of each promotion and hotfix up to date.
 - **A failed read is tried again** after 10 seconds, then after 30, to ride out a brief outage. A
@@ -260,10 +296,11 @@ check out the script, or when a git command or a read fails.
 Its run summary's heading gives the version proposed, or why there is none, such as `on hold` or
 `nothing to release`. ⚠️ marks a note to look at: one on hold, with no version yet, not written, or
 missing for a head it could not fetch. Below it come what the pull request leads to and why, the
-version it proposes, the previous release, and the step the changes call for. It says what became of
-the note, linked to it, and a table lists the changes that set the step. A scheduled run's summary
+version it proposes, the previous release, and the step the changes call for. For a candidate before
+the release branch exists, it says there is no hotfix to hold. It says what became of the note,
+linked to it, and a table lists the changes that set the step. A scheduled run's summary
 counts the notes and those to look at, and gives each promotion and hotfix a section. It names the
-open pull requests that got no note.
+open pull requests that got no note, and says what became of a note one had that no longer applies.
 
 ---
 
@@ -287,7 +324,7 @@ labels tell a promotion by `long-lived-branches`. Release preview reads `develop
 | `lockfiles`           | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated file names left out of the count wherever they sit. Empty for none.                                                                                                                                                                                                                                                                          |
 | `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized and take only promotion-label. Empty for none.                                                                                                                                                                                                                                |
 | `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title. A Dependabot fix of an alert takes the label security pairs with, or type: security if security is left out.                                                                                                               |
-| `no-release-types`    | string  | `docs, test, ci`                                                                         | Comma-separated title types that change nothing that ships, so take 'semver: none'. Empty for none.                                                                                                                                                                                                                                                            |
+| `no-release-types`    | string  | `docs, test, ci`                                                                         | Comma-separated title types that change nothing that ships, so take 'semver: none'. Release preview counts a commit with one, and no 'semver:' label, as no step, as Release's input of this name does. Pass both the same list. Empty for none.                                                                                                               |
 | `promotion-label`     | string  | `type: release`                                                                          | The one label a promotion takes, which the release notes leave out. Empty for none.                                                                                                                                                                                                                                                                            |
 | `inherited-labels`    | string  | `type: accessibility, type: security, type: deprecation, area:`                          | Comma-separated labels a pull request takes from the issues it closes. One that ends in a colon, such as 'area:', takes every label that starts with it. Empty for none.                                                                                                                                                                                       |
 | `development-branch`  | string  | Empty                                                                                    | The branch topic pull requests merge into, which a promotion to the pre-release branch comes from. Empty uses the repository's default branch.                                                                                                                                                                                                                 |
@@ -308,8 +345,9 @@ labels tell a promotion by `long-lived-branches`. Release preview reads `develop
 ## 🔐 Permissions
 
 Each job asks only for what the table below shows. The calling job grants what its jobs ask for, as
-[The Universal Rules][rules] set out. Each checkout keeps no credentials, so on the schedule `gh`
-lends Size label's fetches the job's token, which a private repository needs.
+[The Universal Rules][rules] set out. Each checkout keeps no credentials, so `gh` lends the job's
+token to Size label's fetches on the schedule, and to Release preview's fetch of a head that moved
+after the checkout, which a private repository needs.
 
 A run that a pull request from a fork starts holds a read-only token, as
 [Pull Requests From Forks][forks] sets out. Size label and Type and semver labels then report what
@@ -381,6 +419,7 @@ jobs:
 | `No version yet`                                                                                                                                                     | No version passes the release check, and the note says why                                                                          | Do what the note says, then let the next run bring it up to date                                                                                                    |
 | `A hotfix is a patch release, but this change calls for a <step> one. …`                                                                                             | The hotfix's labels or title call for more than a patch                                                                             | Make the change on the development branch, and release it with the next promotion                                                                                   |
 | `The pre-release branch holds changes <tag> was not validated with. …`                                                                                               | The pre-release branch moved on from the last candidate released for this version                                                   | Tag the candidate the note names on the pre-release branch, and validate it before this merges                                                                      |
+| `<tag> is the highest version tag, but it has no published release. …`, `… candidates aside, but …` or `<tag> is the latest candidate of v<version>, but …`          | The tag's release is a draft, which the job cannot see, or the release check refused the tag                                        | Publish the draft. For a refused tag, delete it, or keep it and tag the version the note names, if it names one. The next run brings the note up to date            |
 | `#<n>: its head could not be fetched.`                                                                                                                               | The pull request's head was not in the checkout, and fetching it failed, so it got no note                                          | Run the job again                                                                                                                                                   |
 | `not written, since the token cannot comment: <error>`                                                                                                               | GitHub refused the comment with a `403` that is no rate limit, so the job left a notice and passed                                  | Check that the calling job grants `pull-requests: write`, then run the job again. The note there stays as it was                                                    |
 | `#<n>: the note could not be written: <error>`                                                                                                                       | Writing the note failed another way, such as on a server error, a rate limit or a note too long                                     | Run the job again. The note there stays as it was                                                                                                                   |

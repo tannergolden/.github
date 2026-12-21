@@ -32,8 +32,25 @@ RANK = {"none": 0, "patch": 1, "minor": 2, "major": 3}
 FIRST = ((0, 1, 0), (1, 0, 0))
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: ", re.M)
-# The title types that change nothing that ships, as Pull Request Triage's default sets.
-NO_RELEASE = ("docs", "test", "ci")
+# An @ that can start a mention. GitHub starts none after a letter or a digit, as in an email
+# address.
+MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=\S)")
+# The title types that change nothing that ships where NO_RELEASE is not set, the default of the
+# no-release-types input of Pull Request Triage and of Release.
+NO_RELEASE = "docs, test, ci"
+
+
+def no_release_types():
+    """The title types that change nothing that ships: the comma-separated NO_RELEASE, which the
+    caller's no-release-types input sets, in order and each once. Empty, it names none."""
+    listed = os.environ.get("NO_RELEASE", NO_RELEASE).split(",")
+    return tuple(dict.fromkeys(kind.strip() for kind in listed if kind.strip()))
+
+
+def either(words):
+    """The words as one choice: 'a', 'a or b', or 'a, b or c'."""
+    words = list(words)
+    return ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else "".join(words)
 
 
 class Refused(Exception):
@@ -129,9 +146,9 @@ def bump_of(change):
         return "major", "title"
     if match.group("type") == "feat":
         return "minor", "title"
-    if match.group("type") in NO_RELEASE and change.ships:
+    if match.group("type") in no_release_types() and change.ships:
         return "patch", f"title, but it changes a file {code('shipped-paths')} names"
-    if match.group("type") in NO_RELEASE:
+    if match.group("type") in no_release_types():
         return "none", "title"
     return "patch", "title"
 
@@ -269,10 +286,16 @@ def verify(
 
     changes = changes_since(base)
     required = required_bump(changes, stable[base])
-    if required == "none":
+    if not changes:
         raise Refused(
-            f"Nothing since {base} changes what ships ({len(changes)} commit(s), each docs, test "
-            "or ci, or labelled 'semver: none'), so there is nothing to release."
+            f"{tag} holds no commit since {base}, merges aside, so there is nothing to release."
+        )
+    if required == "none":
+        types = either(no_release_types())
+        each = f"{types}, or labeled" if types else "labeled"
+        raise Refused(
+            f"Nothing since {base} changes what ships ({len(changes)} commit(s), each {each} "
+            "'semver: none'), so there is nothing to release."
         )
     actual = change(stable[base].core, current.core)
     if RANK[actual] < RANK[required]:
@@ -314,7 +337,9 @@ def propose(
     the Changes the pull request brings since release name, same_tree(name) says whether its head
     holds tag name's tree, and missing_hotfixes lists the release branch's commits its head lacks.
     Returns a dict: the tag, or why there is none in 'hold', 'problem' or a 'required' of none,
-    with the previous release, the changes that set the step and the first versions open."""
+    with the previous release, the changes that set the step, the first versions open, the
+    highest stable tag in 'unpublished' when released lacks it, the highest version tag in 'top',
+    and in 'waits' the tag with no release the version waits on."""
     stable, anchor, base = ladder(tags, released)
     proposal = {
         "kind": kind,
@@ -324,6 +349,11 @@ def propose(
         "changes": [],
         "hold": None,
         "problem": None,
+        # A tag whose release is a draft, which the release check counts, or a tag the check
+        # refused: Release preview's token lists no draft, so it cannot tell the two apart.
+        "unpublished": anchor if anchor is not None and anchor not in released else None,
+        "top": max(tags, key=lambda n: precedence(tags[n]), default=None),
+        "waits": None,
     }
     if kind != "hotfix" and missing_hotfixes:
         proposal["hold"] = list(missing_hotfixes)
@@ -375,25 +405,86 @@ def propose(
                     f"The pre-release branch holds changes {last} was not validated with. Tag "
                     f"{candidate} on it and validate that before this merges."
                 )
-                return proposal
-    try:
-        verify(
-            tag,
-            tags,
-            released,
-            hotfix=kind == "hotfix",
-            missing_hotfixes=missing_hotfixes if kind == "candidate" else (),
-            same_tree=same_tree,
-            changes_since=lambda name: proposal["changes"],
+    if proposal["problem"] is None:
+        try:
+            verify(
+                tag,
+                tags,
+                released,
+                hotfix=kind == "hotfix",
+                missing_hotfixes=missing_hotfixes if kind == "candidate" else (),
+                same_tree=same_tree,
+                changes_since=lambda name: proposal["changes"],
+            )
+        except Refused as refusal:
+            proposal["problem"] = str(refusal)
+    # The check counts a draft release, which the preview cannot see, so the version waits while
+    # one of these tags has no release the preview can see. Released, the highest version tag,
+    # candidates aside, is the previous release the changes are measured from, and the highest of
+    # all is one a release must reach and a candidate must rise above. A candidate that ranks
+    # above it rises above it whatever its release, so for a candidate it counts only when it
+    # ranks at or above it. A release holds the code of its version's last released candidate,
+    # so the latest candidate of its version counts too. A hotfix, a patch to the last release,
+    # rises above no later candidate. Whether any other tag's release is a draft changes nothing
+    # the check decides about the version the note gives.
+    watched = [anchor]
+    top = proposal["top"]
+    if kind == "candidate":
+        if top is not None and precedence(tags[top]) >= precedence(parse(tag)):
+            watched.append(top)
+    elif kind != "hotfix" or anchor is None:
+        watched.append(top)
+    if kind != "candidate":
+        own = [n for n, v in tags.items() if v.core == core and v.candidate]
+        watched.append(max(own, key=lambda n: tags[n].candidate, default=None))
+    unseen = [name for name in watched if name is not None and name not in released]
+    if unseen:
+        waits = max(unseen, key=lambda n: precedence(tags[n]))
+        if waits == proposal["top"]:
+            role = "the highest version tag"
+        elif waits == anchor:
+            role = "the highest version tag, candidates aside"
+        else:
+            role = f"the latest candidate of v{text(core)}"
+        # The version the note would give were the tag refused, named when it steps past the tag
+        # and no other tag with no release the preview can see ranks above the previous release,
+        # or, with no previous release, when there is no other such tag: a draft among them could
+        # still refuse it.
+        doubt = [n for n in tags if n != waits and n not in released]
+        alone = all(
+            base is not None and precedence(tags[n]) < precedence(tags[base]) for n in doubt
         )
-    except Refused as refusal:
-        proposal["problem"] = str(refusal)
+        past = (
+            alone
+            and proposal["problem"] is None
+            and precedence(parse(tag)) > precedence(tags[waits])
+        )
+        proposal["waits"] = waits
+        proposal["problem"] = waiting(waits, role, tag if past else None)
         return proposal
-    proposal["tag"] = tag
+    if proposal["problem"] is None:
+        proposal["tag"] = tag
     return proposal
 
 
+def waiting(waits, role, past):
+    """Why there is no version yet while waits, a tag whose release the release check may count,
+    has no release the preview can see, and what to do. role says which tag it is, and past is
+    the version the note would give were waits refused, when that steps past it and no other tag
+    with no release the preview can see could still refuse it."""
+    keep = f", or keep it and tag {past}, the next version past it" if past else ""
+    return (
+        f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
+        "release, and the job that writes this note cannot see drafts, so it cannot tell which "
+        f"version Release Tag would accept. If the release of {waits} is a draft, publish it. If "
+        f"Release Tag refused {waits}, delete the tag{keep}. The next run then brings this note "
+        "up to date."
+    )
+
+
 MARKER = "<!-- release-version-note -->"
+# Who writes the note: the job's GITHUB_TOKEN comments as this app.
+BOT = "github-actions[bot]"
 WHAT = {
     "candidate": "This promotion makes a release candidate",
     "release": "This promotion makes a release",
@@ -419,6 +510,14 @@ def plain(value):
     return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
 
 
+def unmentioned(value):
+    """value with a zero-width space after each @ that can start a mention, so the mention links
+    and notifies nobody. GitHub finds mentions in a comment as it renders, once Markdown has
+    dropped any backslash before the @, so escaping the @ alone is not enough. discussion-posts.py
+    holds the same, since each script stands alone."""
+    return MENTION.sub("@\u200b", value)
+
+
 def logged(*lines):
     """Lines that hold outside text, such as a commit's subject, for the log. The runner reads a
     line that starts with :: as a workflow command, and ##[ anywhere in a line too, so commands
@@ -438,12 +537,14 @@ def note(proposal, branches):
     target = branches["prerelease"] if kind == "candidate" else branches["release"]
     lines = [MARKER]
     if proposal["hold"]:
+        # A commit's subject is outside text: as inline code, it adds no link, image, mention or
+        # HTML comment.
         first = proposal["hold"][0]
         lines += [
             "### ⏸️ Hold: merge the hotfix back first",
             "",
             f"`{branches['release']}` has {len(proposal['hold'])} commit(s) this pull request "
-            f"lacks, such as `{first}`. Merge `{branches['release']}` back into "
+            f"lacks, such as {code(first)}. Merge `{branches['release']}` back into "
             f"`{branches['development']}` by pull request, then promote it, so no release "
             "loses the fix.",
         ]
@@ -465,17 +566,34 @@ def note(proposal, branches):
             "```",
         ]
     elif proposal["required"] == "none":
+        types = either(code(kind) for kind in no_release_types())
+        titled = f"has a {types} title, or " if types else ""
         lines += [
             "### 🏷️ Nothing to release",
             "",
-            f"Every change since `{proposal['base']}` is docs, tests or CI, or labeled "
-            "`semver: none`, so this can merge without a tag.",
+            f"Every change since `{proposal['base']}` {titled}is labeled `semver: none`, so this "
+            "can merge without a tag.",
         ]
     else:
         lines += ["### ⚠️ No version yet", "", proposal["problem"]]
 
     lines.append("")
-    if proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
+    if proposal["base"] is None and proposal["unpublished"]:
+        # Stable tags, none with a release the preview can see, though a candidate's may be: the
+        # next version steps past the highest, so it is no first version.
+        lines.append(
+            "No version tag, candidates aside, has a published release yet, so no change is "
+            f"counted. The next version steps past `{proposal['unpublished']}`, the highest of "
+            "them."
+        )
+    elif proposal["base"] is None and proposal["waits"]:
+        # Only candidates, one with no release the preview can see: which version comes first
+        # turns on it.
+        lines.append(
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
+            f"`{proposal['waits']}`, which has no published release."
+        )
+    elif proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
         lines.append(
             "This is the first release: `v1.0.0`, since a candidate of it is released already."
         )
@@ -498,7 +616,9 @@ def note(proposal, branches):
             size, source = bump_of(item)
             title = item.message.strip().split("\n", 1)[0]
             number = f"#{item.number} " if item.number else ""
-            lines.append(f"| {number}{cell(title)} | {size}, by its {source} |")
+            # As plain words, with each mention broken, the subject adds no link, image, mention
+            # or HTML comment, and stays in its cell.
+            lines.append(f"| {number}{plain(unmentioned(title))} | {size}, by its {source} |")
     return "\n".join(lines) + "\n"
 
 
@@ -585,8 +705,24 @@ class History:
     def same_tree(self, rev, other):
         return git("rev-parse", f"{rev}^{{tree}}") == git("rev-parse", f"{other}^{{tree}}")
 
+    def has_release_branch(self):
+        """Whether the release branch exists, which a repository makes no earlier than its first
+        release. git exits 1 for a ref it cannot find, and any other failure, such as a checkout
+        git cannot read, is raised as git() raises it."""
+        ref = f"refs/remotes/origin/{self.release_branch}^{{commit}}"
+        command = ["git", "rev-parse", "--verify", "--quiet", ref]
+        found = subprocess.run(command, capture_output=True, text=True)
+        if found.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(
+                found.returncode, command, found.stdout, found.stderr
+            )
+        return found.returncode == 0
+
     def missing_hotfixes(self, commit):
-        """The release branch's commits that commit lacks, by subject."""
+        """The release branch's commits that commit lacks, by subject: none while the release
+        branch does not exist."""
+        if not self.has_release_branch():
+            return []
         return git(
             "log",
             "--no-merges",
@@ -662,7 +798,10 @@ def verify_tag(seen):
     seen["release_branch"] = release_branch
 
     def fail(message):
-        print(f"::error title=Release::{message}")
+        # A refusal can quote a commit's subject or the no-release-types input. A workflow
+        # command's message ends at a line break and turns %25 back into %, so both are escaped.
+        shown = " ".join(message.split()).replace("%", "%25")
+        print(f"::error title=Release::{shown}")
         record_check(seen, "refused", plain(message[:1000]))
         sys.exit(1)
 
@@ -704,6 +843,8 @@ def verify_tag(seen):
     tags, released = history.tags(leave_out=tag), history.released()
     missing = history.missing_hotfixes(commit) if current.pre else ()
     seen.update(hotfix=hotfix, missing=list(missing))
+    if current.pre and not history.has_release_branch():
+        seen["no_release_branch"] = True
 
     def changes_since(name):
         # verify() reads the changes once; the summary lists the same ones.
@@ -788,6 +929,11 @@ def shifted(base):
     return ""
 
 
+def no_release_branch(branch):
+    """The hotfixes fact of a candidate while the release branch does not exist."""
+    return f"none to hold, since {code(branch)} does not exist yet"
+
+
 def check_part(seen, outcome):
     """The version check's part of the release run's summary, in Markdown lines."""
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -827,15 +973,16 @@ def check_part(seen, outcome):
         )
     if "missing" in seen and seen.get("prerelease"):
         missing, branch = seen["missing"], code(seen["release_branch"])
-        facts.append(
-            (
-                "Hotfixes",
-                f"it holds every commit on {branch}"
-                if not missing
-                else f"it lacks {count(len(missing), 'commit')} on {branch}, such as "
-                f"{plain(missing[0][:200])}",
+        if seen.get("no_release_branch"):
+            held = no_release_branch(seen["release_branch"])
+        elif not missing:
+            held = f"it holds every commit on {branch}"
+        else:
+            held = (
+                f"it lacks {count(len(missing), 'commit')} on {branch}, such as "
+                f"{plain(missing[0][:200])}"
             )
-        )
+        facts.append(("Hotfixes", held))
     if base is not None or outcome == "passed":
         facts.append(
             ("Previous release", code(base) if base else "none: this is the first release")
@@ -879,13 +1026,30 @@ def record_check(seen, outcome, lead):
 NOTED = {}
 
 
-def post_note(repo, number, body):
-    """Add the note to the pull request, or bring the one already there up to date."""
+def retired(pull, repo):
+    """The note of a pull request that no longer leads to a release, as after its base changed."""
+    return (
+        f"{MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a release: "
+        f"{why_no_note(pull, repo)}. The version this note gave before no longer applies.\n"
+    )
+
+
+def post_note(repo, number, body, add=True):
+    """Add the note to the pull request, or bring the one already there up to date. With add
+    false, only a note already there changes: the outcome is None where there is none."""
     comments = api(f"repos/{repo}/issues/{number}/comments?per_page=100")
-    ours = [c for c in comments if MARKER in (c.get("body") or "") and c["user"]["type"] == "Bot"]
+    # The note is this job's own: GITHUB_TOKEN writes as github-actions[bot], and another app's
+    # comment that quotes the marker is not one to edit.
+    ours = [
+        c
+        for c in comments
+        if MARKER in (c.get("body") or "") and (c.get("user") or {}).get("login") == BOT
+    ]
     NOTED[number] = {"id": ours[0]["id"]} if ours else {}
     try:
         if not ours:
+            if not add:
+                return None
             made = api_write("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})
             NOTED[number] = {"id": (made or {}).get("id")}
             return "added"
@@ -911,7 +1075,13 @@ def preview():
     """Release Preview: put the version note on each promotion and hotfix pull request, and say in
     the run summary, on every outcome, what each note proposes and what became of it."""
     NOTED.clear()
-    report = {"repo": os.environ["REPOSITORY"], "branches": None, "notes": [], "others": []}
+    report = {
+        "repo": os.environ["REPOSITORY"],
+        "branches": None,
+        "notes": [],
+        "others": [],
+        "retired": [],
+    }
     try:
         put_notes(report)
     except Exception as error:
@@ -951,6 +1121,16 @@ def put_notes(report):
         if kind is None or pull["state"] != "open":
             print(f"#{number} is no open promotion or hotfix, so it gets no version note.")
             report["others"].append(pull)
+            ours = (pull["head"].get("repo") or {}).get("full_name") == repo
+            if pull["state"] == "open" and ours:
+                # An open pull request of this repository whose base changed leads to no version:
+                # a note it had says so, and none is added. A closed one keeps its note.
+                outcome = post_note(repo, number, retired(pull, repo), add=False)
+                if outcome:
+                    report["retired"].append(
+                        {"pull": pull, "outcome": outcome, "noted": NOTED.get(number, {})}
+                    )
+                    print(f"#{number}: its note no longer applies, and is {outcome}.")
             continue
         entry = {"pull": pull, "kind": kind}
         report["notes"].append(entry)
@@ -958,9 +1138,11 @@ def put_notes(report):
             tags, released = history.tags(), history.released()
         head = pull["head"]["sha"]
         if subprocess.run(["git", "cat-file", "-e", f"{head}^{{commit}}"]).returncode:
-            # The branch moved after the checkout.
-            fetch = ["git", "fetch", "--quiet", "origin", head]
-            if subprocess.run(fetch, capture_output=True).returncode:
+            # The branch moved after the checkout, which keeps no credentials: gh lends the fetch
+            # the job's token, as Size label's fetches, which a private repository needs.
+            helper = "credential.helper=!gh auth git-credential"
+            fetch = ["git", "-c", "credential.helper=", "-c", helper, "fetch", "--quiet", "origin"]
+            if subprocess.run([*fetch, head], capture_output=True).returncode:
                 print(f"::notice title=Release preview::#{number}: its head could not be fetched.")
                 entry["unfetched"] = True
                 continue
@@ -989,6 +1171,8 @@ def put_notes(report):
             missing_hotfixes=history.missing_hotfixes(head),
         )
         entry["proposal"] = proposal
+        if kind == "candidate" and not history.has_release_branch():
+            entry["no_release_branch"] = True
         outcome = post_note(repo, number, note(proposal, branches))
         entry.update(outcome=outcome, noted=NOTED.get(number, {}))
         found = proposal["tag"] or ("a hold" if proposal["hold"] else "no version")
@@ -1082,6 +1266,8 @@ def entry_facts(entry, repo, branches):
         if proposal["required"] is not None:
             read = f"{count(len(proposal['changes']), 'change')} since {code(base)}"
             facts.append(("Required step", f"{proposal['required']}{shifted(base)}, from {read}"))
+        if entry.get("no_release_branch"):
+            facts.append(("Hotfixes", no_release_branch(branches["release"])))
         facts.append(("Note", note_words(entry, repo)))
     lines = [f"- **{name}:** {value}" for name, value in facts]
     if proposal and proposal["changes"]:
@@ -1107,9 +1293,34 @@ def why_no_note(pull, repo):
     )
 
 
+def retired_facts(retired, repo, single):
+    """A fact for each note the run found no longer applies, and what became of it, linked where
+    it is."""
+    lines = []
+    for entry in retired[:50]:
+        where = "" if single else f" on {pull_link(repo, entry['pull']['number'])}"
+        words = note_words(entry, repo)
+        if entry["outcome"] == "updated":
+            words += " to say it no longer applies"
+        elif entry["outcome"] == "already up to date":
+            words += ": it says it no longer applies"
+        lines.append(f"- **Earlier note{where}:** {words}")
+    return lines
+
+
 def first_release(proposal):
     """The base release fact of a first release: none, and any released candidate it rises
-    above."""
+    above, or the tag with no published release it steps past or waits on."""
+    if proposal.get("unpublished"):
+        return (
+            f"none published: the next version steps past {code(proposal['unpublished'])}, which "
+            "has no published release"
+        )
+    if proposal.get("waits"):
+        return (
+            f"none published: the first version waits on {code(proposal['waits'])}, which has no "
+            "published release"
+        )
     above = proposal.get("above")
     if above:
         return (
@@ -1157,6 +1368,9 @@ def preview_summary(report, error=None):
     request's version or why it has none, the release and changes behind it, and its note."""
     repo, branches, entries = report["repo"], report["branches"], report["notes"]
     single = bool(os.environ.get("NUMBER"))
+    # An earlier note that no longer applies, but could not be changed, is one to look at.
+    retired = report.get("retired") or []
+    stale = any(entry["outcome"].startswith("not written") for entry in retired)
 
     def heading(icon, outcome, lead):
         return [f"### {icon} Release preview: {outcome}", "", lead]
@@ -1171,13 +1385,14 @@ def preview_summary(report, error=None):
         if single and report["others"]:
             pull = report["others"][0]
             number = pull["number"]
-            return heading(
-                "➖",
+            lines = heading(
+                "⚠️" if stale else "➖",
                 f"no note for #{number}",
                 f"{pull_link(repo, number)} gets no version note: {why_no_note(pull, repo)}.",
             )
+            return lines + ([""] + retired_facts(retired, repo, single) if retired else [])
         lines = heading(
-            "➖",
+            "⚠️" if stale else "➖",
             "no open promotion or hotfix",
             f"No open pull request into {code(branches['prerelease'])} or "
             f"{code(branches['release'])} is a promotion or a hotfix, so none gets a version note.",
@@ -1201,7 +1416,7 @@ def preview_summary(report, error=None):
     else:
         look = sum(1 for entry in entries if needs_look(entry))
         lines = heading(
-            "⚠️" if look else "✅",
+            "⚠️" if look or stale else "✅",
             count(len(entries), "version note") + (f", {look} to look at" if look else ""),
             "Worked out the version each open promotion and hotfix leads to once it merges, with "
             "the release workflow's own checks, and brought its note up to date.",
@@ -1211,6 +1426,7 @@ def preview_summary(report, error=None):
         shown = ", ".join(pull_link(repo, pull["number"]) for pull in others[:50])
         more = f" and {len(others) - 50} more" if len(others) > 50 else ""
         lines += ["", f"- **No note:** {shown}{more}, since none is an open promotion or hotfix"]
+        lines += retired_facts(retired, repo, single)
     for entry in entries[:50]:
         icon = "⚠️" if needs_look(entry) else "✅"
         link = pull_link(repo, entry["pull"]["number"])

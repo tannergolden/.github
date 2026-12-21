@@ -2,16 +2,25 @@
 gh: Size label, Type and semver labels, and Release preview's search for its script, whose script
 step writes its own summary (tests/test_release_version.py)."""
 
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fake_api import needs_yq
 from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
 from test_pull_request_labels import git
+from test_workflows import Context, runs
+
+SCRIPT = WORKFLOWS.parent / "scripts" / "release-version.py"
+spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
+rv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rv)
 
 WORKFLOW = "pull-request-triage.yml"
 PULL = "https://github.com/owner/repo/pull"
@@ -1263,6 +1272,130 @@ class ReleasePreviewSource(unittest.TestCase):
             f"a/.github {HOSTILE}, b/.github {HOSTILE}.``",
             result.summary,
         )
+
+
+@needs_yq
+class ReleasePreviewGate(unittest.TestCase):
+    """The first step, on a pull request event: a pull request that gets no note ends the job
+    there, before the full checkout and the search for the script, with the summary the script
+    would write."""
+
+    BRANCHES = {"development": "Development", "prerelease": "Preview", "release": "Release"}
+
+    def setUp(self):
+        self.script, _ = step(
+            WORKFLOW, "release-preview", "End early when the pull request gets no note"
+        )
+
+    def gate(self, base, head, repo="owner/repo", state="open", prerelease="Preview", moved=""):
+        env = {
+            "REPOSITORY": "owner/repo",
+            "NUMBER": "7",
+            "STATE": state,
+            "BASE_REF": base,
+            "HEAD_REF": head,
+            "HEAD_REPOSITORY": repo,
+            "RETARGETED_FROM": moved,
+            "DEVELOPMENT_BRANCH": "Development",
+            "PRERELEASE_BRANCH": prerelease,
+            "RELEASE_BRANCH": "Release",
+        }
+        return run(self.script, env)
+
+    def script_summary(self, pull, branches):
+        """The summary release-version.py writes for pull request 7 when it gets no note."""
+        report = {"repo": "owner/repo", "branches": branches, "notes": [], "others": [pull]}
+        env = {"NUMBER": "7", "GITHUB_SERVER_URL": "https://github.com"}
+        with mock.patch.dict(os.environ, env):
+            return "\n".join(rv.preview_summary(report)) + "\n"
+
+    def test_it_ends_the_job_for_each_pull_request_the_script_gives_no_note(self):
+        cases = [
+            # base, head, head repository, state
+            ("Preview", "Development", "owner/repo", "open"),
+            ("Release", "Preview", "owner/repo", "open"),
+            ("Release", "fix/urgent", "owner/repo", "open"),
+            ("Development", "feat/x", "owner/repo", "open"),
+            ("Release", "Development", "owner/repo", "open"),
+            ("Preview", f"feat/{HOSTILE}", "owner/repo", "open"),
+            ("Preview", "Development", "fork/repo", "open"),
+            # A fork deleted since: the event names no head repository.
+            ("Release", "fix/urgent", "", "open"),
+            ("Release", "fix/urgent", "owner/repo", "closed"),
+        ]
+        for base, head, repo, state in cases:
+            with self.subTest(base=base, head=head, repo=repo, state=state):
+                result = self.gate(base, head, repo, state)
+                self.assertEqual(result.code, 0, result.log)
+                pull = {
+                    "number": 7,
+                    "state": state,
+                    "base": {"ref": base},
+                    "head": {"ref": head, "repo": {"full_name": repo} if repo else None},
+                }
+                if rv.kind_of(pull, "owner/repo", self.BRANCHES) and state == "open":
+                    self.assertEqual((result.outputs, result.summary, result.log), ("", "", ""))
+                    continue
+                self.assertEqual(result.outputs, "note=false\n")
+                self.assertEqual(result.summary, self.script_summary(pull, self.BRANCHES))
+                self.assertEqual(
+                    result.log, "#7 is no open promotion or hotfix, so it gets no version note.\n"
+                )
+
+    def test_a_base_moved_off_a_promotion_s_branch_goes_on_to_the_script(self):
+        # The script then edits a note the pull request had to say it no longer applies.
+        for moved in ("Release", "Preview"):
+            with self.subTest(moved=moved):
+                result = self.gate("Development", "fix/a", moved=moved)
+                self.assertEqual((result.code, result.outputs, result.summary), (0, "", ""))
+        # Off any other branch, or from a fork or once closed, it has no note to change.
+        for moved, repo, state in (
+            ("Experimental", "owner/repo", "open"),
+            ("Release", "fork/repo", "open"),
+            ("Release", "owner/repo", "closed"),
+        ):
+            with self.subTest(moved=moved, repo=repo, state=state):
+                result = self.gate("Development", "fix/a", repo, state, moved=moved)
+                self.assertEqual((result.code, result.outputs), (0, "note=false\n"))
+
+    def test_with_notes_off_it_ends_the_job_for_every_pull_request(self):
+        result = self.gate("Preview", "Development", prerelease="")
+        self.assertEqual((result.code, result.outputs), (0, "note=false\n"), result.log)
+        branches = {**self.BRANCHES, "prerelease": ""}
+        self.assertEqual(result.summary, self.script_summary({}, branches))
+        self.assertTrue(result.summary.startswith("### ➖ Release preview: version notes off\n"))
+
+    def test_the_checkouts_and_the_script_wait_for_it(self):
+        steps = steps_of("release-preview")
+        self.assertEqual(
+            (steps[0]["id"], steps[0]["if"]), ("gate", "github.event_name == 'pull_request'")
+        )
+        # Each step up to the script's; the last writes the summary of a failed checkout.
+        for later in steps[1:-1]:
+            with self.subTest(step=later["name"]):
+                self.assertEqual(later["if"], "steps.gate.outputs.note != 'false'")
+        self.assertEqual(steps[-2]["name"], "Write the version note")
+
+
+@needs_yq
+class ReleasePreviewOrder(unittest.TestCase):
+    def test_it_runs_after_the_labels_job_whatever_that_ended_in(self):
+        """A hotfix's note counts its semver label above its title, and a label the labels job
+        changes with this run's token starts no run, so the note waits for that job."""
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.loads(out)["jobs"]["release-preview"]
+        self.assertEqual(job["needs"], "pr-labels")
+        for event in ("pull_request", "schedule", "workflow_dispatch", "push"):
+            for status in ("success", "failure", "cancelled"):
+                with self.subTest(event=event, status=status):
+                    expected = event != "push" and status != "cancelled"
+                    github = Context(event_name=event)
+                    self.assertEqual(runs(job["if"], github, status=status), expected)
 
 
 if __name__ == "__main__":

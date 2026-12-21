@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, referenced, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -245,12 +245,45 @@ class Bump(unittest.TestCase):
         # Breaking changes and features still count by their title.
         self.assertEqual(rv.bump_of(rv.Change("feat(x): ✨ a", ships=True)), ("minor", "title"))
 
+    def test_the_types_that_count_as_nothing_come_from_no_release_types(self):
+        # Pull Request Triage and Release pass their no-release-types input; unset, the default.
+        with mock.patch.dict(os.environ, {"NO_RELEASE": "chore, docs,, chore"}):
+            self.assertEqual(rv.no_release_types(), ("chore", "docs"))
+            self.assertEqual(rv.bump_of(rv.Change("chore(x): 🧹 a")), ("none", "title"))
+            self.assertEqual(rv.bump_of(rv.Change("ci(x): 👷 a")), ("patch", "title"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=titles("chore(x): 🧹 a"))
+            self.assertIn("(1 commit(s), each chore or docs, or labeled", str(refused.exception))
+        unshipped = [rv.Change("docs(x): 📚 a", ("semver: none",))]
+        with mock.patch.dict(os.environ, {"NO_RELEASE": ""}):
+            self.assertEqual(rv.bump_of(rv.Change("docs(x): 📚 a")), ("patch", "title"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=lambda name: unshipped)
+            self.assertIn("(1 commit(s), each labeled 'semver: none')", str(refused.exception))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NO_RELEASE", None)
+            self.assertEqual(rv.no_release_types(), ("docs", "test", "ci"))
+            with self.assertRaises(rv.Refused) as refused:
+                check("v1.2.1", ["v1.2.0"], changes_since=titles("ci(x): 👷 a"))
+            self.assertIn("each docs, test or ci, or labeled", str(refused.exception))
+
     def test_nothing_that_ships_is_nothing_to_release(self):
         for tag in ("v1.2.1", "v1.3.0-rc.1"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "nothing to release"):
-                check(tag, ["v1.2.0"], changes_since=titles("docs(x): 📚 a", "ci(x): 👷 b"))
-        with self.assertRaisesRegex(rv.Refused, "Nothing since v1.2.0 changes what ships"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.2.0"], changes_since=titles("docs(x): 📚 a", "ci(x): 👷 b"))
+                self.assertEqual(
+                    str(refused.exception),
+                    "Nothing since v1.2.0 changes what ships (2 commit(s), each docs, test or ci, "
+                    "or labeled 'semver: none'), so there is nothing to release.",
+                )
+        # With no commit since, merges aside, there is no change to describe.
+        with self.assertRaises(rv.Refused) as refused:
             check("v1.2.1", ["v1.2.0"], changes_since=lambda name: [])
+        self.assertEqual(
+            str(refused.exception),
+            "v1.2.1 holds no commit since v1.2.0, merges aside, so there is nothing to release.",
+        )
 
     def test_the_commits_are_read_from_the_last_release(self):
         seen = []
@@ -310,8 +343,11 @@ class Propose(unittest.TestCase):
         self.assertEqual(
             propose("candidate", ["v1.0.0", "v1.0.1-rc.1"], changes=feature)["tag"], "v1.1.0-rc.1"
         )
-        # v1.0.1 was refused and left in place.
-        self.assertEqual(propose("release", ["v1.0.0", "v1.0.1"], ["v1.0.0"])["tag"], "v1.0.2")
+        # v1.0.1 was refused and left in place, or its release is a draft the preview cannot see:
+        # the note waits, and names the version past it.
+        refused = propose("release", ["v1.0.0", "v1.0.1"], ["v1.0.0"])
+        self.assertIsNone(refused["tag"])
+        self.assertIn("keep it and tag v1.0.2, the next version past it", refused["problem"])
 
     def test_a_release_holds_its_last_candidate_s_code(self):
         existing = ["v1.0.0", "v1.0.1-rc.1", "v1.0.1-rc.2"]
@@ -342,6 +378,162 @@ class Propose(unittest.TestCase):
         nothing = propose("candidate", ["v1.0.0"], changes=[rv.Change("docs(x): 📚 a")])
         self.assertEqual((nothing["tag"], nothing["required"]), (None, "none"))
 
+    def test_a_highest_tag_with_no_release_it_can_see_holds_the_version(self):
+        # v1.1.0's release is a draft, which the tag check counts and the preview cannot see.
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        for kind in ("candidate", "release", "hotfix"):
+            with self.subTest(kind=kind):
+                waiting = propose(kind, ["v1.0.0", "v1.1.0"], ["v1.0.0"])
+                self.assertIsNone(waiting["tag"])
+                self.assertEqual(waiting["unpublished"], "v1.1.0")
+                self.assertTrue(
+                    waiting["problem"].startswith(
+                        "v1.1.0 is the highest version tag, but it has no published release."
+                    )
+                )
+                self.assertIn("If the release of v1.1.0 is a draft, publish it", waiting["problem"])
+        # Measured from v1.0.0, v1.1.1-rc.1 is a minor step. The check that sees the draft
+        # measures from v1.1.0 and refuses it, while a check with v1.1.0 refused accepts it.
+        waiting = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes=feature)
+        self.assertIn("keep it and tag v1.1.1-rc.1, the next version past it", waiting["problem"])
+        with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.1 is a patch one"):
+            check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], changes_since=lambda name: feature)
+        check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes_since=lambda name: feature)
+        # Once the release is published, the note gives the version the check accepts.
+        published = propose("candidate", ["v1.0.0", "v1.1.0"], changes=feature)
+        self.assertEqual((published["tag"], published["unpublished"]), ("v1.2.0-rc.1", None))
+        check("v1.2.0-rc.1", ["v1.0.0", "v1.1.0"], changes_since=lambda name: feature)
+        # A missing hotfix and nothing to release still say so.
+        held = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], missing_hotfixes=["fix: a"])
+        self.assertEqual((held["hold"], held["problem"]), (["fix: a"], None))
+        docs = [rv.Change("docs(x): 📚 a")]
+        nothing = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes=docs)
+        self.assertEqual((nothing["required"], nothing["problem"]), ("none", None))
+
+    def test_a_highest_candidate_with_no_release_it_can_see_holds_the_version(self):
+        # v1.0.0-rc.1's release is a draft, so the first release is v1.0.0, and v0.1.0-rc.1
+        # falls below it.
+        first = propose("candidate", ["v1.0.0-rc.1"], [])
+        self.assertEqual((first["tag"], first["waits"]), (None, "v1.0.0-rc.1"))
+        self.assertTrue(
+            first["problem"].startswith(
+                "v1.0.0-rc.1 is the highest version tag, but it has no published release."
+            )
+        )
+        with self.assertRaisesRegex(rv.Refused, "v0.1.0-rc.1 is not above v1.0.0-rc.1"):
+            check("v0.1.0-rc.1", ["v1.0.0-rc.1"])
+        # Were it refused, the note would give v0.1.0-rc.1, below it, so it names no tag to keep
+        # it with.
+        self.assertIn("refused v1.0.0-rc.1, delete the tag. The next run", first["problem"])
+        self.assertEqual(propose("candidate", ["v1.0.0-rc.1"])["tag"], "v1.0.0-rc.2")
+        # v1.1.0-rc.1's release is a draft, and the pre-release branch moved on from it.
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        existing = ["v1.0.0", "v1.1.0-rc.1"]
+        moved = propose("release", existing, ["v1.0.0"], changes=feature, same_tree=lambda n: False)
+        self.assertEqual((moved["tag"], moved["waits"]), (None, "v1.1.0-rc.1"))
+        self.assertIn("If the release of v1.1.0-rc.1 is a draft, publish it", moved["problem"])
+        self.assertIn("keep it and tag v1.1.0, the next version past it", moved["problem"])
+        kwargs = {"same_tree": lambda name: False, "changes_since": lambda name: feature}
+        with self.assertRaisesRegex(rv.Refused, "v1.1.0 does not hold the code v1.1.0-rc.1"):
+            check("v1.1.0", existing, **kwargs)
+        check("v1.1.0", existing, ["v1.0.0"], **kwargs)
+        # Once published, the note says what the check says.
+        published = propose("release", existing, changes=feature, same_tree=lambda n: False)
+        self.assertEqual((published["tag"], published["waits"]), (None, None))
+        self.assertIn("not validated with. Tag v1.1.0-rc.2 on it", published["problem"])
+        # A promotion into the pre-release branch gives the candidate past it, which the check
+        # accepts whether v1.1.0-rc.1's release is a draft or it was refused, so nothing waits.
+        candidate = propose("candidate", existing, ["v1.0.0"], changes=feature)
+        self.assertEqual((candidate["tag"], candidate["waits"]), ("v1.1.0-rc.2", None))
+        for released in (existing, ["v1.0.0"]):
+            check("v1.1.0-rc.2", existing, released, changes_since=lambda name: feature)
+
+    def test_the_note_names_no_tag_to_keep_while_another_tag_could_refuse_it(self):
+        # v1.1.0's release is a draft, and v1.1.1-rc.1, which the note gave before, was refused.
+        # The check measures from v1.1.0 and refuses v1.1.1-rc.2, so the note waits on v1.1.0.
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        existing = ["v1.0.0", "v1.1.0", "v1.1.1-rc.1"]
+        waiting = propose("candidate", existing, ["v1.0.0"], changes=feature)
+        self.assertEqual((waiting["tag"], waiting["waits"]), (None, "v1.1.0"))
+        self.assertIn("If the release of v1.1.0 is a draft, publish it.", waiting["problem"])
+        self.assertNotIn("keep it", waiting["problem"])
+        with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.2 is a patch one"):
+            check("v1.1.1-rc.2", existing, ["v1.0.0", "v1.1.0"], changes_since=lambda n: feature)
+        # v2.0.0's release is a draft, and v2.1.0 was refused: kept, v2.1.1-rc.1 would still fall
+        # short of the breaking change since v2.0.0, so the note names no tag to keep it with.
+        breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
+        existing = ["v1.0.0", "v2.0.0", "v2.1.0"]
+        waiting = propose("candidate", existing, ["v1.0.0"], changes=breaking)
+        self.assertEqual((waiting["tag"], waiting["waits"]), (None, "v2.1.0"))
+        self.assertIn("refused v2.1.0, delete the tag. The next run", waiting["problem"])
+        with self.assertRaisesRegex(rv.Refused, "major release, but v2.1.1-rc.1 is a minor one"):
+            check("v2.1.1-rc.1", existing, ["v1.0.0", "v2.0.0"], changes_since=lambda n: breaking)
+        # With no previous release, any other such tag could refuse it: v0.2.0-rc.1's draft
+        # refuses v0.1.1.
+        hotfix = propose("hotfix", ["v0.1.0", "v0.2.0-rc.1"], [])
+        self.assertEqual((hotfix["tag"], hotfix["waits"]), (None, "v0.1.0"))
+        self.assertIn("refused v0.1.0, delete the tag. The next run", hotfix["problem"])
+        with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v0.2.0-rc.1"):
+            check("v0.1.1", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"], hotfix=True)
+        # A tag below the previous release changes nothing the check decides, so the note still
+        # names the tag to keep it with.
+        existing = ["v1.0.0", "v1.0.1-rc.1", "v1.1.0", "v1.2.0"]
+        kept = propose("candidate", existing, ["v1.0.0", "v1.1.0"], changes=feature)
+        self.assertEqual((kept["tag"], kept["waits"]), (None, "v1.2.0"))
+        self.assertIn("keep it and tag v1.2.1-rc.1, the next version past it", kept["problem"])
+        drafts = ["v1.0.0", "v1.0.1-rc.1", "v1.1.0"]
+        check("v1.2.1-rc.1", existing, drafts, changes_since=lambda name: feature)
+
+    def test_the_highest_tag_candidates_aside_and_a_hotfix_s_own_candidate_hold_it_too(self):
+        # v1.0.0's release is a draft below v1.1.0-rc.1's published one. The check measures the
+        # breaking change from v1.0.0, and calls for a major release.
+        breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
+        existing = ["v0.9.0", "v1.0.0", "v1.1.0-rc.1"]
+        stable = propose("candidate", existing, ["v0.9.0", "v1.1.0-rc.1"], changes=breaking)
+        self.assertEqual((stable["tag"], stable["waits"]), (None, "v1.0.0"))
+        self.assertTrue(
+            stable["problem"].startswith(
+                "v1.0.0 is the highest version tag, candidates aside, but it has no published "
+                "release."
+            )
+        )
+        with self.assertRaisesRegex(rv.Refused, "major release, but v1.1.0-rc.2 is a minor one"):
+            check("v1.1.0-rc.2", existing, changes_since=lambda name: breaking)
+        # A hotfix holds the code of its own version's last released candidate, here a draft.
+        existing = ["v1.1.0", "v1.1.1-rc.1", "v1.2.0-rc.1"]
+        seen = ["v1.1.0", "v1.2.0-rc.1"]
+        hotfix = propose("hotfix", existing, seen, same_tree=lambda name: False)
+        self.assertEqual((hotfix["tag"], hotfix["waits"]), (None, "v1.1.1-rc.1"))
+        self.assertTrue(
+            hotfix["problem"].startswith(
+                "v1.1.1-rc.1 is the latest candidate of v1.1.1, but it has no published release."
+            )
+        )
+        self.assertIn("keep it and tag v1.1.1, the next version past it", hotfix["problem"])
+        with self.assertRaisesRegex(rv.Refused, "v1.1.1 does not hold the code v1.1.1-rc.1"):
+            check("v1.1.1", existing, hotfix=True, same_tree=lambda name: False)
+        check("v1.1.1", existing, seen, hotfix=True, same_tree=lambda name: False)
+
+    def test_a_tag_with_no_release_it_can_see_below_a_published_one_holds_nothing(self):
+        # v1.1.0-rc.1 was refused, or its release is a draft, below v1.1.0-rc.2's published one:
+        # the check decides alike either way.
+        feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
+        existing = ["v1.0.0", "v1.1.0-rc.1", "v1.1.0-rc.2"]
+        seen = ["v1.0.0", "v1.1.0-rc.2"]
+        for kind, tag in (("candidate", "v1.1.0-rc.3"), ("release", "v1.1.0")):
+            with self.subTest(kind=kind):
+                proposal = propose(kind, existing, seen, changes=feature)
+                self.assertEqual((proposal["tag"], proposal["waits"]), (tag, None))
+                check(tag, existing, seen, changes_since=lambda name: feature)
+                check(tag, existing, changes_since=lambda name: feature)
+        # A published candidate holds nothing.
+        published = propose("candidate", ["v1.0.0", "v1.1.0-rc.1"], changes=feature)
+        self.assertEqual((published["tag"], published["waits"]), ("v1.1.0-rc.2", None))
+        # Nor does a later version's candidate hold a hotfix, which rises above no candidate.
+        hotfix = propose("hotfix", ["v1.1.0", "v1.2.0-rc.1"], ["v1.1.0"])
+        self.assertEqual((hotfix["tag"], hotfix["waits"]), ("v1.1.1", None))
+        check("v1.1.1", ["v1.1.0", "v1.2.0-rc.1"], hotfix=True)
+
     def test_every_proposed_tag_passes_the_check_it_will_meet(self):
         cases = [
             ("candidate", ["v0.1.0", "v0.2.0-rc.1"]),
@@ -371,8 +563,8 @@ class Note(unittest.TestCase):
             text,
         )
         self.assertIn("Since `v1.0.0`, 2 change(s) call for a minor release:", text)
-        self.assertIn("| #12 feat(x): ✨ add a \\| b | minor, by its label |", text)
-        self.assertIn("| ci(x): 👷 c | none, by its title |", text)
+        self.assertIn("| #12 feat\\(x\\): ✨ add a \\| b | minor, by its label |", text)
+        self.assertIn("| ci\\(x\\): 👷 c | none, by its title |", text)
 
     def test_a_release_and_a_hotfix_are_tagged_on_the_release_branch(self):
         for kind, what in (("release", "a release"), ("hotfix", "a patch release")):
@@ -402,8 +594,86 @@ class Note(unittest.TestCase):
             propose("release", ["v1.0.0"], changes=[rv.Change("docs(x): 📚 a")]), BRANCHES
         )
         self.assertIn("### 🏷️ Nothing to release", nothing)
+        self.assertIn(
+            "Every change since `v1.0.0` has a `docs`, `test` or `ci` title, or is labeled "
+            "`semver: none`, so this can merge without a tag.",
+            nothing,
+        )
+        # The note names the types the no-release-types input lists, if any.
+        unshipped = [rv.Change("chore(x): 🧹 a", ("semver: none",))]
+        for listed, says in (("chore", "has a `chore` title, or is"), ("", "is")):
+            with self.subTest(listed=listed), mock.patch.dict(os.environ, {"NO_RELEASE": listed}):
+                text = rv.note(propose("release", ["v1.0.0"], changes=unshipped), BRANCHES)
+                self.assertIn(f"Every change since `v1.0.0` {says} labeled `semver: none`", text)
         first = rv.note(propose("candidate"), BRANCHES)
         self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+        waiting = rv.note(propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"]), BRANCHES)
+        self.assertIn(
+            "### ⚠️ No version yet\n\nv1.1.0 is the highest version tag, but it has no published "
+            "release.",
+            waiting,
+        )
+        self.assertNotIn("git tag", waiting)
+
+    def test_a_commit_s_subject_cannot_shape_the_note(self):
+        # Anyone can write a subject: in the table it is plain words, in the hold inline code.
+        subject = f"fix(x): 🐛 keep <!-- comments, thanks @octocat {HOSTILE}"
+        changes = [rv.Change(f"{subject}\n\nbody", ("semver: patch",), 12)]
+        text = rv.note(propose("candidate", ["v1.0.0"], changes=changes), BRANCHES)
+        self.assertIn(
+            "| #12 fix\\(x\\): 🐛 keep \\<\\!\\-\\- comments, thanks \\@\u200boctocat x\\]\\("
+            "https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
+            "label |\n",
+            text,
+        )
+        # GitHub finds mentions once Markdown has dropped the backslash, so each @ is broken too.
+        self.assertIn("@\u200boctocat", text)
+        self.assertNotIn("@octocat", text)
+        self.assertNotIn("@someone", text)
+        # The marker is the note's one HTML comment.
+        self.assertEqual(text.count("<!--"), 1)
+        held = rv.note(propose("candidate", ["v1.0.0"], missing_hotfixes=[subject]), BRANCHES)
+        self.assertIn(
+            "lacks, such as `` fix(x): 🐛 keep <!-- comments, thanks @octocat x](https://evil."
+            "example)|<img src=x>@someone` ``. Merge `Release` back",
+            held,
+        )
+
+    def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
+        past = (
+            "No version tag, candidates aside, has a published release yet, so no change is "
+            "counted. The next version steps past `v0.1.0`, the highest of them."
+        )
+        for kind in ("candidate", "release"):
+            with self.subTest(kind=kind):
+                text = rv.note(propose(kind, ["v0.1.0"], []), BRANCHES)
+                self.assertIn(past, text)
+                self.assertNotIn("This is the first release", text)
+        # Below a candidate whose release is published, the note does not say no release is.
+        text = rv.note(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"]), BRANCHES)
+        self.assertIn(past, text)
+        self.assertNotIn("No release is published", text)
+
+    def test_a_note_that_waits_on_a_candidate_names_no_first_release(self):
+        # v1.0.0-rc.1's release is a draft, or it was refused: the first version is v1.0.0, or
+        # v0.1.0 too.
+        text = rv.note(propose("candidate", ["v1.0.0-rc.1"], []), BRANCHES)
+        self.assertIn(
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
+            "`v1.0.0-rc.1`, which has no published release.",
+            text,
+        )
+        self.assertNotIn("This is the first release", text)
+        # With v1.0.0-rc.1's release published and v1.0.0-rc.2's not, a release waits on rc.2,
+        # and the note does not say no release is published.
+        tags = ["v1.0.0-rc.1", "v1.0.0-rc.2"]
+        text = rv.note(propose("release", tags, ["v1.0.0-rc.1"]), BRANCHES)
+        self.assertIn(
+            "Only candidates are tagged yet, so no change is counted. The first version waits on "
+            "`v1.0.0-rc.2`, which has no published release.",
+            text,
+        )
+        self.assertNotIn("No release is published", text)
 
     def test_after_a_released_1_0_0_candidate_the_note_offers_v1_0_0_alone(self):
         for kind in ("candidate", "release"):
@@ -431,6 +701,10 @@ class Repository(unittest.TestCase):
         self.git("branch", "Preview")
         self.git("branch", "Release")
         self.released = set()
+        # Releases still drafts: the check's token lists them, and the preview's does not.
+        self.drafts = set()
+        # The note each pull request carries, from every run of the preview so far.
+        self.posted = {}
         self.pulls = {}
         self.pulls_open = {}
         self.comments = {}
@@ -470,11 +744,20 @@ class Repository(unittest.TestCase):
         self.git("tag", name, branch)
 
     def push(self):
+        # Each of the branches the repository has made: a new one may have no release branch yet.
         for branch in ("Development", "Preview", "Release"):
-            sha = self.git("rev-parse", branch).strip()
-            self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
+            if self.git("branch", "--list", branch).strip():
+                sha = self.git("rev-parse", branch).strip()
+                self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
 
-    def run_main(self, tag, release_branch="Release", prerelease_branch="Preview", shipped=""):
+    def run_main(
+        self,
+        tag,
+        release_branch="Release",
+        prerelease_branch="Preview",
+        shipped="",
+        no_release=None,
+    ):
         self.push()
         out = Path(self.dir.name + "-output")
         out.write_text("")
@@ -491,12 +774,14 @@ class Repository(unittest.TestCase):
             "GITHUB_SERVER_URL": "https://github.com",
             "RUNNER_TEMP": str(self.runner),
         }
+        if no_release is not None:
+            env["NO_RELEASE"] = no_release
         check = self.runner / "release-check.json"
         check.unlink(missing_ok=True)
 
         def api(path):
             if path.startswith("repos/owner/repo/releases"):
-                return [{"tag_name": name} for name in self.released]
+                return [{"tag_name": name} for name in self.released | self.drafts]
             sha = path.split("/commits/", 1)[1].split("/", 1)[0]
             return self.pulls.get(sha, [])
 
@@ -536,7 +821,7 @@ class Repository(unittest.TestCase):
             "base": {"ref": base},
         }
 
-    def run_preview(self, number=None, shipped=""):
+    def run_preview(self, number=None, shipped="", no_release=None):
         """preview() for pull request number, or for every open one as on a schedule. Returns
         its log and the note each pull request now carries."""
         self.push()
@@ -551,6 +836,8 @@ class Repository(unittest.TestCase):
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_STEP_SUMMARY": str(self.runner / "summary.md"),
         }
+        if no_release is not None:
+            env["NO_RELEASE"] = no_release
         Path(env["GITHUB_STEP_SUMMARY"]).write_text("")
 
         def api(path):
@@ -570,9 +857,12 @@ class Repository(unittest.TestCase):
 
         notes = {}
 
-        def post_note(repo, number, body):
-            notes[number] = body
-            return "added"
+        def post_note(repo, number, body, add=True):
+            # A note that no longer applies changes one there already, and adds none.
+            if not add and number not in self.posted:
+                return None
+            self.posted[number] = notes[number] = body
+            return "added" if add else "updated"
 
         stdout = io.StringIO()
         cwd = os.getcwd()
@@ -727,10 +1017,38 @@ class Repository(unittest.TestCase):
         self.pull(2, "Development", "Preview")
         _, notes = self.run_preview(2, shipped="change-*")
         self.assertIn(
-            "| ci(a): 👷 move the script | patch, by its title, but it changes a file "
+            "| ci\\(a\\): 👷 move the script | patch, by its title, but it changes a file "
             "`shipped-paths` names |",
             notes[2],
         )
+
+    def test_both_modes_count_a_title_no_release_types_lists_as_nothing(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("chore(a): 🧹 tidy")
+        self.pull(2, "Development", "Preview")
+        _, notes = self.run_preview(2, no_release="chore")
+        self.assertIn(
+            "### 🏷️ Nothing to release\n\nEvery change since `v1.0.0` has a `chore` title, or is "
+            "labeled `semver: none`",
+            notes[2],
+        )
+        # By default, a chore title is a patch.
+        self.assertEqual(self.proposed(2), "v1.0.1-rc.1")
+        self.promote("Development", "Preview")
+        self.tag("v1.0.1-rc.1", "Preview")
+        # A type the input lists reaches the error annotation on one line, its % escaped.
+        code, log, _ = self.run_main("v1.0.1-rc.1", no_release="chore, 50%, a\nb")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "::error title=Release::Nothing since v1.0.0 changes what ships (1 commit(s), each "
+            "chore, 50%25 or a b, or labeled 'semver: none'), so there is nothing to release.\n",
+            log,
+        )
+        code, log, outputs = self.run_main("v1.0.1-rc.1")
+        self.assertEqual((code, outputs["bump"]), (0, "patch"), log)
 
     def test_a_shipped_paths_line_with_a_comma_is_warned_about(self):
         # Each line is one pattern, so a comma most likely joins two, which as one match no file:
@@ -807,6 +1125,47 @@ class Repository(unittest.TestCase):
         self.commit("fix(a): 🐛 three")
         self.pull(5, "Development", "Preview")
         self.assertEqual(self.proposed(5), "v0.2.0-rc.2")
+
+    def test_a_draft_release_holds_the_note_until_it_is_published(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("feat(a): ✨ two")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.tag("v1.1.0", "Release")
+        code, log, _ = self.run_main("v1.1.0")
+        self.assertEqual(code, 0, log)
+        self.drafts.add("v1.1.0")
+        self.commit("feat(a): ✨ three")
+        self.pull(2, "Development", "Preview")
+        _, notes = self.run_preview(2)
+        self.assertIn(
+            "### ⚠️ No version yet\n\nv1.1.0 is the highest version tag, but it has no published "
+            "release.",
+            notes[2],
+        )
+        self.assertIn("keep it and tag v1.1.1-rc.1, the next version past it", notes[2])
+        self.assertTrue(self.summary.startswith("### ⚠️ Release preview: no version yet for #2\n"))
+        # The version the note proposed before: a minor step from v1.0.0, and a patch one from the
+        # draft, which the check counts.
+        self.promote("Development", "Preview")
+        self.tag("v1.1.1-rc.1", "Preview")
+        code, log, _ = self.run_main("v1.1.1-rc.1")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "The commits since v1.1.0 call for a minor release, but v1.1.1-rc.1 is a patch one.",
+            log,
+        )
+        self.git("tag", "-d", "v1.1.1-rc.1")
+        self.drafts.discard("v1.1.0")
+        self.released.add("v1.1.0")
+        self.assertEqual(self.proposed(2), "v1.2.0-rc.1")
+        self.tag("v1.2.0-rc.1", "Preview")
+        code, log, outputs = self.run_main("v1.2.0-rc.1")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["previous-tag"], "v1.1.0")
 
     def test_a_released_1_0_0_candidate_is_released_as_1_0_0(self):
         self.commit("feat(a): ✨ one")
@@ -976,6 +1335,91 @@ class Repository(unittest.TestCase):
             "- **Hotfixes:** it lacks 1 commit on `Release`, such as fix\\(a\\): 🐛 urgent",
             self.check["markdown"],
         )
+
+    def test_a_pull_request_whose_base_moved_says_its_note_no_longer_applies(self):
+        self.commit("feat(a): ✨ one")
+        self.git("branch", "fix/a", "Development")
+        self.pull(3, "fix/a", "Release", title="fix(a): 🐛 a")
+        _, notes = self.run_preview(3)
+        self.assertIn("### 🏷️ Next version: `v0.1.0`", notes[3])
+        # Moved to Development, it is a topic pull request.
+        self.pulls_open[3]["base"]["ref"] = "Development"
+        log, notes = self.run_preview(3)
+        self.assertEqual(
+            notes[3],
+            f"{rv.MARKER}\n### ➖ No version note\n\nThis pull request no longer leads to a "
+            "release: it merges `fix/a` into `Development`, which is no promotion or hotfix. The "
+            "version this note gave before no longer applies.\n",
+        )
+        self.assertIn("#3: its note no longer applies, and is updated.\n", log)
+        self.assertTrue(self.summary.startswith("### ➖ Release preview: no note for #3\n"))
+        self.assertIn("\n- **Earlier note:** updated to say it no longer applies\n", self.summary)
+        # One that never had a note gets none, and a closed one keeps its note.
+        self.git("branch", "feat/b", "Development")
+        self.pull(4, "feat/b", "Development", title="feat(b): ✨ b")
+        self.assertEqual(self.run_preview(4)[1], {})
+        self.pull(5, "Development", "Preview")
+        self.run_preview(5)
+        self.pulls_open[5]["state"] = "closed"
+        self.assertEqual(self.run_preview(5)[1], {})
+
+    def test_a_head_the_checkout_lacks_is_fetched_with_gh_s_credentials(self):
+        # The checkout keeps no credentials, which a private repository needs for the fetch.
+        self.commit("feat(a): ✨ one")
+        self.pull(2, "Development", "Preview")
+        self.pulls_open[2]["head"]["sha"] = "d" * 64
+        calls, real = [], subprocess.run
+
+        def recorded(args, *more, **options):
+            calls.append(args)
+            if args[1] == "cat-file":
+                options.setdefault("stderr", subprocess.DEVNULL)  # The head is meant to be missing.
+            return real(args, *more, **options)
+
+        with mock.patch.object(rv.subprocess, "run", side_effect=recorded):
+            log, notes = self.run_preview(2)
+        helper = "credential.helper=!gh auth git-credential"
+        fetch = ["git", "-c", "credential.helper=", "-c", helper, "fetch", "--quiet", "origin"]
+        self.assertEqual([c for c in calls if "fetch" in c], [[*fetch, "d" * 64]])
+        self.assertIn("#2: its head could not be fetched.", log)
+        self.assertEqual(notes, {})
+
+    def test_with_no_release_branch_yet_a_candidate_lacks_no_hotfix(self):
+        self.git("branch", "-D", "Release")
+        self.commit("feat(a): ✨ one")
+        self.pull(2, "Development", "Preview")
+        self.assertEqual(self.proposed(2), "v0.1.0-rc.1")
+        none = "- **Hotfixes:** none to hold, since `Release` does not exist yet\n"
+        self.assertIn(none, self.summary)
+        self.promote("Development", "Preview")
+        self.tag("v0.1.0-rc.1", "Preview")
+        code, log, _ = self.run_main("v0.1.0-rc.1")
+        self.assertEqual(code, 0, log)
+        self.assertIn(none, self.check["markdown"])
+
+    def test_only_a_ref_git_cannot_find_counts_as_no_release_branch(self):
+        history = rv.History("owner/repo", "Release")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        cwd = os.getcwd()
+        os.chdir(self.path)
+        try:
+            self.push()
+            self.assertTrue(history.has_release_branch())
+            self.git("update-ref", "-d", "refs/remotes/origin/Release")
+            self.assertFalse(history.has_release_branch())
+            # Outside a repository git exits 128, which says nothing of the branch: the run stops.
+            os.chdir(outside.name)
+            ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(outside.name).parent)}
+            with (
+                mock.patch.dict(os.environ, ceiling),
+                self.assertRaises(subprocess.CalledProcessError) as raised,
+            ):
+                history.has_release_branch()
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(raised.exception.returncode, 128)
+        self.assertIn("not a git repository", rv.failure(raised.exception))
 
     def test_the_preview_summary_gives_the_version_and_the_changes_that_set_its_step(self):
         self.commit("feat(a): ✨ one")
@@ -1274,22 +1718,50 @@ class PostNote(unittest.TestCase):
             outcome = rv.post_note("owner/repo", 3, body)
         return outcome, calls, stdout.getvalue()
 
-    def comment(self, id, body, type="Bot"):
-        return {"id": id, "body": body, "user": {"type": type}}
+    def comment(self, id, body, login=rv.BOT):
+        kind = "Bot" if login.endswith("[bot]") else "User"
+        return {"id": id, "body": body, "user": {"login": login, "type": kind}}
 
     def test_the_first_note_is_added(self):
-        outcome, calls, _ = self.post([self.comment(1, "looks good", "User")])
+        outcome, calls, _ = self.post([self.comment(1, "looks good", "ada")])
         self.assertEqual(outcome, "added")
         self.assertEqual(calls, [("POST", "repos/owner/repo/issues/3/comments", {"body": "new"})])
 
     def test_a_later_note_updates_the_bot_s_comment_and_no_one_else_s(self):
         comments = [
-            self.comment(1, f"quoting {rv.MARKER}", "User"),
+            self.comment(1, f"quoting {rv.MARKER}", "ada"),
             self.comment(2, f"{rv.MARKER}\nold"),
         ]
         outcome, calls, _ = self.post(comments)
         self.assertEqual(outcome, "updated")
         self.assertEqual(calls, [("PATCH", "repos/owner/repo/issues/comments/2", {"body": "new"})])
+
+    def test_another_app_s_comment_with_the_marker_is_not_the_note(self):
+        # The job's token writes as github-actions[bot]; another app's comment is not its own.
+        other = self.comment(1, f"{rv.MARKER}\nquoted", "some-app[bot]")
+        outcome, calls, _ = self.post([other])
+        self.assertEqual(outcome, "added")
+        self.assertEqual(calls, [("POST", "repos/owner/repo/issues/3/comments", {"body": "new"})])
+        outcome, calls, _ = self.post([other, self.comment(2, f"{rv.MARKER}\nold")])
+        self.assertEqual(outcome, "updated")
+        self.assertEqual(calls, [("PATCH", "repos/owner/repo/issues/comments/2", {"body": "new"})])
+
+    def test_a_note_that_no_longer_applies_is_updated_but_never_added(self):
+        with (
+            mock.patch.object(rv, "api", return_value=[self.comment(1, "looks good", "ada")]),
+            mock.patch.object(rv, "api_write") as write,
+        ):
+            self.assertIsNone(rv.post_note("owner/repo", 3, "gone", add=False))
+        write.assert_not_called()
+        comments = [self.comment(2, f"{rv.MARKER}\nold")]
+        with (
+            mock.patch.object(rv, "api", return_value=comments),
+            mock.patch.object(rv, "api_write") as write,
+        ):
+            self.assertEqual(rv.post_note("owner/repo", 3, "gone", add=False), "updated")
+        write.assert_called_once_with(
+            "PATCH", "repos/owner/repo/issues/comments/2", {"body": "gone"}
+        )
 
     def test_an_unchanged_note_is_left_alone(self):
         outcome, calls, _ = self.post([self.comment(2, f"{rv.MARKER}\nsame")], f"{rv.MARKER}\nsame")
@@ -1462,9 +1934,12 @@ class PreviewSummary(unittest.TestCase):
     """The run summary preview() writes: each promotion and hotfix pull request's version or why
     it has none, the release and changes behind it, and what became of its note."""
 
-    def summary(self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source=""):
+    def summary(
+        self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source="", retired=()
+    ):
         """The summary as preview() writes it, with the source step's entries, if any."""
         report = {"repo": "owner/repo", "branches": branches, "notes": notes, "others": others}
+        report["retired"] = retired
         with tempfile.TemporaryDirectory() as temp:
             if source:
                 Path(temp, "release-script-source").write_text(source)
@@ -1588,6 +2063,22 @@ class PreviewSummary(unittest.TestCase):
         first = self.summary([entry(4, propose("release", ["v0.1.0-rc.1"]), "release")])
         self.assertIn("- **Base release:** none yet: this is the first release\n", first)
 
+    def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
+        summary = self.summary([entry(4, propose("candidate", ["v0.1.0"], []))])
+        self.assertIn(
+            "- **Base release:** none published: the next version steps past `v0.1.0`, which has "
+            "no published release\n",
+            summary,
+        )
+        self.assertNotIn("this is the first release", summary)
+        summary = self.summary([entry(4, propose("candidate", ["v1.0.0-rc.1"], []))])
+        self.assertIn(
+            "- **Base release:** none published: the first version waits on `v1.0.0-rc.1`, which "
+            "has no published release\n",
+            summary,
+        )
+        self.assertNotIn("this is the first release", summary)
+
     def test_a_head_that_could_not_be_fetched_gets_no_note(self):
         summary = self.summary([entry(4, unfetched=True)])
         self.assertTrue(summary.startswith("### ⚠️ Release preview: head not fetched for #4\n"))
@@ -1623,6 +2114,52 @@ class PreviewSummary(unittest.TestCase):
                     self.summary(others=[pull]),
                     f"### ➖ Release preview: no note for #4\n\n{lead} {why}.\n",
                 )
+
+    def test_an_earlier_note_that_no_longer_applies_says_what_became_of_it(self):
+        pull = {
+            "number": 4,
+            "state": "open",
+            "head": {"ref": "fix/a", "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "Development"},
+        }
+        link = "[#4](https://github.com/owner/repo/pull/4)"
+        url = "https://github.com/owner/repo/pull/4#issuecomment-99"
+        updated = {"pull": pull, "outcome": "updated", "noted": {"id": 99}}
+        self.assertEqual(
+            self.summary(others=[pull], retired=[updated]),
+            f"### ➖ Release preview: no note for #4\n\n{link} gets no version note: it merges "
+            "`fix/a` into `Development`, which is no promotion or hotfix.\n\n"
+            f"- **Earlier note:** [updated]({url}) to say it no longer applies\n",
+        )
+        same = {**updated, "outcome": "already up to date"}
+        self.assertIn(
+            f"- **Earlier note:** [up to date]({url}): it says it no longer applies\n",
+            self.summary(others=[pull], retired=[same]),
+        )
+        # One that could not be changed is one to look at, whichever heading the run takes.
+        failed = {
+            "pull": pull,
+            "outcome": "not written, since the write failed",
+            "noted": {"id": 99, "error": "gh: HTTP 502"},
+        }
+        summary = self.summary(others=[pull], retired=[failed])
+        self.assertTrue(summary.startswith("### ⚠️ Release preview: no note for #4\n"), summary)
+        self.assertIn(
+            "- **Earlier note:** not written, since the write failed: `gh: HTTP 502`; the "
+            f"[note there]({url}) stays as it was\n",
+            summary,
+        )
+        scheduled = self.summary(others=[pull], retired=[failed], number="")
+        self.assertTrue(scheduled.startswith("### ⚠️ Release preview: no open promotion"))
+        notes = [entry(5, propose("candidate", ["v1.0.0"]))]
+        scheduled = self.summary(notes, [pull], number="", retired=[failed])
+        self.assertTrue(scheduled.startswith("### ⚠️ Release preview: 1 version note\n"))
+        # On a schedule, the fact names the pull request it is on.
+        self.assertIn(
+            f"- **No note:** {link}, since none is an open promotion or hotfix\n"
+            f"- **Earlier note on {link}:** not written, since the write failed",
+            scheduled,
+        )
 
     def test_notes_turned_off_or_nothing_open_need_nothing(self):
         off = {**BRANCHES, "prerelease": ""}
@@ -1924,6 +2461,33 @@ class ShippedPaths(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 _, env = step(workflow, job, name)
                 self.assertEqual(env["SHIPPED"], "${{ inputs.shipped-paths }}")
+
+
+def inputs_of(workflow):
+    """The inputs a reusable workflow takes, read with the yq GitHub's runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / workflow)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["on"]["workflow_call"]["inputs"]
+
+
+@needs_yq
+class NoReleaseTypes(unittest.TestCase):
+    def test_the_check_and_the_preview_pass_one_no_release_types_input(self):
+        """Release's input of the name defaults to Pull Request Triage's, and to the script's
+        own, so the note and the check count a title alike."""
+        for workflow, job, name in (
+            ("release.yml", "release", "Verify the tag"),
+            ("pull-request-triage.yml", "release-preview", "Write the version note"),
+        ):
+            with self.subTest(workflow=workflow):
+                _, env = step(workflow, job, name)
+                self.assertEqual(env["NO_RELEASE"], "${{ inputs.no-release-types }}")
+                listed = inputs_of(workflow)["no-release-types"]
+                self.assertEqual((listed["type"], listed["default"]), ("string", rv.NO_RELEASE))
 
 
 if __name__ == "__main__":
