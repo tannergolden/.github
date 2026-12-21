@@ -76,7 +76,10 @@ environment allows, so no pull request's run can read it.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
    is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
-4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
+4. Read the run's summary. A `Would remove` line names required checks applying would take out of
+   a ruleset, since no job reports them in a run that counts for a pull request, as
+   [Required Checks](#required-checks) sets out. When the summary says what you expect, run it
+   again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                        | Reads             | Changes                                                              |
@@ -155,8 +158,12 @@ The rulesets require each check the default branch's workflows report on a pull 
   in a public repository, since a personal account's private repository cannot run it. The run
   reads each job's name from `.github` at the commit or tag the call pins, unless the calling job
   has a matrix, whose values GitHub writes into each name in a form its docs do not give: then it
-  requires none of the call's checks and says so. Where it cannot read that file, it reports an
-  error and leaves the rulesets as they are.
+  requires none of the call's checks and says so. Where it cannot read that file, or reads it as
+  holding no jobs, it reports an error and leaves the rulesets as they are. A shared job with a
+  matrix is required under each name it reports, worked out as for a repository's own job below.
+  One that calls a workflow in turn reports `<calling job> / <job> / <its job>` for each of that
+  workflow's jobs, which the run does not read, so it requires none of its checks and says so, as
+  it does for a shared job's matrix it cannot work out.
 - **The repository's own `lint`, `test` and `build` jobs.** A job reports under its `name:`, or its
   ID where it has none. Where a job whose ID is `lint`, `test` or `build` reports under another
   name, such as `Lint`, the run requires none of its checks and says so. A job with a matrix reports
@@ -169,12 +176,41 @@ The rulesets require each check the default branch's workflows report on a pull 
   a string, number or boolean, or `include` entries where the job's name holds no matrix value,
   since GitHub does not say which of their values it writes.
 
-A check a ruleset requires beyond these, such as one the repository added, stays. The run says a
-pull request waits on it only where no job of a workflow that runs on pull requests reports it, a
-filtered workflow's jobs included. Where the run cannot know part of a check's name, it lets that
-part be anything: an expression in a job's name, the values in brackets after the name of a matrix
-job whose checks it cannot name or of a calling job with a matrix, and the job after
-`<calling job> /` for a workflow it does not read.
+A check a ruleset requires beyond these, such as one the repository added, stays while a job
+reports it where GitHub counts it: a job of a workflow on the default branch that runs on `push`,
+`pull_request`, `pull_request_review`, `pull_request_target`, `deployment` or `deployment_status`.
+A run on a push to a pull request's branch, say, reports on the pull request's head commit too.
+GitHub counts a job's check for a pull request from a run on no other event, such as `schedule` or
+`workflow_dispatch`, as its [Troubleshooting required status checks][gh-required-checks] page says,
+so the run leaves out a workflow on those alone. A filtered workflow's jobs count as well, and a
+workflow that only other workflows call reports under their calling jobs' names. Where the run
+cannot know part of a check's name, it lets that part be anything: an expression in a job's name,
+the values in brackets after the name of a matrix job whose checks it cannot name or of a calling
+job with a matrix, and the job after `<calling job> /` for a workflow it does not read.
+
+Where no job reports a required check, a pull request waits on it. An apply removes the check when
+GitHub Actions is its source and its name is one the run gives:
+
+- **`lint`, `test` or `build`**, alone or with values in brackets after it, such as `test (3.12)`
+  once the matrix drops 3.12.
+- **`<calling job> / <job>`, where that calling job, in a workflow that runs on pull requests,
+  calls a shared workflow the run reads**, such as `baseline-checks / Gitleaks` once the call pins
+  a release that renames that job.
+- **`<calling job> / <job>`, where the job is one a ruleset requires from a shared workflow the run
+  reads**, such as `checks / Prose lint` once the calling job is renamed `content-checks`.
+
+It removes none while it cannot know part of a check's name, as above, unless that part is only the
+job after `<calling job> /` for a workflow it does not read. Where that keeps it from removing a
+check, it names the first job whose checks it cannot name. Any other check no job reports stays,
+and the run says a pull request waits on it.
+
+A step can also create a check run through the API, such as a test reporter's. GitHub's
+[troubleshooting page][gh-required-checks] warns that one a step creates with `GITHUB_TOKEN` can
+stay `Expected`, since a required check counts only each workflow's latest check suite: to require
+such a result, report it as a commit status, create the check run with a GitHub App's token, or
+give it a job of its own. The run counts only jobs, and GitHub Actions is the source of a check run
+made with `GITHUB_TOKEN`, so where one takes a name the run gives, such as `test`, and no job
+reports that name, an apply removes it.
 
 [Setting & Changing The Rulesets][setting-rulesets] says which workflows the run leaves out, and
 what it keeps, corrects and removes in each ruleset.
@@ -246,10 +282,11 @@ This repository's run logs are public, so the summary and the log name a private
 | `❌ could not read CodeQL default setup, so the rulesets stay as they are`      | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                           |
 | `⚠️ could not check … for classic branch protection (…)`                        | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                       |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
-| `⚠️ … has a matrix whose checks the run cannot name, …`                         | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them    |
+| `⚠️ … whose checks the run cannot name, so no ruleset requires them, …`         | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them    |
 | `⚠️ …, so no ruleset requires it: name it after its ID, …`                      | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it           |
 | `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
+| `⚠️ … reports a check under a name the run cannot work out, …`                  | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it  |
 | `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning         |
 | `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                     | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request             |
 
@@ -266,6 +303,7 @@ This repository's run logs are public, so the summary and the log name a private
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
+[gh-required-checks]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
 [every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
