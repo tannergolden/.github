@@ -142,7 +142,7 @@ cancels the run it supersedes, and an issue's run never cancels another event's.
 
 It runs on:
 
-- `issues`: `closed`
+- `issues`: `closed`, `reopened`
 - `pull_request`: `opened`, `reopened`, `ready_for_review`, `converted_to_draft`, `closed`
 
 | Calling job    | Calls                                         | Grants                                                                                                                                                                                                        | Passes  |
