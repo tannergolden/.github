@@ -107,10 +107,14 @@ of 100. Where the history runs on past them, or a page fails to read, the post s
 least what it counted. GitHub lists at most 300 of the files a comparison changes, so a release
 with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
 
-A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
+A pull request breaks compatibility when it carries `semver: major`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. It deprecates something when it carries
-`deprecation-label`, and fixes a vulnerability when it carries `type: security`. The post fills
-each field of the form by its id:
+`type: deprecation`, and fixes a vulnerability when it carries `type: security`. These are the
+names [Pull Request Triage](../distribution/Pull-Request-Triage.md#type-and-semver-labels) gives by
+default and the release notes group by, and no input changes them. So where a repository's
+`type-labels` pairs `security` with another label, the post gives a pull request with that label no
+security urgency, highlight, section, line on who is exposed or step to update. The post fills each
+field of the form by its id:
 
 | Field          | What the release post puts there                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | :------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -201,7 +205,7 @@ and changes, and its message holds:
   welcome goes to each whose first change here merged that month.
 - **Coming up**: the open pull requests, listing up to five, and up to five open milestones.
 - **How to take part**: up to five open issues labeled with one of `help-labels`, and a link to
-  every issue labeled with the first.
+  every issue labeled with the first. With `help-labels` empty, the summary leaves it out.
 
 Its `links` lead to the month's merged changes, issues opened and closed, discussions started and
 releases. Once posted, the summary closes each earlier summary still open, even when `posts` leaves
@@ -284,9 +288,7 @@ post instead of an input: the repository's own, or else its owner's, as
 | `announcements-category` | string | `announcements`                | The slug of the category for release posts.                                                                                                                              |
 | `general-category`       | string | `general`                      | The slug of the category for the monthly summary.                                                                                                                        |
 | `questions-category`     | string | `q-a`                          | The slug of the category a question asked as an issue is pointed to.                                                                                                     |
-| `breaking-label`         | string | `semver: major`                | The label of a pull request that breaks compatibility, for the release post. Empty for none.                                                                             |
-| `deprecation-label`      | string | `type: deprecation`            | The label of a pull request that deprecates or removes something, for the release post. Empty for none.                                                                  |
-| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty uses the default.                                                                |
+| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty for none.                                                                        |
 | `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue. Empty for none.                                                                                     |
 | `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes.                                                                                     |
 

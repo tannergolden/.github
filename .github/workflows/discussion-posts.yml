@@ -30,24 +30,10 @@ on:
         type: string
         required: false
         default: q-a
-      breaking-label:
-        description: >-
-          The label of a pull request that breaks compatibility, for the release post. Empty for
-          none.
-        type: string
-        required: false
-        default: 'semver: major'
-      deprecation-label:
-        description: >-
-          The label of a pull request that deprecates or removes something, for the release
-          post. Empty for none.
-        type: string
-        required: false
-        default: 'type: deprecation'
       help-labels:
         description: >-
           Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty
-          uses the default.
+          for none.
         type: string
         required: false
         default: 'help wanted,good first issue'
@@ -133,8 +119,6 @@ jobs:
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
           GENERAL_CATEGORY: ${{ inputs.general-category }}
           QUESTIONS_CATEGORY: ${{ inputs.questions-category }}
-          BREAKING_LABEL: ${{ inputs.breaking-label }}
-          DEPRECATION_LABEL: ${{ inputs.deprecation-label }}
           HELP_LABELS: ${{ inputs.help-labels }}
           QUESTION_LABEL: ${{ inputs.question-label }}
           CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}

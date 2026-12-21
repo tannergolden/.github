@@ -941,6 +941,39 @@ class ReleasePost(unittest.TestCase):
             section(update["body"], "📢 Announcement"),
         )
 
+    def test_the_break_and_deprecation_labels_go_by_their_fixed_names(self):
+        # Pull Request Triage gives semver: major and type: deprecation by those names, and the
+        # release notes group by them, so the post reads them by those names too. The variables
+        # the breaking-label and deprecation-label inputs set, empty or naming other labels,
+        # change nothing.
+        changes = [
+            pull(61, "fix(api): 🐛 drop the a flag", ["semver: major"]),
+            pull(62, "fix(api): 🐛 retire the b flag", ["type: deprecation"]),
+            pull(63, "fix(api): 🐛 tidy the c flag", ["breaking", "deprecated"]),
+        ]
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": "x"}} for p in changes]
+        routes = {f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits}}
+        for change in changes:
+            routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [change]
+        renamed = {"BREAKING_LABEL": "breaking", "DEPRECATION_LABEL": "deprecated"}
+        for env in ({}, {"BREAKING_LABEL": "", "DEPRECATION_LABEL": ""}, renamed):
+            with self.subTest(env=env):
+                fake = self.fake(extra_routes=routes)
+                run(fake, "release", self.event(), **env)
+                (update,) = fake.made("updateDiscussion")
+                self.assertEqual(update["title"], "💥 v2.0.0 released: 1 breaking change and 1 fix")
+                announcement = section(update["body"], "📢 Announcement")
+                self.assertIn(
+                    "**It breaks compatibility.** Drop the a flag (#61) changes how it works",
+                    announcement,
+                )
+                self.assertIn(
+                    "**It deprecates something.** Retire the b flag (#62) still works", announcement
+                )
+                self.assertEqual(
+                    section(update["body"], "🚦 Do Readers Need To Act?"), "Action is required"
+                )
+
     def test_a_release_post_a_run_started_is_filled_in_again_on_a_rerun(self):
         # With no discussion linked to the release, a run that repeats finds the post an earlier
         # run started and fills it in with what the release holds now, rather than only noting
@@ -1417,6 +1450,15 @@ class MonthlySummary(unittest.TestCase):
             + "\n\nEvery issue labeled",
             message,
         )
+
+    def test_an_empty_help_list_names_no_label_and_leaves_out_how_to_take_part(self):
+        # Empty means none, as with question-label, not the default list: no issue is read for
+        # it, and the summary has no section on taking part.
+        fake = rich(self.fake([pull(12, "feat: ✨ x")]))
+        run(fake, "schedule", {}, POSTS="summary", HELP_LABELS="")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertNotIn("How to take part", message)
+        self.assertEqual([path for path in fake.reads if "/issues?labels=" in path], [])
 
 
 class Sweep(unittest.TestCase):
