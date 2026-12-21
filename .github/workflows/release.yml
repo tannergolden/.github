@@ -60,10 +60,12 @@ on:
         description: The version the tag names, without its leading v.
         value: ${{ jobs.release.outputs.version }}
       previous-tag:
-        description: The previous stable release tag, empty for a first release.
+        description: The previous stable release tag, empty when the tag follows no stable release.
         value: ${{ jobs.release.outputs.previous-tag }}
       bump:
-        description: How the version moved from the previous tag, major, minor, patch or first.
+        description: >-
+          How the version moved from the previous tag: major, minor or patch, or first when the tag
+          follows no stable release.
         value: ${{ jobs.release.outputs.bump }}
       release-url:
         description: The address of the release, draft or published.
@@ -168,6 +170,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           RELEASE_BRANCH: ${{ inputs.release-branch || github.event.repository.default_branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
           ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
           NO_RELEASE: ${{ inputs.no-release-types }}
@@ -181,7 +184,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
+          NOTES_START: ${{ steps.verify.outputs.notes-start }}
           DRAFT: ${{ inputs.draft }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -221,8 +224,8 @@ jobs:
             if [ "$draft" = true ] && [ "$body_length" -eq 0 ]; then
               # The build drafted this release before the tag existed: fill in its notes.
               notes_args=(-f "tag_name=${TAG}")
-              if [ -n "$PREVIOUS" ]; then
-                notes_args+=(-f "previous_tag_name=${PREVIOUS}")
+              if [ -n "$NOTES_START" ]; then
+                notes_args+=(-f "previous_tag_name=${NOTES_START}")
               fi
               gh api -X POST "repos/${REPOSITORY}/releases/generate-notes" "${notes_args[@]}" --jq .body \
                 > "${RUNNER_TEMP}/notes.md"
@@ -236,8 +239,8 @@ jobs:
             exit 0
           fi
           args=(release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes)
-          if [ -n "$PREVIOUS" ]; then
-            args+=(--notes-start-tag "$PREVIOUS")
+          if [ -n "$NOTES_START" ]; then
+            args+=(--notes-start-tag "$NOTES_START")
           fi
           if [ "$DRAFT" = true ]; then
             args+=(--draft)
@@ -260,6 +263,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
+          NOTES_START: ${{ steps.verify.outputs.notes-start }}
           CHECKOUT: ${{ steps.checkout.outcome }}
           SOURCE: ${{ steps.source.outcome }}
           SCRIPT: ${{ steps.script.outcome }}
@@ -341,9 +345,16 @@ jobs:
               # The address comes from GitHub, but only one on this repository's releases becomes a link.
               shown = (f"[{code(tag)}]({url})" if re.fullmatch(re.escape(f"{server}/{repo}/releases/") + r"[A-Za-z0-9._~/%+-]+", url)
                        else code(url or tag))
-              since = (f"generated from the pull requests merged since {code(os.environ['PREVIOUS'])}" if os.environ["PREVIOUS"]
-                       else "generated with no start tag, since the version check named no previous release, so GitHub "
-                       "chose where they start")
+              previous, start = os.environ["PREVIOUS"], os.environ["NOTES_START"]
+              if previous:
+                  since = f"generated from the pull requests merged since {code(previous)}"
+              elif start:
+                  # A release that follows no stable release starts its notes at its first released candidate.
+                  since = (f"generated from the pull requests merged since {code(start)}, the version's first released "
+                           "candidate, as no stable release comes before it")
+              else:
+                  since = ("generated with no start tag, since the version check named no previous release, so GitHub "
+                           "chose where they start")
               action, draft = done.get("action"), done.get("draft") == "true"
               # Notes with no release.yml to sort them by have no groups: the step warned, and so does this.
               ungrouped = done.get("ungrouped", "")

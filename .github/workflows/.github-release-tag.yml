@@ -18,7 +18,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One group per event and tag: GitHub keeps one run of a group pending and cancels it when a
+  # newer one queues, so the run of a tag's push and that of its release never cancel each other.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -42,6 +44,11 @@ jobs:
     name: discussion-posts
     # After the release job, so a release it publishes at once is announced from the tag push.
     needs: release
+    # A tag's push and its release can both post for it, so this job keeps a group of its own,
+    # keyed on the tag alone: one waits for the other, and then finds the post it started.
+    concurrency:
+      group: ${{ github.workflow }}-discussion-posts-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms, the releases and the commits they hold

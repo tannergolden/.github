@@ -61,25 +61,34 @@ the job takes the one from the other repository, and the summary names the one i
 run that names none, or more than one it cannot choose between, fails before it checks anything.
 
 The version check reads the repository's version tags and their commits from the checkout. Through
-the API, it reads which tags have a GitHub release, draft or published, the tag's signature, and
-the labels of the pull request that merged each commit since the previous release. It holds the tag
-to these rules, in this order, and refuses it at the first one it breaks:
+the API, it reads which tags have a GitHub release, published or a draft with notes, the tag's
+signature, and the labels of the pull request that merged each commit since the previous release.
+It holds the tag to these rules, in this order, and refuses it at the first one it breaks:
 
 - **The name is a version.** The tag is `v` and a Semantic Versioning 2.0.0 version, such as
-  `v1.4.0`. A pre-release must be a release candidate, `-rc.N` with N from 1, and is refused where
-  `allow-prerelease` is off. The caller's `v*.*.*` filter lets through names that are no version,
-  such as `v01.2.0`, so the name comes first: a tag pushed again, signed and on its branch, then
-  has the right name too.
+  `v1.4.0`, with no build metadata, the part from a `+`, since [Tags][tags] puts nothing but the
+  version in a tag. A pre-release must be a release candidate, `-rc.N` with N from 1, and is
+  refused where `allow-prerelease` is off. The caller's `v*.*.*` filter lets through names that
+  are no version, such as `v01.2.0`, so the name comes first: a tag pushed again, signed and on
+  its branch, then has the right name too.
 - **The tag is signed.** Where `require-signed-tag` is on, the tag is annotated, not lightweight,
   and GitHub shows its signature as Verified, as [Tags][tags] sets.
 - **It sits on its branch.** A release's commit is on `release-branch`, and a candidate's on
   `prerelease-branch`.
 - **A candidate holds every hotfix.** Its commit holds every commit on the release branch, merges
-  aside, so a hotfix not yet merged back refuses it. Before the release branch exists, there is no
-  hotfix to hold, and the summary says so.
+  aside, so a hotfix not yet merged back refuses it. Before the release branch exists, or where
+  candidates and releases share one branch, there is no hotfix to hold, and the summary says so.
 - **It rises above every release.** The version ranks above every version with a release,
   candidates included. Once there is a previous release, a release may still sit below a later
   version's released candidate, as a hotfix does while the next minor is a candidate.
+- **A promotion lands by merge commit.** A squashed or rebased promotion copies the code alone,
+  onto a commit with a single parent, as a hotfix's squash commit has, and leaves the release
+  branch without the commits the candidates sit on. So a release with the code of its version's
+  last released candidate must hold that candidate's commit too. Where the release and pre-release
+  branches differ, and no stable version has a release yet, there is no release to hotfix, so a
+  release's commit with a single parent must be one that `prerelease-branch` holds, or the default
+  branch where it is not the release branch, as when the release branch was made from it. This
+  comes before the rules for the version's step, so a squash is not taken for a hotfix.
 - **It moves one step.** The version is one step from the highest stable version tag, with a
   release or without: one number up by one, and those after it reset to 0. With no stable version
   tag yet, it is the first release, `v0.1.0` or `v1.0.0`, or `v1.0.0` alone once a candidate of it
@@ -97,7 +106,8 @@ to these rules, in this order, and refuses it at the first one it breaks:
 The step a tag needs comes from its changes:
 
 - **The previous release** is the highest stable tag with a release, which the `previous-tag`
-  output names. A first release has none, so no change constrains it.
+  output names. A tag that follows no stable release, the first release or a candidate before it,
+  has none, so no change is counted.
 - **The changes** are the commits the tag holds since the previous release, merges left out.
 - **A change's step** is the largest `semver:` label on the pull request that squash-merged it. A
   promotion that carried it does not count.
@@ -117,9 +127,12 @@ The step a tag needs comes from its changes:
   ships is no release. Otherwise the version must move from the previous release by at least that
   step, and may move further.
 
-A tag with a release, draft or published, has passed this check. A tag without one, such as one
-this job refused, sets no version to measure from. It still holds its number while it exists: the
-next version steps past it, and the next candidate counts on from it.
+A tag with a published release, or a draft with notes, has passed this check: the job writes notes
+into each draft it makes or fills in. A tag without one, such as one this job refused, sets no
+version to measure from, even where a build drafted its release, since that draft has no notes
+until the job fills them in. It still holds its number while it exists: the next version steps
+past it, and the next candidate counts on from it. The check cannot tell who wrote a draft's notes,
+so a draft given notes by hand counts too.
 
 The check's reads through the API are tried again after 10 seconds, then after 30, to ride out a
 brief outage. A `4xx` answer is not tried again, since it would come back the same. A read that
@@ -129,15 +142,24 @@ Once the tag passes, the job looks for a GitHub release on the tag:
 
 - **The tag has no release yet.** The job creates one from the tag, titled with it, with GitHub's
   generated notes. It is a draft, or published, as `draft` sets, and marked as a pre-release when
-  the tag is a candidate.
+  the tag is a candidate. The job names no target, so GitHub records the default branch as the
+  release's target. The target is informational: GitHub creates the tag from a target only when
+  the tag does not exist yet, and here the tag, pushed first, sets the code the release holds.
 - **The caller's build drafted one with no notes.** The build made the draft before the tag existed,
-  and the job fills in its notes.
+  and the job fills in its notes. GitHub refuses the job's token where the draft's target adds or
+  changes a file under `.github/workflows/` compared with the default branch, since no
+  `GITHUB_TOKEN` may change workflows. The call then fails with `Not Found (HTTP 404)` or
+  `Resource not accessible by integration (HTTP 403)`, and the draft has no notes until a person
+  fills them in. Until then, the version check counts the tag as one with no release.
 - **The release has notes, or is published.** The job leaves it as it is, and the log says
   `The release for <tag> already has notes or is published, so it is left as it is: <url>`.
 
 The release is the one thing the job writes: it sets no label, opens no issue and posts no
-comment. The notes list the pull requests merged since the previous release. For a first release,
-the job names GitHub no start tag, so GitHub chooses where the notes start.
+comment. The notes list the pull requests merged since the previous release. A release with none
+starts its notes at its version's first released candidate, where it has one: GitHub would choose
+the start, and might take the last candidate, which holds the same code, so the notes would list
+nothing. With no such candidate, as for a candidate before the first release, the job names
+GitHub no start tag, so GitHub chooses where the notes start. The summary says where they start.
 
 GitHub sorts the notes into groups by the calling repository's own `.github/release.yml`, which it
 never takes from the account's `.github` repository, as it would a community health file. The job
@@ -196,8 +218,8 @@ The check sets `version`, `previous-tag` and `bump` once the tag passes, and the
 <!-- generated by tests/doc_blocks.py from release.yml: outputs -->
 
 - `version`: The version the tag names, without its leading v.
-- `previous-tag`: The previous stable release tag, empty for a first release.
-- `bump`: How the version moved from the previous tag, major, minor, patch or first.
+- `previous-tag`: The previous stable release tag, empty when the tag follows no stable release.
+- `bump`: How the version moved from the previous tag: major, minor or patch, or first when the tag follows no stable release.
 - `release-url`: The address of the release, draft or published.
 
 <!-- end of generated block -->
@@ -262,6 +284,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | The run says                                                                                                                                                                       | Because                                                                                                                                      | Do this                                                                                                                                                     |
 | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<tag> is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0.`                                                                                                | The tag's name is no version, such as `v01.2.0`, though the caller's `v*.*.*` filter let it through                                          | Push a tag named `v` and the version, such as `v1.4.0`                                                                                                      |
+| `<tag> holds build metadata, the part from its +, but a tag is the version alone, such as v<version>.`                                                                             | The tag's version ends in build metadata, such as `+20261217`, which [Tags][tags] keeps out of a tag                                         | Delete the tag, and tag the version alone                                                                                                                   |
 | `<tag> is a pre-release, and this repository does not release them.`                                                                                                               | The tag is a pre-release, and the caller turns `allow-prerelease` off                                                                        | Tag the release version, with no `-rc.N`                                                                                                                    |
 | `<tag> is not a release candidate: a pre-release is -rc.N, such as v<version>-rc.1.`                                                                                               | The pre-release part is not `-rc.N` with N from 1, such as `-beta.1` or `-rc.0`                                                              | Tag the candidate as `-rc.N`, as [Pre-Releases][pre-releases] sets                                                                                          |
 | `<tag> is a lightweight tag. Release tags are annotated and signed: git tag -s.`                                                                                                   | The tag is lightweight, and `require-signed-tag` is on                                                                                       | Tag the commit with `git tag -s`, as [Tags][tags] shows                                                                                                     |
@@ -269,6 +292,10 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `<tag> is not on <branch>, the branch a tag like it must sit on.`                                                                                                                  | The tag's commit is not on `release-branch`, for a release, or on `prerelease-branch`, for a candidate                                       | Tag the commit the merge left on that branch, as [Tags][tags] sets                                                                                          |
 | `<tag> lacks <n> hotfix commit(s) on the release branch, such as '<subject>'. Merge the release branch back into the development branch and promote it, then tag a new candidate.` | A hotfix on the release branch has not been merged back, so the candidate lacks it                                                           | Merge the release branch back as [Hotfixes][branch-hotfixes] sets out, promote it, then tag the next candidate                                              |
 | `<tag> is not above <released>, which is released already. A version only grows, and is never reused.`                                                                             | A version with a release ranks the same as the tag, or above it                                                                              | Tag a version above `<released>`, one step from the highest stable version tag                                                                              |
+| `<tag> does not hold the commit <candidate> was tagged on, as when its promotion was squashed or rebased. Promote with a merge commit, and tag that merge commit.`                 | The promotion was squashed or rebased: the release has the code of `<candidate>`, the last released candidate, but not its commit            | Delete the refused tag, push a merge commit over the squash with the ruleset off for that one push, as [Branching Strategy][squashed] sets out, and tag it  |
+| `<tag> does not hold the commit <candidate> was tagged on, as when its promotion was squashed or rebased. Promote with a merge commit, and tag that merge commit.`                 | As above, but the squash must stay, as once something else has merged into the release branch after it                                       | Delete the refused tag, promote again with a merge commit, and tag that. The squash stays, so merge the release branch back before the next candidate       |
+| `<tag> does not hold the commit <candidate> was tagged on, as when its promotion was squashed or rebased. Promote with a merge commit, and tag that merge commit.`                 | The pre-release branch no longer holds the commit of `<candidate>`, as after an amend, so no promotion can bring it                          | Delete the refused tag, repair any squash as above, and release a new candidate. Tag the release branch's merge commit if it holds that, else promote again |
+| `<tag> would be the first release, but its commit has a single parent, as a squashed or rebased promotion leaves. Promote with a merge commit, and tag that merge commit.`         | No stable version has a release yet, and neither `prerelease-branch` nor the default branch, if not the release branch, holds its commit     | Delete the refused tag, then repair the promotion and tag its merge commit, as the rows above set out for a squash                                          |
 | `<tag> would be the first release, which is v1.0.0, since a candidate of it is released already.`                                                                                  | No stable version tag exists yet, and a `v1.0.0` candidate has a release                                                                     | Tag `v1.0.0`                                                                                                                                                |
 | `<tag> would be the first release, which is v0.1.0, or v1.0.0 when others already run it in production or build on its public API.`                                                | No stable version tag exists yet, and the tag is not `v0.1.0`, `v1.0.0` or a candidate of either                                             | Tag `v0.1.0`, or `v1.0.0`, as [Initial Development][initial] sets                                                                                           |
 | `<tag> does not follow <highest> by one step: raise one number by one and reset the numbers after it to 0.`                                                                        | The version is not one step from `<highest>`, the highest stable version tag, with a release or without                                      | Tag the next major, minor or patch version after `<highest>`                                                                                                |
@@ -285,6 +312,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 | `The command <command> failed: <error>`                                                                                                                                            | A command the check ran failed, such as a Git command, or a read through the API that failed on each try                                     | For a `403` or `404` from the API, check that the calling job grants what [Permissions](#-permissions) shows. Otherwise run the job again                   |
 | `It stopped on an error: <error>` or `The version check stopped without a result; the step's log says why.`                                                                        | The check stopped before it could finish, on an error other than a failed command                                                            | Read the log of the step that verifies the tag, fix the cause, and run the job again                                                                        |
 | `<tag> passed its check, but its release could not be drafted.`                                                                                                                    | Creating the release, or filling in its notes, failed. The summary quotes the call's error                                                   | Read the error and fix its cause, then run the job again                                                                                                    |
+| `<tag> passed its check, but its release could not be drafted.`, with `Not Found (HTTP 404)` or `Resource not accessible by integration (HTTP 403)` from filling in its notes      | The build's draft targets a commit whose workflow files differ from the default branch's, and GitHub lets no `GITHUB_TOKEN` change it        | Set the draft's Previous tag to the previous release, or a first release's first released candidate, generate the notes and save, or use a person's token   |
 
 ---
 
@@ -311,6 +339,7 @@ moves the next version past it. [Tags][tags] sets out which to do.
 [signed]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#-signed-commits
 [branching]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md
 [branch-hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
+[squashed]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#when-a-promotion-is-squashed
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release

@@ -7,9 +7,12 @@ that merged each commit since the previous release. It then fails with the reaso
 breaks a rule, or writes the version, the previous release and the step between them to the step's
 outputs.
 
-A tag with a release, draft or published, has passed this check. A tag without one was refused,
-or its release was deleted: it sets no version to follow, but its number stays taken while the tag
-exists, so the next tag moves past it, as a wrong tag is answered with the next version.
+A tag with a published release, or a draft with notes, has passed this check: the release job
+writes notes into each draft it makes or fills in, and a build's draft has none until the job fills
+it in. Any other tag was refused, or its release was deleted: it sets no version to follow, but its
+number stays taken while the tag exists, so the next tag moves past it, as a wrong tag is answered
+with the next version. The check cannot tell who wrote a draft's notes, so a draft given notes by
+hand counts too.
 """
 
 import fnmatch
@@ -181,6 +184,12 @@ def check_name(tag, allow_prerelease=True):
         raise Refused(
             f"{tag} is not 'v' followed by a Semantic Versioning 2.0.0 version, such as v1.4.0."
         )
+    # Build metadata is valid Semantic Versioning, but a tag holds nothing but the version.
+    if "+" in tag:
+        raise Refused(
+            f"{tag} holds build metadata, the part from its +, but a tag is the version alone, "
+            f"such as {tag.split('+', 1)[0]}."
+        )
     if current.pre is not None:
         if not allow_prerelease:
             raise Refused(f"{tag} is a pre-release, and this repository does not release them.")
@@ -201,6 +210,8 @@ def verify(
     hotfix=False,
     missing_hotfixes=(),
     same_tree=lambda name: True,
+    holds=lambda name: True,
+    upstream=lambda: True,
     changes_since=lambda name: [],
 ):
     """Check tag against every other version tag in the repository.
@@ -209,8 +220,10 @@ def verify(
     release. hotfix says the tag's commit has a single parent on the release branch, the squash
     commit of a hotfix rather than the merge of a promotion. missing_hotfixes lists the commits on
     the release branch that a pre-release's commit lacks. same_tree(name) says whether the tag's
-    tree matches tag name's, and changes_since(name) gives the Changes from tag name to the tag.
-    Returns the outputs, or raises Refused."""
+    tree matches tag name's, holds(name) whether the tag's commit holds the commit tag name sits
+    on, upstream() whether the pre-release branch, or the default branch where it is not the
+    release branch, holds the tag's commit, and changes_since(name) gives the Changes from tag
+    name to the tag. Returns the outputs, or raises Refused."""
     current = check_name(tag, allow_prerelease)
     if current.pre is not None:
         if missing_hotfixes:
@@ -233,6 +246,33 @@ def verify(
                 f"{tag} is not above {name}, which is released already. "
                 "A version only grows, and is never reused."
             )
+
+    # A release holds its version's last released candidate: its code, and its commit, as a
+    # promotion's merge commit does. A squash or a rebase copies the code alone, onto a commit
+    # with a single parent, as a hotfix's is, so the commit is checked before the rule for
+    # hotfixes, whose advice would pass the squash. A hotfix changes the code, so the code is
+    # checked after that rule.
+    candidates = [
+        n
+        for n, v in others.items()
+        if current.pre is None and v.core == current.core and v.candidate and n in released
+    ]
+    last = max(candidates, key=lambda n: others[n].candidate, default=None)
+    first = min(candidates, key=lambda n: others[n].candidate, default=None)
+    has_code = last is not None and same_tree(last)
+    if has_code and not holds(last):
+        raise Refused(
+            f"{tag} does not hold the commit {last} was tagged on, as when its promotion was "
+            "squashed or rebased. Promote with a merge commit, and tag that merge commit."
+        )
+    # With no stable release yet there is no release to hotfix, so a release on a commit with a
+    # single parent came from the pre-release branch or the default branch, which then holds it.
+    # A refused stable tag left in place has no release, so the next tag is still the first.
+    if base is None and current.pre is None and hotfix and not upstream():
+        raise Refused(
+            f"{tag} would be the first release, but its commit has a single parent, as a squashed "
+            "or rebased promotion leaves. Promote with a merge commit, and tag that merge commit."
+        )
 
     if anchor is None:
         if current.core not in FIRST:
@@ -267,21 +307,23 @@ def verify(
                 f"{tag} is not the next candidate for {text(current.core)}: tag "
                 f"v{text(current.core)}-rc.{expected}."
             )
-    else:
-        candidates = [
-            n for n, v in others.items() if v.core == current.core and v.candidate and n in released
-        ]
-        if candidates:
-            last = max(candidates, key=lambda n: others[n].candidate)
-            if not same_tree(last):
-                raise Refused(
-                    f"{tag} does not hold the code {last} was validated with. Tag a new "
-                    "candidate from the pre-release branch, and release that."
-                )
+    elif last is not None and not has_code:
+        raise Refused(
+            f"{tag} does not hold the code {last} was validated with. Tag a new "
+            "candidate from the pre-release branch, and release that."
+        )
 
-    outputs = {"version": tag[1:], "previous-tag": base or "", "bump": "first"}
+    # The notes start at the previous release. With none, GitHub chooses, and may start a
+    # release's notes at its last candidate, which holds the same code, so they would list
+    # nothing: they start at the version's first released candidate instead.
+    outputs = {
+        "version": tag[1:],
+        "previous-tag": base or "",
+        "bump": "first",
+        "notes-start": base or first or "",
+    }
     if base is None:
-        outputs["notice"] = f"{tag} is the first release, so no earlier release constrains it."
+        outputs["notice"] = f"{tag} follows no stable release, so no change is counted."
         return outputs
 
     changes = changes_since(base)
@@ -349,8 +391,9 @@ def propose(
         "changes": [],
         "hold": None,
         "problem": None,
-        # A tag whose release is a draft, which the release check counts, or a tag the check
-        # refused: Release preview's token lists no draft, so it cannot tell the two apart.
+        # A tag whose release is a draft with notes, which the release check counts, or a tag the
+        # check refused, with no release or a build's draft with none: Release preview's token
+        # lists no draft, so it cannot tell the two apart.
         "unpublished": anchor if anchor is not None and anchor not in released else None,
         "top": max(tags, key=lambda n: precedence(tags[n]), default=None),
         "waits": None,
@@ -418,7 +461,7 @@ def propose(
             )
         except Refused as refusal:
             proposal["problem"] = str(refusal)
-    # The check counts a draft release, which the preview cannot see, so the version waits while
+    # The check counts a draft with notes, which the preview cannot see, so the version waits while
     # one of these tags has no release the preview can see. Released, the highest version tag,
     # candidates aside, is the previous release the changes are measured from, and the highest of
     # all is one a release must reach and a candidate must rise above. A candidate that ranks
@@ -448,8 +491,8 @@ def propose(
             role = f"the latest candidate of v{text(core)}"
         # The version the note would give were the tag refused, named when it steps past the tag
         # and no other tag with no release the preview can see ranks above the previous release,
-        # or, with no previous release, when there is no other such tag: a draft among them could
-        # still refuse it.
+        # or, with no previous release, when there is no other such tag: a draft with notes among
+        # them could still refuse it.
         doubt = [n for n in tags if n != waits and n not in released]
         alone = all(
             base is not None and precedence(tags[n]) < precedence(tags[base]) for n in doubt
@@ -475,10 +518,10 @@ def waiting(waits, role, past):
     keep = f", or keep it and tag {past}, the next version past it" if past else ""
     return (
         f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
-        "release, and the job that writes this note cannot see drafts, so it cannot tell which "
-        f"version Release Tag would accept. If the release of {waits} is a draft, publish it. If "
-        f"Release Tag refused {waits}, delete the tag{keep}. The next run then brings this note "
-        "up to date."
+        "release once it has notes, as each draft it makes or fills in has, and the job that "
+        "writes this note cannot see drafts, so it cannot tell which version Release Tag would "
+        f"accept. If the release of {waits} is a draft with notes, publish it. If Release Tag "
+        f"refused {waits}, delete the tag{keep}. The next run then brings this note up to date."
     )
 
 
@@ -551,11 +594,19 @@ def note(proposal, branches):
         return "\n".join(lines) + "\n"
     if proposal["tag"]:
         tag = proposal["tag"]
+        # A squash or a rebase leaves the release branch without the commits the candidates sit
+        # on, and Release Tag refuses a release that does not hold its last candidate's.
+        how = (
+            " Merge it with a merge commit: choose Create a merge commit from the merge "
+            "button's menu."
+            if kind == "release"
+            else ""
+        )
         lines += [
             f"### 🏷️ Next version: `{tag}`",
             "",
-            f"{WHAT[kind]}. Once it merges, tag the commit it leaves on `{target}` and push the "
-            "tag; 🏷️ Release Tag checks it and drafts the release.",
+            f"{WHAT[kind]}.{how} Once it merges, tag the commit it leaves on `{target}` and push "
+            "the tag; 🏷️ Release Tag checks it and drafts the release.",
             "",
             "```bash",
             f"git switch {target}",
@@ -595,12 +646,14 @@ def note(proposal, branches):
         )
     elif proposal["base"] is None and proposal["first"] == [FIRST[-1]]:
         lines.append(
-            "This is the first release: `v1.0.0`, since a candidate of it is released already."
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v1.0.0`, since a candidate of it is released already."
         )
     elif proposal["base"] is None:
         lines.append(
-            "This is the first release: `v0.1.0`, or `v1.0.0` once others run it in production or "
-            "build on its public API."
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v0.1.0`, or `v1.0.0` once others run it in production or build on its "
+            "public API."
         )
     elif proposal["changes"]:
         required = proposal["required"]
@@ -700,10 +753,46 @@ class History:
         return found
 
     def released(self):
-        return {r["tag_name"] for r in api(f"repos/{self.repo}/releases?per_page=100")}
+        """The tags whose release counts: a published one, or a draft with notes, as each draft
+        the release job makes or fills in has. A build's draft has none until the job fills it in,
+        so one left by a refused tag counts as no release."""
+        return {
+            r["tag_name"]
+            for r in api(f"repos/{self.repo}/releases?per_page=100")
+            if not r.get("draft") or r.get("body")
+        }
 
     def same_tree(self, rev, other):
         return git("rev-parse", f"{rev}^{{tree}}") == git("rev-parse", f"{other}^{{tree}}")
+
+    def holds(self, commit, name):
+        """Whether commit holds the commit tag name sits on. git exits 1 for one it does not hold,
+        and any other failure is raised as git() raises it."""
+        command = ["git", "merge-base", "--is-ancestor", f"{name}^{{commit}}", commit]
+        found = subprocess.run(command, capture_output=True, text=True)
+        if found.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(
+                found.returncode, command, found.stdout, found.stderr
+            )
+        return found.returncode == 0
+
+    def on_branch(self, commit, branch):
+        """Whether branch, as the remote has it, holds commit. A branch the remote lacks holds
+        nothing. git exits 1 for a ref it cannot find and for a commit the branch does not hold,
+        and any other failure is raised as git() raises it."""
+        ref = f"refs/remotes/origin/{branch}"
+        for command in (
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            ["git", "merge-base", "--is-ancestor", commit, ref],
+        ):
+            found = subprocess.run(command, capture_output=True, text=True)
+            if found.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(
+                    found.returncode, command, found.stdout, found.stderr
+                )
+            if found.returncode:
+                return False
+        return True
 
     def has_release_branch(self):
         """Whether the release branch exists, which a repository makes no earlier than its first
@@ -782,6 +871,7 @@ def verify_tag(seen):
     repo = os.environ["REPOSITORY"]
     release_branch = os.environ["RELEASE_BRANCH"]
     prerelease_branch = os.environ["PRERELEASE_BRANCH"]
+    default_branch = os.environ.get("DEFAULT_BRANCH", "")
     shipped = shipped_paths()
     # Each line is one pattern, so a comma most likely joins two, which as one line match no
     # file. A line holds no line break, and a workflow command's message turns %25 back into %,
@@ -841,9 +931,14 @@ def verify_tag(seen):
     # on one branch every squash commit has a single parent.
     hotfix = len(parents) == 1 and release_branch != prerelease_branch
     tags, released = history.tags(leave_out=tag), history.released()
-    missing = history.missing_hotfixes(commit) if current.pre else ()
+    # Where candidates and releases share one branch, its later commits are no hotfixes, so a
+    # candidate behind its tip lacks none.
+    one_branch = release_branch == prerelease_branch
+    missing = history.missing_hotfixes(commit) if current.pre and not one_branch else ()
     seen.update(hotfix=hotfix, missing=list(missing))
-    if current.pre and not history.has_release_branch():
+    if current.pre and one_branch:
+        seen["one_branch"] = True
+    elif current.pre and not history.has_release_branch():
         seen["no_release_branch"] = True
 
     def changes_since(name):
@@ -860,6 +955,14 @@ def verify_tag(seen):
             hotfix=hotfix,
             missing_hotfixes=missing,
             same_tree=lambda name: history.same_tree(tag, name),
+            holds=lambda name: history.holds(commit, name),
+            # The release branch holds every tag on it, so where it is the default branch, that
+            # branch shows nothing of where a release came from.
+            upstream=lambda: any(
+                history.on_branch(commit, name)
+                for name in (prerelease_branch, default_branch)
+                if name and name != release_branch
+            ),
             changes_since=changes_since,
         )
     except Refused as refusal:
@@ -941,11 +1044,15 @@ def check_part(seen, outcome):
     tag, base = seen["tag"], seen.get("base")
     if outcome == "passed":
         previous = seen["outputs"]["previous-tag"]
-        words = (
-            f"a {seen['outputs']['bump']} release after {code(previous)}"
-            if previous
-            else "the first release"
-        )
+        if previous:
+            words = f"a {seen['outputs']['bump']} release after {code(previous)}"
+        else:
+            # A candidate is no release, and the first release is still to come.
+            words = (
+                "a candidate before the first release"
+                if seen.get("prerelease")
+                else "the first release"
+            )
         lines = [f"#### ✅ Version check: {words}", ""]
     else:
         lines = [
@@ -975,6 +1082,8 @@ def check_part(seen, outcome):
         missing, branch = seen["missing"], code(seen["release_branch"])
         if seen.get("no_release_branch"):
             held = no_release_branch(seen["release_branch"])
+        elif seen.get("one_branch"):
+            held = f"none to hold, since candidates and releases share {branch}"
         elif not missing:
             held = f"it holds every commit on {branch}"
         else:
@@ -985,7 +1094,7 @@ def check_part(seen, outcome):
         facts.append(("Hotfixes", held))
     if base is not None or outcome == "passed":
         facts.append(
-            ("Previous release", code(base) if base else "none: this is the first release")
+            ("Previous release", code(base) if base else "none: it follows no stable release")
         )
     if "changes" in seen:
         changes = seen["changes"]
@@ -1309,8 +1418,8 @@ def retired_facts(retired, repo, single):
 
 
 def first_release(proposal):
-    """The base release fact of a first release: none, and any released candidate it rises
-    above, or the tag with no published release it steps past or waits on."""
+    """The base release fact with no previous release: none, and any released candidate the
+    first release rises above, or the tag with no published release it steps past or waits on."""
     if proposal.get("unpublished"):
         return (
             f"none published: the next version steps past {code(proposal['unpublished'])}, which "
@@ -1324,10 +1433,10 @@ def first_release(proposal):
     above = proposal.get("above")
     if above:
         return (
-            f"none yet: this is the first release, and it rises above {code(above)}, a candidate "
-            "already released"
+            "none yet: no version is tagged, candidates aside, and the first release rises "
+            f"above {code(above)}, a candidate already released"
         )
-    return "none yet: this is the first release"
+    return "none yet: no version is tagged, candidates aside"
 
 
 def script_source():

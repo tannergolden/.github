@@ -40,6 +40,17 @@ class Format(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "Semantic Versioning"):
                 check(tag)
 
+    def test_a_tag_holds_no_build_metadata(self):
+        for tag in ("v1.4.0+20261217", "v1.4.0+sha.3d1f5b7", "v1.4.0-rc.1+build.1"):
+            with self.subTest(tag=tag):
+                with self.assertRaises(rv.Refused) as refused:
+                    check(tag, ["v1.3.0"])
+                self.assertEqual(
+                    str(refused.exception),
+                    f"{tag} holds build metadata, the part from its +, but a tag is the version "
+                    f"alone, such as {tag.split('+')[0]}.",
+                )
+
     def test_a_pre_release_is_a_numbered_candidate(self):
         for tag in ("v0.1.0-beta.1", "v0.1.0-rc", "v0.1.0-rc.0", "v0.1.0-rc.1.1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "-rc.N"):
@@ -70,6 +81,21 @@ class FirstRelease(unittest.TestCase):
         with self.assertRaisesRegex(rv.Refused, "v0.1.1 is not above v1.0.0-rc.1"):
             check("v0.1.1", ["v0.1.0", "v1.0.0-rc.1"], released=["v1.0.0-rc.1"])
 
+    def test_a_first_release_s_notes_start_at_its_first_released_candidate(self):
+        # GitHub might start them at the last candidate, which holds the same code.
+        existing = ["v1.0.0-rc.1", "v1.0.0-rc.2", "v1.0.0-rc.3"]
+        self.assertEqual(check("v1.0.0", existing)["notes-start"], "v1.0.0-rc.1")
+        released = ["v1.0.0-rc.2", "v1.0.0-rc.3"]
+        self.assertEqual(check("v1.0.0", existing, released)["notes-start"], "v1.0.0-rc.2")
+        # A candidate's notes, and a first release with no candidate, start where GitHub chooses.
+        self.assertEqual(check("v1.0.0-rc.4", existing)["notes-start"], "")
+        self.assertEqual(check("v0.1.0")["notes-start"], "")
+        # After a release, every tag's notes start at it.
+        for tag in ("v1.1.0", "v1.1.0-rc.2"):
+            with self.subTest(tag=tag):
+                outputs = check(tag, ["v1.0.0", "v1.1.0-rc.1"])
+                self.assertEqual(outputs["notes-start"], "v1.0.0")
+
     def test_after_a_released_1_0_0_candidate_the_refusal_offers_v1_0_0_alone(self):
         for tag in ("v1.1.0", "v2.0.0-rc.1"):
             with self.subTest(tag=tag):
@@ -83,6 +109,26 @@ class FirstRelease(unittest.TestCase):
         # A 0.1.0 candidate leaves both open.
         with self.assertRaisesRegex(rv.Refused, "which is v0.1.0, or v1.0.0 when"):
             check("v0.2.0", ["v0.1.0-rc.1"])
+
+    def test_a_first_release_on_a_commit_with_one_parent_is_on_a_branch_it_came_from(self):
+        # With no release yet there is nothing to hotfix, so such a commit is a squashed or
+        # rebased promotion unless the pre-release branch or the default branch holds it.
+        with self.assertRaises(rv.Refused) as refused:
+            check("v0.1.0", hotfix=True, upstream=lambda: False)
+        self.assertEqual(
+            str(refused.exception),
+            "v0.1.0 would be the first release, but its commit has a single parent, as a squashed "
+            "or rebased promotion leaves. Promote with a merge commit, and tag that merge commit.",
+        )
+        self.assertEqual(check("v0.1.0", hotfix=True, upstream=lambda: True)["bump"], "first")
+        # A merge commit, a later release and a candidate ask nothing of the branches.
+        for tag, existing, hotfix in (
+            ("v0.1.0", [], False),
+            ("v0.1.1", ["v0.1.0"], True),
+            ("v0.1.0-rc.1", [], True),
+        ):
+            with self.subTest(tag=tag):
+                check(tag, existing, hotfix=hotfix, upstream=lambda: self.fail("asked"))
 
     def test_a_refused_first_tag_that_stays_is_followed_by_the_next_version(self):
         outputs = check("v0.1.1", ["v0.1.0"], released=[])
@@ -99,6 +145,20 @@ class Order(unittest.TestCase):
     def test_a_candidate_of_a_released_version_is_refused(self):
         with self.assertRaisesRegex(rv.Refused, "not above v0.2.0"):
             check("v0.2.0-rc.3", ["v0.1.0", "v0.2.0-rc.1", "v0.2.0"])
+
+    def test_a_released_version_is_never_reused(self):
+        # Build metadata leaves the version the same, so a tag released with it, from before the
+        # check refused it, ranks equal to the version alone: equal is not above.
+        with self.assertRaises(rv.Refused) as refused:
+            check("v1.2.0", ["v1.1.0", "v1.2.0+build.1"])
+        self.assertEqual(
+            str(refused.exception),
+            "v1.2.0 is not above v1.2.0+build.1, which is released already. A version only grows, "
+            "and is never reused.",
+        )
+        # A tag with build metadata of its own is refused for that first.
+        with self.assertRaisesRegex(rv.Refused, "v1.2.0\\+build.2 holds build metadata"):
+            check("v1.2.0+build.2", ["v1.1.0", "v1.2.0"])
 
     def test_a_hotfix_may_sit_below_a_later_version_s_released_candidate(self):
         existing = ["v1.2.0", "v1.3.0-rc.1"]
@@ -160,6 +220,19 @@ class Candidates(unittest.TestCase):
         self.assertEqual(compared, ["v0.2.0-rc.2"])
         check("v0.2.0", existing, same_tree=lambda name: True)
 
+    def test_a_release_holds_the_last_candidate_s_commit(self):
+        # A squashed or rebased promotion copies the candidate's tree, but not its commit.
+        existing = ["v0.1.0", "v0.2.0-rc.1", "v0.2.0-rc.2"]
+        held = []
+        with self.assertRaises(rv.Refused) as refused:
+            check("v0.2.0", existing, holds=lambda name: held.append(name) or False)
+        self.assertEqual(
+            str(refused.exception),
+            "v0.2.0 does not hold the commit v0.2.0-rc.2 was tagged on, as when its promotion was "
+            "squashed or rebased. Promote with a merge commit, and tag that merge commit.",
+        )
+        self.assertEqual(held, ["v0.2.0-rc.2"])
+
     def test_only_a_released_candidate_is_compared(self):
         existing = ["v0.1.0", "v0.2.0-rc.1", "v0.2.0-rc.2"]
         compared = []
@@ -181,6 +254,18 @@ class Hotfixes(unittest.TestCase):
         for tag in ("v0.3.0", "v1.0.0"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rv.Refused, "tag v0.2.1"):
                 check(tag, ["v0.1.0", "v0.2.0"], hotfix=True)
+
+    def test_a_squashed_promotion_is_no_hotfix(self):
+        # Its commit has a single parent, as a hotfix's has, but it holds the candidate's code. The
+        # hotfix rule would ask for a patch, which would then pass, so the commit is checked first.
+        existing = ["v0.1.0", "v0.2.0-rc.1"]
+        with self.assertRaisesRegex(rv.Refused, "v0.2.0 does not hold the commit v0.2.0-rc.1"):
+            check("v0.2.0", existing, hotfix=True, holds=lambda name: False)
+        # A hotfix changes the code, so one tagged with the candidate's version gets that rule.
+        with self.assertRaisesRegex(
+            rv.Refused, "on a hotfix, which is a patch release: tag v0.1.1"
+        ):
+            check("v0.2.0", existing, hotfix=True, same_tree=lambda name: False)
 
 
 def titles(*messages):
@@ -379,7 +464,8 @@ class Propose(unittest.TestCase):
         self.assertEqual((nothing["tag"], nothing["required"]), (None, "none"))
 
     def test_a_highest_tag_with_no_release_it_can_see_holds_the_version(self):
-        # v1.1.0's release is a draft, which the tag check counts and the preview cannot see.
+        # v1.1.0's release is a draft with notes, which the tag check counts and the preview
+        # cannot see.
         feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
         for kind in ("candidate", "release", "hotfix"):
             with self.subTest(kind=kind):
@@ -391,7 +477,9 @@ class Propose(unittest.TestCase):
                         "v1.1.0 is the highest version tag, but it has no published release."
                     )
                 )
-                self.assertIn("If the release of v1.1.0 is a draft, publish it", waiting["problem"])
+                self.assertIn(
+                    "If the release of v1.1.0 is a draft with notes, publish it", waiting["problem"]
+                )
         # Measured from v1.0.0, v1.1.1-rc.1 is a minor step. The check that sees the draft
         # measures from v1.1.0 and refuses it, while a check with v1.1.0 refused accepts it.
         waiting = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes=feature)
@@ -411,8 +499,8 @@ class Propose(unittest.TestCase):
         self.assertEqual((nothing["required"], nothing["problem"]), ("none", None))
 
     def test_a_highest_candidate_with_no_release_it_can_see_holds_the_version(self):
-        # v1.0.0-rc.1's release is a draft, so the first release is v1.0.0, and v0.1.0-rc.1
-        # falls below it.
+        # v1.0.0-rc.1's release is a draft with notes, so the first release is v1.0.0, and
+        # v0.1.0-rc.1 falls below it.
         first = propose("candidate", ["v1.0.0-rc.1"], [])
         self.assertEqual((first["tag"], first["waits"]), (None, "v1.0.0-rc.1"))
         self.assertTrue(
@@ -426,12 +514,12 @@ class Propose(unittest.TestCase):
         # it with.
         self.assertIn("refused v1.0.0-rc.1, delete the tag. The next run", first["problem"])
         self.assertEqual(propose("candidate", ["v1.0.0-rc.1"])["tag"], "v1.0.0-rc.2")
-        # v1.1.0-rc.1's release is a draft, and the pre-release branch moved on from it.
+        # The pre-release branch moved on from v1.1.0-rc.1, whose release is a draft with notes.
         feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
         existing = ["v1.0.0", "v1.1.0-rc.1"]
         moved = propose("release", existing, ["v1.0.0"], changes=feature, same_tree=lambda n: False)
         self.assertEqual((moved["tag"], moved["waits"]), (None, "v1.1.0-rc.1"))
-        self.assertIn("If the release of v1.1.0-rc.1 is a draft, publish it", moved["problem"])
+        self.assertIn("v1.1.0-rc.1 is a draft with notes, publish it", moved["problem"])
         self.assertIn("keep it and tag v1.1.0, the next version past it", moved["problem"])
         kwargs = {"same_tree": lambda name: False, "changes_since": lambda name: feature}
         with self.assertRaisesRegex(rv.Refused, "v1.1.0 does not hold the code v1.1.0-rc.1"):
@@ -449,18 +537,21 @@ class Propose(unittest.TestCase):
             check("v1.1.0-rc.2", existing, released, changes_since=lambda name: feature)
 
     def test_the_note_names_no_tag_to_keep_while_another_tag_could_refuse_it(self):
-        # v1.1.0's release is a draft, and v1.1.1-rc.1, which the note gave before, was refused.
-        # The check measures from v1.1.0 and refuses v1.1.1-rc.2, so the note waits on v1.1.0.
+        # v1.1.0's release is a draft with notes, and v1.1.1-rc.1, which the note gave before, was
+        # refused. The check measures from v1.1.0 and refuses v1.1.1-rc.2, so the note waits on it.
         feature = [rv.Change("feat(x): ✨ a", ("semver: minor",))]
         existing = ["v1.0.0", "v1.1.0", "v1.1.1-rc.1"]
         waiting = propose("candidate", existing, ["v1.0.0"], changes=feature)
         self.assertEqual((waiting["tag"], waiting["waits"]), (None, "v1.1.0"))
-        self.assertIn("If the release of v1.1.0 is a draft, publish it.", waiting["problem"])
+        self.assertIn(
+            "If the release of v1.1.0 is a draft with notes, publish it.", waiting["problem"]
+        )
         self.assertNotIn("keep it", waiting["problem"])
         with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.2 is a patch one"):
             check("v1.1.1-rc.2", existing, ["v1.0.0", "v1.1.0"], changes_since=lambda n: feature)
-        # v2.0.0's release is a draft, and v2.1.0 was refused: kept, v2.1.1-rc.1 would still fall
-        # short of the breaking change since v2.0.0, so the note names no tag to keep it with.
+        # v2.0.0's release is a draft with notes, and v2.1.0 was refused: kept, v2.1.1-rc.1 would
+        # still fall short of the breaking change since v2.0.0, so the note names no tag to keep
+        # v2.1.0 with.
         breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
         existing = ["v1.0.0", "v2.0.0", "v2.1.0"]
         waiting = propose("candidate", existing, ["v1.0.0"], changes=breaking)
@@ -468,8 +559,8 @@ class Propose(unittest.TestCase):
         self.assertIn("refused v2.1.0, delete the tag. The next run", waiting["problem"])
         with self.assertRaisesRegex(rv.Refused, "major release, but v2.1.1-rc.1 is a minor one"):
             check("v2.1.1-rc.1", existing, ["v1.0.0", "v2.0.0"], changes_since=lambda n: breaking)
-        # With no previous release, any other such tag could refuse it: v0.2.0-rc.1's draft
-        # refuses v0.1.1.
+        # With no previous release, any other such tag could refuse it: v0.2.0-rc.1's draft with
+        # notes refuses v0.1.1.
         hotfix = propose("hotfix", ["v0.1.0", "v0.2.0-rc.1"], [])
         self.assertEqual((hotfix["tag"], hotfix["waits"]), (None, "v0.1.0"))
         self.assertIn("refused v0.1.0, delete the tag. The next run", hotfix["problem"])
@@ -485,8 +576,8 @@ class Propose(unittest.TestCase):
         check("v1.2.1-rc.1", existing, drafts, changes_since=lambda name: feature)
 
     def test_the_highest_tag_candidates_aside_and_a_hotfix_s_own_candidate_hold_it_too(self):
-        # v1.0.0's release is a draft below v1.1.0-rc.1's published one. The check measures the
-        # breaking change from v1.0.0, and calls for a major release.
+        # v1.0.0's release is a draft with notes below v1.1.0-rc.1's published one. The check
+        # measures the breaking change from v1.0.0, and calls for a major release.
         breaking = [rv.Change("feat(x)!: ✨ a", ("semver: major",))]
         existing = ["v0.9.0", "v1.0.0", "v1.1.0-rc.1"]
         stable = propose("candidate", existing, ["v0.9.0", "v1.1.0-rc.1"], changes=breaking)
@@ -567,11 +658,15 @@ class Note(unittest.TestCase):
         self.assertIn("| ci\\(x\\): 👷 c | none, by its title |", text)
 
     def test_a_release_and_a_hotfix_are_tagged_on_the_release_branch(self):
-        for kind, what in (("release", "a release"), ("hotfix", "a patch release")):
+        merge = (
+            " Merge it with a merge commit: choose Create a merge commit from the merge button's "
+            "menu."
+        )
+        for kind, what in (("release", f"a release.{merge}"), ("hotfix", "a patch release.")):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v1.0.0"]), BRANCHES)
                 self.assertIn(
-                    f"makes {what}. Once it merges, tag the commit it leaves on `Release`", text
+                    f"makes {what} Once it merges, tag the commit it leaves on `Release`", text
                 )
                 self.assertIn("git switch Release\n", text)
 
@@ -606,7 +701,11 @@ class Note(unittest.TestCase):
                 text = rv.note(propose("release", ["v1.0.0"], changes=unshipped), BRANCHES)
                 self.assertIn(f"Every change since `v1.0.0` {says} labeled `semver: none`", text)
         first = rv.note(propose("candidate"), BRANCHES)
-        self.assertIn("This is the first release: `v0.1.0`, or `v1.0.0`", first)
+        self.assertIn(
+            "No version is tagged yet, candidates aside, so no change is counted. The first "
+            "release is `v0.1.0`, or `v1.0.0`",
+            first,
+        )
         waiting = rv.note(propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"]), BRANCHES)
         self.assertIn(
             "### ⚠️ No version yet\n\nv1.1.0 is the highest version tag, but it has no published "
@@ -648,22 +747,22 @@ class Note(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v0.1.0"], []), BRANCHES)
                 self.assertIn(past, text)
-                self.assertNotIn("This is the first release", text)
+                self.assertNotIn("The first release is", text)
         # Below a candidate whose release is published, the note does not say no release is.
         text = rv.note(propose("candidate", ["v0.1.0", "v0.2.0-rc.1"], ["v0.2.0-rc.1"]), BRANCHES)
         self.assertIn(past, text)
         self.assertNotIn("No release is published", text)
 
     def test_a_note_that_waits_on_a_candidate_names_no_first_release(self):
-        # v1.0.0-rc.1's release is a draft, or it was refused: the first version is v1.0.0, or
-        # v0.1.0 too.
+        # v1.0.0-rc.1's release is a draft with notes, or it was refused: the first version is
+        # v1.0.0, or v0.1.0 too.
         text = rv.note(propose("candidate", ["v1.0.0-rc.1"], []), BRANCHES)
         self.assertIn(
             "Only candidates are tagged yet, so no change is counted. The first version waits on "
             "`v1.0.0-rc.1`, which has no published release.",
             text,
         )
-        self.assertNotIn("This is the first release", text)
+        self.assertNotIn("The first release is", text)
         # With v1.0.0-rc.1's release published and v1.0.0-rc.2's not, a release waits on rc.2,
         # and the note does not say no release is published.
         tags = ["v1.0.0-rc.1", "v1.0.0-rc.2"]
@@ -680,8 +779,8 @@ class Note(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = rv.note(propose(kind, ["v1.0.0-rc.1"]), BRANCHES)
                 self.assertIn(
-                    "This is the first release: `v1.0.0`, since a candidate of it is released "
-                    "already.",
+                    "No version is tagged yet, candidates aside, so no change is counted. The "
+                    "first release is `v1.0.0`, since a candidate of it is released already.",
                     text,
                 )
                 self.assertNotIn("v0.1.0", text)
@@ -701,8 +800,10 @@ class Repository(unittest.TestCase):
         self.git("branch", "Preview")
         self.git("branch", "Release")
         self.released = set()
-        # Releases still drafts: the check's token lists them, and the preview's does not.
+        # Releases still drafts: the check's token lists them, and the preview's does not. Each
+        # the release job made or filled in has notes, and a build's that it never filled has none.
         self.drafts = set()
+        self.empty_drafts = set()
         # The note each pull request carries, from every run of the preview so far.
         self.posted = {}
         self.pulls = {}
@@ -740,6 +841,12 @@ class Repository(unittest.TestCase):
         self.git("switch", "-q", target)
         self.git("merge", "-q", "--no-ff", "-m", f"chore(release): promote {source}", source)
 
+    def squash(self, source, target):
+        # A promotion squashed into one commit: a merge's tree, with a single parent.
+        self.git("switch", "-q", target)
+        self.git("merge", "-q", "--squash", source)
+        self.git("commit", "-q", "-m", f"chore(release): promote {source}")
+
     def tag(self, name, branch):
         self.git("tag", name, branch)
 
@@ -757,6 +864,7 @@ class Repository(unittest.TestCase):
         prerelease_branch="Preview",
         shipped="",
         no_release=None,
+        default_branch="Development",
     ):
         self.push()
         out = Path(self.dir.name + "-output")
@@ -767,6 +875,7 @@ class Repository(unittest.TestCase):
             "REPOSITORY": "owner/repo",
             "RELEASE_BRANCH": release_branch,
             "PRERELEASE_BRANCH": prerelease_branch,
+            "DEFAULT_BRANCH": default_branch,
             "REQUIRE_SIGNED": "false",
             "ALLOW_PRERELEASE": "true",
             "SHIPPED": shipped,
@@ -781,7 +890,11 @@ class Repository(unittest.TestCase):
 
         def api(path):
             if path.startswith("repos/owner/repo/releases"):
-                return [{"tag_name": name} for name in self.released | self.drafts]
+                return (
+                    [{"tag_name": name, "draft": False, "body": ""} for name in self.released]
+                    + [{"tag_name": name, "draft": True, "body": "notes"} for name in self.drafts]
+                    + [{"tag_name": name, "draft": True, "body": ""} for name in self.empty_drafts]
+                )
             sha = path.split("/commits/", 1)[1].split("/", 1)[0]
             return self.pulls.get(sha, [])
 
@@ -907,7 +1020,13 @@ class Repository(unittest.TestCase):
         code, log, outputs = self.run_main("v0.2.0-rc.1")
         self.assertEqual(code, 0, log)
         self.assertEqual(
-            outputs, {"version": "0.2.0-rc.1", "previous-tag": "v0.1.0", "bump": "minor"}
+            outputs,
+            {
+                "version": "0.2.0-rc.1",
+                "previous-tag": "v0.1.0",
+                "bump": "minor",
+                "notes-start": "v0.1.0",
+            },
         )
 
     def test_a_hotfix_holds_the_next_candidate_until_it_is_merged_back(self):
@@ -955,6 +1074,23 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs["bump"], "minor")
 
+    def test_on_a_single_branch_a_candidate_behind_the_tip_lacks_no_hotfix(self):
+        self.commit("feat(a): ✨ one")
+        self.tag("v0.1.0", "Development")
+        code, log, _ = self.run_main("v0.1.0", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.released.add("v0.1.0")
+        self.commit("feat(a): ✨ two")
+        self.commit("fix(a): 🐛 three")
+        self.tag("v0.2.0-rc.1", "Development~1")
+        code, log, outputs = self.run_main("v0.2.0-rc.1", "Development", "Development")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["version"], "0.2.0-rc.1")
+        self.assertIn(
+            "- **Hotfixes:** none to hold, since candidates and releases share `Development`\n",
+            self.check["markdown"],
+        )
+
     def test_a_release_must_hold_what_its_candidate_held(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -966,6 +1102,173 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.1.0")
         self.assertEqual(code, 1)
         self.assertIn("does not hold the code v0.1.0-rc.1 was validated with", log)
+
+    def test_a_squashed_promotion_is_refused_and_a_merged_one_passes(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v1.0.0", "Release")
+        code, log, _ = self.run_main("v1.0.0")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "v1.0.0 does not hold the commit v1.0.0-rc.1 was tagged on, as when its promotion was "
+            "squashed or rebased.",
+            log,
+        )
+        # Promoted again with a merge commit, the release holds the candidate's commit.
+        self.promote("Preview", "Release")
+        self.git("tag", "-d", "v1.0.0")
+        self.tag("v1.0.0", "Release")
+        code, log, outputs = self.run_main("v1.0.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["version"], "1.0.0")
+
+    def test_a_squashed_patch_promotion_is_refused(self):
+        # Its single parent reads as a hotfix's, which a patch passes, so the commit decides.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("fix(a): 🐛 two")
+        self.promote("Development", "Preview")
+        self.release("v1.0.1-rc.1", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.0.1 does not hold the commit v1.0.1-rc.1 was tagged on", log)
+
+    def test_a_squashed_minor_promotion_is_refused_as_one_not_as_a_hotfix(self):
+        # The hotfix rule would ask for v1.0.1, which would then pass, so the commit comes first.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("feat(a): ✨ two")
+        self.promote("Development", "Preview")
+        self.release("v1.1.0-rc.1", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v1.1.0", "Release")
+        code, log, _ = self.run_main("v1.1.0")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.1.0 does not hold the commit v1.1.0-rc.1 was tagged on", log)
+        self.assertNotIn("tag v1.0.1", log)
+
+    def test_a_squashed_first_release_is_refused_and_a_merged_one_passes(self):
+        # With no release before it there is nothing to hotfix, and no candidate to compare.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "v0.1.0 would be the first release, but its commit has a single parent, as a squashed "
+            "or rebased promotion leaves.",
+            log,
+        )
+        self.promote("Preview", "Release")
+        self.git("tag", "-d", "v0.1.0")
+        self.tag("v0.1.0", "Release")
+        code, log, outputs = self.run_main("v0.1.0")
+        self.assertEqual(code, 0, log)
+        self.assertEqual(outputs["version"], "0.1.0")
+
+    def test_a_refused_first_release_left_in_place_leaves_the_next_tag_first(self):
+        # A refused tag may stay, but it has no release, so there is still no release to hotfix.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 1, log)
+        self.tag("v0.1.1", "Release")
+        code, log, _ = self.run_main("v0.1.1")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.1.1 would be the first release, but its commit has a single parent", log)
+
+    def test_a_patch_on_a_squash_refused_for_its_candidate_is_still_the_first_release(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.release("v1.0.0-rc.1", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v1.0.0", "Release")
+        code, log, _ = self.run_main("v1.0.0")
+        self.assertIn("v1.0.0 does not hold the commit v1.0.0-rc.1 was tagged on", log)
+        self.tag("v1.0.1", "Release")
+        code, log, _ = self.run_main("v1.0.1")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.0.1 would be the first release, but its commit has a single parent", log)
+
+    def test_a_release_branch_that_is_the_default_branch_shows_no_first_release_s_origin(self):
+        # It holds every tag on it, so only the pre-release branch can show where one came from.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.squash("Preview", "Release")
+        self.tag("v0.1.0", "Release")
+        for default in ("Release", "Development"):
+            with self.subTest(default=default):
+                code, log, _ = self.run_main("v0.1.0", default_branch=default)
+                self.assertEqual(code, 1)
+                self.assertIn("v0.1.0 would be the first release, but its commit has a single", log)
+        self.git("tag", "-d", "v0.1.0")
+        self.commit("fix(a): 🐛 two", branch="Preview")
+        self.git("branch", "-f", "Release", "Preview")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0", default_branch="Release")
+        self.assertEqual(code, 0, log)
+
+    def test_a_first_release_on_a_commit_with_one_parent_passes_where_it_came_from(self):
+        # A release branch cut from the default branch's tip, or moved to a commit of the
+        # pre-release branch, holds that very commit, not a copy.
+        self.commit("feat(a): ✨ one")
+        self.git("branch", "-f", "Release", "Development")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 0, log)
+        self.git("tag", "-d", "v0.1.0")
+        self.commit("fix(a): 🐛 two", branch="Preview")
+        self.git("branch", "-f", "Release", "Preview")
+        self.tag("v0.1.0", "Release")
+        code, log, _ = self.run_main("v0.1.0")
+        self.assertEqual(code, 0, log)
+
+    def test_a_branch_the_remote_lacks_holds_no_commit(self):
+        history = rv.History("owner/repo", "Release")
+        self.commit("feat(a): ✨ one")
+        commit = self.git("rev-parse", "Development").strip()
+        cwd = os.getcwd()
+        os.chdir(self.path)
+        try:
+            self.push()
+            self.assertTrue(history.on_branch(commit, "Development"))
+            self.assertFalse(history.on_branch(commit, "Preview"))
+            self.git("update-ref", "-d", "refs/remotes/origin/Development")
+            self.assertFalse(history.on_branch(commit, "Development"))
+        finally:
+            os.chdir(cwd)
+
+    def test_a_git_failure_is_no_answer_to_what_holds_a_commit(self):
+        # Outside a repository git exits 128, which says nothing of the commits: the run stops.
+        history = rv.History("owner/repo", "Release")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        ceiling = {"GIT_CEILING_DIRECTORIES": str(Path(outside.name).parent)}
+        cwd = os.getcwd()
+        os.chdir(outside.name)
+        try:
+            for name, call in (
+                ("holds", lambda: history.holds("0" * 64, "v1.0.0")),
+                ("on_branch", lambda: history.on_branch("0" * 64, "Development")),
+            ):
+                with self.subTest(name), mock.patch.dict(os.environ, ceiling):
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        call()
+                    self.assertEqual(raised.exception.returncode, 128)
+        finally:
+            os.chdir(cwd)
 
     def test_the_label_of_the_pull_request_that_merged_a_commit_counts(self):
         self.commit("feat(a): ✨ one")
@@ -1167,6 +1470,28 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(outputs["previous-tag"], "v1.1.0")
 
+    def test_a_build_s_draft_with_no_notes_is_no_release(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("feat(a): ✨ two")
+        self.promote("Development", "Preview")
+        # The build drafted v1.1.0's release, and the tag was pushed off its branch, so the check
+        # refused it and the job never filled the draft in.
+        self.tag("v1.1.0", "Preview")
+        code, log, _ = self.run_main("v1.1.0")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.1.0 is not on Release", log)
+        self.empty_drafts.add("v1.1.0")
+        self.commit("fix(a): 🐛 three")
+        self.promote("Development", "Preview")
+        self.tag("v1.1.1-rc.1", "Preview")
+        code, log, outputs = self.run_main("v1.1.1-rc.1")
+        self.assertEqual(code, 0, log)
+        # Measured from v1.0.0, as if v1.1.0 had no release, and still past its number.
+        self.assertEqual((outputs["previous-tag"], outputs["bump"]), ("v1.0.0", "minor"))
+
     def test_a_released_1_0_0_candidate_is_released_as_1_0_0(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -1181,12 +1506,28 @@ class Repository(unittest.TestCase):
         self.tag("v1.0.0", "Release")
         code, log, outputs = self.run_main("v1.0.0")
         self.assertEqual(code, 0, log)
-        self.assertEqual(outputs, {"version": "1.0.0", "previous-tag": "", "bump": "first"})
+        self.assertEqual(
+            outputs,
+            {
+                "version": "1.0.0",
+                "previous-tag": "",
+                "bump": "first",
+                "notes-start": "v1.0.0-rc.1",
+            },
+        )
 
     def test_a_first_release_below_a_released_candidate_is_refused_in_the_summary(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
         self.release("v1.0.0-rc.1", "Preview")
+        # A candidate before the first release is no release itself.
+        self.assertEqual(
+            self.check["lead"],
+            "v1\\.0\\.0\\-rc\\.1 follows no stable release, so no change is counted\\.",
+        )
+        self.assertIn(
+            "#### ✅ Version check: a candidate before the first release\n", self.check["markdown"]
+        )
         self.promote("Preview", "Release")
         self.tag("v0.1.0", "Release")
         self.run_main("v0.1.0")
@@ -1202,7 +1543,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(self.check["outcome"], "passed")
         self.assertIn("#### ✅ Version check: the first release\n", self.check["markdown"])
         self.assertIn(
-            "- **Previous release:** none: this is the first release", self.check["markdown"]
+            "- **Previous release:** none: it follows no stable release", self.check["markdown"]
         )
 
     def test_after_a_released_1_0_0_candidate_the_summary_refuses_another_first_version(self):
@@ -1591,6 +1932,7 @@ class DraftNotes(unittest.TestCase):
         script, _ = step("release.yml", "release", "Summarize")
         passed = dict.fromkeys(("CHECKOUT", "SOURCE", "SCRIPT", "VERIFY", "PUBLISH"), "success")
         env = {"EVENT": "push", "REPOSITORY": "owner/repo", "TAG": "v1.0.0", "PREVIOUS": ""}
+        env["NOTES_START"] = ""
         return run(script, {**env, **passed, "RUNNER_TEMP": self.runner}).summary
 
     def add(self, name):
@@ -1611,7 +1953,7 @@ class DraftNotes(unittest.TestCase):
             "GH_TOKEN": "x",
             "REPOSITORY": "owner/repo",
             "TAG": "v1.0.0",
-            "PREVIOUS": "",
+            "NOTES_START": "",
             "DRAFT": "true",
             "DEFAULT_BRANCH": "Development",
             "RUNNER_TEMP": self.runner,
@@ -2014,7 +2356,8 @@ class PreviewSummary(unittest.TestCase):
             (
                 entry(4, propose("candidate")),
                 "### ✅ Release preview: `v0.1.0-rc.1` for #4\n",
-                "- **Base release:** none yet: this is the first release\n- **Note:** added\n",
+                "- **Base release:** none yet: no version is tagged, candidates aside\n"
+                "- **Note:** added\n",
             ),
         ]
         for note, heading, facts in cases:
@@ -2049,8 +2392,8 @@ class PreviewSummary(unittest.TestCase):
 
     def test_a_first_release_above_a_released_candidate_says_so(self):
         above = (
-            "- **Base release:** none yet: this is the first release, and it rises above "
-            "`v1.0.0-rc.1`, a candidate already released\n"
+            "- **Base release:** none yet: no version is tagged, candidates aside, and the first "
+            "release rises above `v1.0.0-rc.1`, a candidate already released\n"
         )
         release = entry(4, propose("release", ["v1.0.0-rc.1"]), "release", "Preview", "Release")
         summary = self.summary([release])
@@ -2061,7 +2404,9 @@ class PreviewSummary(unittest.TestCase):
         self.assertIn(above, candidate)
         # A released 0.1.0 candidate lifts nothing: 0.1.0 is the first release anyway.
         first = self.summary([entry(4, propose("release", ["v0.1.0-rc.1"]), "release")])
-        self.assertIn("- **Base release:** none yet: this is the first release\n", first)
+        self.assertIn(
+            "- **Base release:** none yet: no version is tagged, candidates aside\n", first
+        )
 
     def test_a_version_past_a_tag_with_no_published_release_is_no_first_release(self):
         summary = self.summary([entry(4, propose("candidate", ["v0.1.0"], []))])
@@ -2070,14 +2415,14 @@ class PreviewSummary(unittest.TestCase):
             "no published release\n",
             summary,
         )
-        self.assertNotIn("this is the first release", summary)
+        self.assertNotIn("no version is tagged", summary)
         summary = self.summary([entry(4, propose("candidate", ["v1.0.0-rc.1"], []))])
         self.assertIn(
             "- **Base release:** none published: the first version waits on `v1.0.0-rc.1`, which "
             "has no published release\n",
             summary,
         )
-        self.assertNotIn("this is the first release", summary)
+        self.assertNotIn("no version is tagged", summary)
 
     def test_a_head_that_could_not_be_fetched_gets_no_note(self):
         summary = self.summary([entry(4, unfetched=True)])
@@ -2472,6 +2817,49 @@ def inputs_of(workflow):
         text=True,
     ).stdout
     return json.loads(out)["on"]["workflow_call"]["inputs"]
+
+
+@needs_yq
+class ReleaseTagCaller(unittest.TestCase):
+    def test_a_tag_s_push_and_its_release_s_runs_never_replace_each_other(self):
+        # GitHub keeps one run of a group pending and cancels it when a newer one queues, so a
+        # caller that runs on more than one event keys its group on the event too.
+        out = subprocess.run(
+            [
+                "yq",
+                "--output-format=json",
+                ".concurrency",
+                str(WORKFLOWS / ".github-release-tag.yml"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        concurrency = json.loads(out)
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}",
+        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_a_tag_s_discussion_posts_jobs_go_one_at_a_time(self):
+        # Both events' runs can post for the tag, so the later job finds the earlier one's post.
+        out = subprocess.run(
+            [
+                "yq",
+                "--output-format=json",
+                '.jobs["discussion-posts"].concurrency',
+                str(WORKFLOWS / ".github-release-tag.yml"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        concurrency = json.loads(out)
+        self.assertEqual(
+            concurrency["group"], "${{ github.workflow }}-discussion-posts-${{ github.ref }}"
+        )
+        self.assertIs(concurrency["cancel-in-progress"], False)
 
 
 @needs_yq
