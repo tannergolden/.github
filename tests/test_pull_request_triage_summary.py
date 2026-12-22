@@ -628,7 +628,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         routes = [
             *routes,
             route(r"/issues/7/labels$", [{"name": name} for name in current]),
-            route(r"^graphql$", ISSUES),
+            route(r"^graphql$", ISSUES, method="POST"),
             route(r"/issues/7/labels/", method="DELETE"),
             route(r"/issues/7/labels$", method="POST"),
             *([] if missing else [route(r"repos/owner/repo/labels/")]),
@@ -680,7 +680,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Retitled from:** feat: ✨ drop the old flag", result.summary)
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_breaking_change_footer_with_a_hyphen_counts_too(self):
         # Conventional Commits and the release script take either form of the footer.
@@ -718,7 +718,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             "- Add `type: feature`\n- Remove `semver: patch`\n- Remove `type: bug`\n",
             result.summary,
         )
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_title_that_is_no_conventional_commit_changes_nothing(self):
         result = self.label(["semver: patch"], TITLE="Update things")
@@ -731,7 +731,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             )
         )
         self.assertIn("- **Labels now:** `semver: patch`", result.summary)
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_promotion_takes_only_the_promotion_label(self):
         result = self.label([], HEAD_REF="Development")
@@ -837,7 +837,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
 
     def test_unreadable_closing_issues_are_unknown(self):
-        result = self.label([], route(r"^graphql$", status=1, stderr="gh: HTTP 502"))
+        result = self.label([], route(r"^graphql$", method="POST", status=1, stderr="gh: HTTP 502"))
         self.assertIn("- **From closing issues:** unknown: they could not be read", result.summary)
         self.assertIn(
             f"- The issues [#7]({PULL}/7) closes could not be read, so it takes no label from "
@@ -1165,7 +1165,9 @@ class TypeAndSemverLabels(unittest.TestCase):
             "labels": {"nodes": [{"name": name} for name in names]},
         }
         closes = {"closingIssuesReferences": {"nodes": [issue]}}
-        issues = route(r"^graphql$", {"data": {"repository": {"pullRequest": closes}}})
+        issues = route(
+            r"^graphql$", {"data": {"repository": {"pullRequest": closes}}}, method="POST"
+        )
         result = self.schedule([pull(1)], extra=[issues], INHERITED="area:")
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(commands(result.log), [])

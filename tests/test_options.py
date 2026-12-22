@@ -39,7 +39,7 @@ def repository_sections(summary):
 class Scope(unittest.TestCase):
     def test_every_repository_runs_when_none_is_named(self):
         m = load()
-        code, summary, _ = run_main(m, Account(m))
+        code, summary, _ = run_main(m, Account())
         self.assertEqual(
             repository_sections(summary),
             [f"{OWNER}/b", f"{OWNER}/a", "private repository 1", "Set by hand"],
@@ -49,7 +49,7 @@ class Scope(unittest.TestCase):
 
     def test_named_repositories_limit_the_run(self):
         m = load(repositories=f"{OWNER}/a, private repository 1")
-        account = Account(m)
+        account = Account()
         code, summary, _ = run_main(m, account)
         self.assertEqual(
             repository_sections(summary), [f"{OWNER}/a", "private repository 1", "Set by hand"]
@@ -60,13 +60,13 @@ class Scope(unittest.TestCase):
 
     def test_a_bare_name_matches_in_any_case(self):
         m = load(repositories="B")
-        code, summary, _ = run_main(m, Account(m))
+        code, summary, _ = run_main(m, Account())
         self.assertEqual(repository_sections(summary), [f"{OWNER}/b", "Set by hand"])
         self.assertEqual(code, 0)
 
     def test_a_name_that_matches_nothing_stops_before_any_read(self):
         m = load(repositories=f"{OWNER}/a, nope")
-        account = Account(m)
+        account = Account()
         code, summary, _ = run_main(m, account)
         # The input names a repository too, so the error names only the entry that matches none.
         self.assertEqual(
@@ -81,7 +81,7 @@ class Scope(unittest.TestCase):
         for entry in ("secret", f"{OWNER}/secret", "SECRET"):
             with self.subTest(entry=entry):
                 m = load(repositories=f"{OWNER}/b, {entry}")
-                account = Account(m, names=("b", "secret"), private=("secret",))
+                account = Account(names=("b", "secret"), private=("secret",))
                 code, summary, log = run_main(m, account)
                 self.assertEqual(
                     code,
@@ -100,7 +100,7 @@ class Scope(unittest.TestCase):
         # Set in a step's env: block, the runner would print it in the public log.
         with mock.patch.dict(os.environ, {"REPOSITORIES": f"{OWNER}/b"}):
             m = load(repositories=f"{OWNER}/a")
-            code, summary, _ = run_main(m, Account(m))
+            code, summary, _ = run_main(m, Account())
         self.assertEqual(repository_sections(summary), [f"{OWNER}/a", "Set by hand"])
         self.assertEqual(code, 0)
 
@@ -108,7 +108,7 @@ class Scope(unittest.TestCase):
 class Summary(unittest.TestCase):
     def test_a_dry_run_says_so_and_lists_what_is_set_by_hand(self):
         m = load()
-        code, summary, _ = run_main(m, Account(m, names=("a",), private=()))
+        code, summary, _ = run_main(m, Account(names=("a",), private=()))
         self.assertTrue(
             summary.startswith("## Repository settings\n\nDry run: nothing was changed.\n")
         )
@@ -121,23 +121,23 @@ class Summary(unittest.TestCase):
         # Dependency Management leaves the preset off, since it would also dismiss a package
         # malicious in every version, and GitHub offers no API for Dependabot's rules.
         m = load()
-        _, summary, _ = run_main(m, Account(m, names=("a",), private=()))
+        _, summary, _ = run_main(m, Account(names=("a",), private=()))
         by_hand = summary.split("### Set by hand\n\n", 1)[1]
         self.assertIn("'Dismiss package malware alerts'", by_hand)
         self.assertIn("kept off in every repository (Dependency Management)", by_hand)
 
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
-        code, summary, _ = run_main(m, Account(m, names=("a",), private=()))
+        code, summary, _ = run_main(m, Account(names=("a",), private=()))
         self.assertTrue(summary.startswith("## Repository settings\n\nApplied.\n"))
         self.assertEqual(code, 0)
 
     def test_a_repository_in_line_says_so_and_the_run_passes(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = (200, in_line_rulesets(m))
-        routes["labels"] = (200, in_line_labels(m))
-        code, summary, _ = run_main(m, Account(m, names=("a",), private=(), routes=routes))
+        routes["rulesets"] = (200, in_line_rulesets())
+        routes["labels"] = (200, in_line_labels())
+        code, summary, _ = run_main(m, Account(names=("a",), private=(), routes=routes))
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
         # The fake repository has no workflows, so this note is the one line left.
         self.assertEqual(
@@ -150,7 +150,7 @@ class Summary(unittest.TestCase):
     def test_archived_repositories_and_forks_are_skipped_unread(self):
         m = load()
         account = Account(
-            m, names=("old", "copy"), private=(), skipped={"old": "archived", "copy": "fork"}
+            names=("old", "copy"), private=(), skipped={"old": "archived", "copy": "fork"}
         )
         code, summary, _ = run_main(m, account)
         self.assertIn(f"### {OWNER}/old\n\nSkipped: archived, so read-only.", summary)
@@ -164,7 +164,7 @@ class Summary(unittest.TestCase):
 class Failures(unittest.TestCase):
     def test_one_unreadable_repository_leaves_the_rest_running_and_fails_the_run(self):
         m = load()
-        code, summary, log = run_main(m, Account(m, failing=("a",)))
+        code, summary, log = run_main(m, Account(failing=("a",)))
         self.assertEqual(code, 1)
         self.assertIn(f"### {OWNER}/a\n\n- ❌ could not read it (0)", summary)
         self.assertIn(f"### {OWNER}/b\n", summary)
@@ -173,7 +173,7 @@ class Failures(unittest.TestCase):
 
     def test_without_a_token_nothing_is_read(self):
         m = load()
-        account = Account(m)
+        account = Account()
         code, summary, _ = run_main(m, account, token="")
         self.assertIn("holds no REPOSITORY_SETTINGS_TOKEN", code)
         self.assertEqual(account.fake.calls, [])
@@ -186,7 +186,7 @@ class PrivateNames(unittest.TestCase):
     def setUp(self):
         self.m = load()
         _, self.summary, self.log = run_main(
-            self.m, Account(self.m, names=("b", "secret"), private=("secret",))
+            self.m, Account(names=("b", "secret"), private=("secret",))
         )
 
     def test_the_summary_uses_its_number(self):
@@ -210,7 +210,7 @@ class PrivateNames(unittest.TestCase):
             403,
             {"message": "Upgrade to GitHub Pro or make Hollow-Quince public"},
         )
-        account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",), routes=routes)
+        account = Account(names=("Hollow-Quince",), private=("Hollow-Quince",), routes=routes)
         code, summary, log = run_main(m, account)
         self.assertIn(
             "- ❌ could not read the Actions permissions: 404 Could not resolve to a Repository "
@@ -243,7 +243,7 @@ jobs:
         for refused, said in ((False, f"- Did {line}\n"), (True, f"- ❌ {line}: 500 x\n")):
             with self.subTest(refused=refused):
                 m = load(apply=True)
-                account = Account(m, names=("Hollow-Quince",), private=("Hollow-Quince",))
+                account = Account(names=("Hollow-Quince",), private=("Hollow-Quince",))
                 account.fake.files = {
                     f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}": workflow
                 }
@@ -285,7 +285,7 @@ class RemoveRulesets(unittest.TestCase):
 
     def test_a_dry_run_lists_only_the_four_rulesets_it_removes(self):
         m = load(repositories="a", remove=True)
-        account = Account(m, routes=remove_routes())
+        account = Account(routes=remove_routes())
         code, summary, _ = run_main(m, account)
         for name in set(OURS) - {"Release tags"}:
             self.assertIn(f"- Would delete ruleset '{name}'\n", summary)
@@ -298,7 +298,7 @@ class RemoveRulesets(unittest.TestCase):
 
     def test_it_reads_no_other_setting(self):
         m = load(repositories="a", remove=True)
-        account = Account(m, routes=remove_routes())
+        account = Account(routes=remove_routes())
         run_main(m, account)
         read = sorted({path for _, path, _ in account.fake.calls})
         self.assertEqual(
@@ -308,7 +308,7 @@ class RemoveRulesets(unittest.TestCase):
 
     def test_applying_deletes_only_those_four(self):
         m = load(repositories="a", remove=True, apply=True)
-        account = Account(m, routes=remove_routes())
+        account = Account(routes=remove_routes())
         code, summary, _ = run_main(m, account)
         deleted = sorted(
             path.rsplit("/", 1)[1]
@@ -321,7 +321,7 @@ class RemoveRulesets(unittest.TestCase):
 
     def test_a_repository_with_none_of_them_says_so(self):
         m = load(repositories="a", remove=True)
-        code, summary, _ = run_main(m, Account(m))
+        code, summary, _ = run_main(m, Account())
         self.assertIn("- Holds none of these rulesets.\n", summary)
         self.assertEqual(code, 0)
 
@@ -329,7 +329,7 @@ class RemoveRulesets(unittest.TestCase):
         m = load(repositories="a", remove=True)
         routes = base_routes()
         routes["rulesets"] = (403, {"message": "Forbidden"})
-        code, summary, _ = run_main(m, Account(m, routes=routes))
+        code, summary, _ = run_main(m, Account(routes=routes))
         self.assertIn("- ❌ could not read rulesets: 403 Forbidden\n", summary)
         self.assertEqual(code, 1)
 

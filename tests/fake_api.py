@@ -6,7 +6,6 @@ then puts the environment back.
 """
 
 import contextlib
-import copy
 import importlib.util
 import io
 import json
@@ -99,19 +98,339 @@ def base_routes():
     }
 
 
-def in_line_labels(module):
-    """The shared labels exactly as the script sets them."""
-    return [{"name": n, "color": c, "description": d} for n, c, d in module.LABELS]
+# The Shared Labels of Repository Labels, as name, color and description, with the two changes
+# Labels.md gives: question described by what adding it does, and accessibility darkened. They are
+# written out here, not taken from the script, so a change to a label the run sets in every
+# repository fails a test.
+SHARED_LABELS = [
+    (
+        "priority: critical",
+        "b60205",
+        "🚨 Urgent. Production outage, severe crash, or security breach. "
+        "Must be fixed immediately.",
+    ),
+    (
+        "priority: high",
+        "d93f0b",
+        "🛑 Blocking. Blocks a release or significant functionality. Needs attention very soon.",
+    ),
+    (
+        "priority: medium",
+        "fbca04",
+        "🟡 Normal. Standard scheduled work. Important but does not block a release.",
+    ),
+    (
+        "priority: low",
+        "0e8a16",
+        "🟢 Optional. Nice-to-have features or cosmetic tweaks. Pick up when time permits.",
+    ),
+    (
+        "semver: major",
+        "b60205",
+        "💥 Breaking Change. Incompatible API changes. Bumps MAJOR version.",
+    ),
+    (
+        "semver: minor",
+        "1d76db",
+        "🎉 New Feature. Backward-compatible functionality. Bumps MINOR version.",
+    ),
+    ("semver: patch", "0e8a16", "🩹 Bug Fix. Backward-compatible fix. Bumps PATCH version."),
+    (
+        "semver: none",
+        "bfdadc",
+        "👻 Internal. Changes to tests, CI, or docs that do not require a version bump.",
+    ),
+    (
+        "risk: critical",
+        "b60205",
+        "☢️ Extremely high risk. Likely to cause outages or break core functionality.",
+    ),
+    (
+        "risk: high",
+        "d93f0b",
+        "🔥 High chance of side effects. Requires extensive regression testing.",
+    ),
+    (
+        "risk: medium",
+        "fbca04",
+        "🌩️ Moderate risk. Changes logic that could impact other components.",
+    ),
+    ("risk: low", "0e8a16", "🌤️ Minimal risk. Unlikely to cause regressions or side effects."),
+    (
+        "risk: none",
+        "c2e0c6",
+        "🏳️ Zero risk. Changes to documentation, comments, or formatting only.",
+    ),
+    (
+        "status: needs triage",
+        "f9d0c4",
+        "🔍 New issue waiting for a maintainer to validate and categorize it.",
+    ),
+    ("status: ready", "0e8a16", "✅ Triaged and specified; ready for someone to pick up."),
+    (
+        "status: needs info",
+        "f7c6c7",
+        "🗣️ Waiting on the author for details; a reply un-sticks it, silence lets it go stale.",
+    ),
+    ("status: in progress", "c5def5", "🏗️ A contributor is actively working on this task."),
+    (
+        "status: needs review",
+        "bfd4f2",
+        "👀 Code is written and the Pull Request is waiting for peer review.",
+    ),
+    (
+        "status: blocked",
+        "e99695",
+        "⛔ Work cannot proceed due to external factors or dependencies.",
+    ),
+    ("status: on hold", "fbca04", "⏸️ Intentionally paused; work is deferred for now."),
+    (
+        "status: conflict",
+        "d93f0b",
+        "🔀 The pull request has merge conflicts that must be resolved.",
+    ),
+    (
+        "status: stale",
+        "fef2c0",
+        "🕸️ Inactive for a long period; will be closed if no further activity occurs.",
+    ),
+    (
+        "status: awaiting release",
+        "5319e7",
+        "🚢 Merged and waiting for the next release; the fix exists but is not published yet.",
+    ),
+    ("ci: failure", "b60205", "🚨 A core workflow is failing on a long-lived branch."),
+    (
+        "size: extra small",
+        "c2e0c6",
+        "🐜 Tiny change. Fewer than 10 changed lines, such as a typo or a one-line fix.",
+    ),
+    ("size: small", "0e8a16", "🔹 Small change. 10 to 49 changed lines."),
+    ("size: medium", "fbca04", "🔶 Medium change. 50 to 199 changed lines."),
+    (
+        "size: large",
+        "d93f0b",
+        "🟥 Large change. 200 or more changed lines, within what one pull request may hold.",
+    ),
+    (
+        "size: extra large",
+        "b60205",
+        "🦕 Too large. More changed lines than one pull request may hold; split it.",
+    ),
+    ("type: security", "b60205", "🔒 Security fixes, patches, or vulnerability resolution."),
+    ("type: tests", "c2e0c6", "🧪 Adding, updating, or fixing unit/integration/E2E tests."),
+    ("type: documentation", "0052cc", "📚 Improvements or additions to documentation/READMEs."),
+    ("type: chore", "bfdadc", "🔧 Routine maintenance, dependency updates, or build scripts."),
+    (
+        "type: refactor",
+        "c5def5",
+        "♻️ Code changes that improve structure or quality without changing behavior.",
+    ),
+    (
+        "type: performance",
+        "fbca04",
+        "⚡ Improvements to speed, memory usage, or resource optimization.",
+    ),
+    ("type: discussion", "d4c5f9", "💬 Requires conversation or a decision before coding begins."),
+    (
+        "type: release",
+        "5319e7",
+        "🚀 Tasks specifically related to shipping a new version or deploying.",
+    ),
+    ("type: accessibility", "006b75", "♿ Fixes or features to ensure A11y compliance."),
+    ("type: bug", "d73a4a", "🐛 An unexpected problem or unintended behavior in the code."),
+    ("type: feature", "1d76db", "✨ A request for new functionality or capability."),
+    ("type: feedback", "fef2c0", "💡 General feedback, suggestions, or impressions from users."),
+    ("type: build", "e4e669", "🏗️ Build system, packaging, or external dependency changes."),
+    ("type: ci", "bfd4f2", "⚙️ CI configuration, workflows, or pipeline changes."),
+    ("type: style", "f9d0c4", "🎨 Formatting and whitespace only; no change to behaviour."),
+    (
+        "type: revert",
+        "e99695",
+        "⏪ Reverts an earlier change; the commit undone is named in the body.",
+    ),
+    (
+        "type: deprecation",
+        "d93f0b",
+        "⚠️ Still works today, scheduled for removal in a future major; the warning before the "
+        "break.",
+    ),
+    (
+        "area: infrastructure",
+        "006b75",
+        "🧱 Core infrastructure, cloud resources, CI/CD pipelines, or hosting.",
+    ),
+    (
+        "area: dx",
+        "c5def5",
+        "💻 Developer Experience: Tooling, scripts, and workflows to improve productivity.",
+    ),
+    (
+        "area: governance",
+        "5319e7",
+        "⚖️ Licenses, code of conduct, security policies, and contribution guidelines.",
+    ),
+    ("area: frontend", "bfdadc", "🌐 Client-side code, web interface, or browser logic."),
+    ("area: backend", "008672", "⚙️ Server-side logic, databases, or API endpoints."),
+    ("area: mobile", "1d76db", "📱 iOS or Android code, native or cross-platform."),
+    ("area: ui/ux", "fef2c0", "🎨 Visual design, CSS styling, or user experience flows."),
+    ("area: database", "fbca04", "🗄️ SQL queries, schema changes, or migrations."),
+    ("area: api", "bfd4f2", "📡 REST or GraphQL interface definitions."),
+    ("area: analytics", "d4c5f9", "📈 Tracking, data logging, or business intelligence."),
+    ("area: i18n", "0052cc", "🌍 Internationalization, translations, or localization."),
+    ("accessibility", "c21c7a", "Barrier affecting people with disabilities"),
+    ("bug", "d73a4a", "Something isn't working"),
+    ("documentation", "0075ca", "Improvements or additions to documentation"),
+    ("duplicate", "cfd3d7", "This issue or pull request already exists"),
+    ("enhancement", "a2eeef", "New feature or request"),
+    ("good first issue", "7057ff", "Good for newcomers"),
+    ("help wanted", "008672", "Extra attention is needed"),
+    ("invalid", "e4e669", "This doesn't seem right"),
+    ("question", "d876e3", "Asks rather than reports; points to Q&A and closes"),
+    ("wontfix", "ffffff", "This will not be worked on"),
+    ("dependencies", "0366d6", "Pull requests that update a dependency file"),
+    (
+        "regression",
+        "b60205",
+        "📉 Worked in an earlier release and does not now; a fix should add a test.",
+    ),
+    ("upstream", "5319e7", "⬆️ The cause is in a dependency; tracked here, fixed there."),
+    ("pinned", "1d76db", "📌 Never marked stale or closed for inactivity."),
+]
 
 
-def in_line_rulesets(module, checks=(), maintainers=1, codeql=True):
-    """The five rulesets as GitHub returns them once saved: with ids, and with a parameter GitHub
-    adds that the script does not set, which a comparison must ignore."""
+def in_line_labels():
+    """The shared labels as a repository holds them once the run has set them."""
+    return [{"name": n, "color": c, "description": d} for n, c, d in SHARED_LABELS]
+
+
+# The repository admin role, set to always allow: the whole bypass list of the integration and
+# release tags rulesets.
+ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+
+
+def branch_protection(checks=(), maintainers=1, codeql=True):
+    """Branch Protection's five rulesets, as the run sends them to a repository whose workflows
+    report CHECKS on pull requests, where MAINTAINERS people can push, and, where CODEQL, CodeQL
+    analyses each pull request. They are written out here, not taken from the script, so a change
+    to what the run writes to every repository fails a test."""
+    many = maintainers > 1
+
+    def pull_request(*methods):
+        # Zero approvals while one maintainer works alone. From a second on, one approval, from a
+        # code owner other than the last person to push. A new commit dismisses an approval.
+        return {
+            "type": "pull_request",
+            "parameters": {
+                "allowed_merge_methods": list(methods),
+                "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": many,
+                "require_last_push_approval": many,
+                "required_approving_review_count": 1 if many else 0,
+                "required_review_thread_resolution": False,
+            },
+        }
+
+    def status_checks():
+        # Each check from GitHub Actions, and no branch required to be up to date. A repository
+        # whose workflows report no check gets no such rule.
+        if not checks:
+            return []
+        return [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
+                    "required_status_checks": [
+                        {"context": check, "integration_id": 15368} for check in checks
+                    ],
+                },
+            }
+        ]
+
+    def code_scanning():
+        # CodeQL's security alerts of high or higher, and no other alert.
+        if not codeql:
+            return []
+        return [
+            {
+                "type": "code_scanning",
+                "parameters": {
+                    "code_scanning_tools": [
+                        {
+                            "tool": "CodeQL",
+                            "security_alerts_threshold": "high_or_higher",
+                            "alerts_threshold": "none",
+                        }
+                    ]
+                },
+            }
+        ]
+
+    def held():
+        # Signed commits, and no force push or deletion.
+        return [{"type": "required_signatures"}, {"type": "non_fast_forward"}, {"type": "deletion"}]
+
+    def branches(*include):
+        return {"ref_name": {"include": list(include), "exclude": []}}
+
+    return [
+        {
+            "name": "Integration",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": branches(
+                "~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"
+            ),
+            "rules": [
+                pull_request("squash", "merge"),
+                *status_checks(),
+                *code_scanning(),
+                *held(),
+            ],
+        },
+        {
+            "name": "Preview",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Preview"),
+            "rules": [pull_request("merge"), *status_checks(), *held()],
+        },
+        {
+            "name": "Release",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Release"),
+            "rules": [pull_request("merge", "squash"), *status_checks(), *held()],
+        },
+        {
+            "name": "Experimental",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Experimental"),
+            "rules": [{"type": "deletion"}],
+        },
+        {
+            "name": "Release tags",
+            "target": "tag",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": {"ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}},
+            "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+        },
+    ]
+
+
+def in_line_rulesets(checks=(), maintainers=1, codeql=True):
+    """Branch Protection's five rulesets as GitHub returns them once saved: with ids, and with a
+    parameter GitHub adds that the script does not set, which a comparison must ignore."""
     saved = []
-    for number, ruleset in enumerate(
-        module.desired_rulesets(list(checks), maintainers, codeql), start=1
-    ):
-        ruleset = copy.deepcopy(ruleset)
+    for number, ruleset in enumerate(branch_protection(checks, maintainers, codeql), start=1):
         ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
         for rule in ruleset["rules"]:
             if rule["type"] == "pull_request":
@@ -120,7 +439,27 @@ def in_line_rulesets(module, checks=(), maintainers=1, codeql=True):
     return saved
 
 
-def repo(module, public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
+# Repository Settings' Merging & Commits, as the run sets them on every repository: squash merges
+# and merge commits, each with the pull request's title and no message, and no rebase merges, no
+# suggestion to update a branch, auto-merge on, head branches deleted once merged, and a sign-off on
+# commits made in the browser. They are written out here, not taken from the script, so a change to
+# any of them fails a test.
+MERGE_OPTIONS = {
+    "allow_squash_merge": True,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "BLANK",
+    "allow_merge_commit": True,
+    "merge_commit_title": "PR_TITLE",
+    "merge_commit_message": "BLANK",
+    "allow_rebase_merge": False,
+    "allow_update_branch": False,
+    "allow_auto_merge": True,
+    "delete_branch_on_merge": True,
+    "web_commit_signoff_required": True,
+}
+
+
+def repo(public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
     """A repository as GET repos/{owner}/{repo} returns it, in line with the standards."""
     data = {
         "full_name": f"{OWNER}/x",
@@ -139,7 +478,7 @@ def repo(module, public=True, open_pull_requests=False, default=DEFAULT_BRANCH, 
         "has_discussions": True,
         "pull_request_creation_policy": "all" if open_pull_requests else "collaborators_only",
     }
-    data.update(module.MERGE)
+    data.update(MERGE_OPTIONS)
     if public:
         data["security_and_analysis"] = {
             "secret_scanning": {"status": "enabled"},
@@ -271,9 +610,8 @@ class Account:
     """The account main() lists: one Fake answers every repository, by name."""
 
     def __init__(
-        self, module, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
+        self, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
     ):
-        self.module = module
         self.names, self.private, self.failing = names, set(private), set(failing)
         self.skipped = skipped or {}
         self.fake = Fake(routes)
@@ -306,7 +644,6 @@ class Account:
                     if name in account.failing:
                         raise RuntimeError("network down")
                     return 200, repo(
-                        account.module,
                         public=name not in account.private,
                         full_name=f"{OWNER}/{name}",
                         name=name,

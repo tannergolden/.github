@@ -397,7 +397,7 @@ def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
         route(r"/pulls\?state=open", [list(pulls)]),
         route(r"/pulls\?state=closed", []),
         route(r"^repos/owner/repo/labels/", {}),
-        route(r"^graphql$", closing(*issue_labels)),
+        route(r"^graphql$", closing(*issue_labels), method="POST"),
         remove or route(r"/issues/\d+/labels/", method="DELETE"),
         route(r"/issues/\d+/labels$", method="POST"),
     ]
@@ -450,7 +450,9 @@ class TitleSwaps(unittest.TestCase):
         # 'type: performance' from the issue it closes, which this run cannot read.
         current = ["type: bug", "semver: patch", "type: security", "type: performance"]
         env = {**LABEL_ENV, "INHERITED": "type: performance"}
-        unreadable = route(r"^graphql$", status=1, stderr="gh: Server Error (HTTP 502)")
+        unreadable = route(
+            r"^graphql$", method="POST", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
         routes = [unreadable, *label_routes(current=current)]
         result = run(self.script, env, routes)
         self.assertEqual(result.code, 0, result.log)
