@@ -63,8 +63,10 @@ event. Copy each from this repository's caller of the same name:
    group cancels runs as [Callers](../references/Callers.md) describes for each caller.
 3. **Copy** each calling job with its ID, its `name:`, and any `needs:` and `if:`, such as the
    `if: always()` that runs `ci-failure` after a failed check, or the
-   `if: github.event.pull_request.state == 'open'` that skips a gate on a closed pull request. Take
-   its `permissions:` and `uses:` from the steps below.
+   `if: github.event.pull_request.state == 'open'` that skips a gate on a closed pull request. Copy
+   a job's own `concurrency:` too, which the 🏷️ Release Tag caller's `discussion-posts` job has, so
+   a tag's push and its release wait for each other and make one post. Take its `permissions:` and
+   `uses:` from the steps below.
 4. **Leave out** [`.github-integration.yml`](../../.github/workflows/.github-integration.yml),
    which runs this repository's own `lint` and `test`. Another repository runs its own `lint`,
    `test` and `build` from a workflow of its own, as [Lint, Test & Build][lint-test-build] sets
