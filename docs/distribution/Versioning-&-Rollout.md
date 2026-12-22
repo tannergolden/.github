@@ -162,12 +162,11 @@ and 🏷️ Release Tag refuses a candidate that lacks it.
 
 ## 📌 Moving A Repository To A Release
 
-Each repository calls every universal workflow at the commit of a release, with its version in a
-comment, as [Pinning A Release][pinning] sets out:
+Each repository calls every universal workflow at the version tag of a release, such as `v1.2.0`,
+as [Pinning A Release][pinning] sets out:
 
 - **Dependabot moves the pins.** Its version updates open a pull request in each repository that
-  moves every pin, and the version beside it, to the new release, as
-  [Dependency Management][dependabot] sets out.
+  raises every pin's tag to the new release, as [Dependency Management][dependabot] sets out.
 - **That pull request runs the new release.** A pull request runs the workflow files on its own
   branch, so its checks show what the release does to that repository before it merges.
 - **A person merges it**, one repository at a time, after reading the release's notes and the

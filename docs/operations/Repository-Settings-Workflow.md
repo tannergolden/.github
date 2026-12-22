@@ -137,8 +137,10 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **Who may open issues and pull requests.** The first run on a repository limits both to
   collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
   opening to everyone as the owner's, made by hand, and leaves it with a note.
-- **Outside actions** that the default branch's workflows already use are allowed by name, so
-  applying the settings never blocks a workflow the repository already runs.
+- **Outside actions** that the default branch's workflows already use are allowed by name, so the
+  list of allowed actions blocks no workflow the repository already runs. The run also requires
+  every action to be pinned to a full commit SHA, so a workflow that uses an action by tag stops
+  until it is pinned.
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
   the two never run side by side, and the workflow is the choice someone made.
 
@@ -261,34 +263,34 @@ This repository's run logs are public, so the summary and the log name a private
 
 ## 🧯 Troubleshooting
 
-| What you see                                                                    | Why                                                                    | What to do                                                                      |
-| :------------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
-| The job shows as skipped                                                        | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                          |
-| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`        | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                            |
-| The run stops with `listing failed with 401`                                    | The token expired or was revoked                                       | Create a new token and replace the secret                                       |
-| A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                       |
-| `❌ could not read it (…)`                                                      | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again              |
-| `The repositories input names …, which no repository of the account matches`    | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label |
-| `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place   |
-| `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                         |
-| `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                 |
-| `⚠️ projects stay on, since the token cannot see …`                             | A fine-grained token cannot see the projects a personal account owns   | Turn projects off by hand if no project is linked to the repository             |
-| `⚠️ the wiki stays on, since git answers 'not found' both for …`                | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                    |
-| `❌ could not read …, so the allowed actions, CodeQL default setup and …`       | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed  |
-| `❌ could not read … from tannergolden/.github at …`                            | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to a commit of `.github` that holds the workflow  |
-| `❌ could not read rulesets, so they stay as they are`                          | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                           |
-| `❌ could not count maintainers, so the rulesets stay as they are`              | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                    |
-| `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`       | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile        |
-| `❌ could not read CodeQL default setup, so the rulesets stay as they are`      | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                           |
-| `⚠️ could not check … for classic branch protection (…)`                        | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                       |
-| `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                  |
-| `⚠️ … whose checks the run cannot name, so no ruleset requires them, …`         | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them    |
-| `⚠️ …, so no ruleset requires it: name it after its ID, …`                      | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it           |
-| `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out          |
-| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it    |
-| `⚠️ … reports a check under a name the run cannot work out, …`                  | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it  |
-| `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning         |
-| `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                     | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request             |
+| What you see                                                                    | Why                                                                    | What to do                                                                              |
+| :------------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
+| The job shows as skipped                                                        | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                                  |
+| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`        | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                                    |
+| The run stops with `listing failed with 401`                                    | The token expired or was revoked                                       | Create a new token and replace the secret                                               |
+| A repository is missing from the summary                                        | The token does not reach it                                            | Give the token access to all repositories                                               |
+| `❌ could not read it (…)`                                                      | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again                      |
+| `The repositories input names …, which no repository of the account matches`    | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label         |
+| `The repositories input names private repository … by name`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
+| `⚠️ GitHub did not return '…', so it was set without comparing`                 | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |
+| `⚠️ could not read …, so it stays as it is`                                     | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                         |
+| `⚠️ projects stay on, since the token cannot see …`                             | A fine-grained token cannot see the projects a personal account owns   | Turn projects off by hand if no project is linked to the repository                     |
+| `⚠️ the wiki stays on, since git answers 'not found' both for …`                | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                            |
+| `❌ could not read …, so the allowed actions, CodeQL default setup and …`       | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ could not read … from tannergolden/.github at …`                            | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to the tag of a `.github` release that holds the workflow |
+| `❌ could not read rulesets, so they stay as they are`                          | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
+| `❌ could not count maintainers, so the rulesets stay as they are`              | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |
+| `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`       | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                |
+| `❌ could not read CodeQL default setup, so the rulesets stay as they are`      | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                                   |
+| `⚠️ could not check … for classic branch protection (…)`                        | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                               |
+| `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
+| `⚠️ … whose checks the run cannot name, so no ruleset requires them, …`         | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them            |
+| `⚠️ …, so no ruleset requires it: name it after its ID, …`                      | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it                   |
+| `⚠️ classic branch protection still holds …`                                    | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out                  |
+| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it            |
+| `⚠️ … reports a check under a name the run cannot work out, …`                  | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
+| `⚠️ CodeQL default setup has found no language yet, …`                          | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning                 |
+| `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                     | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request                     |
 
 ---
 

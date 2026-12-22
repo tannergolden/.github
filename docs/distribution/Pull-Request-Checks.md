@@ -303,7 +303,7 @@ job writes or uses a secret, so each checks those pull requests as it checks any
 
 ## 📞 Calling It
 
-A repository calls it from its 🔀 Pull Request caller, at a release's commit, as
+A repository calls it from its 🔀 Pull Request caller, at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its
 name is the first half of each check name, such as `pull-request-checks / Sign-off`. The caller
 runs on an edit too, as [Calling The Universal Workflows][calling] sets, so a corrected title or
@@ -318,7 +318,7 @@ jobs:
     permissions:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
-    uses: tannergolden/.github/.github/workflows/pull-request-checks.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/pull-request-checks.yml@<version>
 ```
 
 In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request.

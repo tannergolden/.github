@@ -1,6 +1,6 @@
 <!--
 title: '📞 CALLING THE WORKFLOWS'
-description: 'How another repository on the account calls the universal workflows: the callers it holds, pinning each call to a release, what each calling job grants, the checks the calls report, and how Dependabot moves the pins. Read it before you set up the callers of a repository, or change one.'
+description: 'How another repository on the account calls the universal workflows: the callers and other files it holds, pinning each call to a release, what each calling job grants, the checks the calls report, and how Dependabot moves the pins. Read it before you set up the callers of a repository, or change one.'
 type: guide
 keywords: [caller workflows, workflow_call, pinning, permissions, required checks, dependabot, reusable workflows]
 -->
@@ -69,12 +69,39 @@ event. Copy each from this repository's caller of the same name:
    which runs this repository's own `lint` and `test`. Another repository runs its own `lint`,
    `test` and `build` from a workflow of its own, as [Lint, Test & Build][lint-test-build] sets
    out.
-5. **Leave out** `dependency-review` in a private repository, as
+5. **End** each workflow of the repository's own that runs on a push to a long-lived branch, such as
+   the one that runs its `lint`, `test` and `build`, with a `ci-failure` job that calls
+   [CI Failure](CI-Failure.md), as [Continuous Integration & Delivery][ci-tracking] sets out. The
+   job comes last: its `needs:` names every other job of the workflow, `if: always()` runs it after
+   a failure too, and it grants `actions: read` and `issues: write`, as
+   [Calling It](CI-Failure.md#-calling-it) shows. On a pull request it is skipped, and lists as one
+   skipped check that no ruleset requires.
+6. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
    goes with it.
-6. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
-   repository's caller lists its own.
-7. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
+7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private
+   repository, whose runs draw on the account's Actions minutes, name one day of the week, such as
+   `41 12 * * 1` for Mondays, as [What A Caller Holds][holds] allows. A weekly cron delays what the
+   caller's jobs do:
+   - **The monthly summary** in Discussions still posts, since a weekly run always falls in a
+     month's first seven days. If that run fails, or GitHub drops it, run the caller by hand by the
+     7th, in UTC, or the month before gets no summary.
+   - **Each other sweep acts up to a week late.** Items their authors answered go back to triage,
+     stale items are marked and closed, bot pull requests are laid out, forks' pull requests are
+     sized and labeled and the issues they close get their status, each open promotion's or
+     hotfix's version note catches up, and the automated discussion posts that are done close that
+     much later. A pull request from Dependabot is still labeled at once.
+   - **The full-history secret scan and Workflow lint's online audits run weekly.** Only this
+     caller turns on `zizmor-online`, so no other run makes those audits.
+8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
+   repository's caller lists its own. Where they differ from the default,
+   `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
+   each job that calls one of the six workflows that take it: `baseline-checks`,
+   `pull-request-checks`, `pull-request-triage` and `dependency-review` in each caller, and
+   `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
+   `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
+   maintained, so it never deletes that branch either.
+9. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
    page before you copy one.
@@ -85,21 +112,18 @@ event. Copy each from this repository's caller of the same name:
 
 ## 📌 Pinning Each Call
 
-Each call names a release's commit, with its version in a comment, as [Pinning A Release][pinning]
-and [Actions From Other Repositories][actions-pins] require.
+Each call names the version tag of a published release of this repository, such as `v1.0.0`, as
+[Pinning A Release][pinning] sets out. [Actions From Other Repositories][actions-pins] requires a
+full commit SHA, and the tag is an exception to it that only the account's owner grants, and only
+for this repository. This repository is a SHA-256 repository, so its commit IDs are 64 characters,
+and Dependabot moves a commit pin of at most 40 characters, so it cannot move one of them. A
+release's tag never moves, so the pin still names one release.
 
-1. **Find** the commit the release's tag points to. Each tag is annotated, so ask for the commit it
-   peels to:
-
-   ```bash
-   git ls-remote https://github.com/tannergolden/.github 'refs/tags/<version>^{}'
-   ```
-
-   This repository is a SHA-256 repository, so the ID is 64 characters. [Pinning A Release][pinning]
-   says what to do if GitHub does not resolve it.
-
-2. **Write** each `uses:` with the owner's path, the full commit and the tag in a comment, as the
-   **Calling It** section of each workflow's page shows:
+1. **Choose** a published release on this repository's **Releases** page, and take its tag, such as
+   `v1.0.0`, or a candidate's, such as `v1.0.0-rc.4`, to try a version before its release. Never
+   pin a tag that moves, such as `v1`, or a branch.
+2. **Write** each `uses:` with the owner's path, an `@` and the tag, with no comment after it, as
+   the **Calling It** section of each workflow's page shows:
 
    ```yaml
    jobs:
@@ -107,7 +131,7 @@ and [Actions From Other Repositories][actions-pins] require.
        name: baseline-checks
        permissions:
          contents: read # check out the repository
-       uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<release-commit> # <version>
+       uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<version>
    ```
 
 3. **Never call by local path.** A `uses:` such as `./.github/workflows/baseline-checks.yml`
@@ -116,7 +140,8 @@ and [Actions From Other Repositories][actions-pins] require.
    only here.
 
 The settings workflow allows every action and workflow of the account, `tannergolden/*`, and turns
-on the Actions setting that requires each one pinned to a full commit SHA.
+on the Actions setting that requires each action pinned to a full commit SHA. GitHub applies it to
+actions alone, and lets a reusable workflow be called at a tag, so these calls run.
 
 ---
 
@@ -149,12 +174,13 @@ callers have them: the calling job's name is the first half of each check a rule
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |
 | `pull-request-triage` | None                                                             | Size label, Type and semver labels and Release preview |
+| `ci-failure`          | None                                                             | CI failure, which a pull request skips                 |
 | The repository's own  | `lint`, `test` and `build`, a check for every matrix combination | Any other job of its own                               |
 
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
 these pass, and why a check that only labels a change is never required. The settings workflow
 names them from each workflow on the default branch that runs on `pull_request`, reading each
-called job's name from this repository at the commit the call pins, as its
+called job's name from this repository at the release the call pins, as its
 [Required Checks](../operations/Repository-Settings-Workflow.md#required-checks) section sets out.
 So:
 
@@ -200,8 +226,9 @@ So:
 
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
-3. **Keep** the tag in the comment beside each pin. Dependabot moves the commit and its comment to
-   each release; from an untagged commit, it moves to the last commit, which may not be a release.
+3. **Keep** each pin on a release's tag. Dependabot raises the tag to each new release in a pull
+   request. It never moves a pin to one of this repository's commits, whose IDs are 64 characters,
+   so change such a pin to a release's tag by hand.
 4. **Merge** Dependabot's pull request as
    [Moving A Repository To A Release](Versioning-&-Rollout.md#-moving-a-repository-to-a-release)
    sets out, and go back to a release as
@@ -209,20 +236,58 @@ So:
 
 ---
 
+## 📦 Files A Repository Holds
+
+Beside its callers, a repository holds the files its checks look for. Add each it lacks in the pull
+request that adds the callers, or before it:
+
+- **The root files**, as [What Every Repository Holds][root-files] sets out. Baseline Checks fails
+  when one is missing, and holds each to the rules its
+  [Repository Hygiene](Baseline-Checks.md#repository-hygiene) section lists:
+  - `README.md`, and no README directly in `.github/`.
+  - `.gitignore`, whose rules match no file Git tracks.
+  - `.gitattributes`, whose first rule is `* text=auto eol=lf`.
+  - `.editorconfig`, with `root = true` and the four `[*]` settings that section names.
+  - `CODEOWNERS`, at the root alone, not in `.github/` or `docs/`.
+- **A license, or the words that grant none.** A licensed repository holds `LICENSE` at its root
+  and passes the license's SPDX identifier, such as `MIT`, as `expected-license` to Content Checks.
+  One without a license holds no license file, passes `expected-license: none`, and says
+  `All rights reserved.` in its README's footer, as [The License][license] sets out and
+  [License Check](Content-Checks.md#license-check) reads it.
+- **`.github/dependabot.yml`**, with the `github-actions` entry that
+  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives.
+- **Its own pull request template, if it keeps one.** Conventional commits, in Pull Request Checks,
+  fails a description whose Validation section is laid out otherwise than its
+  [Conventional Commits](Pull-Request-Checks.md#conventional-commits) section sets out, and GitHub
+  fills each new description from the template on the default branch. So before the pull request
+  that adds the callers, merge a change that lays out the template's Validation section as
+  [this repository's template](../../.github/pull_request_template.md) does, or deletes the
+  template so the repository takes that one, unless
+  [Replacing A Default](../references/Community-Health-Files.md#-replacing-a-default) says it keeps
+  its own.
+
+---
+
 ## 🔍 Checking The Result
 
-1. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
-   its checks show each check of the 🔀 Pull Request caller, named as the table above shows, and
-   none as skipped.
-2. **Merge** it once every check passes.
-3. **Run** the ⚙️ Settings workflow in this repository, with **Repositories** naming the repository
-   and **Mode** on **Report what differs**, as
-   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out. It reads the
-   callers from the default branch, so run it after the merge.
-4. **Read** its summary for each ruleset it would create or update, then run it again with
-   **Apply the settings**.
-5. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
-   **Actions** tab, to see the daily sweeps pass before their first scheduled run.
+1. **Run** the ⚙️ Settings workflow in this repository before the pull request that adds the
+   callers, with **Repositories** naming the repository and **Mode** on **Report what differs**, as
+   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out.
+2. **Read** its summary for what it would change. Applying the settings turns on GitHub's rule that
+   every action be pinned to a full commit SHA, so first pin the actions in the repository's own
+   workflows. Then run it again with **Apply the settings**. A report changes nothing, so only this
+   run creates the labels the callers' jobs set, such as the size labels, before the first pull
+   request needs them. Until the callers reach the default branch, it may warn that the rulesets
+   leave the status checks rule out.
+3. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
+   its checks show each check of the 🔀 Pull Request caller, named as the table above shows. Only
+   the `ci-failure / CI failure` check of a workflow of the repository's own shows as skipped.
+4. **Merge** it once every check passes.
+5. **Run** the settings workflow again, on **Report what differs** and then on
+   **Apply the settings**. It reads the callers from the default branch, so after the merge, its
+   rulesets require the checks the table above lists.
+6. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
+   **Actions** tab, to see its sweeps pass before their first scheduled run.
 
 ---
 
@@ -260,11 +325,14 @@ So:
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [names]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#names-in-the-actions-list
 [lint-test-build]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#lint-test--build
+[ci-tracking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
 [actions-pins]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#actions-from-other-repositories
 [tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-required-checks
 [dm-actions]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
+[root-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
 
 ---
 
