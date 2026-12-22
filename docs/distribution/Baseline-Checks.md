@@ -24,8 +24,9 @@ _Each check reads the repository, and never runs its code._
 ## 💡 What It Does
 
 Baseline Checks, [`baseline-checks.yml`](../../.github/workflows/baseline-checks.yml), holds the
-checks a caller runs on every pull request, every push to a long-lived branch and the daily
-schedule. They run on the same events, so they share one file and keep the Actions list short, as
+checks a caller runs on every pull request, every push to a long-lived branch and its schedule,
+daily unless a private repository [chooses once a week](Calling-The-Workflows.md#-adding-the-callers). They
+run on the same events, so they share one file and keep the Actions list short, as
 [Grouping Shared Jobs By Event][grouping] sets out. Every job runs each time a caller calls the
 workflow, so none lists as skipped, and each keeps its own permissions and inputs.
 
@@ -387,7 +388,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 
 <div align="center">
 
-**The same baseline in every repository, on every change and every day.**
+**The same baseline in every repository, on every change and on a schedule.**
 
 [↑ Back to Top](#top)
 

@@ -24,9 +24,11 @@ _The daily sweep for what waits on an author, and for what a bot opens._
 ## 💡 What It Does
 
 Daily Upkeep, [`daily-upkeep.yml`](../../.github/workflows/daily-upkeep.yml), holds the jobs a
-caller runs on its daily schedule. They run on the same events, so they share one file and keep the
-Actions list short, as [Grouping Shared Jobs By Event][grouping] sets out. Each job keeps its own
-permissions and inputs, and none lists as skipped on a scheduled or manual run.
+caller runs on its schedule, daily unless a private repository
+[chooses once a week](../distribution/Calling-The-Workflows.md#-adding-the-callers). They run on the same
+events, so they share one file and keep the Actions list short, as
+[Grouping Shared Jobs By Event][grouping] sets out. Each job keeps its own permissions and inputs,
+and none lists as skipped on a scheduled or manual run.
 
 - **Author answered** hands an item that waits on its author back to triage once its author
   comments, as [Repository Labels][who-applies] sets.
@@ -396,7 +398,7 @@ jobs:
 
 <div align="center">
 
-**Each day, what waits on an author moves on, and what a bot opens reads like the rest.**
+**On schedule, what waits on an author moves on, and what a bot opens reads like the rest.**
 
 [↑ Back to Top](#top)
 
