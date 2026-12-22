@@ -960,14 +960,19 @@ class BotPullRequests(unittest.TestCase):
             result.summary,
         )
 
-    def test_a_layout_with_no_validation_table_is_laid_out_again_and_says_why(self):
-        bullets = "\n\n## ✅ Validation\n\n- This check runs against it.\n\nNot verified: it.\n"
-        result = self.lay_out(bot_routes([pull(5, body=MARKER.format(sha(5)) + bullets)]))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertTrue(result.called("PATCH", "pulls/5"), result.calls)
-        self.assertIn(
-            "| Laid out again, since its Validation section had no table |", result.summary
-        )
+    def test_a_layout_with_no_validation_list_is_laid_out_again_and_says_why(self):
+        bullets = "- This check runs against it."
+        table = "| Check | Result | Ran on |\n| :--- | :--- | :--- |\n| `lint` | Pending | Head |"
+        for evidence in (bullets, table):
+            with self.subTest(evidence=evidence):
+                section = f"\n\n## ✅ Validation\n\n{evidence}\n\nNot verified: it.\n"
+                result = self.lay_out(bot_routes([pull(5, body=MARKER.format(sha(5)) + section)]))
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(result.called("PATCH", "pulls/5"), result.calls)
+                self.assertIn(
+                    "| Laid out again, since its Validation section was not a list |",
+                    result.summary,
+                )
 
     def test_notes_that_cannot_be_found_leave_it_for_a_person(self):
         # A layout whose fold has neither the comment that opens the notes nor its summary.
