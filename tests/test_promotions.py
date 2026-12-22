@@ -88,7 +88,8 @@ CARRIED = {"a promotion"}
 
 @needs_yq
 class InterfaceScript(unittest.TestCase):
-    """The lint job's step that runs workflow-interface.py."""
+    """The lint job's step that runs workflow-interface.py, in the merge commit GitHub tests for a
+    pull request, whose first parent is the base."""
 
     SCRIPT = ".github/scripts/workflow-interface.py"
     STEP = "Compare each reusable workflow's interface with the base"
@@ -100,12 +101,18 @@ class InterfaceScript(unittest.TestCase):
         stub = "import os\nprint('{} copy, promotion', os.environ.get('PROMOTION'))\n"
         self.base = self.repo.commit({self.SCRIPT: stub.format("base")})
         self.repo.commit({self.SCRIPT: stub.format("carried")})
-        self.run_script = step(".github-pull-request.yml", "lint", self.STEP)
+        self.merge(self.base, "Development")
+        self.run_script = step(".github-integration.yml", "lint", self.STEP)
+
+    def merge(self, base, branch):
+        """Check out the merge commit GitHub tests: BRANCH merged into BASE, its first parent."""
+        self.repo.git("checkout", "-q", "--detach", base)
+        self.repo.git("merge", "-q", "--no-ff", "--no-edit", "--allow-unrelated-histories", branch)
 
     def run_step(self, env):
         temp = Path(self.dir.name, "runner")
         temp.mkdir(exist_ok=True)
-        env = {**env, "PATH": os.environ["PATH"], "BASE": self.base, "RUNNER_TEMP": str(temp)}
+        env = {**env, "PATH": os.environ["PATH"], "RUNNER_TEMP": str(temp)}
         done = subprocess.run(
             ["bash", "-e", "-c", self.run_script],
             cwd=self.repo.path,
@@ -130,8 +137,21 @@ class InterfaceScript(unittest.TestCase):
         self.repo.git("commit", "-q", "--allow-empty", "-m", "chore: 🌱 start")
         empty = self.repo.git("rev-parse", "HEAD")
         self.repo.git("checkout", "-q", "-f", "Development")
-        self.base = empty
+        self.merge(empty, "Development")
         self.assertEqual(self.run_step(head("fix/something")), "carried copy, promotion false")
+
+    def test_the_base_is_the_merge_commit_s_first_parent_not_the_event_s_base_sha(self):
+        """Another pull request can merge moments before the run, so the event's base.sha names an
+        older commit than the one GitHub merged the head into."""
+        self.repo.git("checkout", "-q", "-b", "topic", self.base)
+        self.repo.commit({"README.md": "A change of the pull request's own.\n"})
+        self.repo.git("checkout", "-q", "-b", "moved-on", self.base)
+        stub = "import os\nprint('newer base copy, base', os.environ.get('BASE'))\n"
+        newer = self.repo.commit({self.SCRIPT: stub})
+        self.merge(newer, "topic")
+        # The step once took BASE from the event's base.sha. Given here, it changes nothing.
+        stale = {**head("fix/something"), "BASE": self.base}
+        self.assertEqual(self.run_step(stale), f"newer base copy, base {newer}")
 
 
 FAKE_GITLEAKS = textwrap.dedent(

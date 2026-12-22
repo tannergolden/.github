@@ -151,6 +151,8 @@ jobs:
     uses: tannergolden/.github/.github/workflows/dependency-review.yml@<release-commit> # <version>
 ```
 
+In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request.
+
 <!-- end of generated block -->
 
 ---

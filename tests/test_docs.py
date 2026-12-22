@@ -5,6 +5,7 @@ workflow has a page."""
 import difflib
 import re
 import unittest
+from unittest import mock
 
 import doc_blocks
 from fake_api import needs_yq
@@ -183,6 +184,49 @@ class Caller(unittest.TestCase):
         self.assertEqual(
             row[3], "`release-branch`: `Release`<br />`shipped-paths`:<br />`src/**`<br />`lib/**`"
         )
+
+
+@needs_yq
+class ClosedPullRequestGuard(unittest.TestCase):
+    """A 🔀 Pull Request job that gates the merge skips a closed pull request. Its workflow's page
+    says so below the calling job, which leaves the guard out, since 📤 Push and ⏰ Schedule call
+    some of the same workflows with the same job; and the caller's block notes it."""
+
+    GATES = ("baseline-checks", "dependency-review", "pull-request-checks", "content-checks")
+
+    def test_each_gate_s_page_says_to_guard_its_calling_job_in_the_pull_request_caller(self):
+        for gate in self.GATES:
+            name = f"{gate}.yml"
+            _, page = doc_blocks.documented(name)
+            block = doc_blocks.render(name, "calling-job", page).strip("\n")
+            job, _, line = block.partition("```\n\n")
+            with self.subTest(gate):
+                self.assertNotIn("if:", job)
+                self.assertTrue(
+                    line.startswith(f"In 🔀 Pull Request, add `if: {doc_blocks.OPEN_ONLY}`"),
+                    f"no line on the guard below the calling job: {line!r}",
+                )
+
+    def test_the_pull_request_caller_s_block_notes_each_gate_skips_a_closed_pull_request(self):
+        page = doc_blocks.DOCS / "references" / "Callers.md"
+        block = doc_blocks.render(".github-pull-request.yml", "caller", page)
+        gates = "`baseline-checks`, `dependency-review`, `pull-request-checks` and `content-checks`"
+        self.assertIn(f"- {gates} skip on a closed pull request.", block)
+
+    def test_a_pull_request_job_guarded_another_way_fails_rather_than_be_explained_wrongly(self):
+        real = doc_blocks.workflow
+
+        def guarded_another_way(name):
+            text, doc = real(name)
+            if name != doc_blocks.PULL_REQUEST_CALLER:
+                return text, doc
+            job = {**doc["jobs"]["baseline-checks"], "if": "github.event.action != 'labeled'"}
+            return text, {**doc, "jobs": {**doc["jobs"], "baseline-checks": job}}
+
+        _, page = doc_blocks.documented("baseline-checks.yml")
+        with mock.patch.object(doc_blocks, "workflow", guarded_another_way):
+            with self.assertRaisesRegex(ValueError, "runs it with"):
+                doc_blocks.render("baseline-checks.yml", "calling-job", page)
 
 
 class Markers(unittest.TestCase):

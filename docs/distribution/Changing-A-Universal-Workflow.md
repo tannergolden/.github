@@ -64,11 +64,11 @@ grep -l 'content-checks' tests/*.py
 
 ## 🧪 Running The Checks Locally
 
-Every pull request here runs [🔀 Pull Request](../../.github/workflows/.github-pull-request.yml). Its
-`test` and `lint` jobs are this repository's own checks, and its `baseline-checks` and
-`content-checks` jobs call [Baseline Checks](Baseline-Checks.md) and
-[Content Checks](Content-Checks.md) from your branch. Run the same commands before you push, from
-the repository's root.
+Every pull request here runs [🔀 Pull Request](../../.github/workflows/.github-pull-request.yml) and
+[Integration](../../.github/workflows/.github-integration.yml). Integration's `test` and `lint` jobs
+are this repository's own checks, and the caller's `baseline-checks` and `content-checks` jobs call
+[Baseline Checks](Baseline-Checks.md) and [Content Checks](Content-Checks.md) from your branch. Run
+the same commands before you push, from the repository's root.
 
 1. **Install the tools** at the versions the workflow files pin, and check each download's SHA-256
    as the step that installs it does:
@@ -77,7 +77,7 @@ the repository's root.
    | :---------------- | :------------------------------------------------------------------ | :-------------------------------------------------------------------------------- |
    | yq                | Nothing: it parses the workflow files                               | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
    | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it | Not pinned: the tests use the jq GitHub's runners carry                           |
-   | ruff              | The Python in `.github/scripts/` and `tests/`                       | `RUFF_REQUIREMENT`, in the `lint` job of `.github-pull-request.yml`               |
+   | ruff              | The Python in `.github/scripts/` and `tests/`                       | `RUFF_REQUIREMENT`, in the `lint` job of `.github-integration.yml`                |
    | actionlint        | Workflow syntax and expressions                                     | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
    | zizmor            | Workflow security flaws                                             | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
    | markdownlint-cli2 | Markdown structure                                                  | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |

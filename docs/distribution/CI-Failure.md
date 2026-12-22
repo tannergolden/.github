@@ -34,9 +34,11 @@ change to fix it or revert it, as [When A Check Fails][when-fails] sets out.
   it open instead, since a check may be flaky.
 
 It runs only on a push, so it keeps a file of its own, as
-[Grouping Shared Jobs By Event][grouping] sets out. Of this repository's callers, only
-[📤 Push](../../.github/workflows/.github-push.yml) calls it, as its last job, and it passes no
-inputs, as [Callers](../references/Callers.md) shows.
+[Grouping Shared Jobs By Event][grouping] sets out. Two of this repository's workflows call it as
+their last job, with no inputs, as [Callers](../references/Callers.md) shows. One is the
+[📤 Push](../../.github/workflows/.github-push.yml) caller, the only caller that calls it. The other
+is [Integration](../../.github/workflows/.github-integration.yml), this repository's own workflow
+for its lint and test.
 
 ---
 
@@ -174,7 +176,7 @@ jobs:
 
 Add two keys to it, as [What A Caller Holds][caller] sets out, so it runs last, whatever the other
 jobs' results. In this repository's 📤 Push caller, its `needs:` names `baseline-checks` and
-`content-checks`.
+`content-checks`, and in Integration, `test` and `lint`.
 
 - **`needs:`, naming every other job in the caller.** A job left out may still be running when CI
   failure reads the run. With no failure yet, the run then cannot tell whether the branch passes,
