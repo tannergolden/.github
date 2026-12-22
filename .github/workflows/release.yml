@@ -84,7 +84,7 @@ jobs:
     permissions:
       actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the release, as a draft or published, or fill in a draft's notes
-      pull-requests: read # read the semver label of each pull request the release holds
+      pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
     outputs:
       version: ${{ steps.verify.outputs.version }}
       previous-tag: ${{ steps.verify.outputs.previous-tag }}

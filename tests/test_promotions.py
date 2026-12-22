@@ -1,11 +1,13 @@
 """Promotions: the steps that judge a pull request by a copy taken from the base, run as the
-workflows run them, check that a promotion or the back-merge is judged by the copy it carries.
+workflows run them, check that a promotion is judged by the copy it carries.
 
 A promotion has no branch of its own to take a fix: its head is a long-lived branch, which changes
 only through pull requests, and its base changes only through the promotion itself. So a fault in
 the base's copy could never be fixed, and the copy the promotion carries, judged when each topic
 pull request merged, decides instead. A topic pull request, and any pull request from a fork, keeps
-the base's copy, so it cannot loosen its own check."""
+the base's copy, so it cannot loosen its own check. So does a back-merge, which comes from a branch
+of its own, chore/back-merge-<x>-<y>-<z>: an exception by name would let any branch so named loosen
+its own check."""
 
 import json
 import os
@@ -78,10 +80,10 @@ def head(ref, repository=REPOSITORY):
 CASES = {
     "a topic pull request": head("fix/something"),
     "a promotion": head("Development"),
-    "the back-merge": head("Release"),
+    "a back-merge": head("chore/back-merge-1-4-1"),
     "a fork's branch named like a long-lived one": head("Development", "someone/repo"),
 }
-CARRIED = {"a promotion", "the back-merge"}
+CARRIED = {"a promotion"}
 
 
 @needs_yq
@@ -114,7 +116,7 @@ class InterfaceScript(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
-    def test_only_a_promotion_or_the_back_merge_runs_the_copy_it_carries(self):
+    def test_only_a_promotion_runs_the_copy_it_carries(self):
         for case, env in CASES.items():
             with self.subTest(case):
                 if case in CARRIED:
@@ -188,7 +190,7 @@ class SecretScan(unittest.TestCase):
         )
         return done.returncode, done.stdout + done.stderr, copy.read_text() if copy.exists() else ""
 
-    def test_only_a_promotion_or_the_back_merge_reads_the_configuration_it_carries(self):
+    def test_only_a_promotion_reads_the_configuration_it_carries(self):
         for case, env in CASES.items():
             with self.subTest(case):
                 code, out, config = self.config_used(env)
@@ -217,9 +219,9 @@ open(os.environ["FAKE_GH_CALLED"], "a").write(" ".join(sys.argv[1:]) + "\\n")
 
 @needs_yq
 class PassedAsAPromotion(unittest.TestCase):
-    """The steps that pass a promotion or the back-merge, or judge it more lightly, since what it
-    carries was judged when each topic pull request merged. A fork's branch of the same name is a
-    topic pull request to every one of them."""
+    """The steps that pass a promotion, or judge it more lightly, since what it carries was judged
+    when each topic pull request merged. A back-merge, and a fork's branch named like a long-lived
+    one, is a topic pull request to every one of them."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -247,18 +249,17 @@ class PassedAsAPromotion(unittest.TestCase):
         done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         return done, called.exists(), output.read_text()
 
-    def test_sign_off_reads_the_commits_of_all_but_a_promotion_or_the_back_merge(self):
+    def test_sign_off_reads_the_commits_of_all_but_a_promotion(self):
         script = step("pull-request-checks.yml", "sign-off", "Check every commit's sign-off")
+        sign_off = {"NUMBER": "1", "COMMITS": "1", "EXEMPT": "", "BOT_SIGN_OFFS": ""}
+        base = {"BASE_REF": "Development", "BASE_SHA": "b" * 64}
         for case, env in CASES.items():
             with self.subTest(case):
-                done, read, _ = self.run_step(
-                    script,
-                    {**env, "NUMBER": "1", "COMMITS": "1", "EXEMPT": "", "BOT_SIGN_OFFS": ""},
-                )
+                done, read, _ = self.run_step(script, {**env, **sign_off, **base})
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(read, case not in CARRIED)
 
-    def test_conventional_commits_reads_the_commits_of_all_but_a_promotion_or_the_back_merge(self):
+    def test_conventional_commits_reads_the_commits_of_all_but_a_promotion(self):
         script = step(
             "pull-request-checks.yml",
             "conventional-commits",
@@ -288,7 +289,7 @@ class PassedAsAPromotion(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(read, case not in CARRIED)
 
-    def test_dependency_review_only_warns_on_a_promotion_or_the_back_merge(self):
+    def test_dependency_review_only_warns_on_a_promotion(self):
         script = step("dependency-review.yml", "review", "Find whether this is a promotion")
         for case, env in CASES.items():
             with self.subTest(case):
@@ -301,7 +302,7 @@ class PassedAsAPromotion(unittest.TestCase):
         script = step(
             "pull-request-checks.yml", "branch-flow", "Check the branch name and the path"
         )
-        bases = {"Development": "Preview", "Release": "Development"}
+        bases = {"Development": "Preview"}
         for case, env in CASES.items():
             if env["HEAD_REF"] not in bases:
                 continue

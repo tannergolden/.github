@@ -27,8 +27,8 @@ on:
           Comma-separated branches whose pull requests are promotions. Empty for none. A promotion's
           commits were checked when they merged, so Sign-off passes it and Conventional commits
           checks only its title and description. Conventional commits also leaves out any commit
-          already on one of these branches. Branch flow follows the branches Branching Strategy &
-          Workflow names, whatever this lists.
+          already on one of these branches, and so does Sign-off on a back-merge. Branch flow
+          follows the branches Branching Strategy & Workflow names, whatever this lists.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -124,15 +124,22 @@ jobs:
           COMMITS: ${{ github.event.pull_request.commits }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXEMPT: ${{ inputs.sign-off-exempt-authors }}
           BOT_SIGN_OFFS: ${{ inputs.bot-sign-offs }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
           : > "${RUNNER_TEMP}/commits.jsonl"
+          : > "${RUNNER_TEMP}/merged.txt"
+          : > "${RUNNER_TEMP}/uncompared.txt"
           # Why no commit is read, if none is, for the summary to say: a promotion, more commits
           # than the API lists, or a listing that failed.
           export UNREAD=""
+          # Whether this is a back-merge, which leaves out the commits it carries from another
+          # long-lived branch.
+          export BACK_MERGE=""
           # Lists the pull request's commits through the jq filter in $1. A 4xx would answer the
           # same again, so it ends the listing. Any other failure, such as a 5xx in a brief
           # outage, an error page that is not JSON or a dropped connection, is tried again after
@@ -168,8 +175,29 @@ jobs:
             cat "${RUNNER_TEMP}/listing.err"
             printf '\n::%s::\n' "$token"
             UNREAD=failed
+          # A back-merge, from a branch of this repository named after the hotfix it brings back,
+          # such as chore/back-merge-1-4-1, carries commits already on Release, checked when they
+          # merged there. As in Conventional commits, the commits on each other long-lived branch
+          # that the base lacks are left out below: a branch the repository lacks holds none, and
+          # one that cannot be compared leaves its commits to be checked. The branch's own commits,
+          # its merge commit included, are still checked, so a branch named so skips no check.
+          elif [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" =~ ^chore/back-merge-[0-9]+-[0-9]+-[0-9]+$ ]]; then
+            BACK_MERGE=true
+            for branch in ${LONG_LIVED//,/ }; do
+              if [ "$branch" = "$BASE_REF" ]; then
+                continue
+              fi
+              if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
+                --jq '.commits[].sha' > "${RUNNER_TEMP}/branch.txt" 2> "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
+              elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.err" >&2
+                echo "::warning title=Sign-off::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+                echo "$branch" >> "${RUNNER_TEMP}/uncompared.txt"
+              fi
+            done
           fi
-          python3 -I - "${RUNNER_TEMP}/commits.jsonl" <<'PY'
+          python3 -I - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
           import json, os, re, sys
 
           repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
@@ -203,7 +231,7 @@ jobs:
           def plural(count, word):
               return f"{count} {word if count == 1 else word + 's'}"
 
-          def summary(icon, outcome, lead, facts=(), rows=()):
+          def summary(icon, outcome, lead, facts=(), rows=(), warnings=()):
               # The pull request and its branch on every outcome, then what was checked and found.
               fork = os.environ["HEAD_REPOSITORY"]
               where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
@@ -215,6 +243,8 @@ jobs:
                             for sha, problem in rows[:50]]
                   if len(rows) > 50:
                       lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+              if warnings:
+                  lines += ["", f"#### Warnings ({len(warnings)})", ""] + [f"- {warning}" for warning in warnings]
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
@@ -240,10 +270,15 @@ jobs:
           problems = []
           # The summary's rows: each problem's commit, and the problem with its text escaped.
           rows = []
-          checked = listed = exempted = 0
+          # The commits a back-merge carries that are already on another long-lived branch.
+          merged = set(open(sys.argv[2], encoding="utf-8").read().split())
+          checked = listed = exempted = carried = 0
           for line in open(sys.argv[1], encoding="utf-8"):
               c = json.loads(line)
               listed += 1
+              if c["sha"] in merged:
+                  carried += 1
+                  continue
               if c["login"] in exempt:
                   exempted += 1
                   continue
@@ -296,17 +331,37 @@ jobs:
 
           for p in problems:
               print(f"::error title=Sign-off::{escaped(p)}")
+          if carried:
+              print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
           bots = "".join(f", or for {code(login)}, {code(email)}" for login, email in sorted(bot_emails.items()))
-          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {exempted} by exempt accounts" if exempted else ""),
+          left = ([f"{carried} already on another long-lived branch"] if carried else []) + (
+              [f"{exempted} by exempt accounts"] if exempted else [])
+          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {' and '.join(left)}" if left else ""),
                    f"- **Sign-off must name:** the commit's author email{bots}",
                    f"- **Exempt accounts:** {', '.join(code(a) for a in sorted(exempt)) or 'none'}"]
           lead = (f"Checked that each commit {pull} adds ends with a `Signed-off-by:` naming its author, beside any "
                   "`Co-Authored-By:` lines, which certifies the Developer Certificate of Origin. A merge commit is held "
                   "to it too, and commits by exempt accounts are left out.")
+          if os.environ["BACK_MERGE"]:
+              lead += (f" {code(head)} is a back-merge, so each commit it carries that is already on another long-lived "
+                       "branch is left out: it was checked when it merged there.")
+          # A branch that could not be compared with the base leaves the commits it carries checked.
+          uncompared = open(os.path.join(os.environ["RUNNER_TEMP"], "uncompared.txt"), encoding="utf-8").read().split()
+          warnings = [f"Could not compare the base with {code(b)}, so the commits this pull request carries from it were checked too."
+                      for b in uncompared]
           if problems:
-              summary("❌", f"{plural(len(problems), 'problem')} in {plural(checked, 'commit')}", lead, facts, rows)
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(checked, 'commit')}", lead, facts, rows, warnings)
+          elif checked and warnings:
+              branches = f"{len(warnings)} {'branch' if len(warnings) == 1 else 'branches'}"
+              summary("⚠️", f"{plural(checked, 'commit')} signed off, {branches} not compared", lead, facts, warnings=warnings)
           elif checked:
               summary("✅", f"{plural(checked, 'commit')} signed off", lead, facts)
+          elif carried:
+              # Such as a branch cut from Release, against the Hotfixes steps, which adds no
+              # commit of its own.
+              summary("➖", "every commit left out",
+                      f"Every commit {pull} adds is already on another long-lived branch{' or by an exempt account' if exempted else ''}, "
+                      "so none was checked.", facts, warnings=warnings)
           elif exempted:
               summary("➖", "every commit exempt", f"Every commit {pull} adds is by an exempt account, so none was checked.", facts)
           else:
@@ -1044,9 +1099,13 @@ jobs:
           types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
           tools = {a.strip() for a in os.environ["TOOLS"].split(",") if a.strip()}
           long_lived = ["Experimental", "Development", "Preview", "Release", "Archived"]
-          # The promotions and the back-merge, each one tier up except the back-merge.
+          # The promotions, each one tier up.
           promotions = {("Experimental", "Development"), ("Development", "Preview"),
-                        ("Preview", "Release"), ("Release", "Development")}
+                        ("Preview", "Release")}
+          # The back-merge brings Release down into Development on a branch cut from Development and
+          # named after the hotfix's version, with hyphens for its dots: chore/back-merge-1-4-1 for
+          # v1.4.1. No pull request comes from Release itself.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           topic = re.compile(r"^(?P<type>[a-z]+)/[a-z0-9]+(?:-[a-z0-9]+)*$")
           problems = []
 
@@ -1080,16 +1139,22 @@ jobs:
           if base == "Archived":
               rule = "Archived"
               problems.append("Archived takes no pull requests")
+          elif back_merge.fullmatch(head) and same:
+              # A fork's branch of the same name is a topic branch.
+              rule = "back-merge"
+              if base != "Development":
+                  problems.append(f"a back-merge branch merges into Development, not {base}")
           elif head in long_lived and same:
-              rule = "back-merge" if (head, base) == ("Release", "Development") else "promotion"
+              rule = "promotion"
               if (head, base) not in promotions:
-                  problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and only Release merges back, into Development")
+                  problems.append(f"{head} does not merge into {base}: a promotion goes one tier up, and Release comes back "
+                                  "into Development only on a chore/back-merge-<x>-<y>-<z> branch")
               # Experimental is promoted once, as development starts, while it is still the default
               # branch. Nothing else is promoted before then, and Experimental never is after.
-              elif rule == "promotion" and head == "Experimental" and default != "Experimental":
+              elif head == "Experimental" and default != "Experimental":
                   problems.append("Experimental does not merge into Development once it is no longer the default branch: "
                                   "it is promoted only once, as development starts")
-              elif rule == "promotion" and head != "Experimental" and default == "Experimental":
+              elif head != "Experimental" and default == "Experimental":
                   problems.append(f"{head} does not merge into {base} while Experimental is the default branch: "
                                   "the one promotion before development starts is Experimental into Development")
           else:
@@ -1124,7 +1189,8 @@ jobs:
               "Archived": "Archived takes no pull requests.",
               "promotion": "A promotion goes one tier up: Experimental into Development once, while it is the default "
                            "branch, as development starts; after that, Development into Preview and Preview into Release.",
-              "back-merge": "The back-merge is the one path back down: only Release merges back, into Development.",
+              "back-merge": "The back-merge is the one path back down: a branch named `chore/back-merge-<x>-<y>-<z>`, after the "
+                            "hotfix's version, brings Release into Development, and merges nowhere else.",
               "hotfix": "A hotfix branch, named `hotfix/<topic>`, is the one topic branch that merges into Release, and it merges nowhere else.",
               "topic branch": f"A topic branch, named `<type>/<topic>`, merges into {into(code)}, or into the topic "
                               "branch it stacks on; never into Preview or Release"

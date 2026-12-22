@@ -17,9 +17,10 @@ and gives a reason passes a change the check would flag, such as renaming a job 
 and the run lists what it passed. The description is read as GitHub shows it, by the description
 rule below, so a line in an HTML comment or a code fence counts for neither.
 
-A promotion, or the back-merge, runs with PROMOTION=true. It carries only changes that topic pull
-requests brought, and each was judged when it merged, so the run lists them and passes: judging
-them again would fail a pull request that has no branch of its own to take a fix.
+A promotion runs with PROMOTION=true. It carries only changes that topic pull requests brought,
+and each was judged when it merged, so the run lists them and passes: judging them again would fail
+a pull request that has no branch of its own to take a fix. A back-merge has one,
+chore/back-merge-<x>-<y>-<z>, so it is judged as a topic pull request is.
 
 Reads the workflow files with git and the yq GitHub's runners carry, and CHECK_JOBS from the base's
 repository-settings.py with git; calls no API.

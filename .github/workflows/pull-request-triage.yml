@@ -108,7 +108,8 @@ on:
         default: docs, test, ci
       promotion-label:
         description: >-
-          The one label a promotion takes, which the release notes leave out. Empty for none.
+          The one label a promotion or a back-merge takes, which the release notes leave out. Empty
+          for none.
         type: string
         required: false
         default: 'type: release'
@@ -149,7 +150,7 @@ on:
         default: ''
     outputs:
       size-label:
-        description: On a pull request event, the size label its counted lines call for; empty for a promotion and on other events.
+        description: On a pull request event, the size label its counted lines call for; empty for a promotion or a back-merge and on other events.
         value: ${{ jobs.pr-size.outputs.size-label }}
 
 permissions: {}
@@ -207,6 +208,10 @@ jobs:
                   shown = line.strip().replace("%", "%25")
                   print(f"::warning title=Pull request size::The lockfiles line '{shown}' holds a comma, but each line is one file name. Write one file name a line.")
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries changes already reviewed, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           labels = [l.strip() for l in os.environ["LABELS"].split(",")]
           rows = []  # each pull request a scheduled run sized, for the summary
           why_left_out = {"lockfile": "lockfile", "generated": "marked `linguist-generated`", "deleted": "deleted whole"}
@@ -412,13 +417,19 @@ jobs:
               return done + (f"; {', '.join(code(l) for l in gone)} {'was' if len(gone) == 1 else 'were'} already gone" if gone else "")
 
           if os.environ["EVENT"] == "pull_request":
-              number = int(os.environ["NUMBER"])
-              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
-                  print(f"A promotion from {os.environ['HEAD_REF']} carries changes already reviewed, so it is not sized.")
+              number, head = int(os.environ["NUMBER"]), os.environ["HEAD_REF"]
+              kind = "promotion" if head in long_lived else "back-merge" if back_merge.fullmatch(head) else None
+              if kind and os.environ["HEAD_REPOSITORY"] == repo:
+                  print(f"A {kind} from {head} carries changes already reviewed, so it is not sized.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                       o.write("label=\n")
-                  summary("➖", "promotion, not sized", f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a long-lived branch "
-                          "of this repository, so it is a promotion, which carries changes already reviewed: it is not sized.")
+                  if kind == "promotion":
+                      lead = (f"{link(number)} comes from {code(head)}, a long-lived branch of this repository, so it is a "
+                              "promotion, which carries changes already reviewed: it is not sized.")
+                  else:
+                      lead = (f"{link(number)} comes from {code(head)}, a back-merge branch of this repository, which brings "
+                              "the release branch's changes, already reviewed, back down: it is not sized.")
+                  summary("➖", f"{kind}, not sized", lead)
                   sys.exit(0)
               counted, files, left_out, index, _ = measure(number)
               facts = [("Pull request", link(number)),
@@ -451,11 +462,13 @@ jobs:
               print("This repository has pull requests turned off, so there are none to size.")
               summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to size.")
           else:
-              promotions, unfetched = [], []
+              promotions, back_merges, unfetched = [], [], []
               for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
-                  if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
-                      logged(f"#{pr['number']}: a promotion from {pr['head']['ref']}, not sized.")
-                      promotions.append(pr["number"])
+                  ref = pr["head"]["ref"]
+                  kind = "promotion" if ref in long_lived else "back-merge" if back_merge.fullmatch(ref) else None
+                  if kind and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                      logged(f"#{pr['number']}: a {kind} from {ref}, not sized.")
+                      (promotions if kind == "promotion" else back_merges).append(pr["number"])
                       continue
                   counted, _, left_out, index, fell_back = measure(pr["number"], pr["head"]["sha"])
                   if fell_back:
@@ -467,8 +480,9 @@ jobs:
                   logged(f"#{pr['number']}: {counted} counted lines, {left} left out, {labels[index]}"
                          f"{' (missing here)' if missing else ' (added)' if added else ''}; removed {', '.join(removed) or 'none'}"
                          f"{'; already gone: ' + ', '.join(gone) if gone else ''}.")
-              skipped = ("; promotions, not sized: " + ", ".join(link(n) for n in promotions[:50])
-                         + (f" and {len(promotions) - 50} more" if len(promotions) > 50 else "")) if promotions else ""
+              skipped = "".join(f"; {kinds}, not sized: " + ", ".join(link(n) for n in found[:50])
+                                + (f" and {len(found) - 50} more" if len(found) > 50 else "")
+                                for kinds, found in (("promotions", promotions), ("back-merges", back_merges)) if found)
               changed = sum(1 for r in rows if r["changed"])
               missing = any(r["missing"] for r in rows)
               facts = [("Open pull requests", f"{len(rows)} sized, {changed} relabeled{skipped}"), ("Thresholds", thresholds)]
@@ -479,12 +493,13 @@ jobs:
                   facts.append(("Not fetched", f"{shown}: neither {its} merge{plural} nor {its} head{plural} could be fetched, so the "
                                                f"checkout's {code('.gitattributes')} said which of {its} files are generated"))
               if not rows:
-                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not promotions
-                          else "Every open pull request is a promotion, which carries changes already reviewed, so none is sized.", facts)
+                  every = " or ".join(name for name, found in (("a promotion", promotions), ("a back-merge", back_merges)) if found)
+                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not every
+                          else f"Every open pull request is {every}, which carries changes already reviewed, so none is sized.", facts)
               else:
                   summary("⚠️" if missing else "✅", f"sized {len(rows)} open {'pull request' if len(rows) == 1 else 'pull requests'}, "
                           f"{changed} relabeled{', a label missing' if missing else ''}",
-                          f"Sized every open pull request but promotions by the lines a person reads: {counting}.", facts)
+                          f"Sized every open pull request but promotions and back-merges by the lines a person reads: {counting}.", facts)
           PY
 
       - name: Summarize a failed checkout
@@ -542,6 +557,10 @@ jobs:
                   type_labels[key.strip()] = value.strip()
           no_release = {t.strip() for t in os.environ["NO_RELEASE"].split(",") if t.strip()}
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries pull requests already labeled, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           promotion_label = os.environ["PROMOTION_LABEL"].strip()
           inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
           shipped = [p.strip() for p in os.environ["SHIPPED"].splitlines() if p.strip()]
@@ -863,7 +882,8 @@ jobs:
               return frozenset()
 
           def promotion(current):
-              """A promotion's pull requests are labeled already, so it takes only the promotion label."""
+              """A promotion's pull requests are labeled already, so it takes only the promotion label,
+              and so does a back-merge."""
               wanted = {promotion_label} if promotion_label else set()
               return wanted, sorted(wanted - current), [], []
 
@@ -915,6 +935,13 @@ jobs:
                   lead = (f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a long-lived branch of this repository, "
                           "so it is a promotion: "
                           "the pull requests it carries are labeled already, so it takes "
+                          + (f"only {code(promotion_label)}, which keeps it out of the release notes." if promotion_label
+                             else f"no label, since {code('promotion-label')} is empty."))
+              elif back_merge.fullmatch(os.environ["HEAD_REF"]) and os.environ["HEAD_REPOSITORY"] == repo:
+                  print(f"A back-merge from {os.environ['HEAD_REF']} brings back pull requests already labeled, so it takes only the promotion label.")
+                  result = promotion(current)
+                  lead = (f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a back-merge branch of this repository: "
+                          "the pull requests it brings back from the release branch are labeled already, so it takes "
                           + (f"only {code(promotion_label)}, which keeps it out of the release notes." if promotion_label
                              else f"no label, since {code('promotion-label')} is empty."))
               else:
@@ -978,7 +1005,7 @@ jobs:
               def label(pr, merged=False):
                   current = {l["name"] for l in pr["labels"]}
                   head = pr["head"]
-                  if head["ref"] in long_lived and head["repo"] and head["repo"]["full_name"] == repo:
+                  if (head["ref"] in long_lived or back_merge.fullmatch(head["ref"])) and head["repo"] and head["repo"]["full_name"] == repo:
                       result = promotion(current)
                   else:
                       # Open pull requests are few, so each is asked; a merged one only if it names an issue.

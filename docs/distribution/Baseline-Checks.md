@@ -63,10 +63,13 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
 
 - **On a pull request**, it scans the commits the pull request adds, from its base commit to its
   head. It reads both files from the base commit, so a pull request cannot weaken its own scan.
-- **On a promotion, or the back-merge**, it reads both files from the merge it checks out instead.
-  That copy came only through topic pull requests already judged. The base's copy changes only
-  through the promotion itself, so a fault in it could never be fixed. A pull request counts as a
-  promotion when its head branch is in the same repository and `long-lived-branches` names it.
+- **On a promotion**, it reads both files from the merge it checks out instead. That copy came only
+  through topic pull requests already judged. The base's copy changes only through the promotion
+  itself, so a fault in it could never be fixed. A pull request counts as a promotion when its head
+  branch is in the same repository and `long-lived-branches` names it.
+- **On a back-merge**, from a `chore/back-merge-<x>-<y>-<z>` branch, it scans as on any other pull
+  request, with the base's files. The back-merge has a branch of its own to take a fix, and an
+  exception by name would let any branch so named weaken its own scan.
 - **On a pull request from a fork or from Dependabot**, it scans as on any other pull request. A
   fork's pull request never counts as a promotion, whatever its branch is called.
 - **On a push**, it scans the commits the push added, with the checked-out commit's files. A push
@@ -240,7 +243,7 @@ allows. zizmor also reads the repository's own configuration file, such as `.git
 | :-------------------- | :------ | :------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `config-path`         | string  | Empty                                                                                       | Path, in the calling repository, to a Gitleaks configuration file. Empty uses .gitleaks.toml at the root when it exists, and Gitleaks' built-in rules otherwise.                                                                                              |
 | `scan-full-history`   | boolean | `false`                                                                                     | Scan every commit on every branch and tag, instead of only the commits this event adds. Scheduled runs always scan the full history.                                                                                                                          |
-| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                               | Comma-separated branches whose pull requests are promotions, or the back-merge. Their secret scan reads the configuration the pull request carries, not the base's. Empty for none.                                                                           |
+| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                               | Comma-separated branches whose pull requests are promotions. Their secret scan reads the configuration the pull request carries, not the base's. Empty for none.                                                                                              |
 | `zizmor-persona`      | string  | `regular`                                                                                   | How strict zizmor is: regular (few false positives), pedantic (also code smells) or auditor (everything).                                                                                                                                                     |
 | `zizmor-min-severity` | string  | `low`                                                                                       | The lowest severity zizmor reports and fails on, from informational to high.                                                                                                                                                                                  |
 | `zizmor-online`       | boolean | `false`                                                                                     | Also run zizmor's online audits, which ask GitHub about each action a workflow uses, such as whether a pinned commit is in its repository or a version has a known vulnerability. Off by default, so a pull request's result depends only on what it changes. |

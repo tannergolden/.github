@@ -74,8 +74,10 @@ A pull request the check flags passes in one of three ways, and the run lists ea
 - **It says why no caller breaks**, with a line in its description's Validation section that starts
   `Not breaking:` and gives the reason, such as a renamed job that no ruleset requires.
   [Validation][pr-validation] asks for that line.
-- **It is a promotion**, or the back-merge, from one long-lived branch of this repository to
-  another. Each change in it was judged on the topic pull request that brought it.
+- **It is a promotion**, from one long-lived branch of this repository to another. Each change in
+  it was judged on the topic pull request that brought it. A back-merge comes from a branch of its
+  own, so it is judged as a topic pull request is: where the hotfix it brings back changed an
+  interface, its description gives the hotfix's `Not breaking:` line again.
 
 The check reads the description as
 [Pull Request Checks](Pull-Request-Checks.md#conventional-commits) does, so a footer or a
@@ -129,8 +131,32 @@ repository, they run as follows:
    takes `status: awaiting release` off each issue it ships.
 
 The release notes group each pull request by its labels, as
-[`.github/release.yml`](../../.github/release.yml) sets, and leave out the promotions. A
-[hotfix][hotfixes] merges into `Release` by pull request and is tagged the same way.
+[`.github/release.yml`](../../.github/release.yml) sets, and leave out the promotions and the
+back-merges, which carry `type: release`.
+
+A [hotfix][hotfixes] repairs `Release` when the fix cannot wait for the next promotion. It comes
+back to `Development` at once, before anything else is promoted, by the back-merge, which follows a
+hotfix only:
+
+1. **Fix** the defect on `hotfix/<topic>`, cut from `Release`, and open a pull request into
+   `Release`. Its version note proposes the next free patch, such as `v1.2.1`. With a candidate of
+   `v1.2.1` released already, it is `v1.2.2`, since `v1.2.1` must ship that candidate's code.
+2. **Squash** it into `Release`, then tag the squash commit with that version and publish the
+   release, as steps 4 and 5 do for a promotion.
+3. **Cut** `chore/back-merge-<x>-<y>-<z>` from `Development`, named after the hotfix's version with
+   hyphens for its dots, such as `chore/back-merge-1-2-1` for `v1.2.1`. Branch flow refuses a
+   version's dots in a branch name, and a pull request from `Release` itself. Merge `Release` into
+   it with `git merge --no-ff --signoff origin/Release`, resolve any conflict there, and write a
+   Conventional title and body in the editor: Conventional commits checks this merge commit, and
+   refuses git's default title, `Merge remote-tracking branch 'origin/Release' into …`. Then push
+   it, as [Merging A Hotfix Back][merging-back] shows.
+4. **Merge** its pull request into `Development` with a merge commit: choose Create a merge commit
+   from the merge button's menu. Pull Request Triage labels it `type: release` and leaves it
+   unsized. Sign-off and Conventional commits leave out the commits it brings from `Release`, and
+   check its own.
+
+A promotion into `Preview` that lacks the fix gets a version note that holds instead of a version,
+and 🏷️ Release Tag refuses a candidate that lacks it.
 
 ---
 
@@ -189,6 +215,7 @@ comment, as [Pinning A Release][pinning] sets out:
 [tags]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-tags
 [cutting]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-cutting-a-release
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#hotfixes
+[merging-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#merging-a-hotfix-back
 [rolling-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-rolling-back
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release

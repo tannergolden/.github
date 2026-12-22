@@ -25,9 +25,8 @@ on:
         default: false
       long-lived-branches:
         description: >-
-          Comma-separated branches whose pull requests are promotions, or the back-merge. Their
-          secret scan reads the configuration the pull request carries, not the base's. Empty for
-          none.
+          Comma-separated branches whose pull requests are promotions. Their secret scan reads
+          the configuration the pull request carries, not the base's. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -332,10 +331,12 @@ jobs:
           # or runs from. So it runs from an empty directory against .git, and always gets the
           # configuration and ignore file chosen here: those of the base commit for a topic pull
           # request, which must not weaken its own scan, and those of the checked-out tree otherwise.
-          # A promotion or the back-merge, from a long-lived branch of this repository, checks out
-          # its merge, whose configuration came only through topic pull requests already judged;
-          # the base's changes only through this pull request, so a fault in it could never be
-          # fixed. Branch names hold no spaces, so the list is matched with its spaces removed.
+          # A promotion, from a long-lived branch of this repository, checks out its merge, whose
+          # configuration came only through topic pull requests already judged; the base's changes
+          # only through this pull request, so a fault in it could never be fixed. A back-merge
+          # comes from a branch of its own, chore/back-merge-<x>-<y>-<z>, so it is scanned as a
+          # topic branch is: an exception by name would let any branch so named weaken its own
+          # scan. Branch names hold no spaces, so the list is matched with its spaces removed.
           config="${CONFIG_PATH:-.gitleaks.toml}"
           # Text going into a workflow command, escaped as the runner reads it: % and line breaks
           # anywhere, and : and , in a property's value too.

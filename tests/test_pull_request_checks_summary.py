@@ -102,6 +102,8 @@ SIGN_OFF_ENV = {
     "COMMITS": "4",
     "HEAD_REF": "fix/auth",
     "HEAD_REPOSITORY": "owner/repo",
+    "BASE_REF": "Development",
+    "BASE_SHA": BASE_SHA,
     "EXEMPT": "ci-bot",
     "BOT_SIGN_OFFS": "dependabot[bot]=support@github.com",
     "LONG_LIVED": LONG_LIVED,
@@ -255,6 +257,102 @@ class SignOff(unittest.TestCase):
                     result.summary.startswith("### ➖ Sign-off: a promotion, nothing to check\n"),
                     result.summary,
                 )
+
+    def back_merge(self, commits, *routes, **env):
+        """Runs the step for a back-merge, chore/back-merge-1-4-1 into Development, with each
+        other long-lived branch's comparison with the base answered by ROUTES, or not found."""
+        listing = route(COMMITS, listed(*commits))
+        env = {"HEAD_REF": "chore/back-merge-1-4-1", "COMMITS": str(len(commits)), **env}
+        return run(self.script, {**SIGN_OFF_ENV, **env}, [listing, *routes])
+
+    def test_a_back_merge_leaves_out_the_commits_already_on_release(self):
+        # A hotfix's squash commit and an earlier promotion's merge commit, already on Release,
+        # were checked when they merged there, unsigned as GitHub may make them; the back-merge's
+        # own merge commit is checked.
+        carried = [signed(1, ""), signed(2, "Merge", parents=2)]
+        on_release = {"commits": [{"sha": sha(1)}, {"sha": sha(2)}]}
+        release = route(r"/compare/b{64}\.\.\.Release\?", on_release)
+        result = self.back_merge([*carried, signed(3, parents=2)], release)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ Sign-off: 1 commit signed off\n\n"
+            f"Checked that each commit {PULL} adds ends with a `Signed-off-by:` naming its "
+            "author, beside any `Co-Authored-By:` lines, which certifies the Developer "
+            "Certificate of Origin. A merge commit is held to it too, and commits by exempt "
+            "accounts are left out. `chore/back-merge-1-4-1` is a back-merge, so each commit it "
+            "carries that is already on another long-lived branch is left out: it was checked "
+            "when it merged there.\n\n"
+            f"- **Pull request:** {PULL}, from `chore/back-merge-1-4-1`\n"
+            "- **Commits checked:** 1 of 3; left out: 2 already on another long-lived branch\n"
+            "- **Sign-off must name:** the commit's author email, or for `dependabot[bot]`, "
+            "`support@github.com`\n"
+            "- **Exempt accounts:** `ci-bot`\n",
+        )
+        # Each other long-lived branch is compared with the base, which is left alone.
+        compared = [a.split("...")[1] for call in result.calls for a in call if "/compare/" in a]
+        self.assertEqual(
+            compared,
+            ["Experimental?per_page=100", "Preview?per_page=100", "Release?per_page=100"],
+        )
+        # Its own merge commit, unsigned, still fails. A branch cut from Release, against the
+        # Hotfixes steps, adds no commit of its own, so it leaves nothing to check.
+        result = self.back_merge([*carried, signed(3, "Merge", parents=2)], release)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Sign-off: 1 problem in 1 commit\n"))
+        self.assertIn(
+            f"| {link(3)} | has no `Signed-off-by:`; merge with `--signoff` |\n", result.summary
+        )
+        self.assertNotIn(sha(1)[:12], result.summary)
+        result = self.back_merge(carried, release)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Sign-off: every commit left out\n\n"
+                f"Every commit {PULL} adds is already on another long-lived branch, so none was "
+                "checked.\n"
+            ),
+            result.summary,
+        )
+
+    def test_only_a_back_merge_from_this_repository_leaves_out_commits(self):
+        # A fork's branch of the same name, or a topic branch, is compared with nothing, so each
+        # commit it carries is checked.
+        release = route(r"/compare/", {"commits": [{"sha": sha(1)}]})
+        for env in ({"HEAD_REPOSITORY": "someone/repo"}, {"HEAD_REF": "fix/auth"}):
+            with self.subTest(env=env):
+                result = self.back_merge([signed(1, ""), signed(3, parents=2)], release, **env)
+                self.assertEqual(result.code, 1)
+                self.assertFalse(result.called("GET", "/compare/"), result.calls)
+                self.assertIn(
+                    f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n", result.summary
+                )
+                self.assertNotIn("is a back-merge", result.summary)
+
+    def test_a_branch_a_back_merge_cannot_compare_leaves_its_commits_checked(self):
+        failed = route(
+            r"/compare/b{64}\.\.\.Release\?", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
+        result = self.back_merge([signed(1), signed(3, parents=2)], failed)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Sign-off::Could not compare the base with Release, so the commits "
+            "this pull request carries from it are checked too.\n",
+            result.log,
+        )
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Sign-off: 2 commits signed off, 1 branch not compared\n"
+            ),
+            result.summary,
+        )
+        self.assertTrue(
+            result.summary.endswith(
+                "\n\n#### Warnings (1)\n\n- Could not compare the base with `Release`, so the "
+                "commits this pull request carries from it were checked too.\n"
+            ),
+            result.summary,
+        )
 
     def test_a_run_that_checks_no_commit_says_why(self):
         cases = [
@@ -776,7 +874,12 @@ class BranchFlow(unittest.TestCase):
     def test_each_path_names_the_rule_it_follows(self):
         cases = [
             ("Development", "Preview", "promotion", "A promotion goes one tier up"),
-            ("Release", "Development", "back-merge", "The back-merge is the one path back down"),
+            (
+                "chore/back-merge-1-4-1",
+                "Development",
+                "back-merge",
+                "The back-merge is the one path back down",
+            ),
             ("hotfix/token-expiry", "Release", "hotfix", "A hotfix branch, named"),
             ("feat/spike", "Experimental", "topic branch", "A topic branch, named"),
         ]
@@ -805,7 +908,8 @@ class BranchFlow(unittest.TestCase):
                 {"HEAD_REF": "Preview", "BASE_REF": "Development"},
                 "1 problem, `Preview` into `Development`",
                 "- Preview does not merge into Development: a promotion goes one tier up, and "
-                "only Release merges back, into Development",
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
             ),
             (
                 {"HEAD_REF": "Development", "SAME_REPOSITORY": "false", "BASE_REF": "Development"},
@@ -830,6 +934,40 @@ class BranchFlow(unittest.TestCase):
                 self.assertIn("::error title=Branch flow::", result.log)
         result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
         self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
+
+    def test_the_back_merge_comes_from_its_own_branch_into_development(self):
+        # Release comes back down on a branch cut from Development and named after the hotfix's
+        # version, whatever the types list holds; Release itself merges into no other branch.
+        cases = [
+            (
+                {"HEAD_REF": "Release", "BASE_REF": "Development"},
+                "promotion",
+                "- Release does not merge into Development: a promotion goes one tier up, and "
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
+            ),
+            (
+                {"HEAD_REF": "chore/back-merge-1-4-1", "BASE_REF": "Preview"},
+                "back-merge",
+                "- a back\\-merge branch merges into Development, not Preview",
+            ),
+        ]
+        for env, rule, row in cases:
+            with self.subTest(head=env["HEAD_REF"]):
+                result = self.check(**env)
+                self.assertEqual(result.code, 1)
+                self.assertIn(f"- **Rule:** {rule}\n", result.summary)
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # A fork's branch of that name, or a name that is not the version's three numbers, is a
+        # topic branch.
+        for env in (
+            {"HEAD_REF": "chore/back-merge-1-4-1", "SAME_REPOSITORY": "false"},
+            {"HEAD_REF": "chore/back-merge-1-4"},
+        ):
+            with self.subTest(env=env):
+                result = self.check(**env, TYPES="chore, fix")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("- **Rule:** topic branch\n", result.summary)
 
     def test_experimental_is_promoted_only_while_it_is_the_default(self):
         # Experimental is promoted once, as development starts, before Development becomes the
