@@ -717,7 +717,7 @@ jobs:
               return bullet(f"{lead} {what}{start}" if lead else f"{what}{start}")
 
           def is_validation(heading):
-              # Whether fill() lays a section out as Validation, with its table of checks: one whose
+              # Whether fill() lays a section out as Validation, with its list of checks: one whose
               # heading holds "valid" or "test", once Footers, Summary and Linked Work take theirs.
               h = heading.lower()
               return not re.search(r"footer|summary|link", h) and bool(re.search(r"valid|test", h))
@@ -751,22 +751,20 @@ jobs:
               if is_validation(heading):
                   # Laid out as Pull Requests & Code Reviews sets Validation, which Conventional
                   # commits checks, with only what this workflow knows: which checks run on the head
-                  # commit, not their results, which change after it writes. So each is Pending, in
-                  # a table a script can read back, and 'Not verified:' comes last.
+                  # commit, not their results, which change after it writes. So each is Pending, a
+                  # line of the list a script can read back, and 'Not verified:' comes last.
                   checks, ran_on = f["checks"], f["sha"][:12]
                   if checks:
                       runs = "These checks run" if len(checks) > 1 else "This check runs"
                       verdict = f"{runs} against it on this pull request, and its checks list shows each result."
-                      results = [(cell(code(c)), "Pending: its checks list shows the result") for c in checks]
+                      items = [f"- Pending on `{ran_on}`: {code(c)}, its checks list shows the result" for c in checks]
                       unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
                                     "test of its own, so the reviewer judges the rest from the diff.")
                   else:
                       verdict = "No check ran on it within an hour, so the evidence is the diff: read all of it."
-                      results = [("Checks", "Not run: none started within an hour")]
+                      items = ["- Not run: its checks, none started within an hour"]
                       unverified = "Not verified: all of it, since no check ran on it."
-                  table = "\n".join(["| Check | Result | Ran on |", "| :--- | :--- | :--- |"]
-                                    + [f"| {c} | {r} | {ran_on} |" for c, r in results])
-                  parts = [verdict, table]
+                  parts = [verdict, "\n".join(items)]
                   links = [k for k in ("release notes", "changelog", "commits")
                            if re.search(rf"(?i)<summary>\s*{k}\s*</summary>|\[{k}\]\(", f["body"])]
                   if links:
@@ -893,7 +891,9 @@ jobs:
               sys.exit(0)
           parts = re.split(r"(?m)^(## .*)$", template_text)
           headings = [parts[i].strip() for i in range(1, len(parts), 2)]
-          tabled = [h for h in headings if is_validation(h)]  # each laid out with a table of checks
+          validations = [h for h in headings if is_validation(h)]  # each laid out with a list of checks
+          # An item of that list, as fill() writes it and Conventional commits reads it.
+          validation_item = re.compile(r"(?m)^- (?:Pass|Fail|Fixed|Pending|Skipped|Not run)(?: on [^:\n]+)?: ")
           now = datetime.now(timezone.utc)
           failed = []  # the pull requests whose description GitHub refused
           lost = []  # the pull requests whose bot's notes the run could not find, so their layout stays
@@ -919,12 +919,12 @@ jobs:
                   layout = body[start:end]
                   if f"{marker}{sha}. -->" not in body:
                       again = "its head commit changed"
-                  elif (any(h in layout for h in tabled)
-                        and not re.search(r"(?mi)^\|\s*check\s*\|\s*result\s*\|\s*ran on\s*\|", layout)):
-                      # A layout from before Validation took its table lists the checks as bullets,
-                      # which Conventional commits fails, so it is laid out again at the same commit.
-                      print(f"#{pr['number']}: its Validation section has no table, so it is laid out again.")
-                      again = "its Validation section had no table"
+                  elif any(h in layout for h in validations) and not validation_item.search(layout):
+                      # A layout from before Validation took its list holds a table, which
+                      # Conventional commits warns on, or, from before that, the checks as bullets,
+                      # which it fails, so it is laid out again at the same commit.
+                      print(f"#{pr['number']}: its Validation section is not a list, so it is laid out again.")
+                      again = "its Validation section was not a list"
                   else:
                       print(f"#{pr['number']}: laid out already at {sha[:12]}, so it stays.")
                       rows.append((pr, "left alone", f"Left alone: laid out already at its latest commit, `{sha[:12]}`"))

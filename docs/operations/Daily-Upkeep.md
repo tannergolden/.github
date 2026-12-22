@@ -157,10 +157,12 @@ section by its heading's words:
   otherwise says `None:` and why.
 - **Validation** takes the shape [Validation][validation] sets, which Conventional commits checks
   in [Pull Request Checks](../distribution/Pull-Request-Checks.md). A sentence says the checks run
-  on the pull request and its checks list shows each result. A table then gives a row to each check
-  on the head commit, all but its own: its name as code, with any `|` written `\|`, the result
-  `Pending: its checks list shows the result`, since results change after it writes, and Ran on the
-  head commit's first 12 characters. A sentence names the bot's release notes, changelog or commits
+  on the pull request and its checks list shows each result. A list then gives a line to each check
+  on the head commit, all but its own, such as
+  ``- Pending on `1a2b3c4d5e6f`: `lint`, its checks list shows the result``: `Pending`, since
+  results change after it writes, on the head commit's first 12 characters, then the check's name
+  as code. It writes each line in the form Conventional commits reads, and its tests run what it
+  writes through that check. A sentence names the bot's release notes, changelog or commits
   where its notes hold them, and a `Not verified:` line, kept on one line, ends it with what those
   checks leave to the reviewer.
 - **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
@@ -201,25 +203,27 @@ For each bot's pull request, the first row below that holds decides what the job
 
 | When                                                                                                                         | The job                                                    |
 | :--------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------- |
-| Its opening comment names its head commit, and its layout holds a Validation table or no Validation section                  | Leaves it alone, laid out already                          |
+| Its opening comment names its head commit, and its layout holds a Validation list or no Validation section                   | Leaves it alone, laid out already                          |
 | It has an opening comment, and its fold holds neither the comment that opens the bot's notes nor the summary `<bot>'s notes` | Leaves it alone, and warns, since it cannot find the notes |
 | It has no opening comment, and its description holds every `##` heading of the template                                      | Leaves it alone, since the bot filled in the template      |
 | No check has started on its head commit, and it opened or got that commit under an hour ago                                  | Waits for a later run                                      |
-| Its opening comment names another commit, or its layout holds a Validation section but no Validation table                   | Lays it out again, from the bot's notes in the fold        |
+| Its opening comment names another commit, or its layout holds a Validation section but no Validation list                    | Lays it out again, from the bot's notes in the fold        |
 | Anything else                                                                                                                | Lays it out                                                |
 
 A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
 from the later of its opening and its head commit's committer date, so a new commit on an older pull
 request waits for its checks too. After that hour, a pull request with no check is laid out all the
-same. Validation then says that no check ran on it. Its one row, `Checks`, reads
-`Not run: none started within an hour`, and the section ends
+same. Validation then says that no check ran on it. Its one line reads
+`- Not run: its checks, none started within an hour`, and the section ends
 `Not verified: all of it, since no check ran on it.`
 
-A Validation table is one whose header row reads `| Check | Result | Ran on |`. A layout from before
-Validation took that table lists the checks as bullets, which Conventional commits fails, so the
-job lays it out again, even at the same head commit. The job edits a description with the run's own
-token, and an edit made with that token starts no run, so Conventional commits keeps the result it
-gave the description before. Where it failed, re-run it after the job lays the description out.
+A Validation list holds a line that starts with a hyphen, a space and one of the six result words,
+then any `on` and the commits, then a colon, as the job writes it. A layout from before Validation
+took its list holds a table of Check, Result and Ran on, on which Conventional commits warns, or
+from before that, the checks as bullets, which it fails, so the job lays it out again, even at the
+same head commit. The job edits a description with the run's own token, and an edit made with that
+token starts no run, so Conventional commits keeps the result it gave the description before. Where
+it failed, re-run it after the job lays the description out.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the

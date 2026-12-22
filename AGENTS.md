@@ -141,7 +141,7 @@ Beyond the approvals [Keeping Agents Safe][safe] requires, ask the owner before:
   each other by full address, and every caller names its workflow by path.
 - **Adding an action, a downloaded tool or a container image to a universal workflow**: every
   repository that calls the workflow then runs it.
-- **Changing a `##` heading or the Validation table in the pull request template**: Daily Upkeep
+- **Changing a `##` heading or the Validation list in the pull request template**: Daily Upkeep
   lays out each bot's pull request by those headings, and Pull Request Checks fails a Validation
   section laid out another way.
 
