@@ -264,9 +264,7 @@ jobs:
           ignore = f"`.gitleaksignore` from {place}" if env("IGNORE_FROM") else "none"
 
           rows = []
-          if outcome == "sha1":
-              icon, words, lead = "❌", "not a SHA-256 repository", "This workflow scans SHA-256 repositories only, so it scanned nothing here."
-          elif outcome == "no-config":
+          if outcome == "no-config":
               missing = f"the base commit {commit(env('SOURCE_REF'))}" if env("SOURCE_REF") else "the checked-out commit"
               icon, words = "❌", "configuration not found"
               lead = f"{code(env('CONFIG_PATH', ''))}, which config-path names, is not in {missing}, so nothing was scanned."
@@ -312,7 +310,7 @@ jobs:
               lead = f"The step stopped with exit code {env('CODE')} before the scan finished; its log says why."
 
           facts = []
-          if kind and outcome not in ("sha1", "no-config", "deleted"):
+          if kind and outcome not in ("no-config", "deleted"):
               facts.append(f"- **Range:** {where}")
               if count is not None:
                   facts.append(f"- **Commits in range:** {count}")
@@ -329,12 +327,6 @@ jobs:
             exit "$2"
           }
           trap 'finish crashed "$?"' EXIT
-
-          # SHA-256 only: Git names the format, and the null ID of a created or deleted ref is all zeros.
-          if [ "$(git rev-parse --show-object-format)" != sha256 ]; then
-            echo "::error title=Secret scan::This repository is not SHA-256, which this workflow requires."
-            finish sha1 1
-          fi
 
           # Gitleaks reads a .gitleaks.toml and a .gitleaksignore it finds in the directory it scans
           # or runs from. So it runs from an empty directory against .git, and always gets the
@@ -435,6 +427,8 @@ jobs:
                 range=pull
                 ;;
               push)
+                # The null ID of a ref the push creates or deletes is all zeros: 40 in a SHA-1
+                # repository and 64 in a SHA-256 one.
                 if [[ "$AFTER" =~ ^0+$ ]]; then
                   echo "This push deleted a ref, so there is nothing to scan."
                   echo "leaks-found=0" >> "$GITHUB_OUTPUT"
