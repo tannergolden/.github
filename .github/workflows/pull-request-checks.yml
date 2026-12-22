@@ -835,6 +835,8 @@ jobs:
                                  r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?:\s*$")
           # A top-level list item: an indent of two or more puts a line under the item above it.
           top_item = re.compile(r"^ ?[-*+](?:[ \t]|$)")
+          # A table row of the section's own, by the same measure: one in an item's detail is not.
+          top_row = re.compile(r"^ ?\|")
           rule = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
           listed_closing = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not (breaking|verified)\b[*_]*:")
           result_form = re.compile(r"^(Pass|Fail|Fixed|Pending|Skipped|Not run)(?:: *(.*))?$")
@@ -920,7 +922,7 @@ jobs:
                   shown = [l for l, f in section if not f]
                   items = [l for l in shown if top_item.match(l) and not rule.match(l) and not listed_closing.match(l)]
                   listed = [l for l in items if item_form.match(l)]
-                  at = next((i for i, (l, f) in enumerate(section) if not f and l.lstrip().startswith("|")), None)
+                  at = next((i for i, (l, f) in enumerate(section) if not f and top_row.match(l)), None)
                   if at is not None and listed:
                       found.append("the Validation section holds both a list and a table; keep the list, a line for each "
                                    f"check, and take the table out: {quoted(listed[0])}")

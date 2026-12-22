@@ -436,6 +436,17 @@ class Validation(Described):
         result = self.lint(described(evidence=evidence))
         self.assertEqual(result.code, 0, result.log)
 
+    def test_a_table_in_an_item_s_detail_is_not_read(self):
+        evidence = (
+            "- Pass on `6e4e840`: the dry run, 2 of 2 releases\n"
+            "  <details><summary>What each printed</summary>\n\n"
+            "  | Tag | Bump |\n  | --- | --- |\n  | v1.2.0 | minor |\n\n"
+            "  </details>\n"
+        )
+        result = self.lint(described(evidence=evidence))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::warning", result.log)
+
     def test_a_list_and_a_table_together_fail(self):
         self.assert_fails(
             described(evidence=GOOD_TABLE + "\n- Pass on Head: unit tests\n"),
