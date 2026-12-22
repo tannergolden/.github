@@ -327,9 +327,9 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
    `type(scope): emoji subject` and signed off with `git commit -s`. A commit an AI shaped carries a
    `Co-Authored-By:` line too.
 3. **Fill in the [pull request template](../../.github/pull_request_template.md)** in full. In
-   Validation, give a row to each test file you add or change and each check you ran, and end with
-   the `Not verified:` line. Add the `Not breaking:` line there when the breaking-change check asks
-   for one.
+   Validation, give a line to each test file you add or change and each check you ran, such as
+   ``- Pass on `1a2b3c4`: unit tests``, and end with the `Not verified:` line. Add the
+   `Not breaking:` line there when the breaking-change check asks for one.
 4. **Read the pull request's checks.** Its callers call the workflows by local path, so its checks
    run the workflows as your branch changes them. Pull Request Triage gives a change to a shipped
    file at least `semver: patch`, as
@@ -355,7 +355,7 @@ one.
   branch pass.
 - [Callers](../references/Callers.md): which caller runs each workflow, and what it grants.
 - [Conventional Commits][conventional]: how a title and footer mark a breaking change.
-- [Pull Requests & Code Reviews][pr-validation]: the Validation section and its table.
+- [Pull Requests & Code Reviews][pr-validation]: the Validation section and its list.
 - [Documentation](../README.md): every page about what this repository provides.
 
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md

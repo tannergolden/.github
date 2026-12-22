@@ -70,17 +70,23 @@ https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Reque
 
 1. A sentence or two on what the evidence shows, such as "The new tests fail on `Development` and
    pass here, and every check passed on the commit that will merge."
-2. The table below, with a row for each new or changed test file, by its path and what it pins
-   down, and a row for each check you ran, by its name, never "all checks". A bug fix's test reads
-   "Fixed:", which says you saw it fail without the fix. Conventional commits checks the table's
-   layout. Write a `|` inside a cell as `\|`.
-   - Result starts with one of six words, and any detail follows after ": ": Pass, Fail, Fixed
-     (it fails without the change and passes with it), Pending (not finished, so the checks list
-     shows the result), Skipped or Not run. Skipped and Not run give the reason, such as
-     "Not run: it needs a live token".
-   - Ran on is the commit the row ran on, by its ID, which should be the commit that will merge,
-     or Head for a check that runs on the pull request itself.
-3. Where tests alone do not show it, after the table: numbered steps a reviewer can follow and
+2. A list below, one short line for each new or changed test file and each check run: a test
+   file by its path and what it pins down, a check by its name, never "all checks". Each line
+   reads `- <result> on <commits>: <check>`, such as
+   "- Pass on `1a2b3c4`, `5d6e7f8`: unit tests, 819 tests" or
+   "- Not run: Prose lint, it needs a live token". The fixed parts come first, so the check's own
+   words are never taken for the commits. Conventional commits checks each line.
+   - The result comes first, one of six words: Pass, Fail, Fixed (it fails without the change and
+     passes with it, and you saw both), Pending (not finished, so the checks list shows the
+     result), Skipped or Not run. A bug fix's test reads "Fixed".
+   - Then where it ran: "on" and each commit it ran on, by its ID in backticks, joined by a comma
+     and a space, the commit that will merge among them, or "on Head" for a check that runs on
+     the pull request itself. Pass, Fail and Fixed say where they ran, and Pending may. Skipped
+     and Not run name no commit, and give the reason after the check.
+   - The check comes last, after a colon and a space, with any short detail. Put longer detail on
+     the lines under it, indented two spaces, such as a <details> block; they belong to the line
+     above.
+3. Where tests alone do not show it, after the list: numbered steps a reviewer can follow and
    what each shows, a dry run and what it printed, or screenshots and clips described for anyone
    who can't see them, with secrets and private data removed.
 4. A line of its own, never a list item, that starts "Not breaking:" and gives the reason, where
@@ -88,9 +94,7 @@ https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Reque
 5. Last, a line of its own that starts "Not verified:", naming what nobody checked and why, or
    "Not verified: nothing." -->
 
-| Check | Result | Ran on |
-| :---- | :----- | :----- |
-|       |        |        |
+- Pass on Head:
 
 Not verified:
 
