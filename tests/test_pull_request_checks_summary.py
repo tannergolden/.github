@@ -419,11 +419,17 @@ def commit(n, title="fix(auth): 🐛 accept early tokens", body="Why it changes.
 @needs_yq
 class ConventionalCommits(unittest.TestCase):
     def setUp(self):
-        self.script, _ = step(WORKFLOW, "commit-lint", "Check the title, description and commits")
+        self.script, _ = step(
+            WORKFLOW, "conventional-commits", "Check the title, description and commits"
+        )
 
     def check(self, commits=(), status=0, stderr="", routes=(), **env):
         found = [route(COMMITS, listed(*commits), status=status, stderr=stderr), *routes]
         return run(self.script, {**LINT_ENV, **env}, found)
+
+    def test_the_exempt_logins_come_from_conventional_commits_exempt_authors(self):
+        _, env = step(WORKFLOW, "conventional-commits", "Check the title, description and commits")
+        self.assertEqual(env["EXEMPT"], "${{ inputs.conventional-commits-exempt-authors }}")
 
     def test_a_clean_pull_request_passes_and_lists_the_commits_checked(self):
         result = self.check([commit(1)])
@@ -475,8 +481,9 @@ class ConventionalCommits(unittest.TestCase):
         )
         self.assertIn("<details><summary>1 commit checked</summary>", result.summary)
         self.assertIn(
-            "::error title=Commit lint::Pull request: title has no scope\n"
-            "::error title=Commit lint::Pull request: title subject starts with a capital\n",
+            "::error title=Conventional commits::Pull request: title has no scope\n"
+            "::error title=Conventional commits::Pull request: title subject starts with a "
+            "capital\n",
             result.log,
         )
 
@@ -497,7 +504,8 @@ class ConventionalCommits(unittest.TestCase):
                 )
         self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
         self.assertIn(
-            "::error title=Commit lint::Pull request: title is 65 characters; the most is 64\n",
+            "::error title=Conventional commits::Pull request: title is 65 characters; the most "
+            "is 64\n",
             result.log,
         )
 
@@ -538,7 +546,9 @@ class ConventionalCommits(unittest.TestCase):
     def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
         result = self.check(COMMITS="300")
         self.assertEqual((result.code, result.calls), (1, []))
-        self.assertIn("::error title=Commit lint::This pull request has 300 commits", result.log)
+        self.assertIn(
+            "::error title=Conventional commits::This pull request has 300 commits", result.log
+        )
         self.assertTrue(
             result.summary.startswith(
                 "### ❌ Conventional commits: 300 commits, more than can be checked\n\n"
@@ -635,7 +645,8 @@ class ConventionalCommits(unittest.TestCase):
         )
         assert_escaped(self, result.summary)
         self.assertIn(
-            f"::warning title=Commit lint::Could not compare the base with {name},", result.log
+            f"::warning title=Conventional commits::Could not compare the base with {name},",
+            result.log,
         )
         result = self.check([commit(1, body="")], routes=[failed])
         self.assertEqual(result.code, 1)
@@ -652,7 +663,7 @@ class ConventionalCommits(unittest.TestCase):
         self.assertIn("change 50\n", result.summary)
         self.assertNotIn("change 51", result.summary)
         self.assertEqual(result.summary.count("…and 5 more, listed in the log."), 2)
-        self.assertEqual(result.log.count("::error title=Commit lint::"), 55)
+        self.assertEqual(result.log.count("::error title=Conventional commits::"), 55)
         self.assertIn(f"{sha(55)[:12]} fix(auth): 🐛 change 55", result.log)
 
     def test_a_title_listed_in_the_log_cannot_run_a_workflow_command(self):

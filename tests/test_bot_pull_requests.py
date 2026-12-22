@@ -264,7 +264,9 @@ class Validation(BotRun):
     def test_what_it_writes_passes_the_validation_check(self):
         # Conventional commits reads the description the job writes, so its layout must pass.
         lint, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
         for checks in (("lint", "test (a | b)"), ()):
@@ -470,7 +472,9 @@ class LaidOutAgain(unittest.TestCase):
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         # Conventional commits fails the old description and passes the new one.
         lint, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
         for body, code in ((old, 1), (again, 0)):

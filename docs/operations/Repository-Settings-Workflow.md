@@ -153,17 +153,17 @@ the rest hold.
 The rulesets require each check the default branch's workflows report on a pull request:
 
 - **The jobs of the universal workflows that judge a change**, each named
-  `<calling job> / <job name>`, such as `baseline-checks / Gitleaks`: every job of Baseline Checks
-  and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency review
-  in a public repository, since a personal account's private repository cannot run it. The run
-  reads each job's name from `.github` at the commit or tag the call pins, unless the calling job
-  has a matrix, whose values GitHub writes into each name in a form its docs do not give: then it
-  requires none of the call's checks and says so. Where it cannot read that file, or reads it as
+  `<calling job> / <job name>`, such as `baseline-checks / Secret scan`: every job of Baseline
+  Checks and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency
+  review in a public repository, since a personal account's private repository cannot run it. The
+  run reads each job's name from `.github` at the commit or tag the call pins, unless the calling
+  job has a matrix, whose values GitHub writes into each name in a form its docs do not give: then
+  it requires none of the call's checks and says so. Where it cannot read that file, or reads it as
   holding no jobs, it reports an error and leaves the rulesets as they are. A shared job with a
-  matrix is required under each name it reports, worked out as for a repository's own job below.
-  One that calls a workflow in turn reports `<calling job> / <job> / <its job>` for each of that
-  workflow's jobs, which the run does not read, so it requires none of its checks and says so, as
-  it does for a shared job's matrix it cannot work out.
+  matrix is required under each name it reports, worked out as for a repository's own job below. One
+  that calls a workflow in turn reports `<calling job> / <job> / <its job>` for each of that
+  workflow's jobs, which the run does not read, so it requires none of its checks and says so, as it
+  does for a shared job's matrix it cannot work out.
 - **The repository's own `lint`, `test` and `build` jobs.** A job reports under its `name:`, or its
   ID where it has none. Where a job whose ID is `lint`, `test` or `build` reports under another
   name, such as `Lint`, the run requires none of its checks and says so. A job with a matrix reports

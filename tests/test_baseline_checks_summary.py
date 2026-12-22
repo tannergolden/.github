@@ -681,6 +681,21 @@ class Gitleaks(unittest.TestCase):
                 result = run(summarize["run"], {"CHECKOUT": "success", "SCAN": scan})
                 self.assertEqual(result.summary, "")
 
+    def test_the_check_and_each_annotation_are_named_secret_scan(self):
+        # The job's name is the second half of the check a ruleset requires,
+        # baseline-checks / Secret scan, and each annotation the job writes carries it too.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOW_FOLDER / "baseline-checks.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.loads(out)["jobs"]["secret-scan"]
+        self.assertEqual(job["name"], "Secret scan")
+        titles = re.findall(r"title=([^:]*)::", "\n".join(s.get("run", "") for s in job["steps"]))
+        self.assertTrue(titles)
+        self.assertEqual(set(titles), {"Secret scan"})
+
 
 # actionlint 1.7.12 prints its version on the first of three lines, and with -format
 # '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors.

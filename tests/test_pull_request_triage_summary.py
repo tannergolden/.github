@@ -327,13 +327,21 @@ class SizeLabel(unittest.TestCase):
         self.assertIn(THRESHOLDS + ", which fails this check", result.summary)
         self.assertIn("- **Label:** added `size: extra large`", result.summary)
 
+    def test_the_size_labels_come_from_the_size_labels_input(self):
+        _, env = step(WORKFLOW, "pr-size", "Count and label")
+        self.assertEqual(env["LABELS"], "${{ inputs.size-labels }}")
+
     def test_a_wrong_number_of_labels_stops_it(self):
         result = self.size(LABELS="small, large")
         self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Pull request size::size-labels must name exactly five labels.",
+            result.log,
+        )
         self.assertEqual(
             result.summary,
-            "### ❌ Size label: could not finish\n\nThe `labels` input must name exactly five "
-            "size labels, smallest to largest, but it names 2: `small`, `large`.\n",
+            "### ❌ Size label: could not finish\n\nThe `size-labels` input must name exactly "
+            "five size labels, smallest to largest, but it names 2: `small`, `large`.\n",
         )
 
     def test_a_failed_call_is_its_own_failure(self):

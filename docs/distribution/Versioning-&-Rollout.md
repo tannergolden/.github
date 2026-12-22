@@ -146,6 +146,12 @@ comment, as [Pinning A Release][pinning] sets out:
   branch, so its checks show what the release does to that repository before it merges.
 - **A person merges it**, one repository at a time, after reading the release's notes and the
   pull request's checks.
+- **A renamed required check needs the rulesets swapped.** Where a release renames a required check,
+  as its notes say, the pull request that moves the pins reports only the new name. It waits on the
+  old one until the rulesets swap it, in the order [Renaming A Required Job][renaming] sets out. In
+  those steps, a topic branch that moves `Experimental`'s pins stands in for the one that renames
+  the job. An apply of the settings workflow names the repository only once its `Release` holds the
+  new pins.
 - **A repository that has not moved keeps working.** Each release's commit stays, and its tag never
   moves, so an older pin runs as it always did.
 
@@ -187,6 +193,7 @@ comment, as [Pinning A Release][pinning] sets out:
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [changing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-changing-a-universal-workflow
+[renaming]: Changing-A-Universal-Workflow.md#renaming-a-required-job
 [conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
 [pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 [dependabot]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions

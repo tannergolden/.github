@@ -137,9 +137,10 @@ empty `waiting-label`, it says `no waiting label`, and that the action did not r
 
 Bot pull requests lays out the description of each open pull request a bot opened, in the pull
 request template's sections. Every pull request follows its template, a bot's included, as
-[The Title & Body][title-body] sets out, but a bot has no setting for its description. With `bots`
-empty, the job takes every account GitHub marks as a bot; otherwise, only the logins `bots` names.
-It reads only pull requests, their checks and the template, and writes only the description.
+[The Title & Body][title-body] sets out, but a bot has no setting for its description. With
+`bot-authors` empty, the job takes every account GitHub marks as a bot; otherwise, only the logins
+`bot-authors` names. It reads only pull requests, their checks and the template, and writes only the
+description.
 
 It reads `pull_request_template.md`, in lowercase or capitals, from the repository's `.github/`
 folder, its root, then `docs/`. Failing those, it reads the same places in the owner's `.github`
@@ -266,7 +267,7 @@ sets out.
 | `days-before-close`  | number | `14`                                                                       | Days after the stale warning before the item closes.                                                                                                                            |
 | `exempt-labels`      | string | `pinned,status: blocked,status: on hold,priority: critical,priority: high` | Comma-separated labels that keep an item from going stale. Empty for none.                                                                                                      |
 | `operations-per-run` | number | `100`                                                                      | The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.                                                                                    |
-| `bots`               | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                                                       |
+| `bot-authors`        | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                                                       |
 
 <!-- end of generated block -->
 

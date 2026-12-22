@@ -35,7 +35,7 @@ FAKE_GH = "import sys\n# Lists no commits, so only the pull request's own title 
 
 @needs_yq
 class TitleCheck(unittest.TestCase):
-    """The commit lint step of pull-request-checks.yml, run on the pull request's title."""
+    """The Conventional commits step of pull-request-checks.yml, run on the pull request's title."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -47,7 +47,9 @@ class TitleCheck(unittest.TestCase):
         fake.chmod(0o755)
         self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         self.script = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
 
     def lint(self, title):

@@ -31,14 +31,14 @@ carry out, and each page links to the standard behind it rather than repeating i
 
 ## 🧭 Where To Start
 
-| To                                                            | Read                                                                                    |
-| :------------------------------------------------------------ | :-------------------------------------------------------------------------------------- |
-| Bring every repository's settings in line                     | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md)              |
-| Release this repository, or move a repository to one          | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                            |
-| See what runs on an event, and what it is granted             | [Callers](references/Callers.md)                                                        |
-| Call the universal workflows from a repository                | [Calling The Workflows](distribution/Calling-The-Workflows.md)                          |
-| Change a universal workflow, or add one                       | [Changing A Universal Workflow](distribution/Changing-A-Universal-Workflow.md)          |
-| Fix a check that failed, such as `baseline-checks / Gitleaks` | The page for its first half, such as [Baseline Checks](distribution/Baseline-Checks.md) |
+| To                                                               | Read                                                                                    |
+| :--------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
+| Bring every repository's settings in line                        | [Repository Settings Workflow](operations/Repository-Settings-Workflow.md)              |
+| Release this repository, or move a repository to one             | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                            |
+| See what runs on an event, and what it is granted                | [Callers](references/Callers.md)                                                        |
+| Call the universal workflows from a repository                   | [Calling The Workflows](distribution/Calling-The-Workflows.md)                          |
+| Change a universal workflow, or add one                          | [Changing A Universal Workflow](distribution/Changing-A-Universal-Workflow.md)          |
+| Fix a check that failed, such as `baseline-checks / Secret scan` | The page for its first half, such as [Baseline Checks](distribution/Baseline-Checks.md) |
 
 ---
 
@@ -51,7 +51,7 @@ How a change to this repository is checked, released and taken up.
 | [Calling The Workflows](distribution/Calling-The-Workflows.md)                 | Adding the callers, pinning each call to a release, granting each calling job, the checks they report, and Dependabot |
 | [Changing A Universal Workflow](distribution/Changing-A-Universal-Workflow.md) | Where a workflow and its tests live, running the checks locally, adding a job or input, the interface check, and docs |
 | [Versioning & Rollout](distribution/Versioning-&-Rollout.md)                   | What a release holds, the breaking-change check, cutting a release, and moving a repository to it or back             |
-| [Baseline Checks](distribution/Baseline-Checks.md)                             | Gitleaks, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure                |
+| [Baseline Checks](distribution/Baseline-Checks.md)                             | Secret scan, Workflow lint and Repository hygiene: what each reads and fails on, and how to fix a failure             |
 | [Content Checks](distribution/Content-Checks.md)                               | Prose lint, License check and Merge conflict: what each reads and fails on, and how to fix a failure                  |
 | [Pull Request Checks](distribution/Pull-Request-Checks.md)                     | Sign-off, Conventional commits and Branch flow: the rules each applies, and how to fix a failure                      |
 | [Dependency Review](distribution/Dependency-Review.md)                         | What fails the review, how a promotion and a private repository differ, and how to fix a failure                      |

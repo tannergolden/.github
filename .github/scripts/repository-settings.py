@@ -60,7 +60,10 @@ CHECK_JOBS = {
     "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
     "content-checks": {"prose-lint", "license-check"},
     "dependency-review": {"review"},
-    "pull-request-checks": {"sign-off", "commit-lint", "branch-flow"},
+    # The Conventional commits job's ID was commit-lint up to v1.0.0-rc.3. A repository that still
+    # pins one of those releases reports the check from a job by that ID, and the rulesets require
+    # it there only while commit-lint is listed, so it stays until no repository pins one.
+    "pull-request-checks": {"sign-off", "conventional-commits", "commit-lint", "branch-flow"},
 }
 OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # The events whose workflow runs GitHub counts for a pull request's required check. A job's check
@@ -99,8 +102,8 @@ MERGE = {
     "merge_commit_title": "PR_TITLE",
     "merge_commit_message": "BLANK",
     "allow_rebase_merge": False,
-    # No suggestion to update a branch: its button's "Merge branch ..." commit fails Commit Lint,
-    # so a branch is brought up to date by a signed rebase instead.
+    # No suggestion to update a branch: its button's "Merge branch ..." commit fails Conventional
+    # commits, so a branch is brought up to date by a signed rebase instead.
     "allow_update_branch": False,
     "allow_auto_merge": True,
     "delete_branch_on_merge": True,
