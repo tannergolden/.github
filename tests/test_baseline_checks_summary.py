@@ -822,6 +822,7 @@ class WorkflowLint(unittest.TestCase):
             "ONLINE": "false",
             "PERSONA": "regular",
             "MIN_SEVERITY": "low",
+            "OWNER": "owner",
             "FAKE_CALLS": str(self.calls),
             "FAKE_ACTIONLINT_OUT": str(self.folder / "actionlint.out"),
             "FAKE_ACTIONLINT_STATUS": str(lint_status),
@@ -1049,6 +1050,100 @@ class WorkflowLint(unittest.TestCase):
         )
         self.assertEqual(runs["ZIZMOR"].code, 3)
         self.assertIn("zizmor stopped: `error: no inputs collected`", summary)
+
+    def test_a_file_the_zizmor_step_cannot_read_stops_it_and_the_summary_says_so(self):
+        # The zizmor step reads each workflow itself, for calls to .github, so it stops on one that
+        # is not UTF-8 even where zizmor finishes.
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "The Run zizmor step could not read `.github/workflows/latin-1.yml`, so it could not "
+            "check the calls to the owner's `.github` in it: `'utf-8' codec can't decode byte "
+            "0xe9 in position 2: invalid continuation byte`\n",
+            summary,
+        )
+        self.assertNotIn("zizmor stopped", summary)
+
+    def test_each_file_the_zizmor_step_cannot_read_is_named_in_an_annotation_and_the_summary(self):
+        # A name can hold a percent sign, a comma, a colon or a line break, which the annotation
+        # escapes, so it names the file and runs no other workflow command.
+        for name in (".github/workflows/50%,x.yml", f".github/workflows/{INJECTED}.yml"):
+            Path(self.repo, name).write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        error = "'utf-8' codec can't decode byte 0xe9 in position 2: invalid continuation byte"
+        for name, shown in (
+            (".github/workflows/50%25%2Cx.yml", ".github/workflows/50%25,x.yml"),
+            (
+                ".github/workflows/y%0A%3A%3Awarning title=Injected%3A%3Ax.yml",
+                ".github/workflows/y%0A::warning title=Injected::x.yml",
+            ),
+        ):
+            self.assertIn(
+                f"::error file={name},title=Workflow lint::The Run zizmor step could not read "
+                f"{shown}, so it could not check the calls to the owner's .github in it: {error}\n",
+                runs["ZIZMOR"].log,
+            )
+        # Commands resume once zizmor has run, and then only the two annotations run.
+        ran = commands(runs["ZIZMOR"].log)
+        self.assertEqual([ran[0], *ran[2:]], ["stop-commands", "error", "error"], ran)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "The Run zizmor step could not read `.github/workflows/50%,x.yml`, so it could not "
+            f"check the calls to the owner's `.github` in it: `{error}`\n\n"
+            "The Run zizmor step could not read `.github/workflows/y ::warning "
+            "title=Injected::x.yml`, so it could not check the calls to the owner's `.github` in "
+            f"it: `{error}`\n",
+            summary,
+        )
+
+    def test_a_file_the_zizmor_step_cannot_read_is_named_after_zizmor_s_error_on_it(self):
+        # zizmor stops on a workflow that is not UTF-8, and the line of its error that the summary
+        # quotes does not name the file.
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint(
+            audited=[],
+            zizmor_status=1,
+            FAKE_ZIZMOR_LOG="fatal: no audit was performed\n"
+            "failed to load file://./.github/workflows/latin-1.yml as workflow\n\n"
+            "Caused by:\n"
+            "    0: I/O error: stream did not contain valid UTF-8\n"
+            "    1: stream did not contain valid UTF-8\n",
+        )
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "zizmor stopped: `1: stream did not contain valid UTF-8`\n\n"
+            "The Run zizmor step could not read `.github/workflows/latin-1.yml`, so it could not "
+            "check the calls to the owner's `.github` in it: `'utf-8' codec can't decode byte "
+            "0xe9 in position 2: invalid continuation byte`\n",
+            summary,
+        )
+
+    def test_a_file_the_zizmor_step_cannot_read_is_named_when_zizmor_stops_on_its_settings(self):
+        # zizmor stops on a bad configuration before it reads any file, and skips a file that git
+        # ignores, but the zizmor step reads every action.
+        Path(self.repo, ".gitignore").write_text("ignored/\n", encoding="utf-8")
+        Path(self.repo, ".github/zizmor.yml").write_text("rules: [not a map\n", encoding="utf-8")
+        Path(self.repo, "ignored").mkdir()
+        Path(self.repo, "ignored/action.yml").write_bytes(b"# \xe9\nruns:\n  using: composite\n")
+        runs, summary, _ = self.lint(
+            audited=[],
+            zizmor_status=1,
+            FAKE_ZIZMOR_LOG="fatal: no audit was performed\nerror: configuration error in .\n",
+        )
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "zizmor stopped: `error: configuration error in .`\n\n"
+            "The Run zizmor step could not read `ignored/action.yml`, so it could not check the "
+            "calls to the owner's `.github` in it: `'utf-8' codec can't decode byte 0xe9 in "
+            "position 2: invalid continuation byte`\n",
+            summary,
+        )
 
     def test_a_step_that_stops_before_it_saves_its_results_could_not_finish(self):
         temp = Path(tempfile.mkdtemp(dir=self.folder))

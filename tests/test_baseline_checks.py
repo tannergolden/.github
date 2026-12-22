@@ -1,9 +1,12 @@
 """Baseline Checks: the secret scan's choice of commits, run as the workflow runs it on SHA-256
-fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs."""
+fixture repositories, with a stand-in for Gitleaks that runs the git log Gitleaks runs, and the
+refs of the owner's .github that Workflow lint passes, with a stand-in for zizmor."""
 
 import ast
+import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,6 +15,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import run, step
+from test_baseline_checks_summary import FAKE_ZIZMOR, finding, tools
 
 ZERO = "0" * 64
 MARKER = "LEAK-FOR-TEST"
@@ -307,6 +311,557 @@ class HygieneStep(unittest.TestCase):
         }
         used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
         self.assertEqual(imported - used, set())
+
+
+# A commit ID of 64 characters, as .github's are, and one of 40.
+SHA256 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d9418e8b3a2c8566f34aa3b30c8"
+SHA1 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d94"
+CALLER = ".github/workflows/caller.yml"
+CALLED = "owner/.github/.github/workflows/baseline-checks.yml"
+# What zizmor 1.33.1 says of a uses: not at a 40-character ID, with no configuration.
+UNPINNED = "action is not pinned to a hash (required by blanket policy)"
+
+
+def unpinned(line, uses):
+    """zizmor 1.33.1's unpinned-uses error at LINE, which names the uses: value it is on, USES, as
+    it is written: in quotes if it is quoted, and without a comment after it."""
+    flaw = finding("unpinned-uses", CALLER, line - 1, UNPINNED, desc="unpinned action reference")
+    flaw["locations"][0]["concrete"]["feature"] = uses
+    return flaw
+
+
+# Runs the script the zizmor step gives python3 -I - as python3 would, but denied what a folder's
+# mode can deny: it cannot list a folder named locked, which lets no one in, or look up anything
+# in a folder named unsearchable, which lets it be listed but not searched.
+DENIED = """
+    import os, sys
+
+    assert sys.argv[1:3] == ["-I", "-"], sys.argv
+    listed, looked_up = os.scandir, os.stat
+
+
+    def scandir(path="."):
+        if os.path.basename(os.path.normpath(path)) == "locked":
+            raise PermissionError(13, "Permission denied", path)
+        return listed(path)
+
+
+    def stat(path, *args, **kwargs):
+        if isinstance(path, str) and os.path.basename(os.path.dirname(path)) == "unsearchable":
+            raise PermissionError(13, "Permission denied", path)
+        return looked_up(path, *args, **kwargs)
+
+
+    os.scandir, os.stat = scandir, stat
+    sys.argv = sys.argv[2:]
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})
+"""
+
+
+@needs_yq
+class WorkflowLintPins(unittest.TestCase):
+    """The zizmor step of Workflow lint on each uses: of the owner's .github, run as the workflow
+    runs it, with a stand-in for zizmor that gives zizmor 1.33.1's findings and exit code."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = self.folder / "repo"
+        Path(self.repo, CALLER).parent.mkdir(parents=True)
+        self.path = tools(self.folder, zizmor=FAKE_ZIZMOR)
+        self.script, _ = step("baseline-checks.yml", "workflow-lint", "Run zizmor")
+
+    def calls(self, *uses):
+        """Writes a caller with a job for each uses: value; returns the line each one is on."""
+        lines = ["on: pull_request", "jobs:"]
+        for n, value in enumerate(uses):
+            lines += [f"  job{n}:", f"    uses: {value}"]
+        Path(self.repo, CALLER).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return [4 + 2 * n for n in range(len(uses))]
+
+    def lint(self, flagged=(), others=(), output=None, status=None):
+        """Runs the step on the caller, with zizmor reporting an unpinned-uses error on the uses: at
+        each line in FLAGGED, as zizmor 1.33.1 reports a uses: not at a 40-character ID, and the
+        findings in OTHERS, and exiting 11 to 14 by the highest severity; or else printing OUTPUT
+        and exiting STATUS. Returns the run and the findings the step saves for the summary, and
+        keeps all it saves in self.saved."""
+        # zizmor counts lines at "\n" only.
+        written = Path(self.repo, CALLER).read_bytes().decode("utf-8").split("\n")
+        findings = [
+            unpinned(line, re.search(r"uses:\s*(.*?)(?:\s+#.*)?\r?$", written[line - 1])[1])
+            for line in flagged
+        ] + list(others)
+        codes = {"Informational": 11, "Low": 12, "Medium": 13, "High": 14}
+        if status is None:
+            status = max((codes[f["determinations"]["severity"]] for f in findings), default=0)
+        if output is None:
+            output = json.dumps(findings)
+        Path(self.folder, "zizmor.out").write_text(output, encoding="utf-8")
+        temp = tempfile.mkdtemp(dir=self.folder)
+        env = {
+            "PATH": self.path,
+            "RUNNER_TEMP": temp,
+            "GH_TOKEN": "",
+            "ONLINE": "false",
+            "PERSONA": "regular",
+            "MIN_SEVERITY": "low",
+            "OWNER": "owner",
+            "FAKE_CALLS": str(self.folder / "calls"),
+            "FAKE_ZIZMOR_OUT": str(self.folder / "zizmor.out"),
+            "FAKE_ZIZMOR_STATUS": str(status),
+            "FAKE_AUDITED": CALLER,
+        }
+        result = run(self.script, env, cwd=self.repo)
+        saved = Path(temp, "workflow-lint", "zizmor.json").read_text(encoding="utf-8")
+        self.saved = json.loads(saved)
+        return result, self.saved["findings"]
+
+    def test_a_full_commit_id_of_the_owner_s_dot_github_passes(self):
+        # zizmor 1.33.1 counts only a 40-character ID as a pin. GitHub reads the owner and the
+        # repository in any case, and the uses: may be quoted.
+        lines = self.calls(
+            f"{CALLED}@{SHA256} # v1.0.0",
+            f"{CALLED}@{SHA1} # v1.0.0",
+            f"Owner/.GitHub/.github/workflows/content-checks.yml@{SHA256}",
+            f'"{CALLED}@{SHA256}" # v1.0.0',
+        )
+        result, kept = self.lint(flagged=[lines[0], lines[2], lines[3]])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_a_release_tag_of_the_owner_s_dot_github_passes(self):
+        # A release is v<major>.<minor>.<patch>, and a candidate adds -rc.<n>, as Releases &
+        # Versioning sets and release-version.py checks.
+        lines = self.calls(f"{CALLED}@v1.0.0", f"{CALLED}@v1.0.0-rc.4", f"{CALLED}@v10.20.300")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_a_tag_that_is_not_a_release_still_fails(self):
+        refs = ["v1", "v1.0", "1.0.0", "V1.0.0", "v01.0.0", "v1.0.0-beta.1", "v1.0.0-rc.0"]
+        lines = self.calls(*(f"{CALLED}@{ref}" for ref in refs))
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        annotated = re.findall(
+            r"^::error file=[^,]+,line=(\d+),title=unpinned-uses::", result.log, re.M
+        )
+        self.assertEqual(list(map(int, annotated)), lines)
+        self.assertEqual([f["line"] for f in kept], lines)
+
+    def test_a_branch_of_the_owner_s_dot_github_fails_whatever_zizmor_allows(self):
+        # A ref-pin policy for .github, as the adoption guide once asked for, or an ignore comment,
+        # keeps zizmor quiet on every ref of .github.
+        lines = self.calls(
+            f"{CALLED}@Development", "'Owner/.GitHub/.github/workflows/content-checks.yml@main'"
+        )
+        said = "{} is called at {}, not at a full commit ID or a release tag"
+        messages = said.format("owner/.github", "Development"), said.format("Owner/.GitHub", "main")
+        for case, flagged in (("zizmor flags them", lines), ("zizmor lets them through", [])):
+            with self.subTest(case):
+                result, kept = self.lint(flagged=flagged)
+                self.assertEqual(result.code, 14, result.log)
+                self.assertIn(
+                    f"::error file={CALLER},line={lines[0]},title=unpinned-uses::caller.yml:"
+                    f"{lines[0]}: {messages[0]}\n",
+                    result.log,
+                )
+                self.assertEqual(
+                    [(f["line"], f["rule"], f["severity"], f["message"]) for f in kept],
+                    [(n, "unpinned-uses", "high", m) for n, m in zip(lines, messages, strict=True)],
+                )
+
+    def test_a_uses_line_in_a_block_of_text_is_not_read(self):
+        # A run: script, or any other block scalar, can hold lines that read as a step's uses:.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - run: |\n"
+            "          cat > .github/workflows/write.yml <<'EOF'\n"
+            "\n"
+            "          steps:\n"
+            "            - uses: owner/.github/write@Development\n"
+            "          EOF\n"
+            "        shell: bash\n"
+            "      - name: Write\n"
+            "        with:\n"
+            "          text: >-\n"
+            "            steps:\n"
+            "              - uses: owner/.github/write@Development\n"
+            "        uses: owner/.github/write@Development\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint()
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([f["line"] for f in kept], [18])
+
+    def test_only_the_uses_of_a_job_or_a_step_is_read(self):
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "    - name: Write\n"
+            "      uses: owner/.github/write@Development\n"
+            "      with:\n"
+            "        uses: owner/.github/write@Development\n"
+            "    - uses: owner/.github/write@Development\n"
+            "  call:\n"
+            f"    uses: {CALLED}@Development\n"
+            "    with:\n"
+            "      uses: owner/.github/write@Development\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint()
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([f["line"] for f in kept], [7, 10, 12])
+
+    def test_a_branch_fails_at_the_line_zizmor_gives_after_a_break_it_does_not_count(self):
+        # zizmor counts lines at "\n" only, but Python's splitlines() also breaks at these, and so
+        # does reading a file as text, at a lone "\r".
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for brk in ("\u2028", "\x85", "\u2029", "\r"):
+            Path(self.repo, CALLER).write_bytes(
+                f"# note:{brk}# more\n"
+                "on: pull_request\n"
+                "jobs:\n"
+                "  job:\n"
+                "    runs-on: ubuntu-24.04\n"
+                "    steps:\n"
+                "      - uses: owner/.github/write@Development\n".encode()
+            )
+            for case, flagged in (("zizmor flags it", [7]), ("zizmor lets it through", [])):
+                with self.subTest(f"U+{ord(brk):04X}, {case}"):
+                    result, kept = self.lint(flagged=flagged)
+                    self.assertEqual(result.code, 14, result.log)
+                    self.assertEqual([(f["line"], f["message"]) for f in kept], [(7, said)])
+
+    def test_a_branch_fails_in_a_file_whose_lines_end_in_crlf(self):
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        Path(self.repo, CALLER).write_bytes(
+            b"on: pull_request\r\n"
+            b"jobs:\r\n"
+            b"  job:\r\n"
+            b"    runs-on: ubuntu-24.04\r\n"
+            b"    steps:\r\n"
+            b"      - uses: owner/.github/write@Development\r\n"
+        )
+        for case, flagged in (("zizmor flags it", [6]), ("zizmor lets it through", [])):
+            with self.subTest(case):
+                result, kept = self.lint(flagged=flagged)
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["message"]) for f in kept], [(6, said)])
+
+    def test_a_ref_ends_at_a_lone_carriage_return(self):
+        # YAML also ends a line at a lone "\r", so zizmor's finding names the value before it, at
+        # the line it counts at "\n" only.
+        Path(self.repo, CALLER).write_bytes(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  pin:\n"
+            f"    uses: {CALLED}@{SHA256}\r    with: {{}}\n"
+            "  release:\n"
+            f"    uses: {CALLED}@v1.0.0\r    with: {{}}\n"
+            "  branch:\n"
+            f"    uses: {CALLED}@Development\r    with: {{}}\n".encode()
+        )
+        flagged = [
+            unpinned(4, f"{CALLED}@{SHA256}"),
+            unpinned(6, f"{CALLED}@v1.0.0"),
+            unpinned(8, f"{CALLED}@Development"),
+        ]
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for case, others in (("zizmor flags them", flagged), ("zizmor lets them through", [])):
+            with self.subTest(case):
+                result, kept = self.lint(others=others)
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["message"]) for f in kept], [(8, said)])
+
+    def test_a_key_after_a_lone_carriage_return_starts_a_line_of_its_own(self):
+        # YAML also starts a line after a lone "\r", so a jobs:, steps: or uses: there is read as
+        # the key it is, at the line zizmor counts at "\n" only.
+        cases = {
+            "jobs:": (f"on: pull_request\rjobs:\n  call:\n    uses: {CALLED}@Development\n", 3),
+            "steps:": (
+                "on: pull_request\n"
+                "jobs:\n"
+                "  job:\n"
+                "    runs-on: ubuntu-24.04\r    steps:\n"
+                "      - uses: owner/.github/write@Development\n",
+                5,
+            ),
+            "uses:": (f"on: pull_request\njobs:\n  call:\r    uses: {CALLED}@Development\n", 3),
+        }
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for key, (text, line) in cases.items():
+            Path(self.repo, CALLER).write_bytes(text.encode())
+            for case, flagged in (("zizmor flags it", [line]), ("zizmor lets it through", [])):
+                with self.subTest(f"{key}, {case}"):
+                    result, kept = self.lint(flagged=flagged)
+                    self.assertEqual(result.code, 14, result.log)
+                    self.assertEqual([(f["line"], f["message"]) for f in kept], [(line, said)])
+
+    def test_a_branch_fails_with_a_tab_after_a_key_s_colon(self):
+        # A tab can stand for the space after a colon, and after a block scalar's indicator.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\t\n"
+            "  call:\t\n"
+            f"    uses:\t{CALLED}@Development\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\t\n"
+            "      - uses:\towner/.github/write@Development\n"
+            "      - run: |\t# A script\n"
+            "          steps:\n"
+            "            - uses: owner/.github/write@Development\n",
+            encoding="utf-8",
+        )
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for case, flagged in (("zizmor flags them", [4, 8]), ("zizmor lets them through", [])):
+            with self.subTest(case):
+                result, kept = self.lint(flagged=flagged)
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["message"]) for f in kept], [(4, said), (8, said)])
+
+    def test_a_branch_fails_in_a_workflow_whose_keys_are_all_indented(self):
+        # A workflow's own keys can sit at any column, so long as each sits at the first one's.
+        Path(self.repo, CALLER).write_text(
+            f"  on: pull_request\n  jobs:\n    call:\n      uses: {CALLED}@Development\n",
+            encoding="utf-8",
+        )
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        for case, flagged in (("zizmor flags it", [4]), ("zizmor lets it through", [])):
+            with self.subTest(case):
+                result, kept = self.lint(flagged=flagged)
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["message"]) for f in kept], [(4, said)])
+
+    def test_a_branch_fails_in_each_workflow_and_action_whatever_zizmor_s_log_names(self):
+        # zizmor's log breaks a path that holds a line feed over two lines, and zizmor skips a
+        # workflow that starts with a byte order mark, so the step lists the files itself.
+        self.calls()
+        files = {
+            ".github/workflows/a\nb.yml": f"jobs:\n  call:\n    uses: {CALLED}@main\n",
+            ".github/workflows/marked.yml": f"\ufeffjobs:\n  call:\n    uses: {CALLED}@main\n",
+            ".github/actions/write/action.yml": (
+                "runs:\n  using: composite\n  steps:\n    - uses: owner/.github/write@main\n"
+            ),
+        }
+        for path, text in files.items():
+            Path(self.repo, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.repo, path).write_text(text, encoding="utf-8")
+        result, kept = self.lint()
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual(
+            [(f["file"], f["line"]) for f in kept],
+            [
+                (".github/actions/write/action.yml", 4),
+                (".github/workflows/a\nb.yml", 3),
+                (".github/workflows/marked.yml", 3),
+            ],
+        )
+
+    def test_a_file_the_step_cannot_read_stops_the_step(self):
+        # A workflow that is not UTF-8 could hold a branch that the step does not see.
+        self.calls()
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(
+            b"# \xe9\non: pull_request\njobs:\n  call:\n    uses: owner/.github/a@main\n"
+        )
+        result, _ = self.lint()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertNotIn("error", self.saved)
+        error = "'utf-8' codec can't decode byte 0xe9 in position 2: invalid continuation byte"
+        self.assertEqual(
+            self.saved["unread"], [{"file": ".github/workflows/latin-1.yml", "error": error}]
+        )
+        self.assertIn(
+            "::error file=.github/workflows/latin-1.yml,title=Workflow lint::The Run zizmor step "
+            "could not read .github/workflows/latin-1.yml, so it could not check the calls to the "
+            f"owner's .github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_folder_the_step_cannot_list_stops_the_step(self):
+        # A folder whose mode lets no one in could hold an action with a branch that the step does
+        # not see.
+        self.calls()
+        Path(self.repo, ".github/actions/locked").mkdir(parents=True)
+        Path(self.repo, ".github/actions/locked/action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: owner/.github/write@main\n",
+            encoding="utf-8",
+        )
+        denied = tools(self.folder / "denied", python3=DENIED).split(os.pathsep)[0]
+        self.path = f"{denied}{os.pathsep}{self.path}"
+        result, _ = self.lint()
+        self.assertEqual(result.code, 1, result.log)
+        error = "[Errno 13] Permission denied: './.github/actions/locked'"
+        self.assertEqual(self.saved["unread"], [{"file": ".github/actions/locked", "error": error}])
+        self.assertIn(
+            "::error file=.github/actions/locked,title=Workflow lint::The Run zizmor step could "
+            "not read .github/actions/locked, so it could not check the calls to the owner's "
+            f".github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_file_the_step_cannot_look_up_stops_the_step(self):
+        # A folder whose mode lets the step list it but not search it can hold an action with a
+        # branch that the step does not see, and a file it fails to look up is no missing file.
+        self.calls()
+        path = ".github/actions/unsearchable/action.yml"
+        Path(self.repo, path).parent.mkdir(parents=True)
+        Path(self.repo, path).write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: owner/.github/write@main\n",
+            encoding="utf-8",
+        )
+        denied = tools(self.folder / "denied", python3=DENIED).split(os.pathsep)[0]
+        self.path = f"{denied}{os.pathsep}{self.path}"
+        result, _ = self.lint()
+        self.assertEqual(result.code, 1, result.log)
+        error = f"[Errno 13] Permission denied: '{path}'"
+        self.assertEqual(self.saved["unread"], [{"file": path, "error": error}])
+        self.assertIn(
+            f"::error file={path},title=Workflow lint::The Run zizmor step could not read {path}, "
+            f"so it could not check the calls to the owner's .github in it: {error}\n",
+            result.log,
+        )
+
+    def test_a_link_to_nothing_and_an_entry_that_is_no_regular_file_are_skipped(self):
+        # A link whose target is missing is no file to check, and neither is a socket, a device or
+        # a folder, so the step skips each without an error.
+        self.calls()
+        workflows = Path(self.repo, ".github/workflows")
+        Path(workflows, "gone.yml").symlink_to("missing.yml")
+        Path(self.repo, ".github/actions/null").mkdir(parents=True)
+        Path(self.repo, ".github/actions/null/action.yml").symlink_to(os.devnull)
+        Path(workflows, "folder.yml").symlink_to("../actions")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(Path(workflows, "socket.yml")))
+        result, kept = self.lint()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("unread", self.saved)
+        self.assertEqual(kept, [])
+
+    def test_a_uses_the_step_does_not_read_is_judged_on_zizmor_s_finding(self):
+        # The step reads no uses: in flow style, so a branch fails on zizmor's finding alone, and a
+        # release tag passes, since zizmor's finding on it is dropped.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            f"  branch: {{uses: {CALLED}@Development}}\n"
+            f"  release: {{uses: {CALLED}@v1.0.0}}\n",
+            encoding="utf-8",
+        )
+        flagged = [unpinned(3, f"{CALLED}@Development"), unpinned(4, f"{CALLED}@v1.0.0")]
+        result, kept = self.lint(others=flagged)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(3, "unpinned-uses")])
+        self.assertNotIn("is called at", result.log)
+
+    def test_the_step_s_error_takes_the_place_only_of_zizmor_s_finding_on_the_same_uses(self):
+        # Here the step reads the first uses: of the line as a step's, and not the second.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps: [\n"
+            "      {name: a,\n"
+            '      uses: "owner/.github/a@Development"}, {uses: owner/.github/b@main}]\n',
+            encoding="utf-8",
+        )
+        flagged = [
+            unpinned(7, '"owner/.github/a@Development"'),
+            unpinned(7, "owner/.github/b@main"),
+        ]
+        result, kept = self.lint(others=flagged)
+        self.assertEqual(result.code, 14, result.log)
+        said = "owner/.github is called at Development, not at a full commit ID or a release tag"
+        self.assertEqual(
+            [f["message"] for f in kept], [f"unpinned action reference: {UNPINNED}", said]
+        )
+
+    def test_another_owner_s_dot_github_keeps_zizmor_s_finding(self):
+        lines = self.calls(f"someone/.github/.github/workflows/baseline-checks.yml@{SHA256}")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertIn(
+            f"::error file={CALLER},line={lines[0]},title=unpinned-uses::caller.yml:{lines[0]}: "
+            f"unpinned action reference: {UNPINNED}\n",
+            result.log,
+        )
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(lines[0], "unpinned-uses")])
+
+    def test_another_owner_s_dot_github_at_a_branch_is_left_to_zizmor(self):
+        lines = self.calls("someone/.github/.github/workflows/baseline-checks.yml@Development")
+        cases = (("zizmor flags it", lines, 14), ("zizmor lets it through", [], 0))
+        for case, flagged, code in cases:
+            with self.subTest(case):
+                result, kept = self.lint(flagged=flagged)
+                self.assertEqual(result.code, code, result.log)
+                self.assertEqual(
+                    [f["message"] for f in kept],
+                    [f"unpinned action reference: {UNPINNED}"] * len(flagged),
+                )
+
+    def test_the_step_ends_by_the_highest_severity_of_the_findings_left(self):
+        lines = self.calls(f"{CALLED}@{SHA256}")
+        artipacked = finding("artipacked", CALLER, 0, "no persist-credentials", severity="Medium")
+        result, kept = self.lint(flagged=lines, others=[artipacked])
+        self.assertEqual(result.code, 13, result.log)
+        self.assertEqual([f["rule"] for f in kept], ["artipacked"])
+
+    def test_another_action_s_finding_stays_on_the_line_of_a_call_that_passes(self):
+        # In flow style, a uses: of another action can share a line with one of .github.
+        Path(self.repo, CALLER).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  job:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps: [\n"
+            "      {name: a,\n"
+            f'      uses: "owner/.github/.github/actions/x@{SHA1}"}},'
+            " {uses: evil/action@main}]\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint(others=[unpinned(7, "evil/action@main")])
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(7, "unpinned-uses")])
+
+    def test_another_action_s_finding_stays_after_a_line_break_zizmor_does_not_count(self):
+        # Python's splitlines() also breaks at U+2028 and U+0085, but zizmor counts only "\n".
+        for brk in ("\u2028", "\x85"):
+            with self.subTest(f"U+{ord(brk):04X}"):
+                Path(self.repo, CALLER).write_text(
+                    f"# note:{brk}\n"
+                    "on: pull_request\n"
+                    "jobs:\n"
+                    "  job:\n"
+                    "    runs-on: ubuntu-24.04\n"
+                    "    steps:\n"
+                    f"      - uses: owner/.github/.github/actions/x@{SHA1}\n"
+                    "      - uses: evil/action@main\n",
+                    encoding="utf-8",
+                )
+                result, kept = self.lint(flagged=[8])
+                self.assertEqual(result.code, 14, result.log)
+                self.assertEqual([(f["line"], f["rule"]) for f in kept], [(8, "unpinned-uses")])
+
+    def test_the_step_fails_without_a_list_of_findings_that_fits_zizmor_s_exit_code(self):
+        # zizmor prints its findings as a JSON list, and exits 11 to 14 only when it lists one.
+        self.calls(f"{CALLED}@Development")
+        for output, status in (("", 0), ("", 14), ("{}", 14), ("[]", 12), ("not JSON", 0)):
+            with self.subTest(output=output, status=status):
+                result, _ = self.lint(output=output, status=status)
+                self.assertEqual(result.code, status or 1, result.log)
+                said = f"exit code {status}, but no JSON list of findings to match it"
+                self.assertEqual(self.saved["error"], said)
 
 
 if __name__ == "__main__":
