@@ -53,7 +53,8 @@ def commands(log):
 
 
 def job_steps(job):
-    """A job's steps by name, conditions and all, read with the yq GitHub's runners carry."""
+    """A job's steps by name, conditions and all, read with mikefarah's yq, the Go one
+    GitHub's runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOW_FOLDER / "baseline-checks.yml")],
         check=True,

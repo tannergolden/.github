@@ -24,8 +24,9 @@ What it shows:
   and, below it, where to add the if: the 🔀 Pull Request caller guards it with.
 - caller: one of this repository's callers, with its events and the jobs it calls.
 
-It reads each workflow file with the yq GitHub's runners carry, as the other workflow tests do. YAML
-drops comments, so the reason beside each permission is read from the file's lines.
+It reads each workflow file with mikefarah's yq, the Go one GitHub's runners carry, as the other
+workflow tests do; the yq that pip installs is kislyuk's, a different tool. YAML drops comments, so
+the reason beside each permission is read from the file's lines.
 """
 
 import functools

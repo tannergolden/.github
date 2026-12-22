@@ -2187,6 +2187,7 @@ class AddsValue(unittest.TestCase):
             posts.for_readers(risk), "- What could break: a caller that passes `token`."
         )
 
+    @needs_yq
     def test_the_first_release_holds_every_change_up_to_its_tag(self):
         release = ReleasePost("run")
         fake = release.fake()
@@ -2214,6 +2215,7 @@ class AddsValue(unittest.TestCase):
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
 
+    @needs_yq
     def test_a_first_release_tagged_with_build_metadata_reads_its_history(self):
         # A query reads a + as a space, so the tag goes into the history read encoded. Read as
         # "v2.0.0 build.5", the tag named no commit, and the post listed no change.
@@ -2238,6 +2240,7 @@ class AddsValue(unittest.TestCase):
             "#### 📊 At a glance\n\n- 2 pull requests from 2 people\n- 2 commits", announcement
         )
 
+    @needs_yq
     def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
         # The first release's history is read up to five pages of 100 commits. When it goes on
         # past them, or a page fails to read, the counts are of the commits read, not the total.
@@ -2272,6 +2275,7 @@ class AddsValue(unittest.TestCase):
                 )
                 self.assertNotIn(f"{history}&page=6", fake.reads)
 
+    @needs_yq
     def test_the_summary_names_the_author_once_when_one_person_wrote_every_change(self):
         summary = MonthlySummary("run")
         fake = summary.fake([pull(12, "feat: ✨ add a flag"), pull(14, "fix: 🐛 fix it")])
@@ -2292,6 +2296,7 @@ class AddsValue(unittest.TestCase):
         links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
         self.assertIn("is%3Amerged+base%3ADevelopment+merged%3A", links)
 
+    @needs_yq
     def test_a_month_without_a_release_says_which_is_the_latest(self):
         summary = MonthlySummary("run")
         fake = summary.fake([pull(12, "feat: ✨ add a flag")])

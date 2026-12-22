@@ -2304,6 +2304,14 @@ def listed_release(number, url, tag, draft=True, body=None):
     return {**found, "html_url": url}
 
 
+# The warning the draft step gives a repository with no .github/release.yml, whole, as the log and
+# the summary show it. test_release_summary.py checks it too.
+UNGROUPED = (
+    "The notes are not sorted into groups and list the promotions too, since this repository has "
+    "no .github/release.yml. Copy the one beside this workflow to sort them by label."
+)
+
+
 @needs_yq
 class DraftNotes(unittest.TestCase):
     """GitHub sorts the draft's notes by the repository's own .github/release.yml, which no
@@ -2311,10 +2319,6 @@ class DraftNotes(unittest.TestCase):
     none."""
 
     URL = "https://github.com/owner/repo/releases/tag/v1.0.0"
-    UNGROUPED = (
-        "The notes are not sorted into groups and list the promotions too, since this repository "
-        "has no .github/release.yml."
-    )
     DRAFTED = (
         "### ✅ Release: drafted `v1.0.0`\n\n`v1.0.0` passed its check.\n\n"
         "#### ✅ GitHub release: drafted\n\n"
@@ -2376,11 +2380,11 @@ class DraftNotes(unittest.TestCase):
         self.git("tag", "v1.0.0")
         result = self.draft()
         self.assertEqual(result.code, 0, result.log)
-        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertIn(f"::warning title=Release::{UNGROUPED}", result.log)
         self.assertIn(
             f"[`v1.0.0`]({self.URL}), a draft for a person to read and publish\n"
             "- **Notes:** generated with no start tag, since the version check named no previous "
-            f"release, so GitHub chose where they start\n- **Groups:** none. {self.UNGROUPED}",
+            f"release, so GitHub chose where they start\n- **Groups:** none. {UNGROUPED}",
             self.summarize(),
         )
 
@@ -2389,11 +2393,11 @@ class DraftNotes(unittest.TestCase):
         draft = "https://github.com/owner/repo/releases/tag/untagged-1"
         result = self.draft(existing=[listed_release(7, draft, "v1.0.0")])
         self.assertEqual(result.code, 0, result.log)
-        self.assertIn(f"::warning title=Release::{self.UNGROUPED}", result.log)
+        self.assertIn(f"::warning title=Release::{UNGROUPED}", result.log)
         self.assertIn(
             f"[`v1.0.0`]({draft}), a draft made before the tag existed, which had no notes\n"
             "- **Notes:** generated with no start tag, since the version check named no previous "
-            f"release, so GitHub chose where they start\n- **Groups:** none. {self.UNGROUPED}",
+            f"release, so GitHub chose where they start\n- **Groups:** none. {UNGROUPED}",
             self.summarize(),
         )
 
@@ -3221,7 +3225,8 @@ class ShippedPaths(unittest.TestCase):
 
 
 def inputs_of(workflow):
-    """The inputs a reusable workflow takes, read with the yq GitHub's runners carry."""
+    """The inputs a reusable workflow takes, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / workflow)],
         check=True,

@@ -23,8 +23,9 @@ DOT_GITHUB = f"{OWNER}/.github"
 # The default branch of every repository here, as repo() gives it.
 DEFAULT_BRANCH = "Development"
 
-# The script parses workflow files with the yq GitHub's runners carry, and exits without it. Away
-# from CI the workflow tests skip without yq; in CI they run, so a runner without it fails them.
+# The script parses workflow files with mikefarah's yq, the Go one GitHub's runners carry, and exits
+# without it. The yq that pip installs is kislyuk's, a different tool. Away from CI the workflow
+# tests skip without yq; in CI they run, so a runner without it fails them.
 needs_yq = unittest.skipUnless(
     shutil.which("yq") or os.environ.get("CI") == "true",
     "yq parses the workflow files, as on a runner",

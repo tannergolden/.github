@@ -117,7 +117,8 @@ HOSTILE = "x](https://evil.example)|<img src=x>@someone`"
 
 
 def step(workflow, job, name):
-    """The run script of a step and its env, read with the yq GitHub's runners carry."""
+    """The run script of a step and its env, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / workflow)],
         check=True,

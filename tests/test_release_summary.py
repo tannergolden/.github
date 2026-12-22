@@ -15,7 +15,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import HOSTILE, referenced, route, run, step
-from test_release_version import fixture_git, listed_release, rv
+from test_release_version import UNGROUPED, fixture_git, listed_release, rv
 
 WORKFLOW = "release.yml"
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
@@ -47,12 +47,6 @@ ENV = {
     "VERIFY": "success",
     "PUBLISH": "success",
 }
-
-
-UNGROUPED = (
-    "The notes are not sorted into groups and list the promotions too, since this repository has "
-    "no .github/release.yml. Copy the one beside this workflow to sort them by label."
-)
 
 
 def record(action, url=URL, draft="true", prerelease="", ungrouped=False):

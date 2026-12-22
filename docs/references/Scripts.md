@@ -26,8 +26,8 @@ _Each script runs at the commit of the workflow that runs it._
 The scripts in [`.github/scripts`](../../.github/scripts) hold the logic of the workflows that need
 more than a few lines of shell. This page is for anyone who changes one, or meets one in a run's
 log. Each is one Python file that imports only the standard library. The scripts reach GitHub
-through `gh` and the repository through `git`, and read YAML with the `yq` that GitHub's runners
-carry.
+through `gh` and the repository through `git`, and read YAML with mikefarah's `yq`, the Go one
+GitHub's runners carry.
 
 - **A step runs each script with `python3 -I`, and passes every value through `env:`**, as
   [The Universal Rules][universal-rules] require. So a script reads environment variables and takes
@@ -98,7 +98,8 @@ when it is unset.
 ## 🧪 Tests
 
 Each test answers GitHub's API from a fake, or calls none, so the tests need no network and no
-token. Away from CI, a test that parses workflow files skips when `yq` is missing.
+token. Away from CI, a test that parses workflow files skips when `yq` is missing. The runners' `yq`
+is mikefarah's, the Go one, so install that: the one pip installs is kislyuk's, a different tool.
 
 | Script                   | Tests                                                                                                                                                                                                                                                                                                                                           | What they cover                                                                                                                                                                         |
 | :----------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -111,7 +112,8 @@ token. Away from CI, a test that parses workflow files skips when `yq` is missin
 
 ## 💻 Running One Locally
 
-Run every command from the root of a clone, with `python3`, `git`, `yq` and `jq` on your `PATH`.
+Run every command from the root of a clone, with `python3`, `git`, mikefarah's `yq` and `jq` on
+your `PATH`.
 
 1. Run a script's tests, by the module names in the table above:
 
