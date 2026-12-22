@@ -31,7 +31,7 @@ PRINTED_BY = {
 }
 # A placeholder, such as <tag> or <calling job>, or an ellipsis: in a message, either stands for
 # any text.
-PLACEHOLDER = re.compile(r"<[^<>\s]+(?: [^<>\s]+)*>|…")
+PLACEHOLDER = re.compile(r"<[^<>]+>|…")
 # GitHub's own error, as gh quotes it after a failed call, such as Not Found (HTTP 404). A page
 # quotes it beside the message that carries it, and no file here prints it. Add GitHub's words
 # here when a page quotes another of its errors.
