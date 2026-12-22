@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import route, run, step
-from test_pull_request_checks import LINT
+from test_pull_request_checks import LINT, TABLE_WARNING
 from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -275,7 +275,9 @@ class Validation(BotRun):
                 result = run(lint, {**LINT, "COMMITS": "1", "BODY": self.written}, commits)
                 self.assertEqual(result.code, 0, result.log)
                 self.assertIn("- **Description:** passes\n", result.summary)
-                self.assertNotIn("Validation", result.log)
+                # Its table passes, with the warning every table gets now the list replaces it.
+                commands = [line for line in result.log.splitlines() if line.startswith("::")]
+                self.assertEqual(commands, [TABLE_WARNING])
 
 
 @needs_yq

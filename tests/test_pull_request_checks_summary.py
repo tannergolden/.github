@@ -406,7 +406,7 @@ LINT_ENV = {
 }
 RULES = (
     "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
-    "`dependabot[bot]`; body required; validation table required; titles at most 72 characters, "
+    "`dependabot[bot]`; body required; validation list required; titles at most 72 characters, "
     "a pull request's at most 65\n"
 )
 
