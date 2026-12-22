@@ -79,9 +79,7 @@ on:
         description: >-
           A description with a Validation section lays it out as Pull Requests & Code Reviews sets:
           a list of one line per check, giving its result, where it ran and the check, and a
-          closing 'Not verified:' line. A description without one is not checked. The table of
-          Check, Result and Ran on that the list replaces passes with a warning until a later
-          release.
+          closing 'Not verified:' line. A description without one is not checked.
         type: boolean
         required: false
         default: true
@@ -826,8 +824,7 @@ jobs:
           # Validation as Pull Requests & Code Reviews lays it out, so a person, a bot or a script
           # can write it and a script can read it back: a list of one line per check, its result,
           # the commits it ran on and the check, in that order, so the check's own words can never
-          # be taken for the commits, then a closing 'Not verified:' line. The table of Check,
-          # Result and Ran on it replaces still passes, with a warning, until a later release.
+          # be taken for the commits, then a closing 'Not verified:' line.
           item_form = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
                                  r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.+)$")
           # An item with nothing after its colon, named as such rather than as no item at all.
@@ -839,18 +836,7 @@ jobs:
           top_row = re.compile(r"^ ?\|")
           rule = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
           listed_closing = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not (breaking|verified)\b[*_]*:")
-          result_form = re.compile(r"^(Pass|Fail|Fixed|Pending|Skipped|Not run)(?:: *(.*))?$")
-          ran_on_form = re.compile(r"^(`?)[0-9a-f]{7,64}\1$", re.I)
-          columns = ["Check", "Result", "Ran on"]
           example = "such as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint'"
-
-          def cells(row):
-              """A table row's cells, split at each | no backslash escapes, without the pipes that
-              open and close the row."""
-              row = row.strip()
-              row = row[1:] if row.startswith("|") else row
-              row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
-              return [cell.strip() for cell in re.split(r"(?<!\\)\|", row)]
 
           def quoted(line):
               # A row or line a problem names, on one line, cut to leave room for the problem.
@@ -880,67 +866,23 @@ jobs:
                           f"commit, so write '- {result}: <check>, <reason>': {shown}"]
               return []
 
-          def check_rows(rows):
-              # The table's rows, header and delimiter first, as Validation set them before the list.
-              if [c.lower() for c in cells(rows[0])] != [c.lower() for c in columns]:
-                  return ["the Validation table's header is not 'Check | Result | Ran on'; name its three columns so: "
-                          + quoted(rows[0])]
-              if len(rows) < 2 or len(cells(rows[1])) != 3 or not all(re.match(r"^:?-+:?$", c) for c in cells(rows[1])):
-                  return ["the Validation table has no delimiter row; put '| --- | --- | --- |' under its header"]
-              if len(rows) < 3:
-                  return ["the Validation table has no row; add one for each test file and check you ran"]
-              found = []
-              for row in rows[2:]:
-                  values, shown = cells(row), quoted(row)
-                  if len(values) != 3:
-                      found.append(f"a Validation row has {len(values)} cells, not 3; give it a Check, Result and Ran on, "
-                                   f"and write a '|' inside a cell as '\\|': {shown}")
-                      continue
-                  empty = [name for name, value in zip(columns, values) if not value]
-                  if empty:
-                      named = ", ".join(empty[:-1]) + " and " + empty[-1] if len(empty) > 1 else empty[0]
-                      found.append(f"a Validation row leaves {named} empty; fill in every cell: {shown}")
-                      continue
-                  m = result_form.match(values[1])
-                  if not m:
-                      found.append("a Validation row's Result does not start with Pass, Fail, Fixed, Pending, Skipped or "
-                                   f"Not run, with any detail after ': ': {shown}")
-                  elif m.group(1) in ("Skipped", "Not run") and not (m.group(2) or "").strip():
-                      found.append(f"a Validation row says {m.group(1)} with no reason; give it after ': ': {shown}")
-                  if values[2] != "Head" and not ran_on_form.match(values[2]):
-                      found.append(f"a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran on: {shown}")
-              return found
-
           def check_validation(body):
-              """The problems in the layout of each Validation section of BODY, and a warning for each
-              laid out as a table, read by the description rule, so its HTML comments, such as the
-              template's guidance, are taken out. A line inside a code fence is never a heading, an
-              item, a table row or a closing line, but it is the last line when a fence ends the
-              section."""
-              found, warned = [], []
+              """The problems in the layout of each Validation section of BODY, read by the description
+              rule, so its HTML comments, such as the template's guidance, are taken out. A line
+              inside a code fence is never a heading, an item, a table row or a closing line, but it
+              is the last line when a fence ends the section."""
+              found = []
               for section in validation_sections(description_lines(body)):
                   shown = [l for l, f in section if not f]
                   items = [l for l in shown if top_item.match(l) and not rule.match(l) and not listed_closing.match(l)]
-                  listed = [l for l in items if item_form.match(l)]
-                  at = next((i for i, (l, f) in enumerate(section) if not f and top_row.match(l)), None)
-                  if at is not None and listed:
-                      found.append("the Validation section holds both a list and a table; keep the list, a line for each "
-                                   f"check, and take the table out: {quoted(listed[0])}")
-                  elif at is not None:
-                      # The layout before the list, read as it was until callers' open pull requests move on.
-                      rows = []
-                      for l, f in section[at:]:
-                          if f or not l.lstrip().startswith("|"):
-                              break
-                          rows.append(l)
-                      found += check_rows(rows)
-                      warned.append("the Validation section is a table, which Pull Requests & Code Reviews replaces with a "
-                                    "list and a later release stops accepting; write a line for each row, " + example)
+                  row = next((l for l in shown if top_row.match(l)), None)
+                  if row:
+                      found.append("the Validation section holds a table; write each of its rows as a line of the list, "
+                                   f"{example}: {quoted(row)}")
                   elif not items:
                       found.append(f"the Validation section has no list; add a line for each test file and check you ran, {example}")
-                  else:
-                      for l in items:
-                          found += check_item(l)
+                  for l in items:
+                      found += check_item(l)
                   for l in shown:
                       m = listed_closing.match(l)
                       if m and m.group(1) == "breaking":
@@ -954,7 +896,7 @@ jobs:
                       found.append("the Validation section does not end with a plain 'Not verified:' line; end it with one "
                                    "naming what nobody checked, or 'Not verified: nothing.'"
                                    + (f": {quoted(filled[-1])}" if filled else ""))
-              return found, warned
+              return found
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
@@ -986,10 +928,8 @@ jobs:
           # Empty as GitHub shows it: a description of only HTML comments shows nothing.
           if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
-          tabled = []  # a warning for each Validation section laid out as a table
           if require_validation:
-              laid_out, tabled = check_validation(body)
-              for item in laid_out:
+              for item in check_validation(body):
                   problem("Pull request", "Description", item)
           title_problems, description_problems = len(found), len(problems) - len(found)
 
@@ -1024,8 +964,6 @@ jobs:
 
           for p in problems:
               print(f"::error title=Conventional commits::{escaped(p)}")
-          for w in tabled:
-              print(f"::warning title=Conventional commits::Pull request: {escaped(w)}")
           if unread == "promotion":
               scope = "none: a promotion's commits were checked when they merged"
           else:
@@ -1051,7 +989,6 @@ jobs:
           uncompared = open(os.path.join(os.environ["RUNNER_TEMP"], "uncompared.txt"), encoding="utf-8").read().split()
           warnings = [f"Could not compare the base with {code(b)}, so the commits this pull request carries from it were checked too."
                       for b in uncompared]
-          warnings += [f"Description: {text(w)}" for w in tabled]
           if unread == "promotion":
               lead = (f"{code(head)} is a long-lived branch, so {pull} is a promotion: its commits were checked when they "
                       "merged, and only its title and description were checked here.")
@@ -1063,12 +1000,8 @@ jobs:
           if problems:
               summary("❌", plural(len(problems), "problem"), lead, facts, checked, warnings)
           elif warnings:
-              notes = []
-              if uncompared:
-                  notes.append(f"{len(uncompared)} {'branch' if len(uncompared) == 1 else 'branches'} not compared")
-              if tabled:
-                  notes.append("Validation is a table")
-              summary("⚠️", f"{passed}, {' and '.join(notes)}", lead, facts, checked, warnings)
+              branches = f"{len(warnings)} {'branch' if len(warnings) == 1 else 'branches'}"
+              summary("⚠️", f"{passed}, {branches} not compared", lead, facts, checked, warnings)
           else:
               summary("✅", passed, lead, facts, checked)
           sys.exit(1 if problems else 0)

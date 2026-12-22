@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import route, run, step
-from test_pull_request_checks import LINT, TABLE_WARNING
+from test_pull_request_checks import LINT
 from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -469,8 +469,7 @@ class LaidOutAgain(unittest.TestCase):
             "Check the title, description and commits",
         )
         commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
-        # Conventional commits fails the bullets and warns on the table.
-        for evidence, code, warns in ((bullets, 1, False), (table, 0, True)):
+        for evidence in (bullets, table):
             with self.subTest(evidence=evidence):
                 old = (
                     f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nBumps it.\n\n"
@@ -496,8 +495,7 @@ class LaidOutAgain(unittest.TestCase):
                 self.assertNotIn("| Check |", again)
                 self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
                 checked = run(lint, {**LINT, "COMMITS": "1", "BODY": old}, commits)
-                self.assertEqual(checked.code, code, checked.log)
-                self.assertEqual(TABLE_WARNING in checked.log, warns, checked.log)
+                self.assertEqual(checked.code, 1, checked.log)
                 # The new layout passes with no warning.
                 checked = run(lint, {**LINT, "COMMITS": "1", "BODY": again}, commits)
                 self.assertEqual(checked.code, 0, checked.log)
