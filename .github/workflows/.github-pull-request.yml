@@ -85,15 +85,20 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[].filename')
-          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/DISCUSSION_TEMPLATE/|tests/|docs/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/ISSUE_TEMPLATE/|\.github/DISCUSSION_TEMPLATE/|\.github/VULNERABILITY_REPORT\.yml$|tests/|docs/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "No script, test, workflow, form or doc changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # The discussion posts tests read the real forms, so a form change is checked against them,
-      # and the docs tests read the pages, so a page is checked against the workflows it shows.
+      # The forms tests read the real forms and their page, and the discussion posts tests the real
+      # discussion forms, so a form change is checked against them. The docs tests read the pages,
+      # so a page is checked against the workflows it shows. The list names folders only: checkout
+      # runs the sparse checkout in cone mode, which takes folders, and there git refuses a file
+      # with "is not a directory" when the workspace already holds a checkout. The vulnerability
+      # report form comes in all the same, since cone mode takes the files directly in each listed
+      # folder's parents, .github/ among them.
       - name: Check out the scripts, their tests, the workflows, the forms and the docs
         if: steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,6 +107,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .github/workflows
+            .github/ISSUE_TEMPLATE
             .github/DISCUSSION_TEMPLATE
             tests
             docs

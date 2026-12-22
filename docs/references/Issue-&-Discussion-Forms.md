@@ -336,15 +336,26 @@ How triage moves an issue from `status: needs triage` on is set out in
 
 ## ✏️ Changing A Form
 
+- **Change a form and its table here together.** The tests in
+  [`test_forms.py`](../../tests/test_forms.py) read every form, `config.yml` and this page. They
+  fail when a form or `config.yml` holds a key its syntax page does not list, or a form an element
+  type its kind does not take: an issue or discussion form takes each type
+  [GitHub's form schema][gh-schema] lists, `upload` included, and the vulnerability report form
+  only the five [Configuring Private Vulnerability Reporting][gh-pvr] names. They fail too when a
+  form gives two fields one id, writes an id with a character GitHub refuses, or sets a label
+  `LABELS` lacks; when a field's label, id, kind or Required cell differs from its row here; when
+  an issue form's name or labels differ from the table under Issue Forms; and when `config.yml`
+  offers a blank issue or other links than [The Issue Chooser](#the-issue-chooser) lists.
 - **Keep the ids Discussion Posts fills in.** The `FormContract` tests in
   [`test_discussion_posts.py`](../../tests/test_discussion_posts.py) read the real forms. They fail
   when a field or dropdown option the script fills is missing, or a field's label does not lead
   with an emoji.
-- **A change to a discussion form runs the tests.** The `test` job of
+- **A change to a form runs the tests.** The `test` job of
   [🔀 Pull Request](../../.github/workflows/.github-pull-request.yml) runs them when a pull request
-  changes `.github/DISCUSSION_TEMPLATE/`.
-- **No test reads the issue forms, `config.yml` or the vulnerability report form**, so check those
-  by opening the form on GitHub after the change reaches the default branch.
+  changes `.github/ISSUE_TEMPLATE/`, `.github/DISCUSSION_TEMPLATE/` or
+  `.github/VULNERABILITY_REPORT.yml`.
+- **The tests read the files, not the forms GitHub shows**, so open a changed form on GitHub once
+  the change reaches the default branch.
 - **Add a label to a form only once it is in `LABELS`**, and change it in
   [Repository Labels][labels-who] first, so every repository has it.
 
