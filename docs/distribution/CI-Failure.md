@@ -34,10 +34,10 @@ change to fix it or revert it, as [When A Check Fails][when-fails] sets out.
   it open instead, since a check may be flaky.
 
 It runs only on a push, so it keeps a file of its own, as
-[Grouping Shared Jobs By Event][grouping] sets out. Two of this repository's workflows call it as
-their last job, with no inputs, as [Callers](../references/Callers.md) shows. One is the
-[📤 Push](../../.github/workflows/.github-push.yml) caller, the only caller that calls it. The other
-is [Integration](../../.github/workflows/.github-integration.yml), this repository's own workflow
+[Grouping Shared Jobs By Event][grouping] sets out. In this repository, the
+[📤 Push](../../.github/workflows/.github-push.yml) caller, the only caller that calls it, runs it
+as its last job, with no inputs, as [Callers](../references/Callers.md) shows. So does
+[Integration](../../.github/workflows/.github-integration.yml), this repository's own workflow
 for its lint and test. Another repository also calls it last in each workflow of its own that runs
 on a push to a long-lived branch, such as the one that runs its lint, test and build, as
 [Calling It](#-calling-it) sets out.
@@ -177,7 +177,7 @@ jobs:
 
 <!-- end of generated block -->
 
-Add two keys to it, as [What A Caller Holds][caller] sets out, so it runs last, whatever the other
+Add these keys to it, as [What A Caller Holds][caller] sets out, so it runs last, whatever the other
 jobs' results. In this repository's 📤 Push caller, its `needs:` names `baseline-checks` and
 `content-checks`, and in Integration, `test` and `lint`.
 

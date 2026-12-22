@@ -82,10 +82,11 @@ has nothing to change, it passes, marked ➖, and its summary says why. It works
 - **A person's hold stands until the work ends.** An issue marked `status: blocked` or
   `status: on hold` keeps its status labels as they are, and the summary lists it under
   **Kept by hand**. A reopen still takes `status: awaiting release` off, since no release waits to
-  ship an open issue. Two closes end the work, and the hold with it. A change merged here closing
-  it means the work is done, so it takes `status: awaiting release` in place of every other status
-  label. A close as not planned, as a duplicate or by hand leaves nothing to wait for, so every
-  status label comes off, unless a workflow made it with its own token, which starts no run.
+  ship an open issue. A close by a change merged here, or as not planned, as a duplicate or by hand,
+  ends the work and the hold with it. A change merged here closing it means the work is done, so it
+  takes `status: awaiting release` in place of every other status label. A close as not planned, as
+  a duplicate or by hand leaves nothing to wait for, so every status label comes off, unless a
+  workflow made it with its own token, which starts no run.
 - **Only a change made here waits for a release here.** An issue's closing commit is the merge
   commit of the pull request, or the commit, that closed it. An issue that a change from another
   repository closed keeps its labels, since no release here ships that change.

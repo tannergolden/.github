@@ -221,11 +221,11 @@ It writes a note on these pull requests, and on no other:
 A pull request from a fork gets no note, whatever its branches. Dependabot's pull request into the
 development branch is a topic pull request, so it gets none either. With `prerelease-branch` and
 `release-branch` naming one branch, or where `prerelease-branch` does not exist, no pull request
-counts as a hotfix. With either empty, no pull
-request gets a note. On a pull request event, the job reads the branches from the event first. For
-a pull request they give no note, it ends there, before it checks out the repository or looks for
-the script, and its summary says why. One whose base just moved off `prerelease-branch` or
-`release-branch` goes on, so a note it had can say it no longer applies.
+counts as a hotfix. With either empty, no pull request gets a note. On a pull request event, the job
+reads the branches from the event first. For a pull request they give no note, it ends there, before
+it checks out the repository or looks for the script, and its summary says why. One whose base just
+moved off `prerelease-branch` or `release-branch` goes on, so a note it had can say it no longer
+applies.
 
 The job reads the version tags from the checkout, and which of them have a release through the API.
 The previous release is the highest version tag with a published release, candidates aside. A
@@ -279,7 +279,7 @@ release.
   by hand, which reads every open pull request into those two. A later event's run has no base
   change to go on. A caller that cancels a superseded run, as the
   [🔀 Pull Request caller](../references/Callers.md#-pull-request) does, cancels that run when
-  another event, such as a push, follows before it ends. A note whose new base is neither of the two
+  another event, such as a push, follows before it ends. A note whose base is neither of the two
   then stays: run the cancelled run again, since its event still holds the base change, or delete
   the note.
 - **A tag with no published release holds the note.** The release check counts a draft release once

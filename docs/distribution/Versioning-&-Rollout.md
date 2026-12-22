@@ -23,7 +23,7 @@ _A repository moves when its pin does, and only then._
 
 ## 💡 What A Release Holds
 
-A repository takes in this repository's work in three ways, and only one of them waits for a
+A repository takes in this repository's work in these ways, and only one of them waits for a
 release:
 
 | What                                                                    | Reaches a repository                                                                                |
@@ -54,7 +54,7 @@ job depends on. It fails on each change below but the last, which it cannot see:
 | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
 | A workflow is removed or renamed, or can no longer be called          | Every call to it fails                                                                            |
 | An input or secret is removed or renamed, or becomes required         | A call that passes it, or leaves it out, fails                                                    |
-| A new input or secret is required                                     | Every call that leaves it out fails                                                               |
+| A required input or secret is added                                   | Every call that leaves it out fails                                                               |
 | An input changes type                                                 | A call that passes the old type fails                                                             |
 | An output is removed or renamed                                       | A caller that reads it gets nothing                                                               |
 | The calling job must grant a permission it did not, or a higher level | The call fails until each caller grants it                                                        |
@@ -65,7 +65,7 @@ job depends on. It fails on each change below but the last, which it cannot see:
 A changed default fails nothing. The run warns instead, since the change breaks only a caller that
 relied on the old default.
 
-A pull request the check flags passes in one of three ways, and the run lists each change it passed:
+A pull request the check flags passes in one of these ways, and the run lists each change it passed:
 
 - **It says it is breaking**, with a `!` before the colon of its title and a `BREAKING CHANGE:`
   footer in its description, as [Conventional Commits][conventional] marks one. The check counts
@@ -166,17 +166,17 @@ Each repository calls every universal workflow at the version tag of a release, 
 as [Pinning A Release][pinning] sets out:
 
 - **Dependabot moves the pins.** Its version updates open a pull request in each repository that
-  raises every pin's tag to the new release, as [Dependency Management][dependabot] sets out.
-- **That pull request runs the new release.** A pull request runs the workflow files on its own
+  raises every pin's tag to a later release, as [Dependency Management][dependabot] sets out.
+- **That pull request runs the release it pins.** A pull request runs the workflow files on its own
   branch, so its checks show what the release does to that repository before it merges.
 - **A person merges it**, one repository at a time, after reading the release's notes and the
   pull request's checks.
 - **A renamed required check needs the rulesets swapped.** Where a release renames a required check,
-  as its notes say, the pull request that moves the pins reports only the new name. It waits on the
-  old one until the rulesets swap it, in the order [Renaming A Required Job][renaming] sets out. In
-  those steps, a topic branch that moves `Experimental`'s pins stands in for the one that renames
+  as its notes say, the pull request that moves the pins reports only the changed name. It waits on
+  the old one until the rulesets swap it, in the order [Renaming A Required Job][renaming] sets out.
+  In those steps, a topic branch that moves `Experimental`'s pins stands in for the one that renames
   the job. An apply of the settings workflow names the repository only once its `Release` holds the
-  new pins.
+  moved pins.
 - **A repository that has not moved keeps working.** Each release's commit stays, and its tag never
   moves, so an older pin runs as it always did.
 

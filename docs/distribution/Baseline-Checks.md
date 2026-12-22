@@ -102,9 +102,9 @@ cannot list fails the scan. The job fails on:
 
 A finding's annotation gives the line of `.gitleaksignore` that ignores it, `<file>:<rule>:<line>`:
 Gitleaks' fingerprint without its commit. It matches that rule at that line of that file in any
-commit, so it still matches after a squash merge or a rebase gives the change a new commit, if the
+commit, so it still matches after a squash merge or a rebase gives the change another commit, if the
 value stays on the same line. If it moves, as when a later commit of the pull request adds lines
-above it, the scan of the push fails again, and its annotation gives the new entry. The same happens
+above it, the scan of the push fails again, and its annotation gives another entry. The same happens
 to a value added while resolving a merge's conflict: Gitleaks names its file with `b/` in front
 there, but not in the commit a squash merge makes, which is no merge. A value that recurs, such as a
 test token in many files, goes in an `[[allowlists]]` table in the configuration instead. A
@@ -115,10 +115,10 @@ It writes nothing to the repository: its results go to annotations, its summary 
 `leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
 It then gives the **Range**, **Commits in range**, **Commits scanned**, **Configuration** and
 **Ignore file**, each file with where it came from, and the Gitleaks version. When the base's
-configuration does not load, **Configuration** names the default rules and quotes why. **Commits scanned** is
-Gitleaks' own count, which leaves out commits that add no lines. On a leak, a **Findings** table
-gives each one's rule, file, line and commit. It never gives the author, email or secret, since the
-summary is as public as the repository.
+configuration does not load, **Configuration** names the default rules and quotes why.
+**Commits scanned** is Gitleaks' own count, which leaves out commits that add no lines. On a leak, a
+**Findings** table gives each one's rule, file, line and commit. It never gives the author, email or
+secret, since the summary is as public as the repository.
 
 ### Workflow Lint
 
@@ -132,7 +132,7 @@ configuration files.
   permission scope through, which its pinned release predates. It also checks each `run:` script
   with shellcheck, and reports each of its findings under the rule `shellcheck`, with shellcheck's
   code, such as `SC2086`, in the message. That shellcheck is the one the runner image carries: this
-  workflow neither pins it nor checks it against a hash, so a new image can bring new findings. To
+  workflow neither pins it nor checks it against a hash, so an image update can add findings. To
   keep a finding on purpose, put a `# shellcheck disable=<code>` line in the script, or an `ignore`
   pattern under `paths` in `.github/actionlint.yaml`.
 - **zizmor** runs only once actionlint passes, and audits for security flaws: unpinned actions,
@@ -319,7 +319,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `… If it is not a credential, add <file>:<rule>:<line> to .gitleaksignore; …`                                                      | The finding is a false positive or a test value                                                                                   | Add the entry, or put a value that recurs in an allowlist, as [Secret Scan](#secret-scan) sets out. A topic pull request reads both files from its base commit, so merge that change first |
 | `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                         |
 | `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                        |
-| `This pull request removes <path>, which config-path names, so once merged it would stop the scan of every pull request after it.` | The pull request deletes or moves the file the caller's `config-path` names                                                       | Keep the file. To move it, merge the new copy first, then the `config-path` change, then the removal                                                                                       |
+| `This pull request removes <path>, which config-path names, so once merged it would stop the scan of every pull request after it.` | The pull request deletes or moves the file the caller's `config-path` names                                                       | Keep the file. To move it, merge a copy at the target path first, then the `config-path` change, then the removal                                                                          |
 | `The base commit's <path> does not load, so this pull request is scanned with Gitleaks' default rules.`                            | The base's configuration does not load, such as one a newer Gitleaks rejects, so the scan uses the default rules                  | Fix the configuration in a pull request of its own. Until it merges, each pull request is scanned with the default rules                                                                   |
 | `Git cannot list the commits to scan (<range>), so none were scanned.`                                                             | Git could not list the range the event names, such as one with a commit the clone lacks                                           | Read Git's error in the step's log, beside the range the summary gives                                                                                                                     |
 | `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                             |

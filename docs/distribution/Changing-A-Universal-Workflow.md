@@ -29,8 +29,8 @@ carries it.
 
 The standard sets the rules a universal workflow follows: [The Universal Rules][rules],
 [Coping With Every Repository][coping], [What A Repository May Change][may-change] and
-[Changing A Universal Workflow][changing]. This page says how to carry them out here. Two pages own
-the rest:
+[Changing A Universal Workflow][changing]. This page says how to carry them out here. These pages
+own the rest:
 
 - [Versioning & Rollout](Versioning-&-Rollout.md) sets out the breaking-change check in full, and
   how a change reaches other repositories through a release.
@@ -181,9 +181,9 @@ calling job grant more, which breaks each caller that does not.
 
 ### Renaming A Required Job
 
-A job's `name:` names its check, so a new `name:` on a job that `CHECK_JOBS` names renames a check
-the rulesets require: here at once, and in each other repository once its pin moves. A new ID alone
-keeps the check's name, and [Checking The Interface](#-checking-the-interface) covers it.
+A job's `name:` names its check, so a changed `name:` on a job that `CHECK_JOBS` names renames a
+check the rulesets require: here at once, and in each other repository once its pin moves. A changed
+ID alone keeps the check's name, and [Checking The Interface](#-checking-the-interface) covers it.
 
 1. **Mark the pull request breaking.** The breaking-change check flags the old name as removed or
    renamed. A repository whose rulesets require it waits on it once its pin moves, as
@@ -191,22 +191,22 @@ keeps the check's name, and [Checking The Interface](#-checking-the-interface) c
 2. **Swap the name in the Integration ruleset right before you merge.** This repository's callers
    call the workflow by local path, so a pull request reports the name its merge with its base
    holds, and this one waits on the old name. Under **Require status checks to pass**, replace the
-   old name with the new one: adding the new name alone leaves the pull request waiting. Never
-   bypass the ruleset to land it, as [Setting & Changing The Rulesets][setting-rulesets] sets. Each
-   other open pull request into the default branch then waits on the new name until a push runs its
-   checks again.
+   old name with the changed one: adding the changed name alone leaves the pull request waiting.
+   Never bypass the ruleset to land it, as [Setting & Changing The Rulesets][setting-rulesets] sets.
+   Each other open pull request into the default branch then waits on the changed name until a push
+   runs its checks again.
 3. **Carry the rename into Experimental right after.** The Integration ruleset guards Experimental
    too, and no promotion reaches it, so each pull request into it reports only the old name and
-   waits on the new one. Merge into it a topic branch cut from it that holds the job's new `name:`,
-   with anything its own checks need beside it. Mark that pull request breaking, as in step 1:
-   Experimental's breaking-change check flags the old name too. Its merge holds the rename, so it
-   reports the new name and can pass, as can each one after it.
+   waits on the changed one. Merge into it a topic branch cut from it that holds the job's
+   changed `name:`, with anything its own checks need beside it. Mark that pull request breaking,
+   as in step 1: Experimental's breaking-change check flags the old name too. Its merge holds the
+   rename, so it reports the changed name and can pass, as can each one after it.
 4. **Swap it in the Preview and Release rulesets**, each right before the promotion that carries
-   the rename into that branch merges. A promotion reports only the new name, and a pull request
+   the rename into that branch merges. A promotion reports only the changed name, and a pull request
    into a branch without the rename, such as a hotfix into Release, only the old one.
 5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once the
    rename is on Release. It requires the default branch's names in every ruleset, so an earlier run
-   requires the new name in Preview and Release before they report it. An apply covers every
+   requires the changed name in Preview and Release before they report it. An apply covers every
    repository unless it names some, so name only those whose Release holds the rename.
 
 ### Raising A Pinned Tool
