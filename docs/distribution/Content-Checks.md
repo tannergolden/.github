@@ -82,9 +82,14 @@ The repository's own files and the inputs change each check:
   unless `prettier-single-quote` is `false`.
 - **Spelling** runs unless `check-spelling` is `false`. A `_typos.toml`, `typos.toml` or
   `.typos.toml` adds words and paths to leave alone.
-- **Links** runs unless `check-links` is `false`, and fetches links to other sites unless
-  `check-external-links` is `false`. A `lychee.toml` or `.lycheeignore` at the root narrows it. The
-  job hands lychee the run's token, so checking links to GitHub does not hit GitHub's rate limit.
+- **Links** runs unless `check-links` is `false`. It checks each link to a file in the repository,
+  written as a path, and each anchor, in the same file or another. By default it fetches no link to
+  another site, so a merge never waits on one. A caller that wants links to other sites checked
+  passes `check-external-links: true`, and lychee then fetches each one, in every file it checks, on
+  every run. A link written as a full address counts as one to another site, even where it leads to
+  the repository's own files. A `lychee.toml` or `.lycheeignore` at the root narrows it, but by
+  default a `scheme` setting there does not leave out links to files. The job hands lychee the
+  run's token, so checking links to GitHub does not hit GitHub's rate limit.
 - **Characters and phrases** fails on a character from `forbidden-characters` anywhere in a file,
   code included: by default, the em dash (U+2014). The input holds its characters written together,
   so a comma or space between them is forbidden too. It fails on a phrase from `banned-phrases`,
@@ -96,8 +101,9 @@ The repository's own files and the inputs change each check:
 Each tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos
 and lychee downloads by SHA-256. Docker Hub can refuse a pull for a while, so the job pulls the
 image up to three times, 30 seconds apart, before markdownlint runs. The job reads text files,
-fetches the links they hold, and changes nothing in the repository. It runs the same way on a push,
-on a promotion, and on a pull request from a fork or from Dependabot.
+fetches their links to other sites only where `check-external-links` is `true`, and changes nothing
+in the repository. It runs the same way on a push, on a promotion, and on a pull request from a
+fork or from Dependabot.
 
 Its run summary opens with the result, such as `Prose lint: 3 problems in 2 files`. It then counts
 the files by extension, gives the `include` and `exclude` globs, and lists the files in a collapsed
@@ -178,8 +184,8 @@ empty, markdownlint reads the repository's own file at the root, and the other t
 | `exclude`               | string  | Empty                                                                          | Newline-separated globs to leave out, such as vendored or generated files. Empty for none. node_modules is always left out.                                                                                                                                                                                                                                   |
 | `markdownlint-config`   | string  | Empty                                                                          | Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own when it has one at its root, and otherwise markdownlint's rules with line length (MD013) and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off for every file, which Document Styling allows in place of each page's suppression. |
 | `check-spelling`        | boolean | `true`                                                                         | Check spelling with typos. A \_typos.toml, typos.toml or .typos.toml in the repository adds words and paths to leave alone.                                                                                                                                                                                                                                   |
-| `check-links`           | boolean | `true`                                                                         | Check every link and anchor with lychee, resolving '/' from the repository root. A lychee.toml or .lycheeignore at the root narrows it.                                                                                                                                                                                                                       |
-| `check-external-links`  | boolean | `true`                                                                         | Also fetch links to other sites. False checks only links within the repository.                                                                                                                                                                                                                                                                               |
+| `check-links`           | boolean | `true`                                                                         | Check links and anchors with lychee, resolving '/' from the repository root. A lychee.toml or .lycheeignore at the root narrows it.                                                                                                                                                                                                                           |
+| `check-external-links`  | boolean | `false`                                                                        | Also fetch links to other sites. False checks only links within the repository.                                                                                                                                                                                                                                                                               |
 | `prettier-single-quote` | boolean | `true`                                                                         | Check with Prettier's --single-quote, which wants single quotes in front matter, link titles and the code blocks Prettier formats.                                                                                                                                                                                                                            |
 | `forbidden-characters`  | string  | `U+2014`                                                                       | Characters that may not appear anywhere in the checked files, written together: a comma or space between them is forbidden too. In YAML, "\u2014\u2013" forbids the em and en dashes. Empty for none. The default is the em dash (U+2014), which Document Styling forbids.                                                                                    |
 | `banned-phrases`        | string  | The list in [`content-checks.yml`](../../.github/workflows/content-checks.yml) | Newline-separated words and phrases that may not appear outside code and link targets, matched whole and in any case. Empty turns the check off. The default is Document Styling's Plain Words and Inclusive Words lists. 'Leverage' as a noun, and 'simple', 'easy' and 'quick', need a reader's judgment, so review checks them.                            |
