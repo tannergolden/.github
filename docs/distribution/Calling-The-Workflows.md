@@ -197,7 +197,9 @@ So:
 
 ## 🤖 Letting Dependabot Move The Pins
 
-1. **Add** `.github/dependabot.yml` with a `github-actions` entry. This repository's entry reads:
+1. **Add** `.github/dependabot.yml` with a `github-actions` entry, such as this one. Its first group
+   holds this repository's workflows, whatever the step to the release, since a repository moves all
+   its pins together:
 
    ```yaml
    version: 2
@@ -218,19 +220,24 @@ So:
          prefix: 'build'
          word-separator: '-'
          branch-name-case: 'lowercase'
-       # Minor and patch updates arrive together; each major update arrives alone. The group's
+       # Every pin of a workflow from tannergolden/.github moves in one pull request. Other minor
+       # and patch updates arrive together, and each other major update arrives alone. A group's
        # name is one short word, since Dependabot builds the title from it.
        groups:
+         workflows:
+           patterns: ['tannergolden/.github/*']
          actions:
            patterns: ['*']
+           exclude-patterns: ['tannergolden/.github/*']
            update-types: ['minor', 'patch']
    ```
 
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
 3. **Keep** each pin on a release's tag. Dependabot raises the tag to each later release in a pull
-   request. It never moves a pin to one of this repository's commits, whose IDs are 64 characters,
-   so change such a pin to a release's tag by hand.
+   request. A pin on a candidate, such as `v1.2.0-rc.1`, is raised to a later candidate too. It
+   never moves a pin to one of this repository's commits, whose IDs are 64 characters, so change
+   such a pin to a release's tag by hand.
 4. **Merge** Dependabot's pull request as
    [Moving A Repository To A Release](Versioning-&-Rollout.md#-moving-a-repository-to-a-release)
    sets out, and go back to a release as
