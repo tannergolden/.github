@@ -140,7 +140,7 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **Outside actions** that the default branch's workflows already use are allowed by name, so the
   list of allowed actions blocks no workflow the repository already runs. The run also requires
   every action to be pinned to a full commit SHA, so a workflow that uses an action by tag stops
-  until it is pinned.
+  until it is pinned, or until a [workflow lockfile][lockfiles] locks the action to a commit.
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
   the two never run side by side, and the workflow is the choice someone made.
 
@@ -306,6 +306,7 @@ This repository's run logs are public, so the summary and the log name a private
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
 [gh-required-checks]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
+[lockfiles]: https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
 [every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
