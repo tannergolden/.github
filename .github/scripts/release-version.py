@@ -1303,9 +1303,9 @@ def preview():
     try:
         put_notes(report)
     except Exception as error:
-        write_summary(with_source(preview_summary(report, error)))
+        write_summary(preview_summary(report, error))
         raise
-    write_summary(with_source(preview_summary(report)))
+    write_summary(preview_summary(report))
 
 
 def put_notes(report):
@@ -1556,39 +1556,6 @@ def first_release(proposal):
             f"above {code(above)}, a candidate already released"
         )
     return "none yet: no version is tagged, candidates aside"
-
-
-def script_source():
-    """The fact naming where the release script came from, where the step that found it passed
-    the caller's own workflow of the same name over: it leaves the entry it took, then each one
-    it passed over, under RUNNER_TEMP."""
-    temp = os.environ.get("RUNNER_TEMP")
-    if not temp:
-        return None
-    try:
-        with open(os.path.join(temp, "release-script-source"), encoding="utf-8") as found:
-            entries = [line.partition(" ") for line in found.read().splitlines() if line.strip()]
-    except FileNotFoundError:
-        return None
-    if len(entries) < 2:
-        return None
-    shown = [f"{code(repo)} at {code(sha[:12] or 'unknown')}" for repo, _, sha in entries]
-    return (
-        f"- **Release script:** from {shown[0]}, not from the caller's own workflow of the same "
-        f"name, {', '.join(shown[1:])}"
-    )
-
-
-def with_source(lines):
-    """The summary lines with the release script's source as the first fact under the lead,
-    where the step that found it passed one over."""
-    source = script_source()
-    if source is None:
-        return lines
-    rest = lines[3:]
-    if len(rest) > 1 and rest[0] == "" and rest[1].startswith("- **"):
-        rest = rest[1:]
-    return lines[:3] + ["", source] + rest
 
 
 def preview_summary(report, error=None):

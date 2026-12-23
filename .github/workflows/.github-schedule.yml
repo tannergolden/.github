@@ -56,7 +56,6 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      actions: read # find the commit of the triage workflow, to run its release script
       contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # set the size, type and semver labels, and the version note
@@ -73,7 +72,6 @@ jobs:
   discussion-posts:
     name: discussion-posts
     permissions:
-      actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms and the releases
       discussions: write # post the monthly summary, and close the automated posts that are done
       issues: write # read the issues the monthly summary counts; the workflow's job asks for write

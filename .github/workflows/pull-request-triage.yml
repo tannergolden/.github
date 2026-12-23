@@ -1105,13 +1105,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read # find the commit of this workflow, to run the release script from it
       contents: read # read the version tags, the releases and the commits each promotion holds
       pull-requests: write # read each change's semver label, and write the version note
     steps:
       - name: End early when the pull request gets no note
         # A topic pull request, one from a fork and a closed one get no note. The event names the
-        # branches, so the job ends here for them, before the full checkout and the search for the
+        # branches, so the job ends here for them, before the full checkout and the checkout of the
         # script, with the summary the script would write. One whose base moved off the
         # pre-release or release branch goes on, so the script can say its note no longer applies.
         # The schedule passes this step by.
@@ -1187,75 +1186,25 @@ jobs:
         if: steps.gate.outputs.note != 'false'
         id: source
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
-          # The script step never runs after this one fails, so a failure writes the job's summary.
-          summarize() {
-            python3 -I - "$1" <<'PY'
-          import os, re, sys
-
-          def code(value):
-              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
-              value = " ".join(str(value).split()) or " "
-              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
-              pad = " " if value[0] == "`" or value[-1] == "`" else ""
-              return f"{fence}{pad}{value}{pad}{fence}"
-
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("### ❌ Release preview: could not finish\n\nIt could not find the release script to work a "
-                        f"version out with, so no version note was written: {code(sys.argv[1][:1000])}\n")
-          PY
-          }
-          # The run lists each reusable workflow it calls with the commit it resolved to, so the
-          # script below runs from the same commit as this file, and checks a version the same way
-          # the release workflow of that commit will.
-          status=0
-          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
-            [.referenced_workflows[]
-              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/pull-request-triage\\.yml@"))
-              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]' 2> "${RUNNER_TEMP}/source.err")" || status=$?
-          cat "${RUNNER_TEMP}/source.err" >&2
-          if [ "$status" -ne 0 ]; then
-            summarize "The run could not be read: $(cat "${RUNNER_TEMP}/source.err")"
-            exit "$status"
-          fi
-          passed=""
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
-            # A caller that also calls a file of its own by this name lists that one too: take the
-            # one from the other repository.
-            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
-            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
-              passed="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) == tolower(own)')"
-              sources="$others"
-            fi
-          fi
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
-            message="The run does not name one triage workflow to run the release script of"
-            # Every entry, on the one line a workflow command takes.
-            listed="${sources//$'\n'/, }"
-            echo "::error title=Release preview::${message}: ${listed:-none}."
-            summarize "${message}: ${listed:-none}."
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release preview::GitHub did not name the repository and commit this workflow runs from."
             exit 1
           fi
-          if [ -n "$passed" ]; then
-            # The script's summary names the entry taken and those passed over, a line each.
-            printf '%s\n' "$sources" "$passed" > "${RUNNER_TEMP}/release-script-source"
-          fi
-          read -r repository sha <<< "$sources"
-          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
         if: steps.gate.outputs.note != 'false'
         id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ steps.source.outputs.repository }}
-          ref: ${{ steps.source.outputs.sha }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .release-workflow
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -1274,15 +1223,21 @@ jobs:
           SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
-      - name: Summarize a failed checkout
-        # A failed checkout skips the steps that write the job's summary, so this one writes it.
-        if: ${{ failure() && (steps.checkout.outcome == 'failure' || steps.script.outcome == 'failure') }}
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
         env:
           CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
         run: |
           set -euo pipefail
           if [ "$CHECKOUT" = failure ]; then
             failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
           else
             failed="Checking out the release script"
           fi

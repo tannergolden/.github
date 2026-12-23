@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, route, run, step
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release-version.py"
 spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
@@ -2419,43 +2419,6 @@ class DraftNotes(unittest.TestCase):
         self.assertNotIn("::warning", result.log)
 
 
-@needs_yq
-class ScriptSource(unittest.TestCase):
-    """The job runs release-version.py from the commit the run resolved this workflow to, as the
-    run's referenced workflows list it."""
-
-    OWN = "someone/app " + "a" * 64
-    SHARED = "tannergolden/.github " + "b" * 64
-    REFUSED = (
-        "::error title=Release::The run does not name one release workflow to run the script of"
-    )
-
-    def setUp(self):
-        self.script, _ = step("release.yml", "release", "Find the commit this workflow runs from")
-
-    def source(self, *entries):
-        """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [route(r"/actions/runs/5$", referenced("release.yml", *entries))]
-        return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
-
-    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
-        result = self.source(self.OWN, self.SHARED)
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
-
-    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
-        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
-        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
-        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
-            with self.subTest(entries=entries):
-                result = self.source(*entries)
-                self.assertEqual(result.code, 1)
-                # Every entry, sorted as the filter's unique sorts them, on the one line an
-                # annotation shows.
-                listed = ", ".join(sorted(entries)) or "none"
-                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
-
-
 class PostNote(unittest.TestCase):
     def post(self, comments, body="new", fail=False):
         calls = []
@@ -2692,34 +2655,13 @@ class PreviewSummary(unittest.TestCase):
     """The run summary preview() writes: each promotion and hotfix pull request's version or why
     it has none, the release and changes behind it, and what became of its note."""
 
-    def summary(
-        self, notes=(), others=(), number="4", error=None, branches=BRANCHES, source="", retired=()
-    ):
-        """The summary as preview() writes it, with the source step's entries, if any."""
+    def summary(self, notes=(), others=(), number="4", error=None, branches=BRANCHES, retired=()):
+        """The summary as preview() writes it."""
         report = {"repo": "owner/repo", "branches": branches, "notes": notes, "others": others}
         report["retired"] = retired
-        with tempfile.TemporaryDirectory() as temp:
-            if source:
-                Path(temp, "release-script-source").write_text(source)
-            env = {"NUMBER": number, "GITHUB_SERVER_URL": "https://github.com", "RUNNER_TEMP": temp}
-            with mock.patch.dict(os.environ, env):
-                return "\n".join(rv.with_source(rv.preview_summary(report, error))) + "\n"
-
-    def test_the_caller_s_own_workflow_passed_over_is_named(self):
-        source = f"owner/.github {'b' * 64}\nowner/repo {'a' * 64}\n"
-        fact = (
-            f"- **Release script:** from `owner/.github` at `{'b' * 12}`, not from the caller's "
-            f"own workflow of the same name, `owner/repo` at `{'a' * 12}`\n"
-        )
-        one = self.summary([entry(4, propose("candidate", ["v1.0.0"]))], source=source)
-        self.assertIn(f"on the pull request.\n\n{fact}- **Pull request:** [#4]", one)
-        # With no fact under the lead, it starts the list, above any section.
-        off = self.summary(branches={**BRANCHES, "release": ""}, source=source)
-        self.assertTrue(off.endswith(f"gets a version note.\n\n{fact}"), off)
-        notes = [entry(n, propose("candidate", ["v1.0.0"])) for n in (4, 5)]
-        many = self.summary(notes, number="", source=source)
-        self.assertIn(f"brought its note up to date.\n\n{fact}\n#### ✅ [#4]", many)
-        self.assertNotIn("Release script", self.summary(notes, number=""))
+        env = {"NUMBER": number, "GITHUB_SERVER_URL": "https://github.com"}
+        with mock.patch.dict(os.environ, env):
+            return "\n".join(rv.preview_summary(report, error)) + "\n"
 
     def test_a_proposed_version_links_its_note_and_the_changes_that_set_its_step(self):
         proposal = propose("candidate", ["v1.0.0"], changes=FEATURE)

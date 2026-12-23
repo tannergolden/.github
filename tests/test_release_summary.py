@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, referenced, route, run, step
+from fake_gh import HOSTILE, route, run, step
 from test_release_version import UNGROUPED, fixture_git, listed_release, rv
 
 WORKFLOW = "release.yml"
@@ -202,22 +202,6 @@ class Summarize(unittest.TestCase):
         )
         self.assertIn(f"- **Groups:** none. {UNGROUPED}\n", summary)
 
-    def test_the_caller_s_own_workflow_passed_over_is_named(self):
-        own, shared = f"owner/repo {'a' * 64}", f"owner/.github {'b' * 64}"
-        self.leave("release-script-source", f"{shared}\n{own}\n")
-        self.leave("release-check.json", PASSED)
-        self.leave("release-draft", record("created"))
-        summary = self.summarize()
-        self.assertTrue(
-            summary.startswith(
-                f"### ✅ Release: drafted `v1.2.0`\n\n{PASSED['lead']}\n\n"
-                f"- **Release script:** from `owner/.github` at `{'b' * 12}`, not from the "
-                f"caller's own workflow of the same name, `owner/repo` at `{'a' * 12}`\n\n"
-                "#### ✅ Version check:"
-            ),
-            summary,
-        )
-
     def test_a_rerun_that_finds_the_release_leaves_it_as_it_is(self):
         self.leave("release-check.json", PASSED)
         self.leave("release-draft", record("kept", draft="false"))
@@ -260,15 +244,10 @@ class Summarize(unittest.TestCase):
         )
 
     def test_a_failed_setup_step_is_why_nothing_was_checked(self):
-        self.leave(
-            "release-source.err",
-            "The run does not name one release workflow to run the script of: none.\n",
-        )
         self.assertEqual(
             self.summarize(SOURCE="failure", SCRIPT="skipped", VERIFY="skipped", PUBLISH="skipped"),
             "### ❌ Release: could not finish\n\nFinding the commit this workflow runs from "
-            "failed, so `v1.2.0` was not checked: "
-            "`The run does not name one release workflow to run the script of: none.`\n\n"
+            "failed, so `v1.2.0` was not checked; the step's log says why.\n\n"
             "#### ➖ Version check: not run\n\nIts script was not ready.\n\n"
             "#### ➖ GitHub release: not run\n\nNo tag was checked.\n",
         )
@@ -310,9 +289,8 @@ class Summarize(unittest.TestCase):
                 self.assertNotIn("](https://evil", summary)
 
     def test_a_hostile_tag_comes_out_as_code(self):
-        self.leave("release-source.err", f"{HOSTILE}\n")
         summary = self.summarize(TAG=HOSTILE, SOURCE="failure")
-        self.assertIn(f"failed, so {SHOWN} was not checked: {SHOWN}", summary)
+        self.assertIn(f"failed, so {SHOWN} was not checked; the step's log says why.", summary)
         self.assertEqual(summary.count("evil.example"), summary.count(SHOWN))
 
 
@@ -341,11 +319,6 @@ class StepsLeaveTheirParts(unittest.TestCase):
         script, _ = step(WORKFLOW, "release", "Summarize")
         return run(script, {**ENV, "RUNNER_TEMP": str(self.runner), **env}).summary
 
-    def find(self, *routes):
-        script, _ = step(WORKFLOW, "release", "Find the commit this workflow runs from")
-        env = {"REPOSITORY": "owner/repo", "RUN_ID": "5", "RUNNER_TEMP": str(self.runner)}
-        return run(script, env, routes)
-
     def draft(self, *routes, **env):
         script, _ = step(WORKFLOW, "release", "Draft the release")
         base = {
@@ -357,53 +330,6 @@ class StepsLeaveTheirParts(unittest.TestCase):
             "RUNNER_TEMP": str(self.runner),
         }
         return run(script, {**base, **env}, routes, cwd=self.checkout)
-
-    def test_an_unreadable_run_leaves_its_error(self):
-        result = self.find(route(r"actions/runs/5$", status=1, stderr="gh: Not Found (HTTP 404)"))
-        self.assertEqual(result.code, 1)
-        self.assertEqual(result.summary, "")
-        self.assertIn("gh: Not Found (HTTP 404)", result.log)
-        summary = self.summarize(SOURCE="failure", SCRIPT="skipped", VERIFY="skipped")
-        self.assertIn(
-            "Finding the commit this workflow runs from failed, so `v1.2.0` was not checked: "
-            "`gh: Not Found (HTTP 404)`",
-            summary,
-        )
-
-    def test_a_run_naming_two_sources_leaves_why(self):
-        result = self.find(
-            route(
-                r"actions/runs/5$",
-                referenced("release.yml", f"a/.github {'a' * 40}", "b/.github x"),
-            )
-        )
-        self.assertEqual(result.code, 1)
-        self.assertIn(
-            "::error title=Release::The run does not name one release workflow", result.log
-        )
-        summary = self.summarize(SOURCE="failure", SCRIPT="skipped", VERIFY="skipped")
-        # Every entry, as the annotation lists them.
-        self.assertIn(
-            "`The run does not name one release workflow to run the script of: "
-            f"a/.github {'a' * 40}, b/.github x.`",
-            summary,
-        )
-
-    def test_the_caller_s_own_workflow_is_passed_over_for_the_summary_to_name(self):
-        own, shared = f"owner/repo {'a' * 40}", f"owner/.github {'b' * 40}"
-        result = self.find(route(r"actions/runs/5$", referenced("release.yml", own, shared)))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.outputs, f"repository=owner/.github\nsha={'b' * 40}\n")
-        self.assertIn(
-            f"- **Release script:** from `owner/.github` at `{'b' * 12}`, not from the caller's "
-            f"own workflow of the same name, `owner/repo` at `{'a' * 12}`\n",
-            self.summarize(VERIFY="skipped", PUBLISH="skipped"),
-        )
-        # A run that names one entry passes none over.
-        Path(self.runner, "release-script-source").unlink()
-        result = self.find(route(r"actions/runs/5$", referenced("release.yml", shared)))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertFalse(Path(self.runner, "release-script-source").exists())
 
     def test_a_new_draft_is_recorded(self):
         result = self.draft(route(r"/releases\?per_page=100", []), route(r"^$", f"{URL}\n"))

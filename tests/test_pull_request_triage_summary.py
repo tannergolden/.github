@@ -1,6 +1,6 @@
 """Pull Request Triage: the run summary of each job, run as the workflow runs its steps with a fake
-gh: Size label, Type and semver labels, and Release preview's search for its script, whose script
-step writes its own summary (tests/test_release_version.py)."""
+gh: Size label, Type and semver labels, and the steps around Release preview's script, which writes
+its own summary (tests/test_release_version.py)."""
 
 import importlib.util
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from fake_api import needs_yq
-from fake_gh import HOSTILE, WORKFLOWS, referenced, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, route, run, step
 from test_pull_request_labels import git
 from test_workflows import Context, runs
 
@@ -1180,8 +1180,9 @@ class TypeAndSemverLabels(unittest.TestCase):
 
 
 @needs_yq
-class FailedCheckouts(unittest.TestCase):
-    """A failed checkout skips the steps that write a job's summary, so a last step writes it."""
+class FailedSetup(unittest.TestCase):
+    """A step that fails before a job's script skips the one that writes the job's summary, so a
+    last step writes it."""
 
     def test_a_failed_checkout_gives_the_size_job_its_heading(self):
         steps = steps_of("pr-size")
@@ -1196,7 +1197,7 @@ class FailedCheckouts(unittest.TestCase):
             "pull request was sized; the step's log says why.\n",
         )
 
-    def test_a_failed_checkout_gives_the_release_preview_job_its_heading(self):
+    def test_a_failed_setup_step_gives_the_release_preview_job_its_heading(self):
         steps = steps_of("release-preview")
         checkouts = [
             s.get("id") for s in steps if s.get("uses", "").startswith("actions/checkout@")
@@ -1206,15 +1207,22 @@ class FailedCheckouts(unittest.TestCase):
         self.assertEqual(
             last["if"],
             "${{ failure() && (steps.checkout.outcome == 'failure' "
-            "|| steps.script.outcome == 'failure') }}",
+            "|| steps.source.outcome == 'failure' || steps.script.outcome == 'failure') }}",
         )
-        self.assertEqual(last["env"], {"CHECKOUT": "${{ steps.checkout.outcome }}"})
-        for checkout, failed in (
-            ("failure", "Checking out the repository"),
-            ("success", "Checking out the release script"),
+        self.assertEqual(
+            last["env"],
+            {
+                "CHECKOUT": "${{ steps.checkout.outcome }}",
+                "SOURCE": "${{ steps.source.outcome }}",
+            },
+        )
+        for checkout, source, failed in (
+            ("failure", "skipped", "Checking out the repository"),
+            ("success", "failure", "Finding the commit this workflow runs from"),
+            ("success", "success", "Checking out the release script"),
         ):
-            with self.subTest(checkout=checkout):
-                result = run(last["run"], {"CHECKOUT": checkout})
+            with self.subTest(checkout=checkout, source=source):
+                result = run(last["run"], {"CHECKOUT": checkout, "SOURCE": source})
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual(
                     result.summary,
@@ -1224,70 +1232,9 @@ class FailedCheckouts(unittest.TestCase):
 
 
 @needs_yq
-class ReleasePreviewSource(unittest.TestCase):
-    """The step before the script: when it fails, the script never runs, so it writes the job's
-    summary itself."""
-
-    def setUp(self):
-        self.script, _ = step(
-            WORKFLOW, "release-preview", "Find the commit this workflow runs from"
-        )
-
-    def find(self, *routes):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.temp = Path(folder.name)
-        env = {"REPOSITORY": "owner/repo", "RUN_ID": "5", "RUNNER_TEMP": folder.name}
-        return run(self.script, env, routes)
-
-    def test_the_commit_found_leaves_the_summary_and_any_entry_passed_over_to_the_script(self):
-        triage = referenced("pull-request-triage.yml", f"owner/.github {'a' * 40}")
-        result = self.find(route(r"actions/runs/5$", triage))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.summary, "")
-        self.assertIn("repository=owner/.github\n", result.outputs)
-        self.assertFalse((self.temp / "release-script-source").exists())
-        # The caller's own file of the same name, passed over, for the script's summary to name.
-        own, shared = f"owner/repo {'a' * 40}", f"owner/.github {'b' * 40}"
-        result = self.find(
-            route(r"actions/runs/5$", referenced("pull-request-triage.yml", own, shared))
-        )
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.summary, "")
-        self.assertEqual((self.temp / "release-script-source").read_text(), f"{shared}\n{own}\n")
-
-    def test_an_unreadable_run_is_its_own_failure(self):
-        result = self.find(route(r"actions/runs/5$", status=1, stderr="gh: Not Found (HTTP 404)"))
-        self.assertEqual(result.code, 1)
-        self.assertIn("gh: Not Found (HTTP 404)", result.log)
-        self.assertEqual(
-            result.summary,
-            "### ❌ Release preview: could not finish\n\nIt could not find the release script to "
-            "work a version out with, so no version note was written: "
-            "`The run could not be read: gh: Not Found (HTTP 404)`\n",
-        )
-
-    def test_a_run_naming_two_sources_is_its_own_failure(self):
-        # Two sources, each with outside text for its commit, which the summary shows as code.
-        sources = (f"a/.github {HOSTILE}", f"b/.github {HOSTILE}")
-        result = self.find(
-            route(r"actions/runs/5$", referenced("pull-request-triage.yml", *sources))
-        )
-        self.assertEqual(result.code, 1)
-        self.assertIn("::error title=Release preview::The run does not name one", result.log)
-        self.assertTrue(result.summary.startswith("### ❌ Release preview: could not finish\n"))
-        # Every entry, as the annotation lists them.
-        self.assertIn(
-            "``The run does not name one triage workflow to run the release script of: "
-            f"a/.github {HOSTILE}, b/.github {HOSTILE}.``",
-            result.summary,
-        )
-
-
-@needs_yq
 class ReleasePreviewGate(unittest.TestCase):
     """The first step, on a pull request event: a pull request that gets no note ends the job
-    there, before the full checkout and the search for the script, with the summary the script
+    there, before the full checkout and the checkout of the script, with the summary the script
     would write."""
 
     BRANCHES = {"development": "Development", "prerelease": "Preview", "release": "Release"}

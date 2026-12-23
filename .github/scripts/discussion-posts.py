@@ -885,8 +885,8 @@ class Run:
         return self._forms[slug]
 
     def script_commit(self, repository):
-        """The commit this script came from, if it came from REPOSITORY, which the workflow finds
-        from the run."""
+        """The commit this script came from, if it came from REPOSITORY, as the workflow's checkout
+        of it gives them."""
         source = self.env.get("SCRIPT_REPOSITORY") or ""
         sha = self.env.get("SCRIPT_SHA") or ""
         return sha if sha and source.lower() == repository.lower() else None

@@ -58,7 +58,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read # find the commit this workflow runs from, to run its script
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start, fill in, comment on and close the posts
       issues: write # point a question's author to Q&A, and close the issue
@@ -67,43 +66,24 @@ jobs:
       - name: Find the commit this workflow runs from
         id: source
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
-          # The run lists each reusable workflow it calls with the commit it resolved to, so the
-          # script below runs from the same commit as this file.
-          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
-            [.referenced_workflows[]
-              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/discussion-posts\\.yml@"))
-              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]')"
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
-            # A caller that also calls a file of its own by this name lists that one too: take the
-            # one from the other repository.
-            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
-            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
-              sources="$others"
-            fi
-          fi
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
-            message="The run does not name one discussion posts workflow to run the script of"
-            # Every entry, on the one line a workflow command takes.
-            listed="${sources//$'\n'/, }"
-            echo "::error title=Discussion posts::${message}: ${listed:-none}."
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Discussion posts::GitHub did not name the repository and commit this workflow runs from."
             exit 1
           fi
-          read -r repository sha <<< "$sources"
-          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ steps.source.outputs.repository }}
-          ref: ${{ steps.source.outputs.sha }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .discussion-posts
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -113,8 +93,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SERVER_URL: ${{ github.server_url }}
-          SCRIPT_REPOSITORY: ${{ steps.source.outputs.repository }}
-          SCRIPT_SHA: ${{ steps.source.outputs.sha }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          # The commit checked out: for a call at an annotated tag, job.workflow_sha can hold the
+          # tag's own ID.
+          SCRIPT_SHA: ${{ steps.checkout.outputs.commit }}
           POSTS: ${{ inputs.posts }}
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
           GENERAL_CATEGORY: ${{ inputs.general-category }}
@@ -128,12 +110,12 @@ jobs:
         if: ${{ !cancelled() && (steps.source.outcome == 'failure' || steps.checkout.outcome == 'failure') }}
         env:
           FOUND: ${{ steps.source.outcome }}
-          SOURCE: ${{ steps.source.outputs.repository }}
-          SHA: ${{ steps.source.outputs.sha }}
+          SOURCE: ${{ job.workflow_repository }}
+          SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
           # The script writes the job's summary, and it never ran, so this is the job's one heading.
-          # The repository and commit came from the API: names and hex, nothing to escape.
+          # GitHub gives the repository and commit: names and hex, nothing to escape.
           {
             echo "### ❌ Discussion posts: could not finish"
             echo

@@ -23,7 +23,6 @@ jobs:
   discussion-posts:
     name: discussion-posts
     permissions:
-      actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # unused on an issue; the workflow's job asks for it
       discussions: write # find the Q&A category; the workflow's job asks for write
       issues: write # comment on the question, and close it
