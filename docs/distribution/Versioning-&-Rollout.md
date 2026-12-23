@@ -121,9 +121,9 @@ repository, they run as follows:
    [🏷️ Release Tag](../../.github/workflows/.github-release-tag.yml) checks the tag and drafts a
    pre-release with its notes.
 3. **Publish** the draft once its notes read right. A candidate starts no post in Discussions.
-4. **Soak** a MINOR or MAJOR candidate in a repository that pins it, for the time the
-   [README](../../README.md#-releases) states. A fix means another candidate from step 1, which
-   soaks again from its own publication.
+4. **Soak** the candidate of each MINOR or MAJOR release after `v1.0.0` in a repository that pins
+   it, for the time the [README](../../README.md#-releases) states. A fix means another candidate
+   from step 1, which soaks again from its own publication.
 5. **Promote** `Preview` into `Release` by pull request, and copy the checklist from
    [Cutting A Release][cutting] into its description. Merge it with a merge commit: choose Create a
    merge commit from the merge button's menu. Then tag that merge commit with the release version,
