@@ -138,26 +138,20 @@ GOOD_LIST = (
     "- Pending: Prose lint, the checks list shows the result\n"
     "- Not run: the dry run, it needs a live token\n"
 )
-GOOD_TABLE = (
-    "| Check                           | Result             | Ran on  |\n"
-    "| :------------------------------ | :----------------- | :------ |\n"
-    "| `tests/test_release_version.py` | Fixed: 3 new tests | `6e4e840` |\n"
-    "| Unit tests                      | Pass: 819 tests    | 6e4e840 |\n"
-    "| Prose lint                      | Pending: see the checks list | Head |\n"
-)
-# The header and delimiter rows a table of evidence opens with.
-HEADER = "| Check | Result | Ran on |\n| --- | --- | --- |\n"
 CLOSING = "Not breaking: the new input is optional.\nNot verified: a real release."
-TABLE_WARNING = (
-    "::warning title=Conventional commits::Pull request: the Validation section is a table, "
-    "which Pull Requests & Code Reviews replaces with a list and a later release stops "
-    "accepting; write a line for each row, such as '- Pass on `1a2b3c4`: unit tests' or "
-    "'- Pending on Head: Prose lint'"
-)
 NO_LIST = (
     "the Validation section has no list; add a line for each test file and check you ran, such "
     "as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint'"
 )
+
+
+def table_problem(row):
+    """The problem for a table in Validation whose first row is ROW."""
+    return (
+        "the Validation section holds a table; write each of its rows as a line of the list, such "
+        "as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint': "
+        f"'{row}'"
+    )
 
 
 def no_item(line):
@@ -436,11 +430,36 @@ class Validation(Described):
         result = self.lint(described(evidence=evidence))
         self.assertEqual(result.code, 0, result.log)
 
-    def test_a_list_and_a_table_together_fail(self):
+    def test_a_table_in_an_item_s_detail_is_not_read(self):
+        evidence = (
+            "- Pass on `6e4e840`: the dry run, 2 of 2 releases\n"
+            "  <details><summary>What each printed</summary>\n\n"
+            "  | Tag | Bump |\n  | --- | --- |\n  | v1.2.0 | minor |\n\n"
+            "  </details>\n"
+        )
+        result = self.lint(described(evidence=evidence))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::warning", result.log)
+
+    def test_a_table_fails(self):
+        # The layout the list replaced, and a table of any other columns.
+        for header in ("| Check | Result | Ran on |", "| Test | Outcome |"):
+            table = f"{header}\n| --- | --- |\n| Unit tests | Pass |\n"
+            with self.subTest(header=header):
+                self.assert_fails(described(evidence=table), table_problem(header))
+
+    def test_a_table_beside_a_list_fails(self):
         self.assert_fails(
-            described(evidence=GOOD_TABLE + "\n- Pass on Head: unit tests\n"),
-            "the Validation section holds both a list and a table; keep the list, a line for each "
-            "check, and take the table out: '- Pass on Head: unit tests'",
+            described(evidence=GOOD_LIST + "\n| Tag | Bump |\n| --- | --- |\n| v1.2.0 | minor |\n"),
+            table_problem("| Tag | Bump |"),
+        )
+
+    def test_items_beside_a_table_are_read(self):
+        body = described(evidence="| Tag |\n| --- |\n\n- Unit tests pass.\n")
+        result = self.lint(body)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.errors(result), [table_problem("| Tag |"), no_item("- Unit tests pass.")]
         )
 
     def test_not_breaking_as_a_list_item_fails(self):
@@ -472,118 +491,6 @@ class Validation(Described):
             "one naming what nobody checked, or 'Not verified: nothing.': "
             "'- Not verified: a real release.'",
         )
-
-
-@needs_yq
-class ValidationTable(Described):
-    """The table of Check, Result and Ran on that the list replaces. Callers' open pull requests
-    still carry it, so it passes as it did, with a warning, until a later release."""
-
-    def assert_fails(self, body, message):
-        result = self.lint(body)
-        self.assertEqual(result.code, 1, result.log)
-        self.assertEqual(self.errors(result), [message])
-        self.assertIn(TABLE_WARNING, result.log)
-
-    def test_a_table_laid_out_as_before_passes_with_a_warning(self):
-        result = self.lint(described(evidence=GOOD_TABLE))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(
-            [line for line in result.log.splitlines() if line.startswith("::")], [TABLE_WARNING]
-        )
-        self.assertTrue(
-            result.summary.startswith(
-                "### ⚠️ Conventional commits: title, description and 1 commit pass, Validation "
-                "is a table\n"
-            ),
-            result.summary,
-        )
-        self.assertIn("- **Description:** passes\n", result.summary)
-        self.assertIn("#### Warnings (1)\n\n- Description: the Validation section", result.summary)
-
-    def test_the_input_turns_the_warning_off(self):
-        result = self.lint(described(evidence=GOOD_TABLE), REQUIRE_VALIDATION="false")
-        self.assertEqual(result.code, 0, result.log)
-        self.assertNotIn("::warning", result.log)
-
-    def test_an_escaped_pipe_stays_in_its_cell(self):
-        table = HEADER + "| `a \\| b` checks | Pass | Head |\n"
-        result = self.lint(described(evidence=table))
-        self.assertEqual(result.code, 0, result.log)
-
-    def test_a_table_with_other_columns_fails(self):
-        self.assert_fails(
-            described(evidence="| Test | Outcome |\n| --- | --- |\n| Unit tests | Pass |\n"),
-            "the Validation table's header is not 'Check | Result | Ran on'; name its three "
-            "columns so: '| Test | Outcome |'",
-        )
-
-    def test_a_table_without_a_delimiter_row_fails(self):
-        self.assert_fails(
-            described(evidence="| Check | Result | Ran on |\n| Unit tests | Pass | Head |\n"),
-            "the Validation table has no delimiter row; put '| --- | --- | --- |' under its header",
-        )
-
-    def test_a_table_without_a_row_fails(self):
-        self.assert_fails(
-            described(evidence=HEADER),
-            "the Validation table has no row; add one for each test file and check you ran",
-        )
-
-    def test_a_row_without_three_cells_fails(self):
-        table = HEADER + "| a | b | Pass | Head |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row has 4 cells, not 3; give it a Check, Result and Ran on, and write a "
-            "'|' inside a cell as '\\|': '| a | b | Pass | Head |'",
-        )
-
-    def test_an_empty_cell_fails(self):
-        table = HEADER + "| Unit tests | | Head |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row leaves Result empty; fill in every cell: '| Unit tests | | Head |'",
-        )
-        self.assert_fails(
-            described(evidence=HEADER + "| | | Head |\n"),
-            "a Validation row leaves Check and Result empty; fill in every cell: '| | | Head |'",
-        )
-
-    def test_a_result_with_another_word_fails(self):
-        table = HEADER + "| Unit tests | Passed | Head |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row's Result does not start with Pass, Fail, Fixed, Pending, Skipped or "
-            "Not run, with any detail after ': ': '| Unit tests | Passed | Head |'",
-        )
-
-    def test_a_skip_without_a_reason_fails(self):
-        table = HEADER + "| Dry run | Not run | Head |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row says Not run with no reason; give it after ': ': "
-            "'| Dry run | Not run | Head |'",
-        )
-        table = HEADER + "| Dry run | Skipped: | Head |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row says Skipped with no reason; give it after ': ': "
-            "'| Dry run | Skipped: | Head |'",
-        )
-
-    def test_a_ran_on_that_is_no_commit_fails(self):
-        table = HEADER + "| Unit tests | Pass | latest |\n"
-        self.assert_fails(
-            described(evidence=table),
-            "a Validation row's Ran on is neither a commit ID nor 'Head'; name the commit it ran "
-            "on: '| Unit tests | Pass | latest |'",
-        )
-
-    def test_bullets_beside_a_table_are_read_as_before(self):
-        # Before the list, a table's section could hold other bullets, which were not read.
-        result = self.lint(described(evidence=GOOD_TABLE + "\n- The dry run printed nothing.\n"))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertIn(TABLE_WARNING, result.log)
 
 
 @needs_yq

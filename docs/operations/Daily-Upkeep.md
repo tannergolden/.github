@@ -219,11 +219,11 @@ the same. Validation then says that no check ran on it. Its one line reads
 
 A Validation list holds a line that starts with a hyphen, a space and one of the result words,
 then any `on` and the commits, then a colon, as the job writes it. A layout from before Validation
-took its list holds a table of Check, Result and Ran on, on which Conventional commits warns, or
-from before that, the checks as bullets, which it fails, so the job lays it out again, even at the
-same head commit. The job edits a description with the run's own token, and an edit made with that
-token starts no run, so Conventional commits keeps the result it gave the description before. Where
-it failed, re-run it after the job lays the description out.
+took its list holds a table of Check, Result and Ran on, or, from before that, the checks as
+bullets. Conventional commits fails both, so the job lays it out again, even at the same head
+commit. The job edits a description with the run's own token, and an edit made with that token
+starts no run, so Conventional commits keeps the result it gave the description before. Re-run it
+after the job lays the description out.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the

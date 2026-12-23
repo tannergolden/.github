@@ -920,9 +920,9 @@ jobs:
                   if f"{marker}{sha}. -->" not in body:
                       again = "its head commit changed"
                   elif any(h in layout for h in validations) and not validation_item.search(layout):
-                      # A layout from before Validation took its list holds a table, which
-                      # Conventional commits warns on, or, from before that, the checks as bullets,
-                      # which it fails, so it is laid out again at the same commit.
+                      # A layout from before Validation took its list holds a table, or, from before
+                      # that, the checks as bullets. Conventional commits fails both, so it is laid
+                      # out again at the same commit.
                       print(f"#{pr['number']}: its Validation section is not a list, so it is laid out again.")
                       again = "its Validation section was not a list"
                   else:
