@@ -27,7 +27,6 @@ jobs:
   release:
     name: release
     permissions:
-      actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
       pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
     uses: ./.github/workflows/release.yml
@@ -48,7 +47,6 @@ jobs:
       group: ${{ github.workflow }}-discussion-posts-${{ github.ref }}
       cancel-in-progress: false
     permissions:
-      actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start the release's post in Announcements
       issues: write # unused on a release; the workflow's job asks for it

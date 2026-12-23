@@ -585,14 +585,18 @@ jobs:
             exit 0
           fi
           # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
-          # 2026-09-03, so that one scope is let through; drop the -ignore once a release lists it.
+          # 2026-09-03, and job.workflow_repository and job.workflow_sha, which name the file a job
+          # comes from. So that scope and those two are let through; drop each -ignore once a
+          # release lists what it lets through.
           # Its errors come as JSON, for the summary, and become annotations below. As in the secret
           # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
           # its log can start one.
           status=0
           printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
           printf '\n::stop-commands::%s\n' "$token"
-          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' -format '{{json .}}' \
+          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
+            -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+            -format '{{json .}}' \
             2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
           printf '\n::%s::\n' "$token"
           # Reading the errors never changes how the step ends.

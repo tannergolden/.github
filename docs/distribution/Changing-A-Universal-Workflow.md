@@ -116,7 +116,8 @@ the same commands before you push, from the repository's root.
    [`.github/zizmor.yml`](../../.github/zizmor.yml):
 
    ```bash
-   actionlint -ignore 'unknown permission scope "vulnerability-alerts"'
+   actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
+     -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:'
    zizmor --offline --persona regular --min-severity low .
    ```
 

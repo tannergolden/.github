@@ -877,6 +877,71 @@ class StepEnvironments(unittest.TestCase):
 
 
 @needs_yq
+class ScriptSource(unittest.TestCase):
+    """A shared job that runs a script of this repository checks it out at the commit its own
+    workflow file came from, as GitHub names it in the job context, so a caller pinned to a release
+    runs that release's script."""
+
+    # Each such job, and the title its annotations carry.
+    JOBS = {
+        ("discussion-posts.yml", "discussion-posts"): "Discussion posts",
+        ("pull-request-triage.yml", "release-preview"): "Release preview",
+        ("release.yml", "release"): "Release",
+    }
+    STEP = "Find the commit this workflow runs from"
+
+    def test_each_job_checks_its_script_out_at_its_own_commit(self):
+        found = set()
+        for path in sorted(WORKFLOWS.glob("[!.]*.yml")):
+            for job_id, job in (read(path).get("jobs") or {}).items():
+                steps = job.get("steps") or []
+                for at, step in enumerate(steps):
+                    given = step.get("with") or {}
+                    if "repository" not in given:
+                        continue
+                    with self.subTest(workflow=path.name, job=job_id):
+                        found.add((path.name, job_id))
+                        self.assertEqual(given["repository"], "${{ job.workflow_repository }}")
+                        self.assertEqual(given["ref"], "${{ job.workflow_sha }}")
+                        # An empty value stops the job first, on every event the checkout runs on.
+                        self.assertEqual(steps[at - 1]["name"], self.STEP)
+                        self.assertEqual(steps[at - 1].get("if"), step.get("if"))
+        self.assertEqual(found, set(self.JOBS))
+
+    def source(self, job, repository, sha):
+        script, env = fake_gh.step(*job, self.STEP)
+        values = {
+            "${{ job.workflow_repository }}": repository,
+            "${{ job.workflow_sha }}": sha,
+        }
+        return fake_gh.run(script, {name: values[value] for name, value in env.items()})
+
+    def test_a_job_whose_commit_github_does_not_name_stops_before_the_checkout(self):
+        shared = "owner/.github"
+        for job, title in self.JOBS.items():
+            for sha in ("a" * 40, "b" * 64):
+                with self.subTest(job=job, sha=sha):
+                    result = self.source(job, shared, sha)
+                    self.assertEqual((result.code, result.log), (0, ""))
+            for repository, sha in (
+                ("", "a" * 64),
+                (shared, ""),
+                ("", ""),
+                (shared, "v1.0.0"),
+                (shared, "a" * 41),
+                (shared, f"{'a' * 40}\n"),
+            ):
+                with self.subTest(job=job, repository=repository, sha=sha):
+                    result = self.source(job, repository, sha)
+                    self.assertEqual(result.code, 1)
+                    self.assertEqual(
+                        result.log,
+                        f"::error title={title}::GitHub did not name the repository and commit "
+                        "this workflow runs from.\n",
+                    )
+
+
+@needs_yq
 class SettingsInput(unittest.TestCase):
     def test_the_repositories_input_never_passes_through_an_env_block(self):
         """The runner prints a step's env: block in the public log before the settings script

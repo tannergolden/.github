@@ -82,7 +82,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read # find the commit this workflow runs from, to run its script
       contents: write # create the release, as a draft or published, or fill in a draft's notes
       pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
     outputs:
@@ -104,59 +103,25 @@ jobs:
         if: github.event_name != 'release'
         id: source
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
-          # A failure leaves its reason for the summary step, which writes the job's one heading.
-          reason="${RUNNER_TEMP}/release-source.err"
-          # The run lists each reusable workflow it calls with the commit it resolved to, so the
-          # script below runs from the same commit as this file. (job.workflow_sha says the same,
-          # but actionlint does not know it yet.)
-          status=0
-          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
-            [.referenced_workflows[]
-              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/release\\.yml@"))
-              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]' 2> "$reason")" || status=$?
-          cat "$reason" >&2
-          if [ "$status" -ne 0 ]; then
-            exit "$status"
-          fi
-          passed=""
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
-            # A caller that also calls a file of its own by this name lists that one too: take the
-            # one from the other repository.
-            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
-            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
-              passed="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) == tolower(own)')"
-              sources="$others"
-            fi
-          fi
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
-            message="The run does not name one release workflow to run the script of"
-            # Every entry, on the one line a workflow command takes.
-            listed="${sources//$'\n'/, }"
-            echo "::error title=Release::${message}: ${listed:-none}."
-            echo "${message}: ${listed:-none}." > "$reason"
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release::GitHub did not name the repository and commit this workflow runs from."
             exit 1
           fi
-          if [ -n "$passed" ]; then
-            # The summary names the entry taken and those passed over, a line each.
-            printf '%s\n' "$sources" "$passed" > "${RUNNER_TEMP}/release-script-source"
-          fi
-          read -r repository sha <<< "$sources"
-          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
         if: github.event_name != 'release'
         id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ steps.source.outputs.repository }}
-          ref: ${{ steps.source.outputs.sha }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .release-workflow
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -292,20 +257,10 @@ jobs:
               except FileNotFoundError:
                   return None
 
-          def source():
-              """Where the source step passed the caller's own workflow of the same name over, it
-              left the entry it took, then each one it passed over: the summary names them."""
-              entries = [line.partition(" ") for line in (read("release-script-source") or "").splitlines() if line.strip()]
-              if len(entries) < 2:
-                  return []
-              shown = [f"{code(name)} at {code(sha[:12] or 'unknown')}" for name, _, sha in entries]
-              return [f"- **Release script:** from {shown[0]}, not from the caller's own workflow of the same name, "
-                      + ", ".join(shown[1:])]
-
           def summary(icon, outcome, lead, parts=()):
               # One heading for the job: the outcome, a lead, then each step's part with its own icon.
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                  out.write("\n\n".join([f"### {icon} Release: {outcome}", lead, *source(), *parts]) + "\n")
+                  out.write("\n\n".join([f"### {icon} Release: {outcome}", lead, *parts]) + "\n")
 
           def not_run(part, why):
               return f"#### ➖ {part}: not run\n\n{why}"
@@ -321,9 +276,8 @@ jobs:
           failed = next((words for step, words in setup if os.environ[step] == "failure"), None)
           check = json.loads(read("release-check.json") or "null")
           if failed:
-              error = (read("release-source.err") or "").strip() if os.environ["SOURCE"] == "failure" else ""
-              summary("❌", "could not finish", f"{failed} failed, so {code(tag)} was not checked"
-                      + (f": {code(error[:1000])}" if error else "; the step's log says why."),
+              summary("❌", "could not finish",
+                      f"{failed} failed, so {code(tag)} was not checked; the step's log says why.",
                       [not_run("Version check", "Its script was not ready."), not_run("GitHub release", "No tag was checked.")])
           elif os.environ["VERIFY"] != "success":
               refused = bool(check) and check["outcome"] == "refused"

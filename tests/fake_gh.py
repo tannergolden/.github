@@ -144,21 +144,6 @@ def route(path, stdout="", method="GET", status=0, stderr="", times=None):
     return {**found, "times": times}
 
 
-def referenced(workflow, *entries):
-    """A run as GET repos/{owner}/{repo}/actions/runs/{id} answers it, calling WORKFLOW from each
-    entry's repository at its commit, each entry written "owner/repo sha" as the steps that find
-    their own commit print it, beside a call of another workflow, which they pass over."""
-    calls = [(*entry.split(" ", 1), workflow) for entry in entries]
-    calls.append(("owner/.github", "f" * 40, "baseline-checks.yml"))
-    return {
-        "id": 5,
-        "referenced_workflows": [
-            {"path": f"{source}/.github/workflows/{name}@{sha}", "sha": sha}
-            for source, sha, name in calls
-        ],
-    }
-
-
 class Run:
     """One run of a step: its exit code, log, summary, outputs, the gh calls it made and the
     seconds it asked sleep to wait."""

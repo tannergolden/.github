@@ -129,13 +129,14 @@ each pinned and checked against its SHA-256 before it runs. It reads only YAML: 
 configuration files.
 
 - **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
-  under `.github/workflows/`, hidden and nested ones too. It lets the `vulnerability-alerts`
-  permission scope through, which its pinned release predates. It also checks each `run:` script
-  with shellcheck, and reports each of its findings under the rule `shellcheck`, with shellcheck's
-  code, such as `SC2086`, in the message. That shellcheck is the one the runner image carries: this
-  workflow neither pins it nor checks it against a hash, so an image update can add findings. To
-  keep a finding on purpose, put a `# shellcheck disable=<code>` line in the script, or an `ignore`
-  pattern under `paths` in `.github/actionlint.yaml`.
+  under `.github/workflows/`, hidden and nested ones too. It lets through what its pinned release
+  predates: the `vulnerability-alerts` permission scope, `job.workflow_repository` and
+  `job.workflow_sha`. It also checks each `run:` script with shellcheck, and reports each of its
+  findings under the rule `shellcheck`, with shellcheck's code, such as `SC2086`, in the message.
+  That shellcheck is the one the runner image carries: this workflow neither pins it nor checks it
+  against a hash, so an image update can add findings. To keep a finding on purpose, put a
+  `# shellcheck disable=<code>` line in the script, or an `ignore` pattern under `paths` in
+  `.github/actionlint.yaml`.
 - **zizmor** runs only once actionlint passes, and audits for security flaws: unpinned actions,
   injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
   `zizmor-min-severity` set how strict it is.
