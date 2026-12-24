@@ -227,6 +227,11 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
   git commit -s
   ```
 
+- **Sign every commit too**, with an SSH or GPG key on your GitHub account, so GitHub shows it as
+  **Verified**. Signing off does not do that, and a commit that is not Verified can block the merge.
+  [Git Commands](https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#commit-signing-with-ssh)
+  sets it up.
+
 ### 2. CI Gating
 
 - **Every pull request runs the checks this repository has set up**, on the result of merging it

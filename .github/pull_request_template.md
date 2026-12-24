@@ -27,7 +27,7 @@ Before you ask for review, check that:
 - anything users or callers rely on that it removes, renames, retypes or tightens is marked
   breaking, with a `!` and a `BREAKING CHANGE:` footer;
 - no secret or private data is in the diff, the history or the evidence;
-- every commit is signed off by its author, never by an AI;
+- every commit shows as Verified on GitHub, and is signed off by its author, never by an AI;
 - each AI that shaped a commit is credited in that commit's `Co-Authored-By:` line and in
   Footers, and where the repository has an `AGENTS.md`, the work followed it.
 
