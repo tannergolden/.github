@@ -87,6 +87,8 @@ class FirstRelease(unittest.TestCase):
         self.assertEqual(check("v1.0.0", existing)["notes-start"], "v1.0.0-rc.1")
         released = ["v1.0.0-rc.2", "v1.0.0-rc.3"]
         self.assertEqual(check("v1.0.0", existing, released)["notes-start"], "v1.0.0-rc.2")
+        # One released candidate is the last too, so it is no start.
+        self.assertEqual(check("v1.0.0", existing, ["v1.0.0-rc.2"])["notes-start"], "")
         # A candidate's notes, and a first release with no candidate, start where GitHub chooses.
         self.assertEqual(check("v1.0.0-rc.4", existing)["notes-start"], "")
         self.assertEqual(check("v0.1.0")["notes-start"], "")
@@ -1999,12 +2001,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(
             outputs,
-            {
-                "version": "1.0.0",
-                "previous-tag": "",
-                "bump": "first",
-                "notes-start": "v1.0.0-rc.1",
-            },
+            {"version": "1.0.0", "previous-tag": "", "bump": "first", "notes-start": ""},
         )
 
     def test_a_first_release_below_a_released_candidate_is_refused_in_the_summary(self):

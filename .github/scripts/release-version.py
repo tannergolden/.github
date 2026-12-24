@@ -341,12 +341,13 @@ def verify(
 
     # The notes start at the previous release. With none, GitHub chooses, and may start a
     # release's notes at its last candidate, which holds the same code, so they would list
-    # nothing: they start at the version's first released candidate instead.
+    # nothing: they start at the version's first released candidate instead. When that is its last
+    # too, it would list nothing either, so none is named.
     outputs = {
         "version": tag[1:],
         "previous-tag": base or "",
         "bump": "first",
-        "notes-start": base or first or "",
+        "notes-start": base or (first if first != last else None) or "",
     }
     if base is None:
         outputs["notice"] = f"{tag} follows no stable release, so no change is counted."
