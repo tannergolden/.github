@@ -67,8 +67,10 @@ jobs:
         run: |
           set -euo pipefail
           # Branch names hold no whitespace, so the list is matched with every space and line break
-          # removed. A fork's branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+          # removed. A name that holds a comma could match two entries at once, so it never counts. A
+          # fork's branch of the same name is not a promotion.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" != *,* ]] \
+              && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: findings are reported, not failed."
             echo "warn-only=true" >> "$GITHUB_OUTPUT"
           else

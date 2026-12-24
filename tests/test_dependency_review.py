@@ -91,6 +91,10 @@ class DependencyReview(unittest.TestCase):
         cases = {
             "a promotion": ({"HEAD_REF": "Development"}, True),
             "a topic branch": ({}, False),
+            "a branch whose name joins two long-lived ones": (
+                {"HEAD_REF": "Development,Preview"},
+                False,
+            ),
             "a fork's branch named like a long-lived one": (
                 {"HEAD_REF": "Development", "HEAD_REPOSITORY": "someone/repo"},
                 False,
