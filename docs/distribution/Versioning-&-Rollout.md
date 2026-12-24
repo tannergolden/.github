@@ -204,18 +204,36 @@ as [Pinning A Release][pinning] sets out:
 
 - **Dependabot moves the pins.** Its version updates open a pull request in each repository that
   raises every pin's tag to a later release, as [Dependency Management][dependabot] sets out.
-- **That pull request runs the release it pins.** A pull request runs the workflow files on its own
-  branch, so its checks show what the release does to that repository before it merges.
-- **A person merges it**, one repository at a time, after reading the release's notes and the
-  pull request's checks.
+- **A security release does not wait for Dependabot.** When a release fixes a vulnerability, raise
+  the pins by hand in every repository that calls these workflows, the same day. Dependabot's
+  version updates propose a release only one to two weeks after it is out.
+- **A pin update runs only part of the release it pins.** Its pull request runs the workflow files
+  on its own branch, but only the 🔀 Pull Request and 🔔 Tracking callers start on it. So its checks
+  show nothing of Branch Cleanup, CI Failure, Daily Upkeep, Discussion Posts or Release.
+- **A moved pin changes nothing else in a caller.** Before you merge, compare each caller with this
+  repository's at the release's tag. Copy what changed there in `on:`, `if:`, `needs:`,
+  `concurrency:` and the permissions. The notes may not mention it, since they leave out some kinds
+  of change, such as `ci`.
+- **A person merges the pull request**, one repository at a time, after reading the release's notes
+  and the pull request's checks. First add one emoji before the subject in its title: Dependabot
+  leaves it out, and [Conventional commits](Pull-Request-Checks.md#conventional-commits) requires
+  it. After the merge, start the ⏰ Schedule caller once by hand, to see its jobs pass at that
+  release.
 - **A renamed required check needs the rulesets swapped.** Where a release renames a required check,
   as its notes say, the pull request that moves the pins reports only the changed name. It waits on
   the old one until the rulesets swap it, in the order [Renaming A Required Job][renaming] sets out.
   In those steps, a topic branch that moves `Experimental`'s pins stands in for the one that renames
   the job. An apply of the settings workflow names the repository only once its `Release` holds the
   moved pins.
+- **A required check a release adds waits for `Release` too.** An apply of the settings workflow
+  requires it on every long-lived branch at once, so a hotfix would wait on a check it cannot
+  report. Apply only once the repository's `Release` holds the moved pins, or at once where nothing
+  has been promoted into `Preview` yet. To require the check sooner, add it to the Integration
+  ruleset by hand. Either way, carry the moved pins into `Experimental` on a topic branch of its
+  own.
 - **A repository that has not moved keeps working.** Each release's commit stays, and its tag never
-  moves, so an older pin runs as it always did.
+  moves. So an older pin runs as it always did until GitHub retires the runner image its jobs name,
+  which it announces months ahead.
 
 ---
 

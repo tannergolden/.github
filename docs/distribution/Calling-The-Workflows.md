@@ -190,7 +190,10 @@ A calling job grants what the jobs of its workflow ask for, and the workflow can
    only what its page lists.
 4. **Check the grants when a pin moves.** A release whose jobs ask for more is a breaking change,
    and its calls fail until each caller grants it, as the breaking-change table in
-   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows.
+   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows. Check the rest
+   of the caller too, such as its `on:` and each job's `if:`, as
+   [Moving A Repository To A Release](Versioning-&-Rollout.md#-moving-a-repository-to-a-release)
+   sets out.
 
 ---
 
