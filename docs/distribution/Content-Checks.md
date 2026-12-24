@@ -150,7 +150,8 @@ ends, and says so when Check out fails before the check starts.
 Merge conflict keeps the label `conflict-label` names, `status: conflict` by default, true on each
 open pull request. A pull request whose branch conflicts with its base carries it, and loses it once
 the conflict is resolved. The job reads only what GitHub reports about each pull request, and writes
-only that label. No configuration file changes it, only `conflict-label`.
+only that label. It finds the label in any letter case, as GitHub does. No configuration file
+changes it, only `conflict-label`.
 
 - **On a push to a branch**, it checks every open pull request into that branch, since moving the
   base is what makes most conflicts. On a push that deletes the branch, it checks nothing.

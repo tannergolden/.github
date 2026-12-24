@@ -1301,7 +1301,7 @@ jobs:
           if os.environ["EVENT"] == "push":
               if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
                   print("This repository has pull requests turned off, so none can conflict.")
-                  summary("➖", "pull requests off", "This repository has pull requests turned off, so none can conflict.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so none can conflict.")
                   sys.exit(0)
               base = urllib.parse.quote(os.environ["BRANCH"], safe="")
               numbers = json.loads(gh("--paginate", "--slurp",
@@ -1358,7 +1358,9 @@ jobs:
                   print(f"#{number}: closed, so its label is left as it is.")
                   rows.append((number, pr.get("title") or "", "closed", "", "left as it is"))
                   continue
-              has = label in {l["name"] for l in pr["labels"]}
+              # GitHub finds a label in any letter case, so one spelled another way is the same one.
+              held = next((l["name"] for l in pr["labels"] if l["name"].casefold() == label.casefold()), None)
+              has = held is not None
               # mergeable is false when GitHub's test merge cannot merge the branch into its base.
               conflicting = pr["mergeable"] is False
               # The table also shows GitHub's mergeable_state, such as dirty, blocked or draft.
@@ -1371,7 +1373,7 @@ jobs:
                   rows.append((*row, "added"))
               elif has and not conflicting:
                   # A 404 means the label is gone already, taken off since GitHub reported it.
-                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
+                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(held, safe='')}"
                   r = gh("-X", "DELETE", path, check=False)
                   if r.returncode and "(HTTP 404)" not in r.stderr:
                       failed(f"DELETE {path}", r)

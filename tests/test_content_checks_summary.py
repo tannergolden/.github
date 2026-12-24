@@ -1265,6 +1265,22 @@ class MergeConflict(unittest.TestCase):
             result.summary,
         )
 
+    def test_the_label_is_found_in_any_letter_case(self):
+        # GitHub answers for a label whatever case a call gives, and names it as the repository
+        # spells it, so that is the name to take it off by.
+        for given, held in (
+            ("status: conflict", "Status: Conflict"),
+            ("Status: Conflict", "status: conflict"),
+        ):
+            with self.subTest(given):
+                pulls = [pull(3, labels=[held]), pull(4, False, "dirty", [held]), pull(5, False)]
+                result = self.label(answers(pulls), LABEL=given)
+                self.assertEqual(result.code, 0, result.log)
+                name = held.replace(": ", "%3A%20")
+                self.assertTrue(result.called("DELETE", f"repos/owner/repo/issues/3/labels/{name}"))
+                self.assertFalse(result.called("POST", "issues/4/labels"))
+                self.assertTrue(result.called("POST", "issues/5/labels"))
+
     def test_a_pull_request_event_checks_that_pull_request(self):
         env = {"EVENT": "pull_request", "NUMBER": "12", "BRANCH": "12/merge"}
         result = self.label(answers([pull(12)]), **env)
@@ -1326,7 +1342,7 @@ class MergeConflict(unittest.TestCase):
     def test_each_early_exit_says_why(self):
         cases = {
             "branch deleted": (dict(DELETED="true"), answers([])),
-            "pull requests off": ({}, answers([], has_pull_requests=False)),
+            "pull requests turned off": ({}, answers([], has_pull_requests=False)),
             "no open pull requests": ({}, answers([])),
         }
         for outcome, (env, found) in cases.items():
