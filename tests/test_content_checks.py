@@ -613,6 +613,21 @@ class CheckCharactersAndPhrases(unittest.TestCase):
         self.assertEqual(found, [(2, "delve")])
         self.assertLess(time.monotonic() - start, 10)
 
+    def test_the_default_list_holds_each_form_of_a_word_it_bans(self):
+        words = [
+            word + end for word in ("whitelist", "blacklist") for end in ("", "s", "ed", "ing")
+        ]
+        default = inputs()["banned-phrases"]["default"]
+        found = self.found("".join(f"{word}\n" for word in words), default)
+        self.assertEqual(found, list(enumerate(words, 1)))
+
+    def test_a_phrase_matches_with_either_apostrophe(self):
+        document = "It's worth noting.\n\nIt\u2019s worth noting.\n"
+        for phrase in ("it's worth noting", "It\u2019s worth noting"):
+            with self.subTest(phrase):
+                lines = [line for line, _ in self.found(document, phrase)]
+                self.assertEqual(lines, [1, 3])
+
     def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
         self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])
 
