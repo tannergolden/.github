@@ -596,6 +596,20 @@ class Stale(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_run_that_only_marks_or_only_closes_lists_what_it_did(self):
+        for lists, outcome, heading, absent in (
+            ({"staled": [(12, "A")]}, "1 marked stale, 0 closed", "Marked stale (1)", "Closed ("),
+            ({"closed": [(9, "B")]}, "0 marked stale, 1 closed", "Closed (1)", "Marked stale ("),
+        ):
+            with self.subTest(outcome):
+                result = self.stale(**lists)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(f"### ✅ Stale: {outcome}\n"), result.summary
+                )
+                self.assertIn(f"#### {heading}\n", result.summary)
+                self.assertNotIn(f"#### {absent}", result.summary)
+
     def test_minus_one_days_reads_as_never(self):
         result = self.stale(DAYS_BEFORE_STALE="-1", DAYS_BEFORE_CLOSE="-1")
         self.assertIn(

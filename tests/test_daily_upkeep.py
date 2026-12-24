@@ -106,6 +106,23 @@ class Stale(unittest.TestCase):
         self.assertNotIn("actions", job["permissions"])
         self.assertEqual(job.get("cache-mode"), "none")
 
+    def test_the_action_takes_each_rule_a_caller_sets(self):
+        # Without only-labels, the action would warn about and close every quiet item, and without
+        # the others it would go by its own defaults.
+        action = next(s for s in stale_job()["steps"] if s.get("id") == "stale")["with"]
+        for name, source in (
+            ("only-labels", "waiting-label"),
+            ("stale-issue-label", "stale-label"),
+            ("stale-pr-label", "stale-label"),
+            ("exempt-issue-labels", "exempt-labels"),
+            ("exempt-pr-labels", "exempt-labels"),
+            ("days-before-stale", "days-before-stale"),
+            ("days-before-close", "days-before-close"),
+            ("operations-per-run", "operations-per-run"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(action.get(name), f"${{{{ inputs.{source} }}}}")
+
     def message(self, name, **inputs):
         """One of the action's messages as GitHub fills it in, with these inputs."""
         values = {"days-before-stale": 30, "days-before-close": 14}
