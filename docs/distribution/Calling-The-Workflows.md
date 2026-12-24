@@ -207,20 +207,27 @@ callers have them: the calling job's name is the first half of each check a rule
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |
 | `pull-request-triage` | None                                                             | Size label, Type and semver labels and Release preview |
+| `issue-status`        | None                                                             | Issue status, which sets an issue's status label       |
+| `branch-cleanup`      | None                                                             | Branch cleanup, once the pull request closes           |
 | `ci-failure`          | None                                                             | CI failure, which a pull request skips                 |
 | The repository's own  | `lint`, `test` and `build`, a check for every matrix combination | Any other job of its own                               |
 
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
-these pass, and why a check that only labels a change is never required. The settings workflow
-names them from each workflow on the default branch that runs on `pull_request`, reading each
-called job's name from this repository at the release the call pins, as its
-[Required Checks](../operations/Repository-Settings-Workflow.md#required-checks) section sets out.
-So:
+these pass, and why a check that only labels a change is never required. The settings workflow names
+them from each workflow on the default branch that runs on `pull_request`, reading each called job's
+name from this repository at the release the call pins, as
+[Required Checks on the settings workflow's page][settings-checks] sets out. So:
 
-- **A renamed calling job renames its checks.** A ruleset that requires the earlier name waits for
-  a check that never comes, until the settings workflow's next apply removes it.
+- **A renamed calling job renames its checks.** A ruleset that requires the earlier name waits for a
+  check that never comes. An apply of the settings workflow takes the earlier name out only once no
+  caller reports it. So rename the job in every caller that holds it, the 📤 Push caller included.
 - **A filtered trigger drops its checks.** A caller whose `pull_request` trigger filters by branch
-  or path skips some pull requests, so no ruleset requires its checks.
+  or path, or whose `types` leave out `opened` or `synchronize`, skips some pull requests. So a run
+  of the settings workflow requires none of its checks.
+- **A skipped calling job drops its checks.** One whose `if:` is false reports a single skipped
+  check under its own name, such as `content-checks`, and none named `<calling job> / <job name>`.
+  The pull request then waits for the ones a ruleset requires. So give a gate's calling job no `if:`
+  that can be false on an open pull request, such as one that skips drafts or Dependabot.
 - **A pin can rename a check too.** A release that renames or moves a job is a breaking change, as
   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows.
 
@@ -336,7 +343,7 @@ request that adds the callers, or before it:
 | What you see                                                                                                      | Why                                                                                                              | What to do                                                                                                          |
 | :---------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------ |
 | ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                                                  | Merge the pull request that adds them, then run the settings workflow again                                         |
-| ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks: …`                                | The caller skips some pull requests, so its check could wait forever                                             | Run the caller on every pull request                                                                                |
+| ⚠️ `… filters its pull_request trigger by …, so …`                                                                | The caller skips some pull requests, so its check could wait forever                                             | Run the caller on every pull request                                                                                |
 | ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports, …`                        | A calling job was removed, or the run could not name every check, so it removed none                             | Remove the check from the ruleset                                                                                   |
 | A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant, or no longer takes an input the call passes | Grant and pass what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
 | Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag                                    | Pin a release, as [Pinning A Release][pinning] sets out                                                             |
@@ -357,6 +364,7 @@ request that adds the callers, or before it:
   the checks each ruleset requires.
 - [Documentation](../README.md): every page about what this repository provides.
 
+[settings-checks]: ../operations/Repository-Settings-Workflow.md#required-checks
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [universal-rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
 [calling]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-calling-the-universal-workflows
