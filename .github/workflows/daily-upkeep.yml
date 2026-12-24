@@ -343,20 +343,25 @@ jobs:
           remove-stale-when-updated: true
           close-issue-reason: not_planned
           operations-per-run: ${{ inputs.operations-per-run }}
+          # Below 0, days-before-close closes nothing, so neither message then says when it closes.
+          # After the warning, actions/stale counts no push as activity, so the second one asks for
+          # a comment.
           stale-issue-message: >-
             This issue waits on its author and has had no activity for
-            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
-            unless someone answers the question above.
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone answers the question above in a comment.', inputs.days-before-close) || 'Answer the question above in a comment.' }}
           stale-pr-message: >-
             This pull request waits on its author and has had no activity for
-            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
-            unless someone makes the change asked for or replies.
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone replies here.', inputs.days-before-close) || '' }}
+            Once the change asked for is pushed, say so in a comment, since a push alone does not
+            count.
           close-issue-message: >-
             Closed as not planned: it waited on its author with no answer. Reply with the details
             asked for and it can be reopened.
           close-pr-message: >-
-            Closed: it waited on its author with no change or reply. Its branch is kept, so it can
-            be reopened when the work returns.
+            Closed: it waited on its author with no reply here. Its branch is kept. Say so in a
+            comment here when the work returns, and it can be reopened.
 
       - name: Summarize what went stale and closed
         if: ${{ !cancelled() }}

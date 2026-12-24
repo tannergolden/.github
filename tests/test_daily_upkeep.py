@@ -3,6 +3,7 @@ repository with issues turned off and in one with them on, and the check Stale r
 actions/stale. Both jobs fail on an empty waiting label."""
 
 import json
+import re
 import subprocess
 import unittest
 
@@ -104,6 +105,58 @@ class Stale(unittest.TestCase):
         job = stale_job()
         self.assertNotIn("actions", job["permissions"])
         self.assertEqual(job.get("cache-mode"), "none")
+
+    def message(self, name, **inputs):
+        """One of the action's messages as GitHub fills it in, with these inputs."""
+        values = {"days-before-stale": 30, "days-before-close": 14}
+        values.update({key.replace("_", "-"): value for key, value in inputs.items()})
+        given = next(s for s in stale_job()["steps"] if s.get("id") == "stale")["with"][name]
+
+        def filled(found):
+            # The form the messages use: an input alone, or one of two texts chosen by a limit.
+            # In Python, "and" and "or" pick a value as GitHub's "&&" and "||" do.
+            written = re.sub(r"inputs\.([\w-]+)", r"inputs['\1']", found[1])
+            written = written.replace("&&", "and").replace("||", "or")
+            known = {"inputs": values, "format": lambda text, *args: text.format(*args)}
+            return str(eval(written, {"__builtins__": {}}, known))
+
+        return " ".join(re.sub(r"\$\{\{(.*?)\}\}", filled, given).split())
+
+    def test_the_warnings_say_when_the_item_closes_and_what_counts(self):
+        # After the warning, actions/stale counts a comment and no push.
+        self.assertEqual(
+            self.message("stale-issue-message"),
+            "This issue waits on its author and has had no activity for 30 days. It closes in 14 "
+            "days unless someone answers the question above in a comment.",
+        )
+        self.assertEqual(
+            self.message("stale-pr-message"),
+            "This pull request waits on its author and has had no activity for 30 days. It closes "
+            "in 14 days unless someone replies here. Once the change asked for is pushed, say so "
+            "in a comment, since a push alone does not count.",
+        )
+
+    def test_a_warning_gives_no_date_where_nothing_closes(self):
+        self.assertEqual(
+            self.message("stale-issue-message", days_before_close=-1),
+            "This issue waits on its author and has had no activity for 30 days. Answer the "
+            "question above in a comment.",
+        )
+        self.assertEqual(
+            self.message("stale-pr-message", days_before_close=-1),
+            "This pull request waits on its author and has had no activity for 30 days. Once the "
+            "change asked for is pushed, say so in a comment, since a push alone does not count.",
+        )
+        # At 0 it closes on the next run, so the warning still says so.
+        self.assertIn("It closes in 0 days", self.message("stale-pr-message", days_before_close=0))
+
+    def test_a_closed_pull_request_s_author_is_told_to_ask_in_a_comment(self):
+        # GitHub lets no author reopen a pull request a bot closed without triage access.
+        self.assertEqual(
+            self.message("close-pr-message"),
+            "Closed: it waited on its author with no reply here. Its branch is kept. Say so in a "
+            "comment here when the work returns, and it can be reopened.",
+        )
 
     def test_an_empty_waiting_label_fails_before_actions_stale_runs(self):
         # actions/stale reads an empty only-labels as no filter, so it would close every quiet item.
