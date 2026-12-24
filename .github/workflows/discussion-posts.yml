@@ -45,7 +45,8 @@ on:
         default: question
       close-after-days:
         description: >-
-          Days with no new comment or reply before a release post or a monthly summary closes.
+          Days with no new comment or reply before a release post or a monthly summary closes. 0
+          closes each at the next daily run, and a number below 0 closes none.
         type: number
         required: false
         default: 30
