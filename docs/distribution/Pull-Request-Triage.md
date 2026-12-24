@@ -123,12 +123,12 @@ Commits title, it sets these labels, and removes any other `semver:` label:
   label, a release post gives a pull request that carries it no security urgency.
 - **One `semver:` label**, by the first row below that holds.
 
-| The pull request                                                                                               | Takes           |
-| :------------------------------------------------------------------------------------------------------------- | :-------------- |
-| Has a `!` before its title's colon, or a description line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:` | `semver: major` |
-| Has a `feat` title, or carries `type: deprecation` or takes it from an issue                                   | `semver: minor` |
-| Has a title whose type `no-release-types` names, and changes no file `shipped-paths` matches                   | `semver: none`  |
-| Has any other title, a `no-release-types` one that changes such a file included                                | `semver: patch` |
+| The pull request                                                                                                                                          | Takes           |
+| :-------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------- |
+| Has a `!` before its title's colon, or a description line that starts `BREAKING CHANGE:` or `BREAKING-CHANGE:`, its text on the same line after one space | `semver: major` |
+| Has a `feat` title, or carries `type: deprecation` or takes it from an issue                                                                              | `semver: minor` |
+| Has a title whose type `no-release-types` names, and changes no file `shipped-paths` matches                                                              | `semver: none`  |
+| Has any other title, a `no-release-types` one that changes such a file included                                                                           | `semver: patch` |
 
 The description is read as [Conventional Commits](Pull-Request-Checks.md#conventional-commits)
 reads it, so a footer in an HTML comment or a code fence counts for nothing.
@@ -175,13 +175,16 @@ security fix. When a pull request's commits cannot be read, it warns and goes by
   label, and loses none. A fork's branch with a long-lived branch's name is labeled by its title.
   A back-merge, from `chore/back-merge-<x>-<y>-<z>` in this repository, takes that label the same
   way, so the hotfix it brings back stays out of the next release's notes. A fork's branch of that
-  name is labeled by its title.
+  name is labeled by its title. Discussion Posts knows a promotion by `type: release` alone, a name
+  no input changes. So with another label, or none, a release post and the monthly summary count
+  each promotion as a change.
 - **A pull request from a fork** holds a read-only token. The job lists the changes it would make
   and leaves a notice, and the scheduled run makes them. A pull request from Dependabot is labeled
   at once.
 - **On the schedule**, it labels every open pull request, a fork's included, and every one merged
   since the date of the latest full release's commit. So the next release's notes sort them all,
-  one merged after that commit but before the release was published included. It reads a merged
+  one merged after that commit but before the release was published included, once this run has
+  passed since the last merge. It reads a merged
   pull request's issues only when its description names one after a closing keyword, such as
   `closes`. With no full release yet, every merged pull request counts. When the latest full
   release or its commit cannot be read, the job warns and labels only the open ones. With pull
@@ -226,6 +229,10 @@ reads the branches from the event first. For a pull request they give no note, i
 it checks out the repository or looks for the script, and its summary says why. One whose base just
 moved off `prerelease-branch` or `release-branch` goes on, so a note it had can say it no longer
 applies.
+
+Where the caller of [Release](Release.md#-calling-it) turns `allow-prerelease` off, the note on a
+promotion into `prerelease-branch` still proposes a candidate, which Release refuses. So leave that
+tag out.
 
 The job reads the version tags from the checkout, and which of them have a release through the API.
 The previous release is the highest version tag with a published release, candidates aside. A
@@ -292,13 +299,14 @@ release.
   a draft or it was refused. Once a version tag is in place, candidates aside, a hotfix does not
   wait on a later version's candidate, which the check does not measure a hotfix against. Whether
   any other tag's release is a draft changes nothing the check decides about the version the note
-  gives, so it holds nothing. The note says to publish the draft, to publish a
-  release for a tag from before the repository had Release Tag, or to delete a refused tag. It also
-  offers to keep a refused tag and tag the next version past it, which it names, when there is one
-  and no other tag with no published release ranks above the previous release, or, with no previous
-  release, when there is no other such tag at all, since a draft with notes among them could refuse
-  that version too. That offer is for a repository whose tags no other one pins: Dependabot would
-  offer a refused tag to the others, as [Release](Release.md#-troubleshooting) says.
+  gives, so it holds nothing.
+- **It says what to do about the tag it waits on.** Publish the draft, or a release for a tag from
+  before the repository had Release Tag, or delete a refused tag. Where no other repository pins
+  this one's tags, a refused tag can stay, and the note names the next version past it. Dependabot
+  would offer the refused tag to the others, as [Release](Release.md#-troubleshooting) says. The
+  note names that version only when there is one, and when no other tag without a published release
+  ranks above the previous release. With no previous release, it needs no other such tag at all. A
+  draft with notes among them could refuse that version too.
 - **On the schedule**, it reads every open pull request into `prerelease-branch` or
   `release-branch`, and brings the note of each promotion and hotfix up to date.
 - **A failed read is tried again** after 10 seconds, then after 30, to ride out a brief outage. A
@@ -342,7 +350,7 @@ job.
 | `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized and take only promotion-label. Empty for none.                                                                                                                                                                                                                                |
 | `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title. A Dependabot fix of an alert takes the label security pairs with, or type: security if security is left out.                                                                                                               |
 | `no-release-types`    | string  | `docs, test, ci`                                                                         | Comma-separated title types that change nothing that ships, so take 'semver: none'. Release preview counts a commit with one, and no 'semver:' label, as no step, as Release's input of this name does. Pass both the same list. Empty for none.                                                                                                               |
-| `promotion-label`     | string  | `type: release`                                                                          | The one label a promotion or a back-merge takes, which the release notes leave out. Empty for none.                                                                                                                                                                                                                                                            |
+| `promotion-label`     | string  | `type: release`                                                                          | The one label a promotion or a back-merge takes, which the release notes leave out. Discussion Posts knows one by 'type: release' alone. Empty for none.                                                                                                                                                                                                       |
 | `inherited-labels`    | string  | `type: accessibility, type: security, type: deprecation, area:`                          | Comma-separated labels a pull request takes from the issues it closes. One that ends in a colon, such as 'area:', takes every label that starts with it. Empty for none.                                                                                                                                                                                       |
 | `development-branch`  | string  | Empty                                                                                    | The branch topic pull requests merge into, which a promotion to the pre-release branch comes from. Empty uses the repository's default branch.                                                                                                                                                                                                                 |
 | `prerelease-branch`   | string  | `Preview`                                                                                | The branch release candidates are tagged on. Empty, like an empty release-branch, puts no version note on any pull request.                                                                                                                                                                                                                                    |
@@ -369,9 +377,9 @@ after the checkout, which a private repository needs.
 A run that a pull request from a fork starts holds a read-only token, as
 [Pull Requests From Forks][forks] sets out. Size label and Type and semver labels then report what
 they would change, and their scheduled run makes the change. Release preview gives a fork's pull
-request no note. A run that Dependabot starts holds what the calling job grants, as GitHub's
-[Troubleshooting Dependabot on GitHub Actions][dependabot-actions] explains. So both label jobs
-label its pull request at once.
+request no note. A run that Dependabot starts holds what the calling job grants, as GitHub's page
+_Troubleshooting Dependabot on GitHub Actions_ explains. So both label jobs label its pull request
+at once.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: jobs -->
 
@@ -437,7 +445,7 @@ jobs:
 | `The pre-release branch holds changes <tag> was not validated with. …`                                                                                                                      | The pre-release branch moved on from the last candidate released for this version                                                   | Tag the candidate the note names on the pre-release branch, and validate it before this merges                                                                                                                                                                               |
 | `<tag> is the highest version tag, but it has no published release. …`, `<tag> is the highest version tag, candidates aside, but …` or `<tag> is the latest candidate of v<version>, but …` | The tag's release is a draft with notes, which the job cannot see, or the release check refused the tag                             | Publish the draft, or a release for a tag from before the repository had Release Tag. For a refused tag, delete it, or, where no other repository pins this one's tags, keep it and tag the version the note names, if it names one. The next run brings the note up to date |
 | `#<n>: its head could not be fetched.`                                                                                                                                                      | The pull request's head was not in the checkout, and fetching it failed, so it got no note                                          | Run the job again                                                                                                                                                                                                                                                            |
-| `not written, since the token cannot comment: <error>`                                                                                                                                      | GitHub refused the comment with a `403` that is no rate limit, so the job left a notice and passed                                  | Check that the calling job grants `pull-requests: write`, then run the job again. The note there stays as it was                                                                                                                                                             |
+| `not written, since the token cannot comment: <error>`                                                                                                                                      | GitHub refused the comment with a `403` that is no rate limit, so the job left a notice and passed                                  | Read GitHub's error, which says why. Where it says `issue is locked`, unlock the pull request's conversation. Then run the job again. The note there stays as it was                                                                                                         |
 | `#<n>: the note could not be written: <error>`                                                                                                                                              | Writing the note failed another way, such as on a server error, a rate limit or a note too long                                     | Run the job again. The note there stays as it was                                                                                                                                                                                                                            |
 | `The command <command> failed: <error>`                                                                                                                                                     | A git command failed, or a read failed on each try, so Release preview stopped                                                      | Run the job again. The summary lists the notes worked out before it stopped                                                                                                                                                                                                  |
 | `It stopped on an error: <error>`                                                                                                                                                           | The script met a fault of its own, and the log holds the traceback                                                                  | Read the traceback in the step's log                                                                                                                                                                                                                                         |
@@ -476,7 +484,6 @@ jobs:
 [calling]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-calling-the-universal-workflows
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
-[dependabot-actions]: https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions
 
 ---
 

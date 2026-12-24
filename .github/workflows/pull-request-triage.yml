@@ -108,8 +108,8 @@ on:
         default: docs, test, ci
       promotion-label:
         description: >-
-          The one label a promotion or a back-merge takes, which the release notes leave out. Empty
-          for none.
+          The one label a promotion or a back-merge takes, which the release notes leave out.
+          Discussion Posts knows one by 'type: release' alone. Empty for none.
         type: string
         required: false
         default: 'type: release'
