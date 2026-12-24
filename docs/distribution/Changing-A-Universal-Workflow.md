@@ -255,7 +255,8 @@ The `lint` job runs [`workflow-interface.py`](../../.github/scripts/workflow-int
 pull request here. It compares each universal workflow's inputs, outputs, secrets, the permissions
 its calling job must grant, its job names, and the IDs of the jobs `CHECK_JOBS` names, on the base
 and on the head. It fails when a change could break a caller and the pull request does not say so.
-A changed default only warns.
+A changed default only warns. A workflow the check cannot read fails it too, with an error that
+names the file and the mistake.
 [The Breaking-Change Check](Versioning-&-Rollout.md#-the-breaking-change-check) lists each change it
 fails on, and why.
 

@@ -46,68 +46,97 @@ SETTINGS = ".github/scripts/repository-settings.py"
 
 
 def parse(text):
-    """A workflow file's YAML as data, parsed by yq as on a runner."""
+    """A workflow file's YAML as data, parsed by yq as on a runner. Raises ValueError with yq's
+    reason where it cannot."""
     with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as f:
         f.write(text)
     try:
-        out = subprocess.run(
-            ["yq", "--output-format=json", ".", f.name], check=True, capture_output=True, text=True
-        ).stdout
+        r = subprocess.run(
+            ["yq", "--output-format=json", ".", f.name], capture_output=True, text=True
+        )
     finally:
         os.unlink(f.name)
-    return json.loads(out) if out.strip() else None
+    if r.returncode:
+        # yq names the temporary file, which says nothing to the reader.
+        said = " ".join(r.stderr.split()).removeprefix(f"Error: bad file '{f.name}': ")
+        raise ValueError(said[:300] or f"yq exited with {r.returncode}")
+    return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+def mapping(value, what):
+    """VALUE, the part of a workflow file WHAT names, as a mapping, {} when it is left empty.
+    Raises ValueError for anything else, which GitHub refuses too."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} is not a mapping")
+    return value
 
 
 def permissions(value):
-    """A permissions: block as {scope: level}; read-all and write-all as the scope '*'."""
+    """A permissions: block as {scope: level}; read-all and write-all as the scope '*'. Raises
+    ValueError for a level that is a list or a mapping."""
     if value in ("read-all", "write-all"):
         return {"*": LEVELS[value.split("-")[0]]}
     if not isinstance(value, dict):
         return {}
+    for scope, level in value.items():
+        if isinstance(level, (list, dict)):
+            raise ValueError(f"permission '{scope}' is a block, not a level")
     return {scope: LEVELS.get(level, 0) for scope, level in value.items()}
 
 
+def matrix(job):
+    """JOB's matrix, or its whole strategy where one expression gives it. A matrix adds its values
+    to each check's name, so it counts as part of the names."""
+    strategy = job.get("strategy")
+    return strategy.get("matrix") if isinstance(strategy, dict) else strategy
+
+
 def interface(doc):
-    """What a calling job depends on, or None for a workflow nobody can call."""
+    """What a calling job depends on, or None for a workflow nobody can call. Raises ValueError
+    for a mistake GitHub refuses the file for, such as a job with nothing under it."""
     if not isinstance(doc, dict):
         return None
     on = doc.get("on")
     if isinstance(on, str):
         on = {on: None}
     elif isinstance(on, list):
+        if not all(isinstance(event, str) for event in on):
+            raise ValueError("on lists a block where the name of an event belongs")
         on = dict.fromkeys(on)
     if not isinstance(on, dict) or "workflow_call" not in on:
         return None
-    call = on["workflow_call"] or {}
-    inputs = {
-        name: {
-            "type": (spec or {}).get("type"),
-            "required": bool((spec or {}).get("required")),
-            "default": (spec or {}).get("default"),
+    call = mapping(on["workflow_call"], "workflow_call")
+    inputs = {}
+    for name, spec in mapping(call.get("inputs"), "inputs").items():
+        spec = mapping(spec, f"input '{name}'")
+        inputs[name] = {
+            "type": spec.get("type"),
+            "required": bool(spec.get("required")),
+            "default": spec.get("default"),
         }
-        for name, spec in (call.get("inputs") or {}).items()
-    }
     secrets = {
-        name: bool((spec or {}).get("required"))
-        for name, spec in (call.get("secrets") or {}).items()
+        name: bool(mapping(spec, f"secret '{name}'").get("required"))
+        for name, spec in mapping(call.get("secrets"), "secrets").items()
     }
     # GitHub holds the calling job to the workflow's own block too, whatever its jobs set.
     granted = dict(permissions(doc.get("permissions")))
-    jobs = doc.get("jobs") or {}
-    for job in jobs.values():
+    jobs = mapping(doc.get("jobs"), "jobs")
+    for job_id, job in jobs.items():
+        if job is None:
+            raise ValueError(f"job '{job_id}' has nothing under it")
+        mapping(job, f"job '{job_id}'")
         # A job without its own block gets the workflow's, which is counted already.
         for scope, level in permissions(job.get("permissions")).items():
             granted[scope] = max(granted.get(scope, 0), level)
     return {
         "inputs": inputs,
-        "outputs": set(call.get("outputs") or {}),
+        "outputs": set(mapping(call.get("outputs"), "outputs")),
         "secrets": secrets,
         "permissions": granted,
-        # A matrix adds its values to each check's name, so the matrix counts as part of the names.
         "checks": {
-            str((job or {}).get("name") or job_id): json.dumps(
-                ((job or {}).get("strategy") or {}).get("matrix"), sort_keys=True, default=str
-            )
+            str(job.get("name") or job_id): json.dumps(matrix(job), sort_keys=True, default=str)
             for job_id, job in jobs.items()
         },
         # The settings workflow finds a job whose check a ruleset requires by its ID.
@@ -390,8 +419,13 @@ def check_jobs(text):
     raise ValueError(f"{SETTINGS} sets no CHECK_JOBS")
 
 
+class Unreadable(Exception):
+    """A workflow file on the head that the check cannot read: its path, and why."""
+
+
 def changes(base, folder):
-    """{workflow path: (breaking, notes)} for each workflow on base that callers can call."""
+    """{workflow path: (breaking, notes)} for each workflow on base that callers can call. Raises
+    Unreadable for the first of them the head holds with a mistake in it."""
     found = {}
     git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")  # a base that is no commit fails
     # A base without the folder, such as a long-lived branch still at its empty first commit,
@@ -409,7 +443,10 @@ def changes(base, folder):
         if old is None:
             continue
         head = Path(full)
-        new = interface(parse(head.read_text())) if head.exists() else None
+        try:
+            new = interface(parse(head.read_text())) if head.exists() else None
+        except ValueError as e:
+            raise Unreadable(full, str(e)) from None
         if not head.exists():
             found[full] = (["the workflow is removed or renamed"], [])
         else:
@@ -456,6 +493,11 @@ def logged(lines):
     print(f"::{token}::")
 
 
+def write_summary(lines):
+    with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
+        out.write("\n".join(["### Workflow interface", "", *lines]) + "\n")
+
+
 def main():
     base = os.environ["BASE"]
     # A description written on github.com ends its lines with CRLF.
@@ -463,7 +505,15 @@ def main():
     body = os.environ.get("BODY", "").replace("\r\n", "\n")
     folder = os.environ.get("WORKFLOWS", ".github/workflows")
     promotion = os.environ.get("PROMOTION") == "true"
-    found = changes(base, folder)
+    try:
+        found = changes(base, folder)
+    except Unreadable as e:
+        path, reason = e.args
+        where = command_property(path)
+        said = command_text(f"the check cannot read this workflow: {reason}")
+        print(f"::error file={where},title=Workflow interface::{said}")
+        write_summary([f"The check cannot read {code(path)}: {plain(reason)}"])
+        sys.exit(1)
     breaking = [(path, b) for path, (items, _) in found.items() for b in items]
     defaults = [(path, note) for path, (_, notes) in found.items() for note in notes]
     # A changed default fails nothing, so the run lists the defaults only where nothing else does.
@@ -471,7 +521,7 @@ def main():
     for path, note in defaults:
         where = command_property(path)
         print(f"::warning file={where},title=Workflow interface::{command_text(note)}")
-    summary = ["### Workflow interface", ""]
+    summary = []
     heading = None
     if not listed:
         print("No reusable workflow changed in a way that could break a caller.")
@@ -496,8 +546,7 @@ def main():
         summary.append(f"- {code(path)}: {plain(item)}")
     if listed:
         logged(([heading] if heading else []) + [f"- {path}: {item}" for path, item in listed])
-    with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
-        out.write("\n".join(summary) + "\n")
+    write_summary(summary)
     passed = promotion or declared(title, body) or not_breaking(body)
     if breaking and not passed:
         for path, item in breaking:

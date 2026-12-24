@@ -690,6 +690,43 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 1, log)
         self.assertIn("the workflow is removed or renamed", log)
 
+    def test_a_workflow_with_a_mistake_fails_by_its_name_and_the_mistake(self):
+        good = self.reusable(extra_input="a")
+        self.write("shared.yml", good)
+        base = self.commit()
+        job = good.index("  check:\n")
+        for text, mistake in (
+            (good.replace("on:\n", "on: a: b\n"), "mapping values are not allowed"),
+            (good.replace("a:\n        type: string", "a: string"), "input 'a' is not a mapping"),
+            (good[:job] + "  check:\n", "job 'check' has nothing under it"),
+            (
+                "on: [push, {workflow_call: null}]\n" + good[good.index("permissions:") :],
+                "on lists a block where the name of an event belongs",
+            ),
+            (
+                good.replace("contents: read", "contents: [read]"),
+                "permission 'contents' is a block",
+            ),
+            (
+                good.replace("contents: read", "contents: {a: b}"),
+                "permission 'contents' is a block",
+            ),
+        ):
+            with self.subTest(mistake=mistake):
+                self.write("shared.yml", text)
+                code, log = self.run_main(base)
+                self.assertEqual(code, 1, log)
+                self.assertRegex(
+                    log,
+                    r"\A::error file=\.github/workflows/shared\.yml,title=Workflow interface::"
+                    rf"the check cannot read this workflow: .*{mistake}.*\n\Z",
+                )
+                self.assertRegex(
+                    self.summary,
+                    r"\A### Workflow interface\n\nThe check cannot read "
+                    rf"`\.github/workflows/shared\.yml`: .*{mistake}",
+                )
+
     def test_a_yaml_workflow_is_compared_as_a_yml_one_is(self):
         # GitHub runs a workflow file named .yaml as it runs one named .yml.
         self.write("shared.yaml", self.reusable())
