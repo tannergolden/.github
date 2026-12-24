@@ -106,9 +106,9 @@ which the tables call the release notes.
 ### Semantic Versioning
 
 [Semantic Versioning][semver] holds the version step each pull request calls for. Type and semver
-labels gives each pull request one, by its title, the `shipped-paths` it changes and any
-`type: deprecation`, on its own event and daily for each open pull request and each merged since
-the last release. A promotion takes none.
+labels gives each pull request one, by its title, a breaking-change footer, the `shipped-paths` it
+changes and any `type: deprecation`. It does so on the pull request's own event, and daily for each
+open pull request and each merged since the last release. A promotion or a back-merge takes none.
 
 | Label           | Set by                                | Removed by                                                                 | Read by                                                                                                                                                                                                          |
 | :-------------- | :------------------------------------ | :------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -169,8 +169,8 @@ still on, unless only a re-run passes at a commit that failed.
 
 [Size][size-labels] holds the size of a pull request. Size label gives each pull request one, from
 the lines a person reads, through `size-labels`, and takes off any other size label as it does. It
-runs on the pull request's own event, and daily for every open pull request. A promotion is not
-sized.
+runs on the pull request's own event, and daily for every open pull request. A promotion or a
+back-merge is not sized.
 
 | Label               | Set by             | Removed by                                   | Read by |
 | :------------------ | :----------------- | :------------------------------------------- | :------ |
@@ -197,7 +197,7 @@ in a release post and in the monthly summary by `type:` label, or else by the ti
 | `type: refactor`      | [Type and semver labels][type-semver], from a `refactor` title                                                                  | [Type and semver labels][type-semver], when the title names another type              | The release notes, which leave it out; [Discussion Posts][discussion-posts], for its groups                                                                                                                    |
 | `type: performance`   | The Performance Report form; [Type and semver labels][type-semver], from a `perf` title                                         | [Type and semver labels][type-semver], when the title names another type              | The release notes: Performance; [Discussion Posts][discussion-posts], for its groups                                                                                                                           |
 | `type: discussion`    | None                                                                                                                            | None                                                                                  | None                                                                                                                                                                                                           |
-| `type: release`       | [Type and semver labels][type-semver], through `promotion-label`, as the one label a promotion or a back-merge takes            | None                                                                                  | The release notes, which leave it out; [Discussion Posts][discussion-posts], which lists a promotion's own pull requests in its place and leaves it out of the monthly counts                                  |
+| `type: release`       | [Type and semver labels][type-semver], through `promotion-label`, as the one label a promotion or a back-merge takes            | None                                                                                  | The release notes, which leave it out; [Discussion Posts][discussion-posts], which counts the pull requests it brings in its place and leaves it out of the monthly counts                                     |
 | `type: accessibility` | The Accessibility Report form; [Type and semver labels][type-semver], from an issue it closes                                   | None                                                                                  | The release notes: Accessibility; [Discussion Posts][discussion-posts], for its groups                                                                                                                         |
 | `type: bug`           | The Bug Report form; [Type and semver labels][type-semver], from a `fix` title                                                  | [Type and semver labels][type-semver], when the title names another type              | The release notes: Fixes; [Discussion Posts][discussion-posts], for its groups                                                                                                                                 |
 | `type: feature`       | The Feature Request form; [Type and semver labels][type-semver], from a `feat` title                                            | [Type and semver labels][type-semver], when the title names another type              | The release notes: Features; [Discussion Posts][discussion-posts], for its groups                                                                                                                              |
