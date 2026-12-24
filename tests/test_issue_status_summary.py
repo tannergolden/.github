@@ -507,6 +507,11 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_web_address_in_a_repository_s_name_comes_out_as_plain_text(self):
+        result = self.issue_closed(merged(3, "b2" * 32, repository="https://evil.example/<b>"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("in https\\://evil\\.example/\\<b\\>, ", result.summary)
+
     def test_an_issue_closed_as_completed_by_hand_loses_every_status_label(self):
         result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
         self.assertEqual(result.code, 0, result.log)
