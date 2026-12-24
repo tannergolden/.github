@@ -194,8 +194,8 @@ class AuthorAnswered(unittest.TestCase):
             "No record shows when `status: needs info` went on "
             "[#13](https://github.com/owner/repo/issues/13) under that name, as after the label is "
             "renamed, so no answer could be dated and it was not checked for one: it keeps "
-            "waiting. Checked each other one for a comment from its author since the label went "
-            "on, and found none.",
+            "waiting, and Stale can still close it. Checked each other one for a comment from its "
+            "author since the label went on, and found none.",
             result.summary,
         )
         self.assertIn(
@@ -231,7 +231,7 @@ class AuthorAnswered(unittest.TestCase):
             "[#12](https://github.com/owner/repo/issues/12), "
             "[#13](https://github.com/owner/repo/issues/13) under that name, as after the label is "
             "renamed, so no answer could be dated and none of them was checked for one: each "
-            "keeps waiting.\n",
+            "keeps waiting, and Stale can still close it.\n",
             result.summary,
         )
         self.assertIn(

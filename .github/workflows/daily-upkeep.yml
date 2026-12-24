@@ -282,7 +282,7 @@ jobs:
               one = len(undated) == 1
               lead = [f"No record shows when {code(waiting)} went on {shown} under that name, as after the label is "
                       f"renamed, so no answer could be dated and {'it was not' if one else 'none of them was'} checked "
-                      f"for one: {'it keeps' if one else 'each keeps'} waiting."]
+                      f"for one: {'it keeps' if one else 'each keeps'} waiting, and Stale can still close it."]
               if len(undated) < len(items):
                   lead.append("Checked each other one for a comment from its author since the label went on, and "
                               + ("handed back each one with an answer." if handed_back else "found none."))
