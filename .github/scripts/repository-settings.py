@@ -939,6 +939,14 @@ class Repository:
             if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
         ]
 
+    def disabled(self, path):
+        """Whether GitHub says the workflow file PATH is disabled, or None where it gives no
+        state."""
+        name = urllib.parse.quote(path.rsplit("/", 1)[-1], safe="")
+        status, workflow = self.api.get(f"{self.path}/actions/workflows/{name}")
+        state = workflow.get("state") if status == 200 else None
+        return str(state).startswith("disabled") if state else None
+
     def code_scanning(self):
         if self.actions_on is False:
             # GitHub turns CodeQL default setup on only where Actions is on.
@@ -958,11 +966,23 @@ class Repository:
         if advanced is None:
             return  # whether a workflow runs CodeQL is unknown, and an error says why
         if advanced:
-            # The two never run side by side, and the workflow is the choice someone made.
-            if configured:
+            # The two never run side by side, and the workflow is the choice someone made. Turning
+            # default setup on disables the workflow, though, and turning it off does not enable
+            # it again, so beside a disabled workflow default setup stays as it is.
+            states = [self.disabled(path) for path in advanced]
+            if all(states):
+                self.note(
+                    f"{', '.join(advanced)} runs CodeQL but is disabled, so CodeQL default setup "
+                    f"stays {'on' if configured else 'off, and nothing scans the repository'}: "
+                    "enable the workflow on the Actions tab, or delete its file to use default "
+                    "setup"
+                )
+            elif configured:
+                # One that is on is enough. Where none is known to be, the line says so.
+                unread = "" if False in states else ", though GitHub did not say whether it is on"
                 self.change(
                     f"turn off CodeQL default setup, since {', '.join(advanced)} runs CodeQL "
-                    "itself",
+                    f"itself{unread}",
                     "PATCH",
                     f"{self.path}/code-scanning/default-setup",
                     {"state": "not-configured"},

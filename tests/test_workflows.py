@@ -1306,19 +1306,74 @@ class CodeQLWorkflow(unittest.TestCase):
         self.m = load()
 
     def test_a_codeql_workflow_turns_default_setup_off(self):
-        run = area(
-            self.m,
-            Fake(files=files(codeql=CODEQL)),
-            repo(),
-            "code_scanning",
-        )
-        self.assertEqual(
-            run.changes,
-            [
-                "Would turn off CodeQL default setup, since .github/workflows/codeql.yml "
-                "runs CodeQL itself"
-            ],
-        )
+        # Where GitHub gives no state for it, the line says so, since a disabled one scans nothing.
+        unread = ", though GitHub did not say whether it is on"
+        for answer, more in (
+            ((200, {"state": "active"}), ""),
+            ((200, {}), unread),
+            ((404, {"message": "Not Found"}), unread),
+        ):
+            with self.subTest(answer=answer):
+                routes = base_routes()
+                routes["actions/workflows/codeql.yml"] = answer
+                fake = Fake(routes, files=files(codeql=CODEQL))
+                run = area(self.m, fake, repo(), "code_scanning")
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would turn off CodeQL default setup, since .github/workflows/codeql.yml "
+                        f"runs CodeQL itself{more}"
+                    ],
+                )
+
+    def test_default_setup_stays_as_it_is_beside_a_disabled_codeql_workflow(self):
+        # GitHub disables the workflow when default setup is turned on, and turning that off again
+        # would leave nothing that scans the repository.
+        name = ".github/workflows/codeql.yml"
+        for state in ("disabled_manually", "disabled_inactivity", "disabled_fork"):
+            for setup, stays in (
+                ("configured", "on"),
+                ("not-configured", "off, and nothing scans the repository"),
+            ):
+                with self.subTest(state=state, setup=setup):
+                    routes = base_routes()
+                    routes["code-scanning/default-setup"] = (200, {"state": setup})
+                    routes["actions/workflows/codeql.yml"] = (200, {"state": state})
+                    fake = Fake(routes, files=files(codeql=CODEQL))
+                    run = area(load(apply=True), fake, repo(), "code_scanning")
+                    self.assertEqual(fake.writes(), [])
+                    self.assertEqual(
+                        run.notes,
+                        [
+                            f"{name} runs CodeQL but is disabled, so CodeQL default setup stays "
+                            f"{stays}: enable the workflow on the Actions tab, or delete its file "
+                            "to use default setup"
+                        ],
+                    )
+
+    def test_one_codeql_workflow_that_is_not_disabled_turns_default_setup_off(self):
+        # An answer that gives no state counts as not disabled, and the line says so.
+        off, on = (200, {"state": "disabled_manually"}), (200, {"state": "active"})
+        none = (404, {"message": "Not Found"})
+        for first, answer, more in (
+            (off, on, ""),
+            (none, on, ""),
+            (off, none, ", though GitHub did not say whether it is on"),
+        ):
+            with self.subTest(first=first, answer=answer):
+                routes = base_routes()
+                routes["actions/workflows/codeql.yml"] = first
+                routes["actions/workflows/scan.yml"] = answer
+                fake = Fake(routes, files=files(codeql=CODEQL, scan=CODEQL))
+                run = area(self.m, fake, repo(), "code_scanning")
+                self.assertEqual(run.notes, [])
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would turn off CodeQL default setup, since .github/workflows/codeql.yml, "
+                        f".github/workflows/scan.yml runs CodeQL itself{more}"
+                    ],
+                )
 
     def test_with_default_setup_off_a_codeql_workflow_needs_nothing(self):
         routes = base_routes()

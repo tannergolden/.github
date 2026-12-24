@@ -150,7 +150,10 @@ Where a setting depends on the repository, the run reads it from the repository:
   run names each file with one, a workflow or a composite action of the repository's own. Run the
   image with `docker run` in a `run:` step instead.
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
-  the two never run side by side, and the workflow is the choice someone made.
+  the two never run side by side, and the workflow is the choice someone made. GitHub disables such
+  a workflow when default setup is turned on. Where every one is disabled, the run leaves default
+  setup as it is and says so. Where GitHub does not say whether one is, the run turns default setup
+  off and its line says so. Then check on the **Actions** tab that the workflow is on.
 
 Only a 404 for the default branch's `.github/workflows` folder means the branch has no workflows.
 Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
@@ -302,6 +305,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ classic branch protection still holds …`                                       | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out                  |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it            |
 | `⚠️ … reports a check under a name the run cannot work out, …`                     | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
+| `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`                | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
 | `⚠️ CodeQL default setup has found no language yet, …`                             | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning                 |
 | `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                        | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request                     |
 
