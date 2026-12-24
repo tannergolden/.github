@@ -171,7 +171,22 @@ Beyond the approvals [Keeping Agents Safe][safe] requires, ask the owner before:
 
 ## 🔧 Overrides
 
-None.
+This repository departs from the [account's standards][standards] in these ways:
+
+- **Code Style & Naming: a script in `.github/scripts/` joins words with hyphens**, not
+  with `_`. Each workflow runs it by path, and no program imports it by name.
+- **Continuous Integration & Delivery: no workflow lockfile.** Every action is pinned to a full
+  commit instead, until a trial shows that a lockfile works here.
+- **Environment & Technologies: no dev container**, since the scripts need only the few tools
+  [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
+  names.
+- **Environment & Technologies: no file pins a Python version**, since the workflows run the scripts
+  on the runner's own Python.
+- **Code Style & Naming, until after `v1.0.0`: ruff takes its settings from the commands**, not
+  from a committed file.
+- **Testing Strategy, until after `v1.0.0`: the tests run in a fixed order.**
+
+[standards]: https://github.com/tannergolden/standards
 
 ---
 
