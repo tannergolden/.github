@@ -159,8 +159,9 @@ jobs:
             done
           }
           # Branch names hold no whitespace, so the list is matched with every space and line break
-          # removed. A fork's branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+          # removed. A fork's branch of the same name is not a promotion, nor is a branch with a comma
+          # in its name, such as Development,Preview, which would match two of the list side by side.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" != *,* ]] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
             UNREAD=promotion
           # The API lists at most 250 commits of a pull request.
@@ -438,8 +439,9 @@ jobs:
             done
           }
           # Branch names hold no whitespace, so the list is matched with every space and line break
-          # removed. A fork's branch of the same name is not a promotion: its commits are checked.
-          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
+          # removed. A fork's branch of the same name, or one with a comma in its name, as in Sign-off,
+          # is not a promotion: its commits are checked.
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ "$HEAD_REF" == *,* ]] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
             # The API lists at most 250 commits of a pull request.
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Conventional commits::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."

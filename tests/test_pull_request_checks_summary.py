@@ -270,6 +270,14 @@ class SignOff(unittest.TestCase):
                     result.summary,
                 )
 
+    def test_a_branch_that_joins_two_long_lived_names_is_no_promotion(self):
+        # Git allows a comma in a branch's name, and one splits the list of long-lived branches.
+        result = self.check([signed(1, "")], HEAD_REF="Development,Preview", COMMITS="1")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n", result.summary
+        )
+
     def back_merge(self, commits, *routes, **env):
         """Runs the step for a back-merge, chore/back-merge-1-4-1 into Development, with each
         other long-lived branch's comparison with the base answered by ROUTES, or not found."""
@@ -729,6 +737,12 @@ class ConventionalCommits(unittest.TestCase):
                     "merged\n",
                     result.summary,
                 )
+
+    def test_a_branch_that_joins_two_long_lived_names_is_no_promotion(self):
+        # Git allows a comma in a branch's name, and one splits the list of long-lived branches.
+        result = self.check([commit(1, body="")], HEAD_REF="Development,Preview")
+        self.assertEqual(result.code, 1)
+        self.assertIn(f"| {link(1)} | has no body saying why |\n", result.summary)
 
     def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
         result = self.check(COMMITS="300")
