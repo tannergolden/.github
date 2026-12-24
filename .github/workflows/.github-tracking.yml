@@ -2,8 +2,7 @@ name: 🔔 Tracking
 
 # Keeps each issue's status label true as its work moves: when a pull request that closes it opens,
 # turns draft or ready, or closes; and when the issue closes or reopens. Release Tag calls the
-# issue status workflow once a published release ships the fix, and Tracking does not, so no
-# release runs it twice.
+# issue status workflow once a published release ships the fix, so Tracking runs on no release.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 

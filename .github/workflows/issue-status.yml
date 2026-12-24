@@ -10,8 +10,8 @@ on:
     inputs:
       review-label:
         description: >-
-          The label of an issue whose pull request is open and waiting for review. Empty is not
-          supported.
+          The label of an issue whose pull request is open and waiting for review. Empty fails the
+          job, since every open issue would then count as in review.
         type: string
         required: false
         default: 'status: needs review'
@@ -44,7 +44,7 @@ jobs:
       (github.event_name == 'pull_request'
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
       || (github.event_name == 'issues' && contains(fromJSON('["closed", "reopened"]'), github.event.action))
-      || (github.event_name == 'release' && github.event.action == 'published')
+      || (github.event_name == 'release' && contains(fromJSON('["published", "released"]'), github.event.action))
       || (github.event_name == 'push' && github.ref_type == 'tag')
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch'
@@ -104,7 +104,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -167,6 +167,14 @@ jobs:
                       "The `status-prefix` input is empty, and every label starts with an empty prefix, so each "
                       "would count as a status label. No label changes until it holds the start every status "
                       "label shares, `status: ` by default.")
+              sys.exit(1)
+          # GitHub lists every open issue for an empty label filter, so the catch-up would move each one.
+          if not os.environ["REVIEW"].strip():
+              print("::error title=Issue status::review-label must not be empty: with no label to go by, every open issue would count as in review.")
+              summary("❌", "no review label",
+                      "The `review-label` input is empty, so every open issue would count as in review, and the daily "
+                      "catch-up would change its status. No label changes until it names a label. Leave the input out "
+                      "for `status: needs review`.")
               sys.exit(1)
           event, action = os.environ["EVENT"], os.environ["ACTION"]
 
@@ -242,7 +250,7 @@ jobs:
               after = [label for label in before if label not in removed] + ([added] if added else [])
               shown = [", ".join(cell(code(label)) for label in found) or "none" for found in (before, after)]
               if changed and changed[-1][0] == int(number):
-                  changed[-1] = (int(number), *shown, why)  # the same issue's next call
+                  changed[-1] = (int(number), changed[-1][1], shown[1], why)  # the same issue's next call
               else:
                   changed.append((int(number), *shown, why))
 
@@ -390,7 +398,9 @@ jobs:
           elif event == "issues" and action == "reopened":
               # A reopened issue's work goes on, so no release waits to ship it, and the open pull requests
               # that close it, if any, give it the status they would in the catch-up. The release label
-              # cannot hold on an open issue, so it goes under a hold too, and the hold keeps the rest.
+              # cannot hold on an open issue, so it goes under a hold too, and the hold keeps the rest. An
+              # issue left with no status, as a close by hand leaves it, goes back to triage, which would
+              # not find it otherwise.
               number, release = int(os.environ["ISSUE_NUMBER"]), os.environ["RELEASE"]
               wanted_for, labels_of = open_closers()
               closing = ", ".join(pull_link(p["number"]) for p in pulls_of.get(number, [])) or "none"
@@ -408,12 +418,14 @@ jobs:
               if number in wanted_for:
                   # Without a hold, this takes the release label off with every other status label.
                   set_status(number, labels, wanted_for[number], f"reopened; {because(number)}")
+              elif not any(label.startswith(prefix) for label in labels):
+                  set_status(number, labels, f"{prefix}needs triage", "reopened")
               finish(f"{issue_link(number)} reopened, so its work goes on and no release waits to ship it: it loses "
                      f"{code(release)}. While an open pull request closes it, it takes the status those pull requests "
                      f"would set: {code(os.environ['REVIEW'])} while one is open for review, else "
-                     f"{code(os.environ['PROGRESS'])}.",
-                     "It has that status already." if number in wanted_for
-                     else f"No open pull request closes it, and it does not carry {code(release)}.")
+                     f"{code(os.environ['PROGRESS'])}. While none does, it keeps any status label it has left, or "
+                     f"else takes {code(prefix + 'needs triage')}.",
+                     "It has that status already." if number in wanted_for else "It has one, so none is added.")
 
           elif event == "issues":
               number, reason = os.environ["ISSUE_NUMBER"], os.environ["STATE_REASON"]
@@ -424,7 +436,7 @@ jobs:
                   # Closed as not planned or as a duplicate, or as completed by hand with no commit or pull
                   # request behind it: no pull request will finish it and no release here ships it, so no
                   # status holds any more. Every status label goes, a hold a person set included.
-                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout)
                   how = ("as completed by hand" if by_hand
                          else {"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
                          or (f"with {code(reason)}" if reason else "with no reason"))
@@ -437,7 +449,7 @@ jobs:
               elif commit:
                   why = closed_by(number)
                   facts.append(f"- **Issue:** {issue_link(number)}, {why}")
-                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout)
                   # The work is done, so a mark a person set goes too, and the table says why.
                   marks = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
                   if marks:

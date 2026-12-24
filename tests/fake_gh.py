@@ -18,6 +18,14 @@ from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
+# Git tells whatever it starts, such as a hook or a git rebase --exec command, which repository it
+# works on, through variables such as GIT_DIR. A test's own git would then commit to that one, and
+# not to the test's, so each of them goes before any test runs.
+for name in subprocess.run(
+    ["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True
+).stdout.split():
+    os.environ.pop(name, None)
+
 FAKE_GH = r"""
 import json, os, re, subprocess, sys
 

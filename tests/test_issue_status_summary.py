@@ -302,6 +302,20 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
+    def test_an_empty_review_label_fails_before_any_call(self):
+        result = self.status([answer([ref(7, "status: ready")])], REVIEW="")
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.calls, [])
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Issue status: no review label\n\nThe `review-label` input is empty, so "
+                "every open issue would count as in review, and the daily catch-up would change "
+                "its status. No label changes until it names a label. Leave the input out for "
+                "`status: needs review`.\n"
+            ),
+            result.summary,
+        )
+
     def test_a_label_already_gone_counts_as_removed(self):
         gone = route(
             r"/issues/6/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"
@@ -493,6 +507,11 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_web_address_in_a_repository_s_name_comes_out_as_plain_text(self):
+        result = self.issue_closed(merged(3, "b2" * 32, repository="https://evil.example/<b>"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("in https\\://evil\\.example/\\<b\\>, ", result.summary)
+
     def test_an_issue_closed_as_completed_by_hand_loses_every_status_label(self):
         result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
         self.assertEqual(result.code, 0, result.log)
@@ -518,7 +537,7 @@ class IssueStatus(unittest.TestCase):
 
     def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
         cases = {
-            "none": (answer(), "none | reopened |"),
+            "none": (answer(), "`status: needs triage` | reopened |"),
             link("pull", 13): (
                 answer(open_pulls=[pull(13, ref(5, RELEASE))]),
                 f"`status: needs review` | reopened; {link('pull', 13)} is open for review |",
@@ -536,7 +555,8 @@ class IssueStatus(unittest.TestCase):
                         "to ship it: it loses `status: awaiting release`. While an open pull "
                         "request closes it, it takes the status those pull requests would set: "
                         "`status: needs review` while one is open for review, else "
-                        "`status: in progress`.\n"
+                        "`status: in progress`. While none does, it keeps any status label it has "
+                        "left, or else takes `status: needs triage`.\n"
                     ),
                     result.summary,
                 )
@@ -551,19 +571,19 @@ class IssueStatus(unittest.TestCase):
 
     def test_a_reopened_issue_with_nothing_to_change_says_why(self):
         cases = {
-            "No open pull request closes it, and it does not carry `status: awaiting release`.": [],
+            "It has one, so none is added.": [],
             "It has that status already.": [pull(13, ref(5, REVIEW))],
         }
         for quiet, open_pulls in cases.items():
             with self.subTest(quiet):
-                found = [answer(open_pulls=open_pulls), issue_labels(5, "type: bug")]
+                found = [answer(open_pulls=open_pulls), issue_labels(5, "status: ready")]
                 result = self.status([*found, LABELS, *WRITES], **REOPENED)
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual([call for call in result.calls if "-X" in call], [])
                 self.assertTrue(
                     result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
                 )
-                self.assertIn(f"else `status: in progress`. {quiet}\n", result.summary)
+                self.assertIn(f"else takes `status: needs triage`. {quiet}\n", result.summary)
 
     def tagged(self, shipped):
         """A repository whose tag v1.0.0 holds one fix and not a later one, and one closed issue

@@ -997,6 +997,14 @@ class CallerConcurrency(unittest.TestCase):
         )
         self.assertIs(concurrency.get("cancel-in-progress"), False)
 
+    def test_no_push_run_waits_in_another_s_group(self):
+        """GitHub keeps one run of a group waiting and cancels it when a newer one queues, whatever
+        cancel-in-progress says. Branches cut from one commit push it together, so each run needs
+        a group of its own."""
+        concurrency = read(WORKFLOWS / ".github-push.yml")["concurrency"]
+        self.assertIn("${{ github.run_id }}", concurrency["group"])
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
 
 @needs_yq
 class CallerGrants(unittest.TestCase):
