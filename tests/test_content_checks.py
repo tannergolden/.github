@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -47,6 +48,39 @@ class SetUpNode(unittest.TestCase):
         self.assertNotIn("cache", found["with"])
 
 
+@needs_yq
+class ListTheFiles(unittest.TestCase):
+    def listed(self, files, links=()):
+        """Runs the step with its default globs over a repository that tracks FILES and LINKS,
+        pairs of a symbolic link and what it leads to; returns the names it lists."""
+        script, _ = step("content-checks.yml", "prose-lint", "List the files")
+        with tempfile.TemporaryDirectory() as folder:
+            repo, env = Path(folder, "repo"), {"PATH": os.environ["PATH"], "HOME": folder}
+            for name in files:
+                Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, name).write_text("# Title\n", encoding="utf-8")
+            for name, target in links:
+                Path(repo, name).symlink_to(target)
+            subprocess.run(
+                ["git", "init", "-q", "--object-format=sha256", repo], env=env, check=True
+            )
+            subprocess.run(["git", "-C", repo, "add", "-A"], env=env, check=True)
+            given = {name: inputs()[name]["default"] for name in ("include", "exclude")}
+            values = {"INCLUDE": given["include"], "EXCLUDE": given["exclude"]}
+            result = run(script, {**values, "RUNNER_TEMP": folder}, cwd=repo)
+            self.assertEqual(result.code, 0, result.log)
+            found = Path(folder, "files.bin").read_bytes().decode().split("\0")[:-1]
+        self.assertIn(f"count={len(found)}\n", result.outputs)
+        return found
+
+    def test_a_symbolic_link_is_left_out_and_every_other_name_is_kept(self):
+        # CLAUDE.md often leads to AGENTS.md. A name may hold a tab or a line break, or start as
+        # the mode of a link does.
+        files = ["120000 a.md", "AGENTS.md", "docs/a\tb.md", "docs/one\ntwo.md", "docs/日本.md"]
+        links = [("CLAUDE.md", "AGENTS.md"), ("docs/index.md", "../AGENTS.md")]
+        self.assertEqual(self.listed(files, links), files)
+
+
 # What the step says after why it refuses a package.yaml.
 UNREAD = (
     ". Without a YAML parser this check cannot read a package.yaml as Prettier does, so it refuses"
@@ -73,6 +107,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 ["git", "init", "-q", "--object-format=sha256", folder], env=env, check=True
             )
             for name, text in files.items():
+                name = os.fsdecode(name)
                 Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(folder, name).write_text(text, encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
@@ -207,6 +242,64 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 self.assertEqual(result.code, 1, result.log)
                 self.assertEqual(refused, {config: why})
                 self.assertEqual(result.log.count("::error "), 1, result.log)
+
+    def test_a_configuration_may_extend_only_a_json_or_yaml_file(self):
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": '{"extends": "../rules.json", "MD013": false}\n',
+                "b/.markdownlint.yaml": "extends: ../rules.yaml\nMD013: false\n",
+                "c/.markdownlint.jsonc": '{"extends": "../rules.cjs"}\n',
+                "d/.markdownlint.yaml": "extends: '@acme/markdownlint-config'\n",
+                "e/.markdownlint.jsonc": '{\n  "extends":\n    "../rules.mjs"\n}\n',
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {
+                "c/.markdownlint.jsonc": "extends ../rules.cjs, which is not a JSON or YAML file",
+                "d/.markdownlint.yaml": (
+                    "extends @acme/markdownlint-config, which is not a JSON or YAML file"
+                ),
+                "e/.markdownlint.jsonc": "extends ../rules.mjs, which is not a JSON or YAML file",
+            },
+        )
+
+    def test_a_configuration_whose_extends_is_empty_extends_nothing(self):
+        # a and b start as the two example files markdownlint 0.42.2 publishes do. The null before
+        # e's second extends does not hide it.
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": (
+                    '{\n\n  // Default state for all rules\n  "default": true,\n\n'
+                    '  // Path to configuration file to extend\n  "extends": null,\n\n'
+                    '  "MD013": false\n}\n'
+                ),
+                "b/.markdownlint.yaml": (
+                    "# Default state for all rules\ndefault: true\n\n"
+                    "# Path to configuration file to extend\nextends: null\n\nMD013: false\n"
+                ),
+                "c/.markdownlint.yaml": "extends:\nMD013: false\n",
+                "d/.markdownlint.yaml": "extends: ~\n",
+                "e/.markdownlint-cli2.jsonc": (
+                    '{"config": {"extends": null}, "overrides": [{"extends": "./x.cjs"}]}\n'
+                ),
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {"e/.markdownlint-cli2.jsonc": "extends ./x.cjs, which is not a JSON or YAML file"},
+        )
+
+    def test_a_name_that_is_not_utf_8_stops_nothing_and_hides_nothing(self):
+        # A name in Latin-1, anywhere in the repository, is one the step reads past.
+        result, _ = self.refuse({b"tests/sample-\xe9.txt": "x\n", "README.md": "# Title\n"})
+        self.assertEqual(result.code, 0, result.log)
+        result, refused = self.refuse({b"sample-\xe9/.prettierrc.js": "module.exports = {};\n"})
+        self.assertEqual(result.code, 1, result.log)
+        why = "is a JavaScript or TypeScript configuration"
+        self.assertEqual(refused, {"sample-?/.prettierrc.js": why})
 
     def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
         # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
@@ -366,42 +459,190 @@ class CheckLinks(unittest.TestCase):
     def setUp(self):
         self.script, self.env = step("content-checks.yml", "prose-lint", "Check links")
 
-    def lychee_args(self, external):
-        """Runs the step over one file with EXTERNAL set to this, with stand-ins for lychee's
-        download (curl and tar do nothing, and sha256sum passes) and a lychee that writes each
-        argument it gets on a line of its own and passes; returns those arguments."""
+    def lychee(self, external="false", files=None):
+        """Runs the step over FILES, a dict of each name and its bytes, with EXTERNAL set to this,
+        and with stand-ins for lychee's download: curl and tar do nothing, and sha256sum passes.
+        The stand-in for lychee writes each argument it gets on a line of its own, then runs the
+        program --preprocess names on each file, as lychee does, and passes. Returns the arguments
+        and what that program gave for each file."""
+        files = {"README.md": b"# Title\n"} if files is None else files
         with tempfile.TemporaryDirectory() as folder:
-            temp = Path(folder, "runner-temp")
+            temp, repo = Path(folder, "runner-temp"), Path(folder, "repo")
+            repo.mkdir()
+            for name, body in files.items():
+                Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, name).write_bytes(body)
             tools = {
                 Path(folder, "bin", "curl"): "exit 0\n",
                 Path(folder, "bin", "sha256sum"): "cat > /dev/null\n",
                 Path(folder, "bin", "tar"): "exit 0\n",
-                temp / "lychee" / "lychee": f'printf "%s\\n" "$@" > "{folder}/args"\n',
+                temp / "lychee" / "lychee": (
+                    f'printf "%s\\n" "$@" > "{folder}/args"\n'
+                    'while [ $# -gt 2 ] && [ "$1" != --preprocess ]; do shift; done\n'
+                    'n=0; while IFS= read -r -d "" file; do\n'
+                    f'"$2" "$file" > "{folder}/$n" || exit 1; n=$((n + 1))\n'
+                    'done < "$RUNNER_TEMP/files.bin"\n'
+                ),
             }
             for path, body in tools.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
                 path.chmod(0o755)
-            (temp / "files.bin").write_bytes(b"README.md\0")
+            (temp / "files.bin").write_bytes(b"".join(os.fsencode(name) + b"\0" for name in files))
             env = {
                 **self.env,
                 "EXTERNAL": external,
                 "PATH": f"{folder}/bin{os.pathsep}{os.environ['PATH']}",
                 "RUNNER_TEMP": str(temp),
             }
-            result = run(self.script, env)
+            result = run(self.script, env, cwd=repo)
             self.assertEqual(result.code, 0, result.log)
-            return Path(folder, "args").read_text(encoding="utf-8").splitlines()
+            args = Path(folder, "args").read_text(encoding="utf-8").splitlines()
+            return args, [Path(folder, str(n)).read_bytes() for n in range(len(files))]
 
     def test_a_caller_that_passes_nothing_checks_only_links_within_the_repository(self):
         # A required check that fetched other sites would wait on them, so by default lychee runs
         # offline. GitHub writes a boolean input into the step's env as true or false.
         self.assertEqual(self.env["EXTERNAL"], "${{ inputs.check-external-links }}")
         default = {True: "true", False: "false"}[inputs()["check-external-links"]["default"]]
-        self.assertIn("--offline", self.lychee_args(default))
+        args, _ = self.lychee(default)
+        self.assertIn("--offline", args)
+        # A link that starts with / leads from the repository's root, and an anchor is checked too.
+        self.assertTrue(args[args.index("--root-dir") + 1].startswith("/"), args)
+        self.assertIn("--include-fragments", args)
 
     def test_a_caller_that_passes_true_also_fetches_links_to_other_sites(self):
-        self.assertNotIn("--offline", self.lychee_args("true"))
+        self.assertNotIn("--offline", self.lychee("true")[0])
+
+    def test_a_path_with_brackets_is_given_to_lychee_as_a_glob_that_matches_it(self):
+        # lychee reads each path as a glob, where [slug] matches one letter and no such folder.
+        files = {"app/[slug]/README.md": b"", "docs/[a.md": b"", "docs/b].md": b""}
+        args, _ = self.lychee(files=files)
+        self.assertEqual(
+            args[args.index("--") + 1 :], ["app/[[]slug]/README.md", "docs/[[]a.md", "docs/b].md"]
+        )
+
+    def test_lychee_reads_each_file_through_the_job_s_own_program(self):
+        # lychee runs the program a preprocess setting names in the repository's configuration,
+        # and a setting on its command line wins. A file that is not UTF-8 gives nothing, as when
+        # lychee skips it, and a name can start with a dash.
+        text = "# Title \u00a9\n\nSee [it](docs/a.md).\n"
+        files = {
+            "README.md": text.encode(),
+            "latin.md": text.encode("latin-1"),
+            "-n.md": b"# Dash\n",
+        }
+        _, read = self.lychee(files=files)
+        self.assertEqual(read, [files["README.md"], b"", files["-n.md"]])
+
+
+@needs_yq
+class CheckCharactersAndPhrases(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step("content-checks.yml", "prose-lint", "Check characters and phrases")
+
+    def found(self, document, banned="delve\nmaster", allowed="", name=b"guide.md"):
+        """Runs the step over one document, and returns the line and the phrase of each finding."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, os.fsdecode(name)).write_text(document, encoding="utf-8")
+            Path(folder, "files.bin").write_bytes(name + b"\0")
+            env = {"FORBIDDEN": "", "BANNED": banned, "ALLOWED": allowed, "RUNNER_TEMP": folder}
+            result = run(self.script, env, cwd=folder)
+            problems = json.loads(Path(folder, "prose-lint", "phrases.json").read_text())
+        self.assertEqual(result.code, 1 if problems else 0, result.log)
+        return [(line, phrase) for _, line, phrase, _ in problems]
+
+    def test_a_phrase_counts_in_prose_and_not_in_code_a_link_target_or_a_tag(self):
+        cases = {
+            "prose": ("Push to master.\n", [(1, "master")]),
+            "any letter case": ("Delve into MASTER.\n", [(1, "delve"), (1, "master")]),
+            "inside a longer word": ("A mastery of remaster and master-key.\n", []),
+            "inline code": ("Push to `master`.\n", []),
+            "prose beside inline code": ("Push `it` to master.\n", [(1, "master")]),
+            "a fence": ("```bash\ngit push origin master\n```\n\nDelve.\n", [(5, "delve")]),
+            "a tilde fence": ("~~~text\nmaster\n~~~\n\nDelve.\n", [(5, "delve")]),
+            "a shorter fence inside": ("````text\n```\nmaster\n````\nDelve.\n", [(5, "delve")]),
+            "a fence in a quote": (
+                "> ```bash\n> git push origin master\n> ```\n> Delve.\n",
+                [(4, "delve")],
+            ),
+            "a fence in an alert": (
+                "> [!TIP]\n>\n> ```bash\n> git push origin master\n> ```\n",
+                [],
+            ),
+            "a fence on a list item's line": (
+                "- ```bash\n  master\n  ```\n\nDelve.\n",
+                [(5, "delve")],
+            ),
+            "a fence shown in a longer one": (
+                "````text\n```js\nmaster\n```\n````\nDelve.\n",
+                [(6, "delve")],
+            ),
+            "a fence with a language inside": (
+                "```text\n```js\nmaster\n```\nDelve.\n",
+                [(5, "delve")],
+            ),
+            "a line that starts with a span": ("```x``` is code.\nDelve.\n", [(2, "delve")]),
+            "a span in two backticks": ("Write ``master ` it`` here.\n", []),
+            "two spans in one line": ("Use `a` on master, not `b`.\n", [(1, "master")]),
+            "a link target": ("See [the guide](docs/master.md).\n", []),
+            "a target that holds parentheses": ("See [it](docs/a_(b)/master.md).\n", []),
+            "a target in angle brackets": (
+                "See [it](<docs/a (b/master.md>) and delve.\n",
+                [(1, "delve")],
+            ),
+            "prose in parentheses": ("See [it](a.md) (on master).\n", [(1, "master")]),
+            "a link's definition": ("[guide]: ../master/README.md\n", []),
+            "a definition's title": ("[guide]: ../a.md 'Delve'\n", [(1, "delve")]),
+            "a note in brackets": ("[Note]: master the tool.\n", [(1, "master")]),
+            "a definition's target alone": ("[Note]: simply-run/master.md  \n", []),
+            "a footnote": ("[^1]: Master the tool.\n", [(1, "master")]),
+            "a link's text": ("See [master](docs/guide.md).\n", [(1, "master")]),
+            "an HTML tag": ('<a name="master"></a>\n', []),
+            "a bare address": ("See https://example.com/tree/master today.\n", []),
+        }
+        for case, (document, expected) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(self.found(document), expected)
+
+    def test_a_long_run_of_spaces_after_a_bracket_is_read_in_a_moment(self):
+        # A pattern that tries each space as the start of a target takes 47 seconds on this run, and
+        # the step's takes none to speak of, so the limit leaves room for a busy machine.
+        start = time.monotonic()
+        found = self.found("](" + " " * 60_000 + "\nDelve.\n")
+        self.assertEqual(found, [(2, "delve")])
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_the_default_list_holds_each_form_of_a_word_it_bans(self):
+        words = [
+            word + end for word in ("whitelist", "blacklist") for end in ("", "s", "ed", "ing")
+        ]
+        default = inputs()["banned-phrases"]["default"]
+        found = self.found("".join(f"{word}\n" for word in words), default)
+        self.assertEqual(found, list(enumerate(words, 1)))
+
+    def test_a_phrase_matches_with_either_apostrophe(self):
+        document = "It's worth noting.\n\nIt\u2019s worth noting.\n"
+        for phrase in ("it's worth noting", "It\u2019s worth noting"):
+            with self.subTest(phrase):
+                lines = [line for line, _ in self.found(document, phrase)]
+                self.assertEqual(lines, [1, 3])
+
+    def test_an_allowed_phrase_comes_out_of_the_list_and_the_rest_stays(self):
+        banned = "harness\nharnesses\nit's worth noting\ndelve"
+        document = "The harness.\nTwo harnesses.\nIt's worth noting.\nDelve.\n"
+        for allowed, left in (
+            ("", [1, 2, 3, 4]),
+            ("  Harness \n\n", [2, 3, 4]),
+            ("HARNESSES\nIt\u2019s worth noting", [1, 4]),
+            ("no such entry", [1, 2, 3, 4]),
+        ):
+            with self.subTest(allowed):
+                found = self.found(document, banned, allowed)
+                self.assertEqual([line for line, _ in found], left)
+
+    def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
+        self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])
 
 
 # A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step

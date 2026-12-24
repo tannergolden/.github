@@ -25,21 +25,24 @@ on:
           Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
           when it has one at its root, and otherwise markdownlint's rules with line length (MD013)
           and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off
-          for every file, which Document Styling allows in place of each page's suppression.
+          for every file, which Document Styling allows in place of each page's suppression. The
+          indent of a nested list (MD007) is off too, since Prettier sets it.
         type: string
         required: false
         default: ''
       check-spelling:
         description: >-
           Check spelling with typos. A _typos.toml, typos.toml or .typos.toml in the repository
-          adds words and paths to leave alone.
+          adds words and paths to leave alone, or else typos' table in Cargo.toml or
+          pyproject.toml.
         type: boolean
         required: false
         default: true
       check-links:
         description: >-
           Check links and anchors with lychee, resolving '/' from the repository root. A
-          lychee.toml or .lycheeignore at the root narrows it.
+          lychee.toml at the root narrows it, or else lychee's table in Cargo.toml or
+          pyproject.toml, or its key in package.json. A .lycheeignore narrows it too.
         type: boolean
         required: false
         default: true
@@ -132,8 +135,12 @@ on:
           i'd be happy to
           whitelist
           whitelists
+          whitelisted
+          whitelisting
           blacklist
           blacklists
+          blacklisted
+          blacklisting
           master
           slave
           slaves
@@ -144,6 +151,13 @@ on:
           simply
           easily
           quickly
+      allowed-phrases:
+        description: >-
+          Newline-separated entries to take out of banned-phrases, in any case, so a caller that
+          allows one keeps the rest of the default list without a copy of it. Empty for none.
+        type: string
+        required: false
+        default: ''
       expected-license:
         description: >-
           The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or
@@ -152,8 +166,8 @@ on:
         required: true
       rights-statement:
         description: >-
-          With expected-license none, words the README must contain, matched in any case, that
-          tell readers no license is granted.
+          With expected-license none, words the README must contain, matched in any case and over
+          line breaks, that tell readers no license is granted. A blank value fails.
         type: string
         required: false
         default: all rights reserved
@@ -232,7 +246,11 @@ jobs:
           : > "${RUNNER_TEMP}/files.bin"
           if [ "${#include[@]}" -gt 0 ]; then
             matched="$(git ls-files -z -- "${include[@]}" | tr -cd '\0' | wc -c)"
-            git ls-files -z -- "${include[@]}" "${exclude[@]}" > "${RUNNER_TEMP}/files.bin"
+            # A symbolic link, mode 120000, is left out: the file it leads to is listed under its own
+            # name, Prettier refuses a link it is given, and lychee would read the file's relative
+            # links from the link's folder.
+            git ls-files -z -s -- "${include[@]}" "${exclude[@]}" \
+              | sed -z '/^120000 /d; s/^[^\t]*\t//' > "${RUNNER_TEMP}/files.bin"
             if [ "$matched" = 0 ]; then
               echo "::warning title=Prose lint::No tracked file matches the include globs, so no file was checked."
             fi
@@ -242,6 +260,8 @@ jobs:
           echo "matched=${matched}" >> "$GITHUB_OUTPUT"
           echo "Checking ${count} files."
 
+      # Each check runs whatever the others find, so one run reports every problem. Only markdownlint
+      # and Prettier wait on this step, since they would read the configuration it refuses.
       - name: Refuse configuration that runs code
         id: config
         if: steps.files.outputs.count != '0'
@@ -266,6 +286,9 @@ jobs:
               if module_keys.search(text):
                   return "loads plugins, custom rules or formatters"
               for target in extends.findall(text):
+                  # null extends nothing, nor does a key with no value, where this is the next key.
+                  if target in ("null", "Null", "NULL", "~") or target.endswith(":"):
+                      continue
                   if not data_target.search(target):
                       return f"extends {target}, which is not a JSON or YAML file"
               return None
@@ -355,7 +378,10 @@ jobs:
           # runs it when it is JavaScript, so that file is always read, and refused unless it is
           # JSON or YAML.
           given = os.environ["CONFIG"]
-          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
+          # Git tracks names that are not UTF-8 too: each such byte is kept, and prints as a ?.
+          sys.stdout.reconfigure(errors="replace")
+          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, encoding="utf-8",
+                                 errors="surrogateescape", check=True).stdout.split("\0")
           if given and given not in files:
               files.append(given)
           checked, problems = [], []
@@ -414,7 +440,7 @@ jobs:
 
       - name: Run markdownlint
         id: markdownlint
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
         env:
           CONFIG: ${{ inputs.markdownlint-config }}
           # markdownlint-cli2 v0.24.2, pinned by the digest of its multi-platform image.
@@ -428,7 +454,8 @@ jobs:
           tool="${tool##*/}"
           echo "${tool/:/ }" > "${part}/markdownlint.version"
           mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
-          args=()
+          # The inputs say which files are checked, not the globs of the repository's configuration.
+          args=(--no-globs)
           # The image runs as an unprivileged user, sees the checkout read-only, and has no network.
           docker_args=(--rm --network none --volume "${PWD}:/workdir:ro")
           # The configuration used, for the summary: where it came from, then its files.
@@ -436,11 +463,17 @@ jobs:
             args+=(--config "$CONFIG")
             printf 'input\n%s\n' "$CONFIG" > "${part}/markdownlint.config"
           else
-            shopt -s nullglob
-            own=(.markdownlint-cli2.* .markdownlint.*)
+            # Only the names markdownlint-cli2 reads count: the configuration check refuses the
+            # JavaScript ones it also reads, and it passes over any other, such as a .json.
+            own=()
+            for name in .markdownlint-cli2.{jsonc,yaml} .markdownlint.{jsonc,json,yaml,yml}; do
+              if [ -f "$name" ]; then
+                own+=("$name")
+              fi
+            done
             if [ "${#own[@]}" -eq 0 ]; then
               mkdir -p "${RUNNER_TEMP}/markdownlint"
-              printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
+              printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
                 > "${RUNNER_TEMP}/markdownlint/.markdownlint.jsonc"
               docker_args+=(--volume "${RUNNER_TEMP}/markdownlint:/config:ro")
               args+=(--config /config/.markdownlint.jsonc)
@@ -488,7 +521,7 @@ jobs:
 
       - name: Run Prettier
         id: prettier
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
         env:
           SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           PRETTIER_VERSION: 3.10.2
@@ -524,7 +557,7 @@ jobs:
 
       - name: Check spelling
         id: spelling
-        if: steps.files.outputs.count != '0' && inputs.check-spelling
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 && inputs.check-spelling }}
         env:
           TYPOS_REQUIREMENT: >-
             typos==1.53.0
@@ -577,7 +610,7 @@ jobs:
 
       - name: Check links
         id: links
-        if: steps.files.outputs.count != '0' && inputs.check-links
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 && inputs.check-links }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EXTERNAL: ${{ inputs.check-external-links }}
@@ -595,15 +628,27 @@ jobs:
           echo "${LYCHEE_SHA256}  ${archive}" | sha256sum --check --strict
           mkdir -p "${RUNNER_TEMP}/lychee"
           tar -xzf "$archive" -C "${RUNNER_TEMP}/lychee" --strip-components 1 lychee-x86_64-unknown-linux-gnu/lychee
+          # lychee runs the program a preprocess setting names, and reads that setting from the
+          # repository's lychee.toml, pyproject.toml, Cargo.toml or package.json. One given here wins
+          # over them all, so lychee reads each file through this program and no other. It gives
+          # nothing for a file that is not UTF-8, which lychee would skip.
+          cat > "${RUNNER_TEMP}/lychee/read" <<'SH'
+          #!/bin/sh
+          iconv -f UTF-8 -t UTF-8 -- "$1" > /dev/null 2>&1 || exit 0
+          exec cat -- "$1"
+          SH
+          chmod +x "${RUNNER_TEMP}/lychee/read"
           mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
           # GITHUB_TOKEN lets lychee check links to GitHub without hitting its rate limit.
           args=(--no-progress --root-dir "$PWD" --include-fragments --format markdown --output "${RUNNER_TEMP}/links.md")
+          args+=(--preprocess "${RUNNER_TEMP}/lychee/read")
           if [ "$EXTERNAL" != true ]; then
             args+=(--offline)
           fi
           # The log shows what lychee says when it cannot run, and the summary step reads the copy.
+          # lychee reads each path as a glob, so a [ in one, as in docs/[locale], is escaped.
           status=0
-          "${RUNNER_TEMP}/lychee/lychee" "${args[@]}" -- "${files[@]}" 2>&1 | tee "${part}/links.log" || status=$?
+          "${RUNNER_TEMP}/lychee/lychee" "${args[@]}" -- "${files[@]//\[/[[]}" 2>&1 | tee "${part}/links.log" || status=$?
           echo "$status" > "${part}/links.status"
           # The report lists every broken link; the run summary shows the first 50. It quotes file
           # names as they are, and a name can hold a line break, so workflow commands stay stopped
@@ -624,17 +669,24 @@ jobs:
 
       - name: Check characters and phrases
         id: phrases
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 }}
         env:
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
         run: |
           set -euo pipefail
           python3 -I - "${RUNNER_TEMP}/files.bin" <<'PY'
           import json, os, re, sys
-          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8").split("\0") if f]
+          sys.stdout.reconfigure(errors="replace")
+          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0") if f]
           forbidden = os.environ.get("FORBIDDEN", "")
-          phrases = [p.strip().lower() for p in os.environ.get("BANNED", "").splitlines() if p.strip()]
+          def entries(name):
+              """An input's phrases, one to a line, in lower case and without the space around them.
+              A curly apostrophe counts as the plain one, as it does in the text."""
+              return [p.strip().lower().replace("’", "'") for p in os.environ.get(name, "").splitlines() if p.strip()]
+          allowed = entries("ALLOWED")
+          phrases = [p for p in entries("BANNED") if p not in allowed]
           patterns = [(p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])")) for p in phrases]
           def esc(value):
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
@@ -650,19 +702,23 @@ jobs:
                   for ch in sorted(set(line) & set(forbidden)):
                       problems.append((path, number, f"U+{ord(ch):04X}", "Not allowed; use a comma, colon, parentheses or a spaced hyphen"))
                       print(f"::error file={esc(path)},line={number},title=Forbidden character::U+{ord(ch):04X} is not allowed; use a comma, colon, parentheses or a spaced hyphen.")
-                  stripped = line.lstrip()
-                  marker = re.match(r"(`{3,}|~{3,})", stripped)
-                  if marker:
-                      if fence is None:
-                          fence = marker.group(1)[0] * len(marker.group(1))
-                          continue
-                      if stripped.startswith(fence):
-                          fence = None
-                          continue
+                  # A fence can stand in a quote, and open on a list item's own line. The line that
+                  # closes it holds nothing but its marker.
+                  bare = re.sub(r"^[\s>]+", "", line)
                   if fence is not None:
+                      if re.fullmatch(re.escape(fence) + re.escape(fence[0]) + r"*\s*", bare):
+                          fence = None
                       continue
-                  text = re.sub(r"`[^`]*`", "", line)
-                  text = re.sub(r"\]\([^)]*\)", "]", text)
+                  opened = re.match(r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})", bare)
+                  if opened:
+                      fence = opened[1]
+                      continue
+                  # A code span ends at as many backticks as it starts with. A link's target, in the
+                  # text or in a definition, can hold parentheses, or stand in angle brackets. Only a
+                  # title can follow a definition's target, so [Note]: with a sentence is prose.
+                  text = re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", "", line)
+                  text = re.sub(r"^[\s>]*\[(?!\^)[^\]]+\]:\s*(?:<[^<>]*>|\S+)(?=\s*$|\s+[\"'(])", "", text)
+                  text = re.sub(r"\]\(\s*+(?:<[^<>]*>)?(?:[^()]|\([^()]*\))*+\)", "]", text)
                   text = re.sub(r"<[^>]+>", "", text)
                   text = re.sub(r"https?://\S+", "", text).lower().replace("’", "'")
                   for phrase, pattern in patterns:
@@ -692,10 +748,11 @@ jobs:
           SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          import collections, json, os, re, secrets, sys
+          import collections, json, os, re, secrets, sys, tomllib
 
           temp = os.environ["RUNNER_TEMP"]
           part = os.path.join(temp, "prose-lint")
@@ -714,7 +771,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -743,13 +800,38 @@ jobs:
           def plural(count, noun):
               return f"{count} {noun}{'' if count == 1 else 's'}"
 
+          def both(names):
+              return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
           def listing(values):
               """Untrusted names as code, cut at 50."""
               shown = ", ".join(code(v) for v in values[:50])
               return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
 
-          def at_root(*names):
-              found = [n for n in names if os.path.isfile(n)]
+          # Where a project file holds a tool's settings, by the keys that lead to its table.
+          tables = {"Cargo.toml": (("workspace", "metadata"), ("package", "metadata")),
+                    "pyproject.toml": (("tool",),), "package.json": ((),)}
+
+          def holds(name, tool):
+              """Whether a project file at the root holds a table for this tool."""
+              try:
+                  with open(name, "rb") as f:
+                      whole = json.load(f) if name.endswith(".json") else tomllib.load(f)
+              except (OSError, ValueError, RecursionError):
+                  return False
+              for keys in tables[name]:
+                  held = whole
+                  for key in keys:
+                      held = held.get(key) if isinstance(held, dict) else None
+                  if isinstance(held, dict) and tool in held:
+                      return True
+              return False
+
+          def at_root(tool, own, projects, also=()):
+              """The configuration a tool reads: its own files, or else the first project file that
+              holds a table for it, and the files it reads as well as either."""
+              found = [n for n in own if os.path.isfile(n)] or [n for n in projects if holds(n, tool)][:1]
+              found += [n for n in also if os.path.isfile(n)]
               return f"{listing(found)} at the root" if found else "none at the root"
 
           def stopped(step, log, status, why=None):
@@ -770,7 +852,7 @@ jobs:
               if off:
                   icon, words, lead, facts = "➖", "off", f"The {off} input turns it off.", ()
               elif state == "skipped":
-                  icon, words, lead, facts = "➖", "not run", "A check before it failed, so it did not run.", ()
+                  icon, words, lead, facts = "➖", "not run", "The Configuration check did not pass, so this one did not run.", ()
               elif result in ("fail", "warn"):
                   icon, noun = ("❌", noun) if result == "fail" else ("⚠️", "warning")
                   found = len({row[0] for row in rows})
@@ -808,7 +890,8 @@ jobs:
           source = (read("markdownlint.config") or "").splitlines() or [""]
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
-                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
+                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, MD041 off for every file, "
+                             "and MD007 off, since Prettier sets the indent"}.get(source[0])
           # The step leaves pull as its status when Docker could not pull markdownlint's image.
           why = "could not pull markdownlint-cli2's image in three tries" if status == "pull" else None
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
@@ -816,9 +899,11 @@ jobs:
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
               error=stopped("markdownlint", log, status, why))
 
-          # Prettier names each file it would change, and each it cannot parse with the reason.
-          log, status, rows, known = read("prettier.log"), (read("prettier.status") or "").strip(), [], set(files)
-          for line in (log or "").splitlines():
+          # Prettier names each file it would change, and each it cannot parse with the reason. It
+          # colors its output on a runner, where CI is set, so the color codes come out first.
+          log = re.sub(r"\x1b\[[0-9;]*m", "", read("prettier.log") or "")
+          status, rows, known = (read("prettier.status") or "").strip(), [], set(files)
+          for line in log.splitlines():
               if line.startswith("[warn] ") and line[7:] in known:
                   rows.append((line[7:], "Not formatted as Prettier formats it"))
               elif line.startswith("[error] "):
@@ -852,9 +937,10 @@ jobs:
                   else:
                       message = "Misspelled" + ("" if where else " in the file name") + ", and typos has no suggestion"
                   rows.append((str(item.get("path", "")), where, str(item.get("typo", "")), message))
+          settings = at_root("typos", ("_typos.toml", "typos.toml", ".typos.toml"), ("Cargo.toml", "pyproject.toml"))
           add("Spelling", "spelling", {"": None, "0": "pass", "2": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Word", "code"), ("Message", "text")), noun="misspelling",
-              facts=version("spelling.version") + [f"- **Configuration:** {at_root('_typos.toml', 'typos.toml', '.typos.toml')}"],
+              facts=version("spelling.version") + [f"- **Configuration:** {settings}"],
               off=None if os.environ["CHECK_SPELLING"] == "true" else "check-spelling",
               error=stopped("spelling", read("spelling.log"), status))
 
@@ -875,8 +961,8 @@ jobs:
                       rows.append((path, m[3] or "", m[2].removeprefix(root), m[4] or m[1]))
           scope = ("every link, fetching other sites too" if os.environ["EXTERNAL"] == "true"
                    else "links within the repository only, since check-external-links is false")
-          facts = version("links.version") + [f"- **Scope:** {scope}",
-                                              f"- **Configuration:** {at_root('lychee.toml', '.lycheeignore')}"]
+          settings = at_root("lychee", ("lychee.toml",), ("Cargo.toml", "pyproject.toml", "package.json"), (".lycheeignore",))
+          facts = version("links.version") + [f"- **Scope:** {scope}", f"- **Configuration:** {settings}"]
           if counts:
               extra = "".join(f", {counts[k]} {w}" for k, w in (("Timeouts", "timed out"), ("Excluded", "excluded")) if counts.get(k))
               facts.append(f"- **Links:** {counts.get('Total', 0)} checked, {counts.get('Successful', 0)} passed, "
@@ -890,11 +976,18 @@ jobs:
           found = read("phrases.json")
           rows = [tuple(map(str, row)) for row in json.loads(found)] if found else []
           forbidden = sorted(set(os.environ["FORBIDDEN"]))
-          banned = [p for p in os.environ["BANNED"].splitlines() if p.strip()]
+          # The entries of both inputs, compared as Check characters and phrases compares them.
+          given, allowed = ([p.strip().lower().replace("’", "'") for p in os.environ[name].splitlines() if p.strip()]
+                            for name in ("BANNED", "ALLOWED"))
+          banned = [p for p in given if p not in allowed]
+          # An entry that matches nothing in the list allows nothing, most likely by a typing mistake.
+          unknown = [p for p in allowed if p not in given]
+          none = "none, since the allowed-phrases input takes out each one" if given else "none, since the banned-phrases input is empty"
           add("Characters and phrases", "phrases", None if found is None else "fail" if rows else "pass",
               rows, (("File", "code"), ("Line", "text"), ("Found", "code"), ("Message", "text")),
               facts=[f"- **Forbidden characters:** {', '.join(f'U+{ord(c):04X}' for c in forbidden[:50]) or 'none'}",
-                     f"- **Banned phrases:** {len(banned) or 'none, since the banned-phrases input is empty'}"])
+                     f"- **Banned phrases:** {len(banned) or none}",
+                     f"- **Allowed phrases:** {listing(allowed) or 'none'}" + (f"; not on the list: {listing(unknown)}" if unknown else "")])
 
           # Each line is one glob without the space around it, as List the files reads it.
           include = [g.strip() for g in os.environ["INCLUDE"].splitlines() if g.strip()]
@@ -911,18 +1004,27 @@ jobs:
               lines = ["### ➖ Prose lint: no files to check", "",
                        "No tracked file matches these globs, so there is nothing to check.", "", *scope]
           else:
-              failed = next((s for s in sections if s[0] == "❌"), None)
+              failed = [s for s in sections if s[0] == "❌" and s[2] != "could not finish"]
+              broken = [s[1] for s in sections if s[2] == "could not finish"]
               warned = next((s for s in sections if s[0] == "⚠️"), None)
-              after = ", so the checks after it did not run." if any(s[2] == "not run" for s in sections) else "."
               checked = f"Checked {plural(len(files), 'file')} against Document Styling & Formatting."
-              if failed and failed[2] == "could not finish":
-                  icon, outcome, lead = "❌", "could not finish", f"{failed[1]} could not finish{after}"
+              found = f" {both([s[1] for s in failed])} found problems." if failed else ""
+              if broken:
+                  icon, outcome, lead = "❌", "could not finish", f"{both(broken)} could not finish.{found}"
               elif failed:
-                  icon, outcome, lead = "❌", failed[2], f"{checked} {failed[1]} found problems{after}"
+                  # One check's own words, or the total of several, whose tables follow.
+                  rows = [row for s in failed for row in s[6]]
+                  total = f"{plural(len(rows), 'problem')} in {plural(len({row[0] for row in rows}), 'file')}"
+                  if not all(s[6] for s in failed):
+                      total = "problems found"  # a check whose findings only its log holds
+                  icon, outcome, lead = "❌", failed[0][2] if len(failed) == 1 else total, checked + found
               elif warned:
                   icon, outcome, lead = "⚠️", warned[2], f"{checked} {warned[1]} found warnings, and no problems."
               else:
                   icon, outcome, lead = "✅", f"no problems in {plural(len(files), 'file')}", checked
+              held = [s[1] for s in sections if s[2] == "not run"]
+              if held:
+                  lead += f" {both(held)} did not run, since the Configuration check did not pass."
               off = [s[1] for s in sections if s[2] == "off"]
               if off:
                   lead += f" {' and '.join(off)} {'is' if len(off) == 1 else 'are'} off by input."
@@ -1070,13 +1172,23 @@ jobs:
               result=unexpected
               exit 1
             fi
-            # GitHub shows the first README it finds in .github, the root, then docs.
-            readme=""
+            # The words are looked for on one line, in the statement as in the README, since grep
+            # takes each line as a pattern of its own, and an empty one matches everything.
+            read -r -d '' -a words <<< "$STATEMENT" || true
+            STATEMENT="${words[*]}"
+            if [ -z "$STATEMENT" ]; then
+              echo "::error title=License check::rights-statement is blank, so any README would pass. Pass the words the README must say, or leave the input out."
+              exit 1
+            fi
+            # GitHub shows the first README it finds in .github, the root, then docs. In one folder,
+            # README.md comes first, then the others by name, whatever order the disk lists them in.
             for dir in .github . docs; do
-              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' -print -quit 2>/dev/null || true)"
-              if [ -n "$found" ]; then readme="$found"; break; fi
+              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' 2>/dev/null | LC_ALL=C sort || true)"
+              readme="$(grep -im 1 '/readme\.md$' <<< "$found" || true)"
+              readme="${readme:-${found%%$'\n'*}}"
+              if [ -n "$readme" ]; then break; fi
             done
-            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" "$readme"; then
+            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" <<< "$(tr -s '[:space:]' ' ' < "$readme")"; then
               echo "::error title=License check::The README must say '${STATEMENT}', so readers know no license is granted."
               result=no-statement
               exit 1
@@ -1156,7 +1268,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -1225,7 +1337,7 @@ jobs:
           if os.environ["EVENT"] == "push":
               if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
                   print("This repository has pull requests turned off, so none can conflict.")
-                  summary("➖", "pull requests off", "This repository has pull requests turned off, so none can conflict.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so none can conflict.")
                   sys.exit(0)
               base = urllib.parse.quote(os.environ["BRANCH"], safe="")
               numbers = json.loads(gh("--paginate", "--slurp",
@@ -1282,7 +1394,9 @@ jobs:
                   print(f"#{number}: closed, so its label is left as it is.")
                   rows.append((number, pr.get("title") or "", "closed", "", "left as it is"))
                   continue
-              has = label in {l["name"] for l in pr["labels"]}
+              # GitHub finds a label in any letter case, so one spelled another way is the same one.
+              held = next((l["name"] for l in pr["labels"] if l["name"].casefold() == label.casefold()), None)
+              has = held is not None
               # mergeable is false when GitHub's test merge cannot merge the branch into its base.
               conflicting = pr["mergeable"] is False
               # The table also shows GitHub's mergeable_state, such as dirty, blocked or draft.
@@ -1295,7 +1409,7 @@ jobs:
                   rows.append((*row, "added"))
               elif has and not conflicting:
                   # A 404 means the label is gone already, taken off since GitHub reported it.
-                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(label, safe='')}"
+                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(held, safe='')}"
                   r = gh("-X", "DELETE", path, check=False)
                   if r.returncode and "(HTTP 404)" not in r.stderr:
                       failed(f"DELETE {path}", r)
