@@ -86,6 +86,8 @@ RAW_HTML = re.compile(
     r"\\[!-/:-@\[-`{-~]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)"
     r"|<(?=[A-Za-z/!?])(?![A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>)"
 )
+# A line that opens an HTML tag, but not one that opens with an autolink.
+HTML_LINE = re.compile(r"</?[A-Za-z](?![A-Za-z0-9+.-]{1,31}:[^\s<>]*>)")
 # A line that opens a fenced code block: up to three spaces, then three or more backticks with no
 # backtick after them, or three or more tildes. The backticks are read as one run, so a long run
 # is checked once.
@@ -745,33 +747,42 @@ def summary_of(pull):
     """A pull request's Summary section, or else its first paragraph, told for readers: lists as
     they are, and the prose without what it says about the pull request itself."""
     body = pull.get("body") or ""
-    return for_readers_summary(
-        sections(body).get("summary") or strip_comments(body).split("\n\n")[0]
-    )
+    summary = sections(body).get("summary")
+    if summary is None:
+        # Another template: its first paragraph may stand under a heading or two.
+        summary = re.sub(r"\A(?:#{1,6} .*\s*)+", "", strip_comments(body)).split("\n\n")[0]
+    return for_readers_summary(summary)
 
 
 # A sentence about how a pull request was made rather than what it changes: it names the pull
-# request, its commits or the AI that helped, or points to another pull request.
+# request, its commits or the AI that helped, or points to another pull request. The last three
+# are what Bot pull requests writes into a bot's Summary.
 PROCESS = re.compile(
-    r"\b(?:this|that|these|next|previous|later|earlier|following|separate|own|its)\s+"
+    r"\b(?:this|that|these|next|previous|later|earlier|following|separate|its)\s+"
     r"(?:[\w-]+\s+){0,2}(?:pull requests?|PRs?)\b"
     r"|\w'\s+pull requests?\b"
-    r"|\b(?:one|a|each|per|every|\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-    r"\s+commits?\b"
+    r"|^(?:one|\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+commits?\b"
+    r"|\b(?:one|a)\s+commit\s+(?:per|for each|each)\b"
     r"|\b(?:Claude|Copilot|ChatGPT|Codex|Gemini)\b"
-    r"|\bunder Validation\b",
+    r"|\bunder Validation\b"
+    r"|\bopened it to keep a dependency current\b|\ba bot, opened it\b|^Its own notes are below\b",
     re.IGNORECASE,
 )
+# What opens a description Bot pull requests laid out, whatever it goes on to call itself.
+BOT_LAYOUT = "<!-- Laid out by "
 # A paragraph that says what a pull request leaves out, which readers of the change don't need.
 SCOPE = re.compile(r"^\s*(?:\*\*)?(?:left out|not included|out of scope|not in this)\b", re.I)
-SENTENCE = re.compile(r"(?<=[.!?:])\s+(?=[A-Z`*\[(_])")
+SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\[(_])")
+# How a block that is no paragraph starts: a list item, a heading, a quote, a table, a fence or a
+# rule across the page.
+NOT_PROSE = re.compile(r"(?:[-*+]|\d{1,9}[.)]|#{1,6})(?:\s|$)|>|\||```|~~~|(?:[-*_] *){3,}(?:\n|$)")
 
 
 def lead_of(pull):
     """The first paragraph of a pull request's Summary, told for readers: what it changes and
     why, without the detail the pull request itself holds."""
     for block in re.split(r"\n\s*\n", summary_of(pull)):
-        if block.strip() and not re.match(r"\s*([-*+]|\d+[.)]|>|\||```|~~~|#)", block):
+        if block.strip() and not NOT_PROSE.match(block.lstrip()):
             return block.strip()
     return ""
 
@@ -784,17 +795,21 @@ def for_readers_summary(text):
         first = block.lstrip()
         if not first:
             continue
-        if re.match(r"([-*+]|\d+[.)]|>|\||```|~~~|#)", first) or block.startswith((" ", "\t")):
+        if NOT_PROSE.match(first) or block.startswith((" ", "\t")):
             kept.append(block)
             continue
         if SCOPE.match(block):
             continue
-        prose = " ".join(line.strip() for line in block.split("\n"))
+        # A bot's own description opens its folds on the line after its first sentence, so a
+        # paragraph ends at its first line that opens an HTML tag.
+        lines = [line.strip() for line in block.split("\n")]
+        end = next((n for n, line in enumerate(lines) if HTML_LINE.match(line)), len(lines))
+        prose = " ".join(lines[:end])
         sentences = [
-            re.sub(r"^(?:This|The) (?:pull request|PR)\b", "This change", s)
+            re.sub(r"\b(this) (?:pull request|PR)\b", r"\1 change", s, flags=re.IGNORECASE)
             for s in SENTENCE.split(prose)
         ]
-        sentences = [s for s in sentences if not PROCESS.search(s)]
+        sentences = [s for s in sentences if s and not PROCESS.search(s)]
         if sentences:
             kept.append(" ".join(sentences))
     return "\n\n".join(kept)
@@ -1531,6 +1546,8 @@ class Run:
                 "version they use keeps working as before."
             )
             for p in breaking:
+                if BOT_LAYOUT in (p.get("body") or ""):
+                    continue  # Its points are for whoever merges it.
                 risk = for_readers(sections(p.get("body") or "").get("risk & rollback", ""))
                 if risk:
                     impact.append(f"From #{p['number']}:\n\n{prose(risk)}")

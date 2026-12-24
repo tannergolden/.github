@@ -229,11 +229,12 @@ Each post adds what readers can't get where the facts already live, and links th
 the gist of a pull request, never a copy of its description, its diff or the release notes:
 
 - **A pull request's lead** is the first paragraph of its Summary section, or else of its
-  description. It drops sentences about how the pull request was made, such as its commits or the
-  AI that helped. It also drops a note on what the pull request leaves out.
+  description. It drops sentences about how the pull request was made, such as its commits or the AI
+  that helped. It also drops a note on what the pull request leaves out, and ends at its first line
+  of HTML.
 - **A breaking pull request's Risk & Rollback points** reach `impact`, without those for
-  maintainers. These are how to roll back, where the change reaches on merge, and any step after
-  the merge.
+  maintainers. These are how to roll back, where the change reaches on merge, and any step after the
+  merge. A description that Bot pull requests laid out adds no points.
 - **The release notes** stay on the release page, which the post links. The post lists every change
   only when the release has no notes.
 - **A person** shows as a link to their profile, not a mention. A bot, such as `dependabot[bot]`,

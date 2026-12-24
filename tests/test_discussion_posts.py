@@ -21,6 +21,7 @@ from unittest import mock
 import fake_gh
 from fake_api import needs_yq
 from fake_gh import HOSTILE
+from test_bot_pull_requests import DEPENDABOT_BODY, BotRun, bump
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "discussion-posts.py"
@@ -581,6 +582,31 @@ class ReleasePost(unittest.TestCase):
                 # Every heading of the form is one to GitHub too: no code block swallows it.
                 shown = posts.description_text(posted).split("\n")
                 self.assertEqual([s[4:] for s in shown if s.startswith("### ")], fields)
+
+    def test_a_bot_s_description_gives_its_gist_and_no_points(self):
+        # As the real layout step writes it, and as Dependabot left it when it merged first.
+        layout = BotRun("section")
+        layout.setUp()
+        self.addCleanup(layout.doCleanups)
+        layout.section("📝 Summary", [bump("actions/checkout", "4.1.0", "4.2.0")])
+        self.assertIn("<!-- Laid out by ", layout.written)
+        gist = "Bumps [actions/checkout](https://github.com/actions/checkout) from 4.1.0 to 4.2.0."
+        title = "build(deps)!: 📦 bump actions/checkout from 4.1.0 to 4.2.0"
+        for body, lead in (
+            (layout.written, "Bumps actions/checkout from 4.1.0 to 4.2.0. It changes "),
+            (DEPENDABOT_BODY, gist),
+        ):
+            with self.subTest(body=body[:40]):
+                bumped = pull(12, title, body=body)
+                bumped["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+                _, posted = self.post(bumped)
+                announcement = section(posted, "📢 Announcement")
+                entry = announcement.split("#### 💥 Breaking changes\n\n")[1].split("\n\n")[1]
+                self.assertTrue(entry.startswith(lead), entry)
+                self.assertNotIn("\n", entry)
+                for words in ("opened it", "notes are below", "&lt;", "Release notes"):
+                    self.assertNotIn(words, entry)
+                self.assertNotIn("From #12", section(posted, "👥 Who It Affects"))
 
     def test_a_release_with_no_linked_discussion_starts_one(self):
         fake = self.fake(discussion_url=None)
@@ -2248,6 +2274,46 @@ class AddsValue(unittest.TestCase):
             posts.for_readers_summary(text),
             "Tags can't be taken back. This change adds the script that checks them.",
         )
+
+    def test_a_sentence_stays_or_goes_whole_and_stays_when_it_says_what_changes(self):
+        for text, shown in (
+            (
+                "In this PR, the `token` input becomes `app-token`.",
+                "In this change, the `token` input becomes `app-token`.",
+            ),
+            (
+                "The pull request run had gaps of its own. This Pull Request closes them.",
+                "The pull request run had gaps of its own. This change closes them.",
+            ),
+            ("Every commit now needs a body.",) * 2,
+            (
+                "It moves the tools: The next pull request moves Node.js. Nothing else changes.",
+                "Nothing else changes.",
+            ),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(posts.for_readers_summary(text), shown)
+
+    def test_a_lead_starts_with_any_word_or_mark_that_opens_a_sentence(self):
+        for first in (
+            "**Breaking**: the input is renamed.",
+            "*Every* caller has to rename the input.",
+            "1.5 is the new default.",
+            "#12 asked for a flag.",
+            "-1 now means no limit.",
+        ):
+            with self.subTest(first=first):
+                body = f"## Summary\n\n---\n\n{first}\n\nThe old name was unclear."
+                self.assertEqual(posts.lead_of(pull(1, "feat: ✨ x", body=body)), first)
+        for heading in ("### Description", "# Rename\n\n## What"):
+            with self.subTest(heading=heading):
+                body = f"{heading}\n\nRenames the input.\n\nThe old name was unclear."
+                self.assertEqual(
+                    posts.lead_of(pull(1, "feat: ✨ x", body=body)), "Renames the input."
+                )
+        # An empty Summary gives no lead, rather than the text of the section after it.
+        body = "## Summary\n\n## Linked Work\n\nCloses #7."
+        self.assertEqual(posts.lead_of(pull(1, "feat: ✨ x", body=body)), "")
 
     def test_a_lead_is_the_first_paragraph_a_reader_needs(self):
         pull_ = pull(1, "feat: ✨ x", body="## Summary\n\n" + self.PROCESS_SUMMARY)
