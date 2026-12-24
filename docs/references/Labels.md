@@ -32,7 +32,15 @@ labels: it says, for each label, what in this repository touches it.
   label, what removes it and what reads it, and links the page that explains each job. `None` means
   no form, workflow or script here does.
 - **A job names its label by an input**, such as `conflict-label`, and the rows give the label that
-  input names by default. A caller that passes another name moves the job to that label.
+  input names by default. A caller that passes another name moves the job to that label, so pass it
+  in each caller of that workflow. Write the name as the repository does, capitals included, since
+  some jobs compare it letter for letter.
+- **Another `status-prefix` reaches further than Issue Status.** Also pass Daily Upkeep its label
+  inputs, `exempt-labels` included. Give `status: needs triage` its changed name in the
+  repository's own issue forms too.
+- **Discussion Posts knows a promotion by `type: release` alone**, a name no input changes. With
+  another `promotion-label`, or none, a release post and the monthly summary count each promotion
+  as a change.
 - **Each job but Stale checks that a label exists before it adds it.** Where the repository lacks
   it, the job adds none and warns, so run the settings workflow before a repository's first issue
   or pull request.
@@ -58,6 +66,10 @@ run and read its summary.
 - **A label that differs is updated**: where its name's case, its color or its description differs
   from the entry, the run sets all three from the entry. A color differing only in case is in line.
 - **Any other label stays.** The method creates and updates, and never deletes one.
+- **Rename a label a workflow uses in step with the pins.** Release the workflows with the changed
+  name first, then rename the label in each repository as its pin moves. Run the settings workflow
+  with the changed `LABELS` entry only after the last one, since it creates any name a repository
+  lacks.
 
 In the run's summary, each change reads as `create label` or `update label` with the name, after
 `Would` in a dry run and `Did` when applying. A repository whose labels cannot be read reports
