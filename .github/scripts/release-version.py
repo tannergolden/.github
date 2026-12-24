@@ -233,7 +233,8 @@ def verify(
             raise Refused(
                 f"{tag} lacks {len(missing_hotfixes)} hotfix commit(s) on the release branch, "
                 f"such as '{missing_hotfixes[0]}'. Merge the release branch back into the "
-                "development branch and promote it, then tag a new candidate."
+                "development branch with a merge commit, not a squash, and promote it, then tag a "
+                "new candidate."
             )
 
     others = {name: version for name, version in tags.items() if name != tag}
@@ -340,12 +341,13 @@ def verify(
 
     # The notes start at the previous release. With none, GitHub chooses, and may start a
     # release's notes at its last candidate, which holds the same code, so they would list
-    # nothing: they start at the version's first released candidate instead.
+    # nothing: they start at the version's first released candidate instead. When that is its last
+    # too, it would list nothing either, so none is named.
     outputs = {
         "version": tag[1:],
         "previous-tag": base or "",
         "bump": "first",
-        "notes-start": base or first or "",
+        "notes-start": base or (first if first != last else None) or "",
     }
     if base is None:
         outputs["notice"] = f"{tag} follows no stable release, so no change is counted."
@@ -557,12 +559,20 @@ def waiting(waits, role, past):
     has no release the preview can see, and what to do. role says which tag it is, and past is
     the version the note would give were waits refused, when that steps past it and no other tag
     with no release the preview can see could still refuse it."""
-    keep = f", or keep it and tag {past}, the next version past it" if past else ""
+    # Dependabot offers a tag once its cooldown passes, whether or not it has a release, so a
+    # refused tag stays only where no other repository would be offered it.
+    keep = (
+        f", or, where no other repository pins this one's tags, keep it and tag {past}, the next "
+        "version past it"
+        if past
+        else ""
+    )
     return (
         f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
         "release once it has notes, as each draft it makes or fills in has, and the job that "
         "writes this note cannot see drafts, so it cannot tell which version Release Tag would "
-        f"accept. If the release of {waits} is a draft with notes, publish it. If Release Tag "
+        f"accept. If the release of {waits} is a draft with notes, publish it. If {waits} was "
+        "tagged before this repository had Release Tag, publish a release for it. If Release Tag "
         f"refused {waits}, delete the tag{keep}. The next run then brings this note up to date."
     )
 
@@ -592,7 +602,7 @@ def code(value):
 def plain(value):
     """Untrusted text as plain words: one line, every Markdown and HTML character escaped. The
     run summaries call this text(), a name this script already gives to a version's numbers."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
 
 def unmentioned(value):
@@ -625,13 +635,16 @@ def note(proposal, branches):
         # A commit's subject is outside text: as inline code, it adds no link, image, mention or
         # HTML comment.
         first = proposal["hold"][0]
+        # A squash brings the hotfix's code back without its commit, so the hold would stay.
         lines += [
             "### ⏸️ Hold: merge the hotfix back first",
             "",
             f"`{branches['release']}` has {len(proposal['hold'])} commit(s) this pull request "
             f"lacks, such as {code(first)}. Merge `{branches['release']}` back into "
-            f"`{branches['development']}` by pull request, then promote it, so no release "
-            "loses the fix.",
+            f"`{branches['development']}` by pull request, from a branch cut from "
+            f"`{branches['development']}`, and land it with a merge commit: choose Create a merge "
+            "commit from the merge button's menu. A squash leaves this hold in place. Then "
+            "promote it, so no release loses the fix.",
         ]
         return "\n".join(lines) + "\n"
     if proposal["tag"]:
@@ -745,8 +758,10 @@ def api(path):
     """One GET from the REST API through gh, every page of a list joined into one. A 4xx would
     answer the same again, so it fails at once. Any other failure, such as a 5xx in a brief
     outage or a dropped connection, is tried again after 10 and then 30 seconds. What gh says
-    about a failure that lasts goes to the log."""
-    command = ["gh", "api", "--paginate", "--slurp", path]
+    about a failure that lasts goes to the log. The version is named, since a later one, which gh
+    may come to ask for, leaves out the merge_commit_sha that ties a commit to its pull request."""
+    version = "X-GitHub-Api-Version: 2022-11-28"
+    command = ["gh", "api", "-H", version, "--paginate", "--slurp", path]
     for wait in (10, 30, None):
         done = subprocess.run(command, capture_output=True, text=True)
         if not done.returncode:
@@ -889,14 +904,26 @@ class History:
         for sha in git("log", "--no-merges", "--format=%H", f"{base}..{commit}").split():
             # A topic pull request is squash-merged, so its pull request is the one whose merge
             # commit this is. Promotions that carried the commit list it too, but merged it as
-            # part of a merge commit of their own.
-            merged = [
+            # part of a merge commit of their own. With no such pull request, a topic one may have
+            # landed with a merge commit too. It is the merged one with a semver label, which a
+            # promotion does not take. Where several list the commit, every label counts, so the
+            # order GitHub lists them in decides nothing, and the one with the largest is named.
+            pulls = api(f"repos/{self.repo}/commits/{sha}/pulls?per_page=100")
+            for pull in pulls:
+                if "merge_commit_sha" not in pull:
+                    raise RuntimeError(
+                        f"GitHub gave pull request #{pull.get('number')} of {sha} with no "
+                        "merge_commit_sha, so the label its change counts by cannot be told."
+                    )
+            merged = [pull for pull in pulls if pull["merge_commit_sha"] == sha] or [
                 pull
-                for pull in api(f"repos/{self.repo}/commits/{sha}/pulls?per_page=100")
-                if pull.get("merge_commit_sha") == sha
+                for pull in pulls
+                if pull.get("merged_at")
+                and any(label["name"].startswith("semver: ") for label in pull["labels"])
             ]
-            labels = tuple(label["name"] for label in merged[0]["labels"]) if merged else None
-            number = merged[0]["number"] if merged else None
+            named = {p["number"]: tuple(label["name"] for label in p["labels"]) for p in merged}
+            labels = tuple(name for names in named.values() for name in names) if merged else None
+            number = max(named, key=lambda n: RANK[bump_of(Change("", named[n]))[0]], default=None)
             ships = not merged and self.ships(sha)
             changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number, ships))
         return changes
@@ -1478,7 +1505,7 @@ def entry_facts(entry, repo, branches):
             proposes = (
                 f"nothing yet, on hold: {release} has {count(len(hold), 'commit')} this pull "
                 f"request lacks, such as {plain(hold[0][:200])}. Merge {release} back into "
-                f"{code(branches['development'])} first"
+                f"{code(branches['development'])} first, with a merge commit"
             )
         elif proposal["required"] == "none":
             proposes = "nothing: no change in it changes what ships"

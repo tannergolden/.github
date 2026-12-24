@@ -87,6 +87,8 @@ class FirstRelease(unittest.TestCase):
         self.assertEqual(check("v1.0.0", existing)["notes-start"], "v1.0.0-rc.1")
         released = ["v1.0.0-rc.2", "v1.0.0-rc.3"]
         self.assertEqual(check("v1.0.0", existing, released)["notes-start"], "v1.0.0-rc.2")
+        # One released candidate is the last too, so it is no start.
+        self.assertEqual(check("v1.0.0", existing, ["v1.0.0-rc.2"])["notes-start"], "")
         # A candidate's notes, and a first release with no candidate, start where GitHub chooses.
         self.assertEqual(check("v1.0.0-rc.4", existing)["notes-start"], "")
         self.assertEqual(check("v0.1.0")["notes-start"], "")
@@ -557,6 +559,15 @@ class Propose(unittest.TestCase):
         # measures from v1.1.0 and refuses it, while a check with v1.1.0 refused accepts it.
         waiting = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes=feature)
         self.assertIn("keep it and tag v1.1.1-rc.1, the next version past it", waiting["problem"])
+        # A repository may have tagged it before it had Release Tag, and Dependabot would offer a
+        # refused tag to whoever pins this repository's tags.
+        self.assertIn(
+            "publish it. If v1.1.0 was tagged before this repository had Release Tag, publish a "
+            "release for it. If Release Tag refused v1.1.0, delete the tag, or, where no other "
+            "repository pins this one's tags, keep it and tag v1.1.1-rc.1, the next version past "
+            "it. The next run then brings this note up to date.",
+            waiting["problem"],
+        )
         with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.1 is a patch one"):
             check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], changes_since=lambda name: feature)
         check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes_since=lambda name: feature)
@@ -753,7 +764,14 @@ class Note(unittest.TestCase):
             propose("candidate", ["v1.0.0"], missing_hotfixes=["fix: a", "fix: b"]), BRANCHES
         )
         self.assertIn("### ⏸️ Hold: merge the hotfix back first", held)
-        self.assertIn("`Release` has 2 commit(s) this pull request lacks, such as `fix: a`", held)
+        self.assertIn(
+            "`Release` has 2 commit(s) this pull request lacks, such as `fix: a`. Merge `Release` "
+            "back into `Development` by pull request, from a branch cut from `Development`, and "
+            "land it with a merge commit: choose Create a merge commit from the merge button's "
+            "menu. A squash leaves this hold in place. Then promote it, so no release loses the "
+            "fix.\n",
+            held,
+        )
         self.assertNotIn("git tag", held)
         problem = rv.note(
             propose("hotfix", ["v1.0.0"], changes=[rv.Change("feat(x): ✨ a")]), BRANCHES
@@ -795,7 +813,7 @@ class Note(unittest.TestCase):
         text = rv.note(propose("candidate", ["v1.0.0"], changes=changes), BRANCHES)
         self.assertIn(
             "| #12 fix\\(x\\): 🐛 keep \\<\\!\\-\\- comments, thanks \\@\u200boctocat x\\]\\("
-            "https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
+            "https\\://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
             "label |\n",
             text,
         )
@@ -1132,8 +1150,17 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.1.2-rc.1")
         self.assertEqual(code, 1)
         self.assertIn(
-            "lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'", log
+            "lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'. Merge "
+            "the release branch back into the development branch with a merge commit, not a "
+            "squash, and promote it, then tag a new candidate.",
+            log,
         )
+        # A squash brings the hotfix's code back without its commit, so the check still refuses.
+        self.squash("Release", "Development")
+        self.promote("Development", "Preview")
+        self.git("tag", "-d", "v0.1.2-rc.1")
+        self.tag("v0.1.2-rc.1", "Preview")
+        self.assertEqual(self.run_main("v0.1.2-rc.1")[0], 1)
         self.promote("Release", "Development")
         self.promote("Development", "Preview")
         self.tag("v0.1.2-rc.2", "Preview")
@@ -1598,6 +1625,69 @@ class Repository(unittest.TestCase):
         self.assertEqual(outputs["bump"], "minor")
         self.assertIn("its 1 commit(s) call for at least a minor release.", log)
 
+    def test_a_merge_commit_s_pull_request_counts_by_its_label_and_a_promotion_s_does_not(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        # Its pull request, landed with a merge commit, alone marks the break, so none names the
+        # commit as the one it left. A promotion lists the commit too, and so does an open one.
+        self.commit("feat(a): ✨ rename the input")
+        sha = self.git("rev-parse", "HEAD").strip()
+        merged = {"merge_commit_sha": "0" * 64, "merged_at": "2026-12-01T00:00:00Z"}
+        promotion = {**merged, "number": 9, "labels": [{"name": "type: release"}]}
+        waiting = {**promotion, "number": 10, "merged_at": None}
+        waiting["labels"] = [{"name": "semver: patch"}]
+        topic = {**merged, "number": 7, "labels": [{"name": "semver: major"}]}
+        self.pulls[sha] = [promotion, waiting, topic]
+        self.promote("Development", "Preview")
+        self.tag("v1.1.0-rc.1", "Preview")
+        code, log, _ = self.run_main("v1.1.0-rc.1")
+        self.assertEqual(code, 1, log)
+        self.assertIn("call for a major release, but v1.1.0-rc.1 is a minor one", log)
+        self.assertIn(
+            "[#7](https://github.com/owner/repo/pull/7) | `semver: major` | major, by its label |",
+            self.check["markdown"],
+        )
+        # Where two topic pull requests list it, the larger label counts, whichever comes first.
+        other = {**merged, "number": 5, "labels": [{"name": "semver: minor"}]}
+        for listed in ([topic, other], [other, topic]):
+            with self.subTest(listed=[pull["number"] for pull in listed]):
+                self.pulls[sha] = listed
+                code, log, _ = self.run_main("v1.1.0-rc.1")
+                self.assertEqual(code, 1, log)
+                self.assertIn("call for a major release, but v1.1.0-rc.1 is a minor one", log)
+                self.assertIn("[#7](https://github.com/owner/repo/pull/7)", self.check["markdown"])
+        # With no topic pull request, the commit counts by its own title.
+        self.pulls[sha] = [promotion, waiting]
+        code, log, _ = self.run_main("v1.1.0-rc.1")
+        self.assertEqual(code, 0, log)
+        self.assertIn("| none | none | minor, by its title |", self.check["markdown"])
+
+    def test_a_pull_request_with_no_merge_commit_named_stops_the_check(self):
+        # REST API version 2026-03-10 leaves the field out. Read as no pull request, the label
+        # would be lost and v1.0.1 would pass.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("fix(a): 🐛 rename the input")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.pulls[sha] = [{"number": 7, "labels": [{"name": "semver: major"}]}]
+        self.promote("Development", "Preview")
+        self.tag("v1.0.1-rc.1", "Preview")
+        with self.assertRaises(RuntimeError):
+            self.run_main("v1.0.1-rc.1")
+        check = json.loads((self.runner / "release-check.json").read_text())
+        self.assertEqual(
+            (check["outcome"], check["lead"]),
+            (
+                "failed",
+                f"It stopped on an error: `RuntimeError: GitHub gave pull request #7 of {sha} "
+                "with no merge_commit_sha, so the label its change counts by cannot be told.`",
+            ),
+        )
+
     def test_a_commit_with_no_pull_request_counts_by_the_files_it_changes(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -1920,12 +2010,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertEqual(
             outputs,
-            {
-                "version": "1.0.0",
-                "previous-tag": "",
-                "bump": "first",
-                "notes-start": "v1.0.0-rc.1",
-            },
+            {"version": "1.0.0", "previous-tag": "", "bump": "first", "notes-start": ""},
         )
 
     def test_a_first_release_below_a_released_candidate_is_refused_in_the_summary(self):
@@ -2032,7 +2117,7 @@ class Repository(unittest.TestCase):
             "| Change | Pull request | Labels | Counts as |\n"
             "| --- | --- | --- | --- |\n"
             "| docs: 📚 say so | none | none | none, by its title |\n"
-            "| fix\\(a\\): 🐛 retire the flag x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>"
+            "| fix\\(a\\): 🐛 retire the flag x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>"
             "\\@someone\\` | [#7](https://github.com/owner/repo/pull/7) | `semver: minor` | "
             "minor, by its label |",
         )
@@ -2362,7 +2447,7 @@ class DraftNotes(unittest.TestCase):
         routes = [
             route(r"/releases\?per_page=100", list(existing)),
             route(r"/releases/generate-notes$", {"name": "v1.0.0", "body": "notes"}, method="POST"),
-            route(r"/releases/\d+$", method="PATCH"),
+            route(r"/releases/\d+$", {"tag_name": "v1.0.0"}, method="PATCH"),
             route(r"^$", self.URL + "\n"),  # gh release create names no API path
         ]
         env = {
@@ -2395,7 +2480,7 @@ class DraftNotes(unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{UNGROUPED}", result.log)
         self.assertIn(
-            f"[`v1.0.0`]({draft}), a draft made before the tag existed, which had no notes\n"
+            f"[`v1.0.0`]({draft}), a draft the caller's build made, which had no notes\n"
             "- **Notes:** generated with no start tag, since the version check named no previous "
             f"release, so GitHub chose where they start\n- **Groups:** none. {UNGROUPED}",
             self.summarize(),
@@ -2622,7 +2707,7 @@ class CheckSummary(unittest.TestCase):
     def test_a_hostile_tag_name_is_escaped(self):
         ended, check = self.check(lambda path: {}, tag=HOSTILE)
         self.assertEqual(ended, 1)
-        self.assertTrue(check["lead"].startswith("x\\]\\(https://evil\\.example\\)\\|\\<img"))
+        self.assertTrue(check["lead"].startswith("x\\]\\(https\\://evil\\.example\\)\\|\\<img"))
         self.assertNotIn("evil.example", check["lead"])
         self.assertEqual(check["markdown"], f"#### ❌ Version check: refused\n\n- **Tag:** {SHOWN}")
 
@@ -2691,7 +2776,7 @@ class PreviewSummary(unittest.TestCase):
                 "### ⚠️ Release preview: on hold for #4\n",
                 "- **Proposes:** nothing yet, on hold: `Release` has 1 commit this pull request "
                 "lacks, such as fix\\(a\\): 🐛 urgent. Merge `Release` back into `Development` "
-                "first\n",
+                "first, with a merge commit\n",
             ),
             (
                 entry(
@@ -2924,7 +3009,7 @@ class PreviewSummary(unittest.TestCase):
         summary = self.summary([note])
         self.assertIn(f"since it promotes {SHOWN} into `Preview`", summary)
         self.assertIn(
-            "| feat\\(x\\): ✨ x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` |",
+            "| feat\\(x\\): ✨ x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` |",
             summary,
         )
         self.assertEqual(summary.count("evil.example"), summary.count(SHOWN))
@@ -3115,6 +3200,14 @@ class Api(unittest.TestCase):
         waits = [c.args[0] for c in sleep.call_args_list]
         calls = int((self.folder / "calls").read_text())
         return found, waits, calls, log.getvalue()
+
+    def test_each_read_names_the_api_version(self):
+        # gh sends a version of its own, and a later one drops merge_commit_sha.
+        answer = subprocess.CompletedProcess([], 0, "[[]]", "")
+        with mock.patch.object(rv.subprocess, "run", return_value=answer) as ran:
+            self.assertEqual(rv.api("repos/owner/repo/releases"), [])
+        command = ran.call_args.args[0]
+        self.assertEqual(command[command.index("-H") + 1], "X-GitHub-Api-Version: 2022-11-28")
 
     def test_a_brief_outage_is_tried_again(self):
         # A 5xx with a JSON message, one with an error page, and a dropped connection.

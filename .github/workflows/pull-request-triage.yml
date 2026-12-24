@@ -108,8 +108,8 @@ on:
         default: docs, test, ci
       promotion-label:
         description: >-
-          The one label a promotion or a back-merge takes, which the release notes leave out. Empty
-          for none.
+          The one label a promotion or a back-merge takes, which the release notes leave out.
+          Discussion Posts knows one by 'type: release' alone. Empty for none.
         type: string
         required: false
         default: 'type: release'
@@ -536,6 +536,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
           BODY: ${{ github.event.pull_request.body }}
           TYPE_LABELS: ${{ inputs.type-labels }}
           NO_RELEASE: ${{ inputs.no-release-types }}
@@ -572,6 +573,7 @@ jobs:
           rows = {"open": [], "merged": []}  # each pull request a scheduled run labeled, for the summary
           unread_issues = set()  # the pull requests whose closing issues could not be read
           unread_files = set()  # the pull requests whose changed files could not be read
+          unread_commits = set()  # the pull requests whose commits could not be read
 
           def code(value):
               """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
@@ -582,7 +584,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -626,8 +628,13 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
-          def warn(message, shown):
-              """Prints a warning for the log, and keeps it for the summary as shown says it."""
+          def warn(message, shown, call=None):
+              """Prints a warning for the log, and keeps it for the summary as shown says it. The error
+              of the call that failed, if one did, ends both, so a reader sees the cause."""
+              if call:
+                  error = " ".join(call.stderr.split())[:300] or f"exit code {call.returncode}"
+                  message += " The error: " + error.replace("%", "%25")
+                  shown += f" The error: {code(error)}"
               print(f"::warning title=Pull request labels::{message}")
               warnings.append(shown)
 
@@ -673,7 +680,7 @@ jobs:
               if r.returncode:
                   # One unreadable list must not end a sweep over every open pull request.
                   warn(f"The files #{number} changes could not be read, so it is taken to ship one.",
-                       f"The files {link(number)} changes could not be read, so it is taken to ship one.")
+                       f"The files {link(number)} changes could not be read, so it is taken to ship one.", r)
                   unread_files.add(str(number))
                   return True
               pages = json.loads(r.stdout)
@@ -804,7 +811,7 @@ jobs:
               r = gh("graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}", check=False)
               if r.returncode:
                   warn(f"The issues #{number} closes could not be read, so it takes no label from them.",
-                       f"The issues {link(number)} closes could not be read, so it takes no label from them.")
+                       f"The issues {link(number)} closes could not be read, so it takes no label from them.", r)
                   unread_issues.add(str(number))
                   return frozenset()
               issues = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
@@ -822,9 +829,9 @@ jobs:
               if not alerts_cache:
                   r = gh("--paginate", "--slurp", f"repos/{repo}/dependabot/alerts?state=open,fixed&per_page=100", check=False)
                   if r.returncode:
-                      warn("The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. Check that Dependabot alerts are on and the caller grants vulnerability-alerts: read.",
-                           "The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. "
-                           f"Check that Dependabot alerts are on and the caller grants {code('vulnerability-alerts: read')}.")
+                      unread = ("The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. "
+                                "Either they are off here, or GitHub did not answer.")
+                      warn(unread, unread, r)
                       alerts_cache.append(None)  # none to read, and the summary says they could not be read
                   else:
                       alerts_cache.append([a for page in json.loads(r.stdout) for a in page])
@@ -836,7 +843,11 @@ jobs:
               B' title. A version is None where neither gives one."""
               found = {}
               r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/commits?per_page=100", check=False)
-              if r.returncode == 0:
+              if r.returncode:
+                  warn(f"The commits of #{number} could not be read, so only its title says what it updates.",
+                       f"The commits of {link(number)} could not be read, so only its title says what it updates.", r)
+                  unread_commits.add(str(number))
+              else:
                   for c in (c for page in json.loads(r.stdout) for c in page):
                       for block in re.split(r"\n(?=- dependency-name:)", c["commit"]["message"]):
                           name = re.search(r"^-? *dependency-name: *['\"]?([^'\"\n]+?)['\"]?\s*$", block, re.M)
@@ -927,7 +938,7 @@ jobs:
 
           if os.environ["EVENT"] == "pull_request":
               number, title = os.environ["NUMBER"], os.environ["TITLE"]
-              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
+              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout))
               facts = [("Pull request", link(number)), ("Title", text(title[:200]))]
               if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
@@ -947,7 +958,7 @@ jobs:
               else:
                   author = os.environ.get("AUTHOR", "")
                   issues = from_issues(number)
-                  fix = security(author, number, title)
+                  fix = security(author, number, title, os.environ.get("MERGED_AT"))
                   result = plan(title, os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), issues | fix, number)
                   lead = f"Labeled {link(number)} by its title, the issues it closes and, for Dependabot, the alerts it fixes."
                   if os.environ["HEAD_REF"] in long_lived:
@@ -959,6 +970,7 @@ jobs:
                                 else names(issues) if inherited else f"none read: {code('inherited-labels')} is empty"))
                   if author == dependabot:
                       facts.append(("Security fix", f"{code(security_label)}: it fixes a Dependabot alert" if fix
+                                    else "unknown: its commits could not be read" if number in unread_commits
                                     else "unknown: the Dependabot alerts could not be read" if alerts_cache == [None]
                                     else "none: it fixes no open Dependabot alert"))
                   if os.environ.get("OLD_TITLE"):
@@ -1048,7 +1060,7 @@ jobs:
                   else:
                       since, unread = None, "the latest release's commit"
                       warn("The latest release's commit could not be read, so merged pull requests were not labeled.",
-                           "The latest release's commit could not be read, so merged pull requests were not labeled.")
+                           "The latest release's commit could not be read, so merged pull requests were not labeled.", commit)
                       counted_from = f"{code(tag)}, whose commit could not be read, so no merged pull request was labeled"
               elif "404" in latest.stderr:
                   since = ""  # no release yet: every merged pull request goes in the first one
@@ -1056,7 +1068,7 @@ jobs:
               else:
                   since = None
                   warn("The latest release could not be read, so merged pull requests were not labeled.",
-                       "The latest release could not be read, so merged pull requests were not labeled.")
+                       "The latest release could not be read, so merged pull requests were not labeled.", latest)
                   counted_from = "unknown: it could not be read, so no merged pull request was labeled"
               page = 1
               while since is not None:
