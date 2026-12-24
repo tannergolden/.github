@@ -18,6 +18,7 @@ its own name stops the run.
 """
 
 import base64
+import html
 import itertools
 import json
 import os
@@ -638,8 +639,8 @@ class Repository:
                     diff[key] = wrong
             elif key not in repo:
                 self.note(
-                    f"GitHub did not return '{key}', so it was set without comparing; the token "
-                    "may lack Contents: write"
+                    f"GitHub did not return '{key}', so the run sets it without comparing; the "
+                    "token may lack Contents: write"
                 )
                 diff[key] = value
             elif repo[key] != value:
@@ -654,8 +655,13 @@ class Repository:
         for body in (diff, messages):
             if body:
                 shown = ", ".join(
-                    f"{k} = {json.dumps(v) if not isinstance(v, dict) else 'enabled'}"
+                    f"{name} = {value}"
                     for k, v in body.items()
+                    for name, value in (
+                        [(n, state["status"]) for n, state in v.items()]
+                        if isinstance(v, dict)
+                        else [(k, json.dumps(v))]
+                    )
                 )
                 self.change(f"set {shown}", "PATCH", self.path, body)
         self.discussions()
@@ -690,8 +696,8 @@ class Repository:
             return False
         if set_up:
             self.note(
-                f"lets everyone open {what}, as set by hand, so the run leaves it (Repository "
-                "Settings)"
+                f"lets everyone open {what}, which the run takes as set by hand and leaves: limit "
+                "it by hand if it was not (Repository Settings)"
             )
         else:
             self.note(
@@ -916,8 +922,12 @@ class Repository:
         # the workflows cannot be read, neither call is made.
         if self.default_branch_workflows() is not None:
             if any(perms.get(k) != v for k, v in want.items()):
+                turn_on = "" if self.actions_on else "turn Actions on, and "
+                # From there, a list of selected actions allows more, not less.
+                local = perms.get("allowed_actions") == "local_only"
+                which = ", not the repository's own actions only" if local else " only"
                 if self.change(
-                    "allow selected actions only, pinned by full commit SHA",
+                    f"{turn_on}allow selected actions{which}, pinned by full commit SHA",
                     "PUT",
                     f"{self.path}/actions/permissions",
                     want,
@@ -933,7 +943,7 @@ class Repository:
             self.note(f"could not read the workflow token's permissions: {status} {message(flow)}")
         elif any(flow.get(k) != v for k, v in want.items()):
             self.change(
-                "give the workflow token read access, never approving pull requests",
+                "give the workflow token read access, never opening or approving pull requests",
                 "PUT",
                 f"{self.path}/actions/permissions/workflow",
                 want,
@@ -1025,7 +1035,8 @@ class Repository:
                     parts.append(self.named(outside, "outside action", "outside actions"))
                 plus = " and ".join(parts)
             self.change(
-                f"allow GitHub's actions, plus {plus or 'the list as it is'}",
+                f"allow GitHub's actions, plus {plus or 'the list as it is'}"
+                + (", and stop allowing verified creators" if have.get("verified_allowed") else ""),
                 "PUT",
                 f"{self.path}/actions/permissions/selected-actions",
                 want,
@@ -2024,11 +2035,13 @@ def main():
         out.write(f"### {name}\n\n")
         for line in run.changes:
             out.write(f"- {line}\n")
+        # A note or an error can hold GitHub's own words, such as an HTML error page, which Markdown
+        # would render.
         for line in run.notes:
-            out.write(f"- ⚠️ {line}\n")
+            out.write(f"- ⚠️ {html.escape(line, quote=False)}\n")
             print(f"::warning title=Repository settings::{name}: {line}")
         for line in run.errors:
-            out.write(f"- ❌ {line}\n")
+            out.write(f"- ❌ {html.escape(line, quote=False)}\n")
             print(f"::error title=Repository settings::{name}: {line}")
         if not (run.changes or run.notes or run.errors):
             out.write(

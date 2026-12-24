@@ -138,6 +138,21 @@ class Summary(unittest.TestCase):
         ):
             self.assertIn(line, by_hand)
 
+    def test_the_summary_shows_github_s_words_as_text(self):
+        # GitHub can answer with a page of HTML, which Markdown would render. The log shows it as
+        # it is.
+        m = load()
+        routes = base_routes()
+        page = "<h1>Unicorn & friends</h1>"
+        routes["actions/permissions"] = (502, page)
+        routes["code-scanning/default-setup"] = (502, page)
+        _, summary, log = run_main(m, Account(names=("a",), private=(), routes=routes))
+        shown = "502 &lt;h1&gt;Unicorn &amp; friends&lt;/h1&gt;\n"
+        self.assertIn(f"- ❌ could not read the Actions permissions: {shown}", summary)
+        self.assertIn(f"- ⚠️ could not read CodeQL default setup: {shown}", summary)
+        self.assertNotIn("<h1>", summary)
+        self.assertIn(f"a: could not read the Actions permissions: 502 {page}\n", log)
+
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
         code, summary, _ = run_main(m, Account(names=("a",), private=()))

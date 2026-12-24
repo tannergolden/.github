@@ -519,7 +519,7 @@ class Fake:
                     return answer
             return (204, None) if method == "DELETE" else (200, {})
         status, data = self._read(path)
-        if isinstance(data, str) and accept != "application/vnd.github.raw+json":
+        if status == 200 and isinstance(data, str) and accept != "application/vnd.github.raw+json":
             # Without the raw media type, GitHub gives a file as JSON, with its text in base64.
             text = base64.b64encode(data.encode()).decode()
             data = {"type": "file", "encoding": "base64", "content": text}

@@ -209,13 +209,28 @@ class FeaturesAndMerging(unittest.TestCase):
         del data["web_commit_signoff_required"]
         run = area(m, Fake(), data, "features_and_merging")
         self.assertEqual(run.changes, ["Would set web_commit_signoff_required = true"])
-        self.assertTrue(any("did not return 'web_commit_signoff_required'" in n for n in run.notes))
+        # The same words in a report and an apply, so they claim nothing a report did not do.
+        self.assertEqual(
+            run.notes,
+            [
+                "GitHub did not return 'web_commit_signoff_required', so the run sets it without "
+                "comparing; the token may lack Contents: write"
+            ],
+        )
 
     def test_secret_scanning_is_turned_on_only_where_public(self):
         m = load()
         public = repo(security_and_analysis={})
         run = area(m, Fake(), public, "features_and_merging")
-        self.assertEqual(run.changes, ["Would set security_and_analysis = enabled"])
+        self.assertEqual(
+            run.changes,
+            ["Would set secret_scanning = enabled, secret_scanning_push_protection = enabled"],
+        )
+        only_scanning = repo(security_and_analysis={"secret_scanning": {"status": "enabled"}})
+        self.assertEqual(
+            area(m, Fake(), only_scanning, "features_and_merging").changes,
+            ["Would set secret_scanning_push_protection = enabled"],
+        )
         private = repo(public=False)
         self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
 
@@ -324,8 +339,8 @@ class WhoMayOpen(unittest.TestCase):
         run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open pull requests, as set by hand, so the run leaves it "
-            "(Repository Settings)",
+            "lets everyone open pull requests, which the run takes as set by hand and leaves: "
+            "limit it by hand if it was not (Repository Settings)",
             run.notes,
         )
 
@@ -365,7 +380,8 @@ class WhoMayOpen(unittest.TestCase):
         run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open issues, as set by hand, so the run leaves it (Repository Settings)",
+            "lets everyone open issues, which the run takes as set by hand and leaves: limit it by "
+            "hand if it was not (Repository Settings)",
             run.notes,
         )
 
@@ -384,8 +400,8 @@ class WhoMayOpen(unittest.TestCase):
         run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open pull requests, as set by hand, so the run leaves it "
-            "(Repository Settings)",
+            "lets everyone open pull requests, which the run takes as set by hand and leaves: "
+            "limit it by hand if it was not (Repository Settings)",
             run.notes,
         )
 
@@ -561,6 +577,10 @@ class CodeScanning(unittest.TestCase):
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         run = m.Repository(Fake(routes), repo(), "x")
         run.run()
+        self.assertIn(
+            "Would turn Actions on, and allow selected actions only, pinned by full commit SHA",
+            run.changes,
+        )
         self.assertIn("Would turn on CodeQL default setup", run.changes)
 
     def test_an_unreadable_default_setup_is_a_note(self):
@@ -606,6 +626,13 @@ class Actions(unittest.TestCase):
         fake = Fake(routes)
         run = area(m, fake, repo(), "actions")
         self.assertEqual(run.errors, [])
+        self.assertEqual(
+            run.changes,
+            [
+                "Did give the workflow token read access, never opening or approving pull requests",
+                "Did require approval for every outside contributor's run",
+            ],
+        )
         self.assertEqual(
             {path.rsplit("/", 1)[1]: body for method, path, body in fake.calls if method == "PUT"},
             {
@@ -668,6 +695,34 @@ class Actions(unittest.TestCase):
                 "verified_allowed": False,
                 "patterns_allowed": [f"{OWNER}/*"],
             },
+        )
+
+    def test_a_line_says_where_an_apply_stops_allowing_verified_creators(self):
+        m = load()
+        routes = base_routes()
+        routes["actions/permissions/selected-actions"][1]["verified_allowed"] = True
+        run = area(m, Fake(routes), repo(), "actions")
+        self.assertEqual(
+            run.changes,
+            [
+                "Would allow GitHub's actions, plus the list as it is, and stop allowing verified "
+                "creators"
+            ],
+        )
+        # Actions is on already, so the line for the policy does not speak of it.
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        run = area(m, Fake(routes), repo(), "actions")
+        self.assertIn("Would allow selected actions only, pinned by full commit SHA", run.changes)
+
+    def test_a_line_says_where_an_apply_allows_more_than_the_repository_s_own_actions(self):
+        routes = base_routes()
+        routes["actions/permissions"][1]["allowed_actions"] = "local_only"
+        run = area(load(), Fake(routes), repo(), "actions")
+        self.assertIn(
+            "Would allow selected actions, not the repository's own actions only, pinned by full "
+            "commit SHA",
+            run.changes,
         )
 
     def test_a_private_repository_skips_fork_approval_and_policies(self):
