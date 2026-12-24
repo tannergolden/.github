@@ -568,7 +568,7 @@ class ConventionalCommits(unittest.TestCase):
         ]
         result = self.check(commits, TITLE="fix: 🐛 Accept early tokens", BODY="", EXEMPT="ci-bot")
         self.assertEqual(result.code, 1)
-        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 5 problems\n"))
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 6 problems\n"))
         self.assertIn(
             "- **Title:** 2 problems\n"
             "- **Description:** 1 problem\n"
@@ -589,6 +589,9 @@ class ConventionalCommits(unittest.TestCase):
             "links to |\n"
             f"| {link(1)} | marks a breaking change with '\\!' but has no 'BREAKING CHANGE:' "
             "footer |\n"
+            f"| {link(1)} | marks a breaking change that the pull request's title, all the squash "
+            "merge keeps, does not; add '\\!' and a 'BREAKING CHANGE:' footer there, or drop this "
+            "mark if nothing breaks |\n"
             f"| {link(1)} | has no body saying why |\n",
             result.summary,
         )

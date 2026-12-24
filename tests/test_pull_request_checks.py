@@ -556,6 +556,12 @@ class BreakingChange(unittest.TestCase):
     """A breaking change as Conventional Commits marks it: a '!' before the title's colon and a
     'BREAKING CHANGE:' footer. The description's footer is read by the description rule."""
 
+    # A pull request that marks a break in both places, as one of its commits then may.
+    MARKED = {
+        "title": "feat(checks)!: ✅ try a spike",
+        "body": "Why.\n\nBREAKING CHANGE: the foo input is renamed to bar",
+    }
+
     def setUp(self):
         self.script, _ = step(
             "pull-request-checks.yml",
@@ -563,10 +569,10 @@ class BreakingChange(unittest.TestCase):
             "Check the title, description and commits",
         )
 
-    def errors(self, title="feat(checks): ✅ try a spike", body="Why.", message=WITH_BODY):
+    def errors(self, title="feat(checks): ✅ try a spike", body="Why.", message=WITH_BODY, **extra):
         """The problems the check finds, as the log's errors name them."""
         routes = [route(r"/pulls/7/commits", listed((TOPIC, message)))]
-        env = {**LINT, "COMMITS": "1", "TITLE": title, "BODY": body}
+        env = {**LINT, "COMMITS": "1", "TITLE": title, "BODY": body, **extra}
         prefix = "::error title=Conventional commits::"
         log = run(self.script, env, routes).log
         return [line[len(prefix) :] for line in log.splitlines() if line.startswith(prefix)]
@@ -599,7 +605,8 @@ class BreakingChange(unittest.TestCase):
         footers = f"Closes: #1\nBREAKING CHANGE: the foo input is renamed to bar\n{TRAILERS}"
         self.assertEqual(
             self.errors(
-                message=f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+                **self.MARKED,
+                message=f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}",
             ),
             ["Commit eeeeeeeeeeee: the 'BREAKING CHANGE:' footer is not the first footer"],
         )
@@ -660,7 +667,7 @@ class BreakingChange(unittest.TestCase):
             "footer and trailer must be one line: 'renamed to bar'"
         )
         message = f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
-        self.assertEqual(self.errors(message=message), [wrapped])
+        self.assertEqual(self.errors(**self.MARKED, message=message), [wrapped])
         message = f"feat(checks): ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
         self.assertEqual(
             self.errors(message=message),
@@ -672,8 +679,69 @@ class BreakingChange(unittest.TestCase):
         # Footers are no body, so a commit that holds only those has none.
         message = f"feat(checks)!: ✅ try a spike\n\n{footers}"
         self.assertEqual(
-            self.errors(message=message), [wrapped, "Commit eeeeeeeeeeee: has no body saying why"]
+            self.errors(**self.MARKED, message=message),
+            [wrapped, "Commit eeeeeeeeeeee: has no body saying why"],
         )
+
+    def test_a_line_close_to_a_footer_is_named_as_no_footer(self):
+        # Nothing reads such a line as a break: not this check, the label or the release post. So
+        # with no '!' in the title, the break shipped as a minor release.
+        for line in (
+            "BREAKING CHANGE:\nthe foo input is renamed to bar",
+            "BREAKING CHANGE",
+            "BREAKING CHANGE:  the foo input is renamed to bar",
+            "BREAKING CHANGE:the foo input is renamed to bar",
+            "- BREAKING CHANGE: the foo input is renamed to bar",
+            "- `BREAKING CHANGE: the foo input is renamed to bar`",
+            "**BREAKING CHANGE:** the foo input is renamed to bar",
+            "**BREAKING CHANGE**: the foo input is renamed to bar",
+            "BREAKING CHANGES: the foo input is renamed to bar",
+            " BREAKING CHANGE: the foo input is renamed to bar",
+        ):
+            with self.subTest(line=line):
+                shown = " ".join(line.split("\n")[0].split())
+                self.assertEqual(
+                    self.errors(body=f"Why.\n\n{line}\n"),
+                    [
+                        "Pull request: has a breaking-change line that nothing reads as a footer; "
+                        "write it as one plain line, 'BREAKING CHANGE: <what breaks, and what to "
+                        "do>', with one space after the colon, or reword it if nothing breaks: "
+                        f"'{shown}'"
+                    ],
+                )
+
+    def test_a_line_that_only_names_the_footer_passes(self):
+        for body in (
+            "Why.\n\n- `BREAKING CHANGE:` lines are read outside fences only.",
+            "Why.\n\nA BREAKING CHANGE: footer is one line.",
+            "Why.\n\n## Breaking changes\n\nNone.",
+            "Why.\n\n```text\n- BREAKING CHANGE: an example\n```",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.errors(body=body), [])
+        # An exact footer is the one that counts, so a line close to it beside that one is text.
+        body = "BREAKING CHANGE: foo is now bar\n\n- BREAKING CHANGES: the list above"
+        self.assertEqual(self.errors("feat(checks)!: ✅ try a spike", body), [])
+
+    def test_a_bot_s_or_a_promotion_s_line_close_to_a_footer_passes(self):
+        # A bot's description quotes other projects' notes, and a promotion lists its pull requests.
+        body = "Why.\n\n- BREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.errors(body=body, PR_AUTHOR="dependabot[bot]"), [])
+        self.assertEqual(self.errors(body=body, HEAD_REF="Development", BASE_REF="Preview"), [])
+
+    def test_a_break_only_a_commit_marks_is_asked_of_the_title(self):
+        # The squash merge keeps the title alone, so a mark only a commit carries would be lost.
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        message = f"feat(checks)!: ✅ drop foo\n\nWhy it goes.\n\n{footer}\n{TRAILERS}"
+        self.assertEqual(
+            self.errors(message=message),
+            [
+                "Commit eeeeeeeeeeee: marks a breaking change that the pull request's title, all "
+                "the squash merge keeps, does not; add '!' and a 'BREAKING CHANGE:' footer there, "
+                "or drop this mark if nothing breaks"
+            ],
+        )
+        self.assertEqual(self.errors(**self.MARKED, message=message), [])
 
 
 if __name__ == "__main__":

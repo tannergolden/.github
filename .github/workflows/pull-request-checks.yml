@@ -482,6 +482,10 @@ jobs:
           scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
           # Conventional Commits (the standard): 'BREAKING CHANGE' is the one key with a space.
           trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
+          # A line close to that footer: its text on the next line or after two spaces, a list mark, bold,
+          # the plural, or the whole line in code marks. The key alone in code marks only names the footer.
+          near_footer = re.compile(r"^ {0,3}(?:[-*+] )?(?:(?:\*\*|__)?BREAKING[ -]CHANGES?(?:\*\*|__)?(?:[ \t]*:.*|[ \t]*$)"
+                                   r"|`BREAKING[ -]CHANGES?: [^`\s].*)", re.M)
           problems = []
           # The summary's rows: where each problem is (Title, Description or a commit) and the
           # problem with its text escaped.
@@ -938,8 +942,21 @@ jobs:
           found, m = check_title(title, None if pr_exempt else pr_length)
           for item in found:
               problem("Pull request", "Title", f"title {item}", item)
-          for item in check_breaking(m, description_text(body), strict=False):
+          # The squash merge keeps only this title, so a break it does not mark is lost.
+          unmarked = bool(m) and not m.group("bang")
+          shown = description_text(body)
+          for item in check_breaking(m, shown, strict=False):
               problem("Pull request", "Description", item)
+          # A line close to the footer that nothing reads as one would let a break pass unseen. A bot's
+          # description quotes other projects' notes, and a promotion's version comes from the pull
+          # requests it carries, so neither is held to this.
+          near = near_footer.search(shown)
+          if (near and not re.search(r"^BREAKING[ -]CHANGE: \S", shown, re.M)
+                  and unread != "promotion" and not os.environ["PR_AUTHOR"].endswith("[bot]")):
+              problem("Pull request", "Description",
+                      "has a breaking-change line that nothing reads as a footer; write it as one plain line, 'BREAKING CHANGE: "
+                      "<what breaks, and what to do>', with one space after the colon, or reword it if nothing breaks: "
+                      f"{quoted(near.group(0))}")
           # Empty as GitHub shows it: a description of only HTML comments shows nothing.
           if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
@@ -971,6 +988,10 @@ jobs:
                   problem(where, commit(c["sha"]), f"title {item}")
               for item in check_breaking(m, cbody, strict=True):
                   problem(where, commit(c["sha"]), item)
+              if unmarked and m and m.group("bang"):
+                  problem(where, commit(c["sha"]),
+                          "marks a breaking change that the pull request's title, all the squash merge keeps, does not; add '!' "
+                          "and a 'BREAKING CHANGE:' footer there, or drop this mark if nothing breaks")
               paragraphs, _ = footer_block(cbody)
               if require_body and not paragraphs:
                   problem(where, commit(c["sha"]), "has no body saying why")
