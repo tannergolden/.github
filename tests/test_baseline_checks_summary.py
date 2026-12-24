@@ -359,6 +359,14 @@ class Gitleaks(unittest.TestCase):
             "- **Configuration:** `.gitleaks.toml` from the checked-out commit", result.summary
         )
 
+    def test_gitleaks_ignores_allow_comments_and_redacts_each_secret(self):
+        # A gitleaks:allow comment sits in the change itself, so heeding it would let a pull
+        # request hide its own credential.
+        self.push(self.base, self.head)
+        called = json.loads(self.calls.read_text(encoding="utf-8").splitlines()[0])
+        for flag in ("--ignore-gitleaks-allow", "--redact"):
+            self.assertIn(flag, called)
+
     def test_a_range_with_no_commits_has_nothing_to_scan(self):
         # A force-push back to an earlier commit adds none.
         result = self.push(self.head, self.base)

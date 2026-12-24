@@ -529,6 +529,42 @@ class WorkflowLintPins(unittest.TestCase):
                     [(n, "unpinned-uses", "high", m) for n, m in zip(lines, messages, strict=True)],
                 )
 
+    def test_a_short_commit_id_of_the_owner_s_dot_github_fails(self):
+        # A branch or a tag can take a short ID's name, so only a full one names a commit.
+        lines = self.calls(f"{CALLED}@deadbeef", f"{CALLED}@{SHA1[:39]}", f"{CALLED}@{SHA256[:63]}")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([f["line"] for f in kept], lines)
+
+    def test_a_branch_fails_in_a_yaml_file_and_after_a_folded_condition(self):
+        # GitHub runs a .yaml workflow as it runs a .yml one, and a folded if: ends where the next
+        # key of its job starts. zizmor lets both through here, as a ref-pin policy would.
+        self.calls()
+        path = ".github/workflows/other.yaml"
+        Path(self.repo, path).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  plain:\n"
+            f"    uses: {CALLED}@Development\n"
+            "  folded:\n"
+            "    if: >-\n"
+            "      github.event.pull_request.state == 'open'\n"
+            f"    uses: {CALLED}@Development\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint()
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([(f["file"], f["line"]) for f in kept], [(path, 4), (path, 8)])
+
+    def test_another_rule_s_finding_stays_on_a_call_that_passes(self):
+        # Only an unpinned-uses finding gives way to the step's own judgment of the ref.
+        line = self.calls(f"{CALLED}@{SHA256}")[0]
+        inherit = finding("secrets-inherit", CALLER, line - 1, "inherits every secret", "Medium")
+        inherit["locations"][0]["concrete"]["feature"] = f"{CALLED}@{SHA256}"
+        result, kept = self.lint(flagged=[line], others=[inherit])
+        self.assertEqual(result.code, 13, result.log)
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(line, "secrets-inherit")])
+
     def test_a_uses_line_in_a_block_of_text_is_not_read(self):
         # A run: script, or any other block scalar, can hold lines that read as a step's uses:.
         Path(self.repo, CALLER).write_text(
