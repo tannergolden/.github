@@ -167,7 +167,7 @@ def compare(old, new, required_jobs=()):
         if now["default"] != spec["default"]:
             notes.append(
                 f"input '{name}' {default_change(spec['default'], now['default'])}: breaking if a "
-                "caller that relied on it now fails"
+                "caller that relied on it now fails, unless a check only finds more, which is minor"
             )
     for name, spec in new["inputs"].items():
         if name not in old["inputs"] and spec["required"]:

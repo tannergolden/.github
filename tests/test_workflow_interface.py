@@ -113,6 +113,11 @@ class Breaking(unittest.TestCase):
         found, notes = wi.compare(wi.interface(old), wi.interface(new))
         self.assertEqual(found, [])
         self.assertIn("input 'a' changed its default from 10 to 20", notes[0])
+        # An input's first default changes what a caller that leaves it out gets, too.
+        bare = workflow(inputs={"a": {"type": "number"}})
+        found, notes = wi.compare(wi.interface(bare), wi.interface(new))
+        self.assertEqual(found, [])
+        self.assertIn("input 'a' changed its default from None to 20", notes[0])
 
     def test_a_default_of_many_lines_is_pointed_out_by_the_lines_that_changed(self):
         # A list can run to 70 lines, and the whole of both defaults would fill the warning.
@@ -126,7 +131,17 @@ class Breaking(unittest.TestCase):
             notes,
             [
                 "input 'a' changed its default, adding the lines 'new phrase' and 'last phrase', "
-                "and removing the line 'phrase 3': breaking if a caller that relied on it now fails"
+                "and removing the line 'phrase 3': breaking if a caller that relied on it now "
+                "fails, unless a check only finds more, which is minor"
+            ],
+        )
+        # A list that only grew by a line, which a check that finds more is.
+        new = workflow(inputs={"a": {"type": "string", "default": "\n".join([*lines, "b"]) + "\n"}})
+        self.assertEqual(
+            wi.compare(wi.interface(old), wi.interface(new))[1],
+            [
+                "input 'a' changed its default, adding the line 'b': breaking if a caller that "
+                "relied on it now fails, unless a check only finds more, which is minor"
             ],
         )
         # Only the last line break gone: no line is added or removed.
@@ -135,7 +150,7 @@ class Breaking(unittest.TestCase):
             wi.compare(wi.interface(old), wi.interface(new))[1],
             [
                 "input 'a' changed only the line breaks of its default: breaking if a caller "
-                "that relied on it now fails"
+                "that relied on it now fails, unless a check only finds more, which is minor"
             ],
         )
 
@@ -503,6 +518,7 @@ class Repository(unittest.TestCase):
             "removed or renamed, which renames its check",
             log,
         )
+        self.assertIn("\nBreaking, but the pull request does not say so:\n", self.summary)
         code, log = self.run_main(base, title="ci(x)!: 👷 rename the check")
         self.assertEqual(code, 0, log)
         body = "Why.\n\n## ✅ Validation\n\nNot breaking: no caller requires it yet."
@@ -564,6 +580,8 @@ class Repository(unittest.TestCase):
         # The head's workflow files and the description are the pull request author's. The runner
         # reads a line that starts with '::' as a workflow command, and '##[' anywhere in a line,
         # so a line break in a name, or '##[' in a reason, could otherwise run one.
+        # A '%' is escaped first, or the runner would read '%0A' in a name as a line break.
+        self.assertEqual(wi.command_text("a%0A\nb"), "a%250A%0Ab")
         crafted = '"c\\n::warning::INJECTED"'
         self.write("shared,x.yml", self.reusable(extra_input=crafted, default="a"))
         base = self.commit()
@@ -580,7 +598,8 @@ class Repository(unittest.TestCase):
             outside,
             [
                 f"::warning {where}::input 'c%0A::warning::INJECTED' changed its default from 'a' "
-                "to 'b': breaking if a caller that relied on it now fails",
+                "to 'b': breaking if a caller that relied on it now fails, unless a check only "
+                "finds more, which is minor",
                 f"::error {where}::input 'c%0A::warning::INJECTED' is now required",
                 "::error title=Workflow interface::These changes can break a caller. Mark the pull "
                 "request breaking with a '!' before the title's colon and a 'BREAKING CHANGE:' "
@@ -665,6 +684,7 @@ class Repository(unittest.TestCase):
         code, log = self.run_main(base)
         self.assertEqual(code, 0, log)
         self.assertIn("No reusable workflow changed in a way that could break a caller.", log)
+        self.assertIn("\nNo change could break a caller.\n", self.summary)
         (self.path / ".github" / "workflows" / "shared.yml").unlink()
         code, log = self.run_main(base)
         self.assertEqual(code, 1, log)
