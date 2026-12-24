@@ -1689,6 +1689,15 @@ class Helpers(unittest.TestCase):
     def test_subject_drops_the_type_scope_emoji_and_number(self):
         self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
         self.assertEqual(posts.subject("fix: `x` breaks"), "`x` breaks")
+        # Only an emoji goes: a mark a keyboard types is part of the title.
+        for title, shown in (
+            ("[core] Fix it", "[core] Fix it"),
+            ("#123 Fix it", "#123 Fix it"),
+            ("fix(env): 🐛 .env is read twice", ".env is read twice"),
+            ("fix(env): 1️⃣ read it once", "Read it once"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(posts.subject(title), shown)
 
     def test_footers_keep_their_continuation_lines_and_stop_at_the_next_trailer(self):
         text = (
@@ -1711,7 +1720,7 @@ class Helpers(unittest.TestCase):
         # bracket that closed the link the title stood in.
         self.assertEqual(
             posts.plain("fix] @alice ![x](https://t.example/p.png) [see"),
-            "fix\\] \\@\u200balice \\!\\[x\\]\\(https://t\\.example/p\\.png\\) \\[see",
+            "fix\\] \\@\u200balice \\!\\[x\\]\\(https\\://t\\.example/p\\.png\\) \\[see",
         )
         # An @ after a letter or a digit starts no mention, so an email address stays whole.
         self.assertEqual(posts.plain("from a@b.example"), "from a\\@b\\.example")
@@ -1724,7 +1733,7 @@ class Helpers(unittest.TestCase):
                 "```html\n<kept>\n```"
             ),
             "Thanks @\u200balice, @\u200bbob and @\u200b&#97;l: &lt;img src=x> but **bold**, "
-            "[a link](u), `<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+            "[a link](u), `<code>`, &lt;b> and <https://x.example>, from a@b.example.\n"
             "```html\n<kept>\n```",
         )
 
@@ -2473,7 +2482,7 @@ class OutsideText(unittest.TestCase):
 
     # HOSTILE as a post shows it in a title, after its first letter: every mark escaped, and a
     # zero-width space after the @, so the mention links and notifies nobody.
-    SHOWN = "\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\`"
+    SHOWN = "\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\`"
 
     def check(self, body):
         """BODY holds no link to HOSTILE's address, no tag and no mention from it."""
@@ -2542,6 +2551,39 @@ class OutsideText(unittest.TestCase):
         self.check(posted)
         self.assertNotIn("<b>", posted)
 
+    def test_no_address_or_tag_in_outside_text_comes_through(self):
+        # GitHub takes the backslash after an address into it, so a < that one escapes is live.
+        title = "stop it, see https://a<a href=https://evil%2Eexample>the report"
+        body = (
+            "## Summary\n\nSee https://a.example/x\\<details open> here.\n\n"
+            "BREAKING CHANGE: see https://a.example/x\\<img src=x>.\n"
+        )
+        release = ReleasePost("run")
+        _, posted = release.post(pull(12, f"fix(api): 🐛 {title}", body=body), notes="")
+        summary = MonthlySummary("run")
+        fake = rich(summary.fake([pull(12, f"fix(api): 🐛 {title}")]))
+        run(fake, "schedule", {}, POSTS="summary")
+        for post in (posted, fake.made("createDiscussion")[0]["body"]):
+            self.assertIn("see https\\://a\\<a href=https\\://evil%2Eexample\\>the report", post)
+            self.assertNotIn("https://evil", post)
+        # Copied text keeps its web address, and the tag after it shows as text.
+        self.assertIn("See https://a.example/x&lt;details open> here.", posted)
+        self.assertIn("- See https://a.example/x&lt;img src=x>.", posted)
+
+    def test_a_marker_in_a_description_stands_in_for_no_post(self):
+        # Once the comment inside it is out, the broken one around it is whole.
+        planted = "`<!-<!-- x -->- discussion-posts: release v2.1.0 -->`"
+        for body in (
+            f"## Summary\n\nIt keeps {planted} here.",
+            f"## Risk & Rollback\n\n- Callers of {planted} fail.",
+            f"BREAKING CHANGE: it drops {planted}.",
+        ):
+            with self.subTest(body=body):
+                _, posted = ReleasePost("run").post(pull(12, "feat(api)!: ✨ x", body=body))
+                self.assertEqual(
+                    [m["key"] for m in posts.MARKER_RE.finditer(posted)], ["v2.0.0"], posted
+                )
+
     def test_every_title_and_milestone_in_a_summary_shows_as_words(self):
         summary = MonthlySummary("run")
         fake = rich(summary.fake([pull(12, f"feat: ✨ {HOSTILE}")]))
@@ -2588,7 +2630,7 @@ def linked(number, kind="discussions"):
 
 # HOSTILE as the summary shows it: inside a code span, or with every mark escaped.
 AS_CODE = "`` x](https://evil.example)|<img src=x>@someone` ``"
-AS_TEXT = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+AS_TEXT = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
 OLD = "2026-10-01T00:00:00Z"
 Q_A = f"[Q\\&A]({SERVER}/{REPO}/discussions/categories/q-a)"
 

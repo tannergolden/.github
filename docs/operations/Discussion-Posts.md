@@ -156,7 +156,8 @@ run that repeats finds it among the category's discussions, which it reads 100 a
 newest until it finds the marker or reaches the oldest, so nothing is posted twice. It fills in a
 release post again, and leaves a summary, a reply or a comment as it is. A marker counts only in
 what the job's own account wrote, or in the discussion a release links to. So a copy someone else
-pastes stands in for nothing, and never closes as an automated post.
+pastes stands in for nothing, and never closes as an automated post. One in text the post copies is
+broken, so it names no post either.
 
 **On an issue that takes the label `question-label` names**, the job points it to Q&A, which
 `questions-category` names, and closes it as not planned. It reads the issue again first,
@@ -239,8 +240,8 @@ the gist of a pull request, never a copy of its description, its diff or the rel
   only when the release has no notes.
 - **A person** shows as a link to their profile, not a mention. A bot, such as `dependabot[bot]`,
   has no profile at its name, so it shows by name, without a link.
-- **A title**, of an issue, a pull request or a milestone, shows with its Markdown escaped, so it
-  can't add a link, an image or a tag.
+- **A title**, of an issue, a pull request or a milestone, shows with its Markdown and each web
+  address escaped, so it can't add a link, an image or a tag.
 - **Text the post copies**, a lead, a Risk & Rollback point or a breaking-change footer, keeps its
   Markdown, but an HTML tag in it shows as text, outside code.
 - **A mention** in a title or in copied text gets a zero-width space after its `@`, so nobody is

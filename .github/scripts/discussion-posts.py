@@ -58,9 +58,10 @@ MARKER_RE = re.compile(r"<!-- discussion-posts: (?P<kind>[a-z-]+) (?P<key>\S+) -
 NO_RESPONSE = "_No response_"
 FALLBACK = "Something else"
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?(?P<bang>!)?: ")
-# What leads a subject before its first word: any emoji, marks and spaces. A keycap starts with
-# a digit and the information sign is a letter, so both are named.
-EMOJI_LEAD = re.compile(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w`])+")
+# What leads a subject before its first word: any emoji and spaces, but no mark a keyboard types,
+# such as the [ of "[core]". A keycap starts with a digit and the information sign is a letter, so
+# both are named.
+EMOJI_LEAD = re.compile(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\x21-\x7e])+")
 FOOTER = re.compile(
     r"^BREAKING[ -]CHANGE: (?P<text>.+(?:\n(?!\n)(?![A-Za-z-]+: ).+)*)", re.MULTILINE
 )
@@ -103,11 +104,11 @@ LIST_ITEM = re.compile(r" *(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
 # stops at the first -, so a long line is read once.
 DELIMITER = re.compile(r"[ \t>|:]*-[ \t>|:-]*")
 # In a line of Markdown outside a fenced code block, a part a post copies as written, as GitHub
-# finds no mention in it: a backslash escape but \@, a code span, an autolink, the address and
-# title after a link's or an image's text, or a web address, up to where GitHub might end it or
+# finds no mention in it: a backslash escape but \@ and \<, a code span, an autolink, the address
+# and title after a link's or an image's text, or a web address, up to where GitHub might end it or
 # split the text around it. No part holds a backtick that is not its own.
 AS_WRITTEN = re.compile(
-    r"\\[!-/:-?\[-`{-~]"
+    r"\\[!-/:;=>?\[-`{-~]"
     r"|(?P<code>(?<!`)(?P<run>`+)(?!`).*?(?<!`)(?P=run)(?!`))"
     r"|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>`\x7f]*>"
     r"|(?<!\])(?P<open>!?\[)"
@@ -239,7 +240,7 @@ def code(value):
 
 def text(value):
     """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
 
 def unmentioned(value):
@@ -349,7 +350,8 @@ def outside_code(markdown):
     """MARKDOWN outside code and addresses as a post shows it: each mention broken, even one
     written as a character reference, and each HTML tag shown as text."""
     markdown = unmentioned(AT_REFERENCE.sub("@", markdown))
-    return RAW_HTML.sub(lambda m: "&lt;" if m.group() == "<" else m.group(), markdown)
+    # Also \<: a web address right before it takes the backslash, and the < would open a tag.
+    return RAW_HTML.sub(lambda m: "&lt;" if m.group() in ("<", "\\<") else m.group(), markdown)
 
 
 def call_of(error):
@@ -1070,6 +1072,8 @@ class Run:
                 f"has nothing for: {text(str(error)[:200])}."
             )
             return None
+        # Text copied from a pull request can't bring a marker of its own.
+        body = body.replace("<!-- discussion-posts:", "<!-- discussion-posts\u200b:")
         return category, form, title, body + "\n\n" + MARKER.format(kind=post, key=key)
 
     def skip(self, post, key, slug, category):
