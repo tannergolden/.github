@@ -221,7 +221,13 @@ GitHub Actions is its source and its name is one the run gives:
 It removes none while it cannot know part of a check's name, as above, unless that part is only the
 job after `<calling job> /` for a workflow it does not read. Where that keeps it from removing a
 check, it names the first job whose checks it cannot name. Any other check no job reports stays,
-and the run says a pull request waits on it.
+and the run says a pull request waits on it. Of a check a ruleset takes from another app it says
+nothing, since it cannot see whether that app reports it.
+
+After a rename, swap the name in each ruleset right before the pull request that brings the rename
+into its branch merges, as [Branch Protection][branch-protection] sets out. Swapped sooner, it holds
+every other pull request into that branch, a hotfix into `Release` included. Remove a check only
+where its job is gone and no other app reports it.
 
 A step can also create a check run through the API, such as a test reporter's. GitHub's
 [troubleshooting page][gh-required-checks] warns that one a step creates with `GITHUB_TOKEN` can
@@ -311,7 +317,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ … whose checks the run cannot name, so no ruleset requires them: …`            | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them            |
 | `⚠️ …, so no ruleset requires it: name it after its ID, …`                         | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it                   |
 | `⚠️ classic branch protection still holds …`                                       | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out                  |
-| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`    | It requires a check no workflow reports, so a pull request waits on it | Rename the check in the ruleset to the name a workflow reports, or remove it            |
+| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`    | Its job is renamed or gone, or another app reports it                  | After a rename, swap it as Required Checks says. Remove it only if its job is gone      |
 | `⚠️ … reports a check under a name the run cannot work out, …`                     | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
 | `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`                | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
 | `⚠️ CodeQL default setup has found no language yet, …`                             | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning                 |

@@ -1575,8 +1575,11 @@ class Repository:
             if stale:
                 self.note(
                     f"ruleset '{want['name']}' requires {self.named(stale, 'check', 'checks')}, "
-                    "which no workflow on the default branch reports, so a pull request waits on "
-                    "it: rename or remove it"
+                    "which no workflow on the default branch reports, so a pull request from "
+                    "the default branch waits on it: after a rename, swap the name in each ruleset "
+                    "right before the pull request that brings the rename into its branch merges, "
+                    "and remove it only where its job is gone and no other app reports it (Branch "
+                    "Protection)"
                 )
             extra = sorted(
                 {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
@@ -1969,13 +1972,15 @@ def check_pattern(name):
 
 def stale_checks(have, reported):
     """The checks the ruleset HAVE requires that no job reports: those that match none of the
-    REPORTED patterns."""
+    REPORTED patterns. One it takes from another app is never among them, since the run cannot see
+    whether that app reports it."""
     for rule in have.get("rules", []):
         if rule["type"] == "required_status_checks":
             return sorted(
                 c["context"]
                 for c in rule["parameters"].get("required_status_checks", [])
-                if not any(pattern.fullmatch(c["context"]) for pattern in reported)
+                if c.get("integration_id") in (None, ACTIONS_APP)
+                and not any(pattern.fullmatch(c["context"]) for pattern in reported)
             )
     return []
 

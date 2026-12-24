@@ -16,6 +16,7 @@ from fake_api import (
     MERGE_OPTIONS,
     OWNER,
     SHARED_LABELS,
+    STALE,
     Fake,
     area,
     base_routes,
@@ -1271,11 +1272,7 @@ class PrivateNames(unittest.TestCase):
         routes["rulesets"] = (200, saved)
         run = self.private(routes)
         run.rulesets()
-        self.assertIn(
-            "ruleset 'Integration' requires 2 checks, which no workflow on the default branch "
-            "reports, so a pull request waits on it: rename or remove it",
-            run.notes,
-        )
+        self.assertIn(f"ruleset 'Integration' requires 2 checks, {STALE}", run.notes)
         named = [n for n in run.notes if "deploy-staging" in n or "e2e" in n]
         self.assertEqual(named, [])
 

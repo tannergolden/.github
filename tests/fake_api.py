@@ -310,6 +310,14 @@ def in_line_labels():
 # release tags rulesets.
 ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 
+# What the run says of a required check that no job reports, after the checks' names.
+STALE = (
+    "which no workflow on the default branch reports, so a pull request from the default branch "
+    "waits on it: after a rename, swap the name in each ruleset right before the pull request that "
+    "brings the rename into its branch merges, and remove it only where its job is gone and no "
+    "other app reports it (Branch Protection)"
+)
+
 
 def branch_protection(checks=(), maintainers=1, codeql=True):
     """Branch Protection's five rulesets, as the run sends them to a repository whose workflows

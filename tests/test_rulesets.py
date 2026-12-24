@@ -15,6 +15,7 @@ from fake_api import (
     DEFAULT_BRANCH,
     DOT_GITHUB,
     OWNER,
+    STALE,
     Fake,
     area,
     base_routes,
@@ -460,9 +461,27 @@ class MergeRuleset(unittest.TestCase):
         saved = in_line_rulesets(checks=["gone"])
         run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
         self.assertIn(
-            "ruleset 'Integration' requires gone, which no workflow on the default branch "
-            "reports, so a pull request waits on it: rename or remove it",
+            f"ruleset 'Integration' requires gone, {STALE}",
             run.notes,
+        )
+
+    def test_a_required_check_of_another_app_is_not_called_stale(self):
+        # Another app reports it, which the run cannot see. One with no source counts as before.
+        saved = in_line_rulesets(checks=["coverage"])
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["required_status_checks"] = [
+                        {"context": "codecov/patch", "integration_id": 254},
+                        {"context": "coverage"},
+                    ]
+        run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
+        self.assertEqual(
+            [note for note in run.notes if "requires" in note],
+            [
+                f"ruleset '{name}' requires coverage, {STALE}"
+                for name in ("Integration", "Preview", "Release")
+            ],
         )
 
     def test_a_status_checks_rule_left_requiring_nothing_goes(self):
@@ -573,9 +592,7 @@ jobs:
         # The shared job's old name, a job's ID where it reports under its name, and a calling
         # job's name alone.
         self.assertIn(
-            "ruleset 'Integration' requires baseline-checks / Gitleaks, e2e, preview, which no "
-            "workflow on the default branch reports, so a pull request waits on it: rename or "
-            "remove it",
+            f"ruleset 'Integration' requires baseline-checks / Gitleaks, e2e, preview, {STALE}",
             self.stale_notes("baseline-checks / Gitleaks", "e2e", "preview"),
         )
 
@@ -614,10 +631,7 @@ jobs:
     REMOVED = ["baseline-checks / Gitleaks", "checks / Secret scan", "lint", "test (3.12)"]
     # Checks no job reports under names the run never gives, which the warning names.
     KEPT = ["deploy / Upload", "e2e"]
-    WARNING = (
-        "ruleset 'Integration' requires build, deploy / Upload, e2e, which no workflow on the "
-        "default branch reports, so a pull request waits on it: rename or remove it"
-    )
+    WARNING = f"ruleset 'Integration' requires build, deploy / Upload, e2e, {STALE}"
     # A workflow's jobs, which report on a pull request's head commit where a push to its branch
     # runs them, say, but count for no required check from a run on schedule or workflow_dispatch.
     ELSEWHERE = f"""jobs:
@@ -833,11 +847,7 @@ jobs:
                 run = area(m, fake, repo(), "rulesets")
                 self.assertEqual(fake.writes(), [])
                 self.assertEqual(run.changes, [])
-                self.assertIn(
-                    f"ruleset 'Integration' requires {stale}, which no workflow on the default "
-                    "branch reports, so a pull request waits on it: rename or remove it",
-                    run.notes,
-                )
+                self.assertIn(f"ruleset 'Integration' requires {stale}, {STALE}", run.notes)
                 # One note says which job keeps the run from removing them.
                 self.assertEqual([n for n in run.notes if why_not in n], [f"{job} {why_not}"])
         # A private repository's workflow files and jobs are its own.
@@ -896,8 +906,7 @@ jobs:
         self.assertIn(self.would_remove(self.REMOVED), run.changes)
         self.assertIn(
             "ruleset 'Integration' requires build, deploy / Upload, e2e, push-checks / Gitleaks, "
-            "which no workflow on the default branch reports, so a pull request waits on it: "
-            "rename or remove it",
+            + STALE,
             run.notes,
         )
 
