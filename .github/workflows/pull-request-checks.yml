@@ -492,8 +492,9 @@ jobs:
               return f"{fence}{pad}{value}{pad}{fence}"
 
           def text(value):
-              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+              the colon of a web address, which GitHub would make a link."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def plural(count, word):
               return f"{count} {word if count == 1 else word + 's'}"
@@ -502,15 +503,16 @@ jobs:
               return f"[`{sha[:12]}`]({server}/{repo}/pull/{number}/commits/{sha})"
 
           def logged(heading, entries):
-              """Untrusted text for the log, one entry a line with its whitespace collapsed. The
-              runner reads a CR or LF as the start of a new line, a line that starts with :: as a
-              workflow command, and ##[ anywhere in a line too, so commands stay stopped while the
-              entries print, under a random token no entry can hold."""
+              """Untrusted text for the log, one entry a line with its whitespace collapsed and any
+              other control character shown as its code. The runner reads a CR or LF as the start of
+              a new line, a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
               token = secrets.token_hex(16)
               print(heading)
               print(f"::stop-commands::{token}")
               for entry in entries:
-                  print(" ".join(str(entry).split()))
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", " ".join(str(entry).split())))
               print(f"::{token}::")
 
           def summary(icon, outcome, lead, facts=(), checked=(), warnings=()):
@@ -1052,8 +1054,9 @@ jobs:
               return f"{fence}{pad}{value}{pad}{fence}"
 
           def text(value):
-              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+              the colon of a web address, which GitHub would make a link."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def into(name):
               """Where a topic branch goes, each named once, with the default branch's name shown by

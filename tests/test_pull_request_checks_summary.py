@@ -54,6 +54,9 @@ def assert_escaped(test, summary):
     rest = rendered(summary)
     test.assertNotIn("evil.example", rest)
     test.assertIsNone(re.search(r"(?<!\\)(<img|@someone)", rest), rest)
+    # GitHub links a bare address, and takes the backslash that escapes a tag after it into the
+    # link, so only the links the summary writes itself keep a plain '://'.
+    test.assertIsNone(re.search(r"(?<!\\)://", rest.replace(f"]({SERVER}/", "")), rest)
     for row in summary.split("\n"):
         if row.startswith("| ") and not row.startswith("| ---"):
             test.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 3, row)
@@ -798,7 +801,7 @@ class ConventionalCommits(unittest.TestCase):
         # one line, and commands stay stopped while the list prints.
         forged = [
             "fix(auth): 🐛 x\r::warning title=Forged::Injected",
-            "fix(auth): 🐛 x ##[warning]Forged",
+            "fix(auth): 🐛 x\x1b[31m ##[warning]Forged",
         ]
         commits = [commit(n) for n in range(1, 51)] + [commit(51, forged[0]), commit(52, forged[1])]
         tokens = []
@@ -808,7 +811,11 @@ class ConventionalCommits(unittest.TestCase):
             self.assertIn(
                 f"{sha(51)[:12]} fix(auth): 🐛 x ::warning title=Forged::Injected\n", result.log
             )
-            self.assertIn(f"{sha(52)[:12]} fix(auth): 🐛 x ##[warning]Forged\n", result.log)
+            # A control character that is no whitespace shows as its code, so none can color or
+            # hide part of the log.
+            self.assertIn(
+                f"{sha(52)[:12]} fix(auth): 🐛 x\\x1b[31m ##[warning]Forged\n", result.log
+            )
             tokens.append(only_stopped(self, result.log))
         # A new token each run, so no title can name the one that resumes commands.
         self.assertNotEqual(*tokens)
@@ -831,7 +838,7 @@ class ConventionalCommits(unittest.TestCase):
             result.summary,
         )
         self.assertIn(
-            f"- {link(1)} fix\\(auth\\): 🐛 add x\\]\\(https://evil\\.example\\)\\|\\<img "
+            f"- {link(1)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
             "src=x\\>\\@someone\\`\n",
             result.summary,
         )
@@ -849,14 +856,14 @@ class ConventionalCommits(unittest.TestCase):
         result = self.check(commits, **env)
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "| Title | scope '\\<img src=https://evil\\.example/p\\.png\\> \\@someone\\|x\\`' is "
+            "| Title | scope '\\<img src=https\\://evil\\.example/p\\.png\\> \\@someone\\|x\\`' is "
             "not a kebab\\-case noun |\n",
             result.summary,
         )
         self.assertIn(
-            f"- {link(1)} fix\\(auth\\): 🐛 add \\[review\\]\\(https://evil\\.example\\) \\# "
+            f"- {link(1)} fix\\(auth\\): 🐛 add \\[review\\]\\(https\\://evil\\.example\\) \\# "
             "Forged heading\n"
-            f"- {link(2)} fix\\(auth\\): 🐛 add x\\]\\(https://evil\\.example\\)\\|\\<img "
+            f"- {link(2)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
             "src=x\\>\\@someone\\`\n",
             result.summary,
         )
