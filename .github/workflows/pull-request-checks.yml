@@ -269,6 +269,16 @@ jobs:
 
           sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
           co_author = re.compile(r"^Co-authored-by: ", re.IGNORECASE)
+          # An email address, or a word close to one, with an @ too many. It is tried only where a word
+          # starts, so a long word is read once.
+          address = re.compile(r"(?<![^\s<>@])[^\s<>@]+@+[^\s<>]+")
+
+          def quoted(line):
+              """LINE of a commit's message for an error, cut to 200 characters, with each email address in
+              it shown as …@…: the log and the summary are as public as the repository, and stay after
+              the commit is mended."""
+              return address.sub("…@…", line)[:200]
+
           problems = []
           # The summary's rows: each problem's commit, and the problem with its text escaped.
           rows = []
@@ -298,8 +308,8 @@ jobs:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
                   # A sign-off where it belongs but in the wrong form, such as one without its <email>.
                   if last.startswith("Signed-off-by:"):
-                      problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
-                      rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
+                      problems.append(f"{where}: its sign-off, '{quoted(last)}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(quoted(last))}, is not `Signed-off-by: Name <email>`"))
                   elif anywhere:
                       # The first line after the last sign-off that is not a co-author's: the one to
                       # move above it, or to remove if it links an agent's session. A sign-off on the
@@ -310,7 +320,7 @@ jobs:
                       if after == "":
                           said = shown = ": a blank line follows it"
                       elif after is not None:
-                          said, shown = f": '{after[:200]}' follows it", f": {code(after[:200])} follows it"
+                          said, shown = f": '{quoted(after)}' follows it", f": {code(quoted(after))} follows it"
                       problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors{said}")
                       rows.append((c["sha"], f"its `Signed-off-by:` is not at the end, beside the co-authors{shown}"))
                   # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
@@ -321,10 +331,12 @@ jobs:
                       problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
                       rows.append((c["sha"], "has no `Signed-off-by:`; commit with `-s`"))
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
-                  problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
+                  # Neither address is printed, since either may be private. The command shows both.
+                  compare = f"git log -1 --format='%ae%n%b' {c['sha'][:12]}"
+                  problems.append(f"{where}: the sign-off names another address than the commit's author email; compare them with {compare}")
                   bot = c["login"] in bot_emails
-                  also = f" or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
-                  rows.append((c["sha"], f"the sign-off names {code(m.group(1)[:200])}, not the author's email {code(c['email'][:200])}{also}"))
+                  also = f", or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
+                  rows.append((c["sha"], f"the sign-off names another address than the commit's author email{also}; compare them with {code(compare)}"))
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A

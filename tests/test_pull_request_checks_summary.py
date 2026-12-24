@@ -177,11 +177,12 @@ class SignOff(unittest.TestCase):
             "| --- | --- |\n"
             f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n"
             f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
-            "`Reviewed-by: Bo <bo@example.com>` follows it |\n"
-            f"| {link(3)} | the sign-off names `ada@example.com`, not the author's email "
-            "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n"
-            f"| {link(4)} | the sign-off names `bot@example.com`, not the author's email "
-            "`ada@example.com` or `support@github.com`, set for `dependabot[bot]` |\n",
+            "`Reviewed-by: Bo <…@…>` follows it |\n"
+            f"| {link(3)} | the sign-off names another address than the commit's author email; "
+            f"compare them with `git log -1 --format='%ae%n%b' {sha(3)[:12]}` |\n"
+            f"| {link(4)} | the sign-off names another address than the commit's author email, or "
+            "`support@github.com`, set for `dependabot[bot]`; compare them with "
+            f"`git log -1 --format='%ae%n%b' {sha(4)[:12]}` |\n",
             result.summary,
         )
         assert_escaped(self, result.summary)
@@ -199,7 +200,7 @@ class SignOff(unittest.TestCase):
         result = self.check(commits)
         self.assertEqual(result.code, 1)
         self.assertTrue(result.summary.startswith("### ❌ Sign-off: 2 problems in 3 commits\n"))
-        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada ada@example.com")):
+        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada …@…")):
             self.assertIn(
                 f"| {link(n)} | its sign-off, `{line}`, is not `Signed-off-by: Name <email>` |\n",
                 result.summary,
@@ -453,22 +454,23 @@ class SignOff(unittest.TestCase):
                 )
                 assert_escaped(self, result.summary)
 
-    def test_a_sign_off_address_or_email_shows_as_code_on_one_line(self):
-        # A sign-off that is not the author's is quoted, so its address could carry a link, or a
-        # line break that starts a heading: each shows as code, on one line.
+    def test_a_malformed_sign_off_shows_as_code_on_one_line(self):
+        # A sign-off in another form is quoted, so it could carry a link, or a line break to start
+        # a heading: each shows as code, on one line. An address is never quoted at all.
         commits = [
-            signed(1, f"Signed-off-by: Ada <{FORGED}>"),
-            signed(2, email=HOSTILE),
+            signed(1, f"Signed-off-by: Ada {FORGED}"),
+            signed(2, f"Signed-off-by: Ada <{FORGED}>"),
+            signed(3, email=HOSTILE),
         ]
-        result = self.check(commits, COMMITS="2", HEAD_REF=HOSTILE)
+        result = self.check(commits, COMMITS="3", HEAD_REF=HOSTILE)
         self.assertEqual(result.code, 1)
         self.assertIn(
-            f"| {link(1)} | the sign-off names `[review](https://evil.example) # Forged "
-            "heading`, not the author's email `ada@example.com` |\n"
-            f"| {link(2)} | the sign-off names `ada@example.com`, not the author's email "
-            "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n",
+            f"| {link(1)} | its sign-off, `Signed-off-by: Ada [review](https://evil.example) # "
+            "Forged heading`, is not `Signed-off-by: Name <email>` |\n",
             result.summary,
         )
+        self.assertEqual(result.summary.count("names another address than"), 2)
+        self.assertEqual(result.summary.count("evil.example"), 2, result.summary)
         # The summary is read as Markdown reads it, a lone CR ending a line, so a forged heading
         # would start a line.
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
