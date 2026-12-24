@@ -1093,6 +1093,60 @@ class LicenseCheck(unittest.TestCase):
                 result = self.check(files=[(first, silent), (then, says)], EXPECTED="none")
                 self.assertEqual(result.code, 1, result.log)
 
+    def test_a_readme_md_comes_before_any_other_readme_beside_it(self):
+        # The disk lists a folder in an order of its own, so each file is written first and last.
+        says, silent = "All rights reserved.\n", "# Repo\n"
+        for name in ("README.md", "readme.md"):
+            for other in ("README.es.md", "README.de.md", "README", "README.rst"):
+                for body, beside, code in ((says, silent, 0), (silent, says, 1)):
+                    files = [(name, body), (other, beside)]
+                    for order in (files, files[::-1]):
+                        with self.subTest(files=order):
+                            result = self.check(files=order, EXPECTED="none")
+                            self.assertEqual(result.code, code, result.log)
+                            self.assertIn(f"- **README:** `{name}`\n", result.summary)
+        files = [("README.rst", silent), ("README.adoc", says)]
+        result = self.check(files=files, EXPECTED="none")
+        self.assertIn("- **README:** `README.adoc`\n", result.summary)
+
+    def test_the_statement_is_matched_whole_whatever_its_line_breaks(self):
+        silent, says = "# Repo\n\nNothing here.\n", "# Repo\n\nAll rights\nreserved.\n"
+        both = "all rights reserved\nno license is granted\n"
+        cases = (
+            ("all rights reserved\n", silent, 1),
+            ("all rights reserved\n", says, 0),
+            ("all rights reserved", says, 0),
+            (both, says, 1),
+            (both, f"{says[:-2]}  \nNo license is granted.\n", 0),
+        )
+        for statement, body, code in cases:
+            with self.subTest(statement=statement, body=body):
+                files = [("README.md", body)]
+                result = self.check(files=files, EXPECTED="none", STATEMENT=statement)
+                self.assertEqual(result.code, code, result.log)
+        # A long README does not end the step early.
+        files = [("README.md", says + "word\n" * 200_000)]
+        self.assertEqual(self.check(files=files, EXPECTED="none").code, 0)
+
+    def test_a_blank_statement_fails_and_is_named(self):
+        files = [("README.md", "All rights reserved.\n")]
+        for statement in ("", " ", "\n \n"):
+            with self.subTest(statement):
+                result = self.check(files=files, EXPECTED="none", STATEMENT=statement)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(
+                    "::error title=License check::rights-statement is blank, so any README would "
+                    "pass.",
+                    result.log,
+                )
+                self.assertTrue(
+                    result.summary.startswith("### ❌ License check: could not finish\n"),
+                    result.summary,
+                )
+        # Where the repository has a license, nothing reads the statement.
+        result = self.check(("MIT", "LICENSE"), [("LICENSE", "MIT License\n")], STATEMENT="")
+        self.assertEqual(result.code, 0, result.log)
+
     def test_a_step_that_stops_early_still_writes_its_summary(self):
         result = self.check(RUNNER_TEMP="/nonexistent/runner-temp")
         self.assertNotEqual(result.code, 0)

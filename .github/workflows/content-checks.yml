@@ -159,8 +159,8 @@ on:
         required: true
       rights-statement:
         description: >-
-          With expected-license none, words the README must contain, matched in any case, that
-          tell readers no license is granted.
+          With expected-license none, words the README must contain, matched in any case and over
+          line breaks, that tell readers no license is granted. A blank value fails.
         type: string
         required: false
         default: all rights reserved
@@ -1136,13 +1136,23 @@ jobs:
               result=unexpected
               exit 1
             fi
-            # GitHub shows the first README it finds in .github, the root, then docs.
-            readme=""
+            # The words are looked for on one line, in the statement as in the README, since grep
+            # takes each line as a pattern of its own, and an empty one matches everything.
+            read -r -d '' -a words <<< "$STATEMENT" || true
+            STATEMENT="${words[*]}"
+            if [ -z "$STATEMENT" ]; then
+              echo "::error title=License check::rights-statement is blank, so any README would pass. Pass the words the README must say, or leave the input out."
+              exit 1
+            fi
+            # GitHub shows the first README it finds in .github, the root, then docs. In one folder,
+            # README.md comes first, then the others by name, whatever order the disk lists them in.
             for dir in .github . docs; do
-              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' -print -quit 2>/dev/null || true)"
-              if [ -n "$found" ]; then readme="$found"; break; fi
+              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' 2>/dev/null | LC_ALL=C sort || true)"
+              readme="$(grep -im 1 '/readme\.md$' <<< "$found" || true)"
+              readme="${readme:-${found%%$'\n'*}}"
+              if [ -n "$readme" ]; then break; fi
             done
-            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" "$readme"; then
+            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" <<< "$(tr -s '[:space:]' ' ' < "$readme")"; then
               echo "::error title=License check::The README must say '${STATEMENT}', so readers know no license is granted."
               result=no-statement
               exit 1
