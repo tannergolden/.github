@@ -1215,7 +1215,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             INHERITED="",
         )
         self.assertEqual(result.code, 0, result.log)
-        escaped = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+        escaped = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
         self.assertIn(f"- **Title:** fix: {escaped}", result.summary)
         self.assertIn(f"- **Retitled from:** {escaped}", result.summary)
         self.assertIn(f"- **Type label:** {SHOWN}", result.summary)

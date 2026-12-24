@@ -813,7 +813,7 @@ class Note(unittest.TestCase):
         text = rv.note(propose("candidate", ["v1.0.0"], changes=changes), BRANCHES)
         self.assertIn(
             "| #12 fix\\(x\\): 🐛 keep \\<\\!\\-\\- comments, thanks \\@\u200boctocat x\\]\\("
-            "https://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
+            "https\\://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\` | patch, by its "
             "label |\n",
             text,
         )
@@ -2117,7 +2117,7 @@ class Repository(unittest.TestCase):
             "| Change | Pull request | Labels | Counts as |\n"
             "| --- | --- | --- | --- |\n"
             "| docs: 📚 say so | none | none | none, by its title |\n"
-            "| fix\\(a\\): 🐛 retire the flag x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>"
+            "| fix\\(a\\): 🐛 retire the flag x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>"
             "\\@someone\\` | [#7](https://github.com/owner/repo/pull/7) | `semver: minor` | "
             "minor, by its label |",
         )
@@ -2707,7 +2707,7 @@ class CheckSummary(unittest.TestCase):
     def test_a_hostile_tag_name_is_escaped(self):
         ended, check = self.check(lambda path: {}, tag=HOSTILE)
         self.assertEqual(ended, 1)
-        self.assertTrue(check["lead"].startswith("x\\]\\(https://evil\\.example\\)\\|\\<img"))
+        self.assertTrue(check["lead"].startswith("x\\]\\(https\\://evil\\.example\\)\\|\\<img"))
         self.assertNotIn("evil.example", check["lead"])
         self.assertEqual(check["markdown"], f"#### ❌ Version check: refused\n\n- **Tag:** {SHOWN}")
 
@@ -3009,7 +3009,7 @@ class PreviewSummary(unittest.TestCase):
         summary = self.summary([note])
         self.assertIn(f"since it promotes {SHOWN} into `Preview`", summary)
         self.assertIn(
-            "| feat\\(x\\): ✨ x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` |",
+            "| feat\\(x\\): ✨ x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` |",
             summary,
         )
         self.assertEqual(summary.count("evil.example"), summary.count(SHOWN))

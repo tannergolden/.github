@@ -602,7 +602,7 @@ def code(value):
 def plain(value):
     """Untrusted text as plain words: one line, every Markdown and HTML character escaped. The
     run summaries call this text(), a name this script already gives to a version's numbers."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
 
 def unmentioned(value):
