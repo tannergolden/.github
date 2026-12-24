@@ -220,16 +220,17 @@ For each bot's pull request, the first row below that holds decides what the job
 | :--------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------- |
 | Its opening comment names its head commit, and its layout holds a Validation list or no Validation section                   | Leaves it alone, laid out already                          |
 | It has an opening comment, and its fold holds neither the comment that opens the bot's notes nor the summary `<bot>'s notes` | Leaves it alone, and warns, since it cannot find the notes |
-| It has no opening comment, and its description holds every `##` heading of the template                                      | Leaves it alone, since the bot filled in the template      |
+| It has no opening comment, and its description holds every `##` heading of the template but Footers                          | Leaves it alone, since the bot filled in the template      |
 | No check has started on its head commit, and it opened or got that commit under an hour ago                                  | Waits for a later run                                      |
 | Its opening comment names another commit, or its layout holds a Validation section but no Validation list                    | Lays it out again, from the bot's notes in the fold        |
 | Anything else                                                                                                                | Lays it out                                                |
 
-A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
-from the later of its opening and its head commit's committer date, so a commit pushed to an older
-pull request waits for its checks too. After that hour, a pull request with no check is laid out all
-the same. Validation then says that no check ran on it. Its one line reads
-`- Not run: its checks, none started within an hour`, and the section ends
+The template says to delete Footers when it holds no line, so a description without it still counts
+as filled in. A template with no `##` heading but Footers leaves alone every pull request not laid
+out before. The hour counts from the later of its opening and its head commit's committer date, so a
+commit pushed to an older pull request waits for its checks too. After that hour, a pull request
+with no check is laid out all the same. Validation then says that no check ran on it. Its one line
+reads `- Not run: its checks, none started within an hour`, and the section ends
 `Not verified: all of it, since no check ran on it.`
 
 A Validation list holds a line that starts with a hyphen, a space and one of the result words,

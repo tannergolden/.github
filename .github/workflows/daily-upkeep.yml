@@ -903,7 +903,9 @@ jobs:
                       ".github/, the root or docs/, so nothing is laid out.")
               sys.exit(0)
           parts = re.split(r"(?m)^(## .*)$", template_text)
-          headings = [parts[i].strip() for i in range(1, len(parts), 2)]
+          # Every heading a filled-in description holds. Footers is not one, since the template says to
+          # delete it when it holds no line.
+          headings = [h.strip() for h in parts[1::2] if "footer" not in h.lower()]
           validations = [h for h in headings if is_validation(h)]  # each laid out with a list of checks
           # An item of that list, as fill() writes it and Conventional commits reads it.
           validation_item = re.compile(r"(?m)^- (?:Pass|Fail|Fixed|Pending|Skipped|Not run)(?: on [^:\n]+)?: ")

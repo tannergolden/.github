@@ -445,6 +445,19 @@ class LaidOutAgain(unittest.TestCase):
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
 
+    def test_a_description_that_leaves_out_only_footers_is_the_bot_s_own(self):
+        # The template says to delete Footers when it holds no line, and no other section.
+        sections = ("📝 Summary", "🔗 Linked Work", "✅ Validation", "💥 Risk & Rollback")
+        filled = "\n\n".join(f"## {section}\n\nThe agent's own words." for section in sections)
+        short = filled.split("\n\n## 💥")[0]
+        result = self.lay_out(
+            dependabot_pull(5, filled, "a" * 64), dependabot_pull(6, short, "b" * 64)
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: its bot filled in the template itself, so it stays.", result.log)
+        self.assertIsNotNone(written(result, 6))
+
     def test_a_layout_at_its_head_commit_stays(self):
         first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
         result = self.lay_out(dependabot_pull(5, first, "a" * 64))
