@@ -47,9 +47,9 @@ have a reason and, where it changes behavior, a test.
 
 ### 1. Propose The Change
 
-If this repository has a license, what you submit is licensed under it too. If it has none, or you
-can't open a pull request, don't send code: your request is the contribution, and
-[@tannergolden](https://github.com/tannergolden) may make the change.
+If this repository has a license, what you submit is licensed under it too. If it has none and you
+aren't a collaborator here, or you can't open a pull request, don't send code. Your request is the
+contribution, and [@tannergolden](https://github.com/tannergolden) may make the change.
 
 Found a security vulnerability? Don't fix it in public: a public issue, discussion, pull request or
 commit shows everyone the flaw before a fix ships. Report it privately, as the
@@ -159,8 +159,8 @@ This is a rule, not a preference:
 - **Pin every action from another repository to a full commit SHA**, with its version in a comment.
 - **Never run a pull request's code in a run with secrets or a write token**, and pass untrusted
   text, such as a title, through `env:`.
-- **Set `timeout-minutes` on every job**, and call the README's commands rather than repeating
-  their work in steps.
+- **Set `timeout-minutes` on every job that runs steps**, and call the README's commands rather
+  than repeating their work in steps.
 
 ---
 
