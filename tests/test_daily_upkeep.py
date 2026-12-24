@@ -82,20 +82,32 @@ class AuthorAnswered(unittest.TestCase):
                 self.assertEqual(result.calls, [])
 
 
+def stale_job():
+    """The Stale job as the workflow gives it, read with yq."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / "daily-upkeep.yml")],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["jobs"]["stale"]
+
+
 @needs_yq
 class Stale(unittest.TestCase):
     def setUp(self):
         self.script, _ = step("daily-upkeep.yml", "stale", "Check the waiting label")
 
+    def test_the_job_has_no_cache_to_find_a_saved_place_in(self):
+        # Without actions: write the job cannot delete a place a run saved, so each later run would
+        # skip the items that place covers. Granting it would change what every caller grants.
+        job = stale_job()
+        self.assertNotIn("actions", job["permissions"])
+        self.assertEqual(job.get("cache-mode"), "none")
+
     def test_an_empty_waiting_label_fails_before_actions_stale_runs(self):
         # actions/stale reads an empty only-labels as no filter, so it would close every quiet item.
-        out = subprocess.run(
-            ["yq", "--output-format=json", ".", str(WORKFLOWS / "daily-upkeep.yml")],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        steps = json.loads(out)["jobs"]["stale"]["steps"]
+        steps = stale_job()["steps"]
         names = [s.get("name") for s in steps]
         action = names.index("Warn about and close stale items")
         self.assertLess(names.index("Check the waiting label"), action)

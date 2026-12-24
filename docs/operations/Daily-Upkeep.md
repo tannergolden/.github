@@ -126,9 +126,11 @@ It runs after Author answered, whatever its result, so an item its author has an
 to triage before Stale looks at it. Unlike the other jobs, it checks no event. So call the workflow
 only from a schedule, or a manual run of one, as the workflow's header asks.
 
-It asks for no `actions` permission, which `actions/stale` needs to keep its place between runs in
-the Actions cache. So a run that `operations-per-run` cuts short starts again from the newest item
-the next day. That matters only for a backlog larger than one run's operations.
+The job sets `cache-mode: none`, so `actions/stale` saves no place in the Actions cache between
+runs. Deleting a saved place takes an `actions` permission, which the job does not ask for. In a
+public repository it could still find one, and every later run would then skip the items that place
+covers. So a run that `operations-per-run` cuts short starts again from the newest item the next
+day. That matters only for a backlog larger than one run's operations.
 
 Its summary's heading gives the outcome, such as how many items it marked stale and closed. The
 summary lists the waiting label, the thresholds, the exempt labels and the operations limit it ran

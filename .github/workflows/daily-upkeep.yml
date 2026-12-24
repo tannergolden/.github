@@ -306,10 +306,13 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Stale keeps its place between runs in the Actions cache, which takes actions: write to find
-    # and replace. No actions permission is granted, so a run that operations-per-run cuts short
-    # starts again from the newest item the next day. That matters only for a backlog larger than
-    # one run's operations.
+    # A run that operations-per-run cuts short saves its place in the Actions cache, and the next
+    # run skips every item before it, then deletes it. Deleting takes actions: write, which no
+    # caller grants. In a public repository the job can still find the place, so each later run
+    # would skip the same items for good. With no cache access it saves none, and starts again
+    # from the newest item the next day. That matters only for a backlog larger than one run's
+    # operations.
+    cache-mode: none
     permissions:
       issues: write # label, comment on and close stale issues
       pull-requests: write # label, comment on and close stale pull requests
