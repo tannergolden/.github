@@ -1,12 +1,15 @@
 """Issue Status: the step that keeps each issue's status label true as its pull requests move, run
 as the workflow runs it with a fake gh, and the callers that run it."""
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.parse
+from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import WORKFLOWS, route, run, step
@@ -107,6 +110,21 @@ def removed(result, number, label):
     return any("DELETE" in args and path in args for args in result.calls)
 
 
+class GitVariables(unittest.TestCase):
+    def test_importing_fake_gh_drops_the_repository_git_passes_on(self):
+        # As a hook or git rebase --exec in a linked worktree starts the tests.
+        passed = {"GIT_DIR": "/elsewhere/.git", "GIT_INDEX_FILE": "/elsewhere/.git/index"}
+        done = subprocess.run(
+            [sys.executable, "-c", "import fake_gh, os; print(*os.environ)"],
+            cwd=Path(__file__).resolve().parent,
+            env={**os.environ, **passed},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(set(done.stdout.split()) & set(passed), set())
+
+
 @needs_yq
 class IssueStatus(unittest.TestCase):
     def setUp(self):
@@ -125,7 +143,10 @@ class IssueStatus(unittest.TestCase):
             config = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
             unsigned = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
             command = ["git", "-C", folder, *config, *unsigned, *args]
-            return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+            # A home of its own keeps a person's hooks and settings off these commits.
+            env = {"PATH": os.environ["PATH"], "HOME": folder}
+            done = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+            return done.stdout
 
         git("init", "-q", "--object-format=sha256")
         git("commit", "-q", "--allow-empty", "-m", "fix: one")
