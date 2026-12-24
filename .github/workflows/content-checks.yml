@@ -266,6 +266,9 @@ jobs:
               if module_keys.search(text):
                   return "loads plugins, custom rules or formatters"
               for target in extends.findall(text):
+                  # null extends nothing, nor does a key with no value, where this is the next key.
+                  if target in ("null", "Null", "NULL", "~") or target.endswith(":"):
+                      continue
                   if not data_target.search(target):
                       return f"extends {target}, which is not a JSON or YAML file"
               return None

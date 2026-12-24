@@ -230,6 +230,33 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             },
         )
 
+    def test_a_configuration_whose_extends_is_empty_extends_nothing(self):
+        # a and b start as the two example files markdownlint 0.42.2 publishes do. The null before
+        # e's second extends does not hide it.
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": (
+                    '{\n\n  // Default state for all rules\n  "default": true,\n\n'
+                    '  // Path to configuration file to extend\n  "extends": null,\n\n'
+                    '  "MD013": false\n}\n'
+                ),
+                "b/.markdownlint.yaml": (
+                    "# Default state for all rules\ndefault: true\n\n"
+                    "# Path to configuration file to extend\nextends: null\n\nMD013: false\n"
+                ),
+                "c/.markdownlint.yaml": "extends:\nMD013: false\n",
+                "d/.markdownlint.yaml": "extends: ~\n",
+                "e/.markdownlint-cli2.jsonc": (
+                    '{"config": {"extends": null}, "overrides": [{"extends": "./x.cjs"}]}\n'
+                ),
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {"e/.markdownlint-cli2.jsonc": "extends ./x.cjs, which is not a JSON or YAML file"},
+        )
+
     def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
         # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
         # package after comments that hold quotes, and is refused.
