@@ -58,7 +58,9 @@ on:
         required: false
         default: dependabot[bot]
       max-title-length:
-        description: The longest a commit title may be, in characters, type, scope and emoji included.
+        description: >-
+          The longest a commit title may be, in characters, type, scope and emoji included: 1 or
+          more. To lift the limit, set a number no title reaches.
         type: number
         required: false
         default: 72
@@ -67,6 +69,7 @@ on:
           The longest a pull request title may be. The squash merge adds ' (#<number>)', so the
           title is also held to max-title-length less that suffix, whichever is lower: with the
           defaults, 65 characters up to pull request 999, and one fewer for each digit past three.
+          Both are 1 or more. To lift the limit, set both to a number no title reaches.
         type: number
         required: false
         default: 65
@@ -982,7 +985,7 @@ jobs:
           rules = ["types " + ", ".join(code(t) for t in sorted(types)),
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
-                   f"validation list {'required' if require_validation else 'off'}",
+                   f"validation list {'checked where the section is present' if require_validation else 'off'}",
                    f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
           exempt_shown = ", ".join(code(a) for a in sorted(exempt))
           facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",

@@ -209,7 +209,7 @@ class Validation(Described):
         result = self.lint(described())
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("- **Description:** passes\n", result.summary)
-        self.assertIn("validation list required", result.summary)
+        self.assertIn("validation list checked where the section is present", result.summary)
         self.assertNotIn("::warning", result.log)
 
     def test_a_description_without_validation_is_not_checked(self):
