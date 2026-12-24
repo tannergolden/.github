@@ -99,12 +99,16 @@ names, as the form's `A release`. A pre-release gets no post, since a candidate 
 `It is a pre-release, which gets no announcement.` A draft gets no post until it is published, which
 starts the run that posts it, and the summary says
 `It is a draft, which gets no announcement until it is published.` The post covers the pull requests
-merged since the previous published release that is not a pre-release. A promotion, labeled
-`type: release`, stands for the pull requests it carries, which the job finds from its commits. A
-first release has no release before it, so the job reads the commits up to its tag, up to five pages
-of 100. Where the history runs on past them, or a page fails to read, the post says it holds at
-least what it counted. GitHub lists at most 300 of the files a comparison changes, so a release
-with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
+merged since the previous published release that is not a pre-release. A promotion or a back-merge,
+labeled `type: release`, is no change of its own. Each commit it brings counts where the previous
+release does not hold it. One that was squashed by mistake stands for the pull requests it carries,
+which the job finds from its commits.
+
+A first release has no release before it, so the job reads the commits up to its tag, up to five
+pages of 100. Where the history runs on past them, or a later page fails to read, the post says it
+holds at least what it counted. Where the first page fails, the run does too, rather than post a
+release with no change in it. GitHub lists at most 300 of the files a comparison changes, so a
+release with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
 
 A pull request breaks compatibility when it carries `semver: major`, has a `!` before its title's
 colon, or has a breaking-change footer in its description. The job reads a description as

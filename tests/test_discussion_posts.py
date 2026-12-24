@@ -972,6 +972,59 @@ class ReleasePost(unittest.TestCase):
                 (made,) = fake.made("createDiscussion")
                 self.assertIn("It holds 3 changes", section(made["body"], "📢 Announcement"))
 
+    def test_a_back_merge_brings_no_change_an_earlier_release_shipped(self):
+        # v1.4.0 was a hotfix, #30, that a back-merge, #40, brought to Development after an older
+        # promotion, #20. The release holds one feature of its own, #31, and the promotion, #41.
+        # Each merge commit lists what it brought, the older releases' changes included.
+        merges = {n: pull(n, f"chore: 🔀 merge {n}", ["type: release"]) for n in (20, 40, 41)}
+        hotfix = pull(30, "security(api): 🔒 check the token", ["type: security"])
+        old = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        feature = pull(31, "feat(api): ✨ add a flag", ["type: feature"])
+        fake = self.fake(
+            discussion_url=None,
+            extra_routes={
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {
+                    "commits": [
+                        {"sha": f"sha{n}", "commit": {"message": "x"}, "parents": [{}] * parents}
+                        for n, parents in ((40, 2), (31, 1), (41, 2))
+                    ]
+                },
+                f"repos/{REPO}/pulls/40/commits": [
+                    {"sha": "sha20", "parents": [{}, {}]},
+                    {"sha": "sha30", "parents": [{}]},
+                ],
+                f"repos/{REPO}/pulls/41/commits": [
+                    {"sha": f"sha{n}", "parents": [{}]} for n in (12, 30, 31)
+                ],
+                **{
+                    f"repos/{REPO}/commits/{p['merge_commit_sha']}/pulls": [p]
+                    for p in (*merges.values(), hotfix, old, feature)
+                },
+            },
+        )
+        run(fake, "release", self.event())
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["title"], "🚀 v2.0.0 released: 1 feature")
+        self.assertIn(
+            "It holds 1 change since v1.4.0: 1 feature.", section(made["body"], "📢 Announcement")
+        )
+        self.assertEqual(section(made["body"], "🚦 Do Readers Need To Act?"), "No action is needed")
+        # Read by the page, a comparison gives every commit, not the newest 250.
+        self.assertIn(f"repos/{REPO}/compare/v1.4.0...v2.0.0?per_page=100", fake.reads)
+
+    def test_a_pull_request_with_no_merge_commit_stops_the_run(self):
+        # A later REST API version leaves the field out, so the script names the one it reads.
+        bare = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        del bare["merge_commit_sha"]
+        fake = self.fake(extra_routes={f"repos/{REPO}/commits/sha13/pulls": [bare]})
+        with self.assertRaisesRegex(RuntimeError, "#12 of sha13 with no merge_commit_sha"):
+            run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        api = posts.GitHub()
+        with mock.patch.object(api, "_gh", return_value="[[]]") as call:
+            api.get("repos/o/r/releases")
+        self.assertIn("X-GitHub-Api-Version: 2022-11-28", call.call_args.args)
+
     def test_the_post_compares_with_the_newest_of_the_earlier_releases(self):
         # Two stable releases came before, listed oldest first: the post compares with the newer.
         fake = self.fake()
@@ -2401,7 +2454,8 @@ class AddsValue(unittest.TestCase):
     @needs_yq
     def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
         # The first release's history is read up to five pages of 100 commits. When it goes on
-        # past them, or a page fails to read, the counts are of the commits read, not the total.
+        # past them, or a later page fails to read, the counts are of the commits read, not the
+        # total.
         history = f"repos/{REPO}/commits?sha=v2.0.0&per_page=100"
         for failed, read in ((None, 500), (2, 100)):
             with self.subTest(failed_page=failed):
@@ -2432,6 +2486,13 @@ class AddsValue(unittest.TestCase):
                     announcement,
                 )
                 self.assertNotIn(f"{history}&page=6", fake.reads)
+        # Without the first page, the post would hold no change, so the run stops instead.
+        release = ReleasePost("run")
+        fake = release.fake()
+        del fake.routes[f"repos/{REPO}/releases"][1:]
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(fake, "release", release.event())
+        self.assertEqual(fake.mutations, [])
 
     @needs_yq
     def test_the_summary_names_the_author_once_when_one_person_wrote_every_change(self):

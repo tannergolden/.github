@@ -397,8 +397,10 @@ class GitHub:
         ).stdout
 
     def get(self, path):
-        """One GET, every page of a list joined into one."""
-        pages = json.loads(self._gh("api", "--paginate", "--slurp", path))
+        """One GET, every page of a list joined into one. It names the REST API version it reads,
+        since a later one drops merge_commit_sha."""
+        version = "X-GitHub-Api-Version: 2022-11-28"
+        pages = json.loads(self._gh("api", "-H", version, "--paginate", "--slurp", path))
         if all(isinstance(page, list) for page in pages):
             return [item for page in pages for item in page]
         if all(isinstance(page, dict) and "items" in page for page in pages):
@@ -1190,29 +1192,38 @@ class Run:
     # Pull requests.
 
     def pulls_of(self, sha):
-        """The merged pull requests whose merge made commit SHA, looked up once: a release that
-        two promotions brought holds each change's commit three times, its own and in each
-        promotion's commits."""
+        """The merged pull requests whose merge made commit SHA, looked up once: a release holds
+        a change's commit again among the commits of each promotion that was squashed."""
         if sha not in self._pulls:
             pulls = self.api.get(f"repos/{self.repo}/commits/{sha}/pulls")
+            for pull in pulls:
+                if "merge_commit_sha" not in pull:
+                    raise RuntimeError(
+                        f"GitHub gave pull request #{pull.get('number')} of {sha} with no "
+                        "merge_commit_sha, so the changes in the release cannot be read."
+                    )
             self._pulls[sha] = [
-                p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha
+                p for p in pulls if p.get("merged_at") and p["merge_commit_sha"] == sha
             ]
         return self._pulls[sha]
 
-    def carried(self, pull, seen=None):
-        """The pull requests a merged pull request brings in: itself, or for a promotion, the
-        changes it carries, found from its commits."""
-        seen = set() if seen is None else seen
+    def carried(self, pull, commit, seen):
+        """The pull requests that the one whose merge made COMMIT brings in: itself, or for a
+        promotion that was squashed, the changes it carries, found from its commits. A promotion
+        or back-merge that landed as a merge commit adds none: each commit it brought is among
+        the release's own where it is new, and one the last release holds, such as a hotfix, is
+        not."""
         if pull["number"] in seen:
             return []
         seen.add(pull["number"])
         if "type: release" not in labels_of(pull):
             return [pull]
+        if len(commit.get("parents") or []) > 1:
+            return []
         found = []
-        for commit in self.api.get(f"repos/{self.repo}/pulls/{pull['number']}/commits"):
-            for inner in self.pulls_of(commit["sha"]):
-                found += self.carried(inner, seen)
+        for inner in self.api.get(f"repos/{self.repo}/pulls/{pull['number']}/commits"):
+            for brought in self.pulls_of(inner["sha"]):
+                found += self.carried(brought, inner, seen)
         return found
 
     def latest_release(self):
@@ -1244,7 +1255,10 @@ class Run:
         ]
         previous = earlier[0] if earlier else None
         if previous:
-            compare = self.api.get(f"repos/{self.repo}/compare/{previous['tag_name']}...{tag}")
+            # Asked for by the page, GitHub gives every commit, not only the newest 250.
+            compare = self.api.get(
+                f"repos/{self.repo}/compare/{previous['tag_name']}...{tag}?per_page=100"
+            )
             commits = compare.get("commits") or []
         else:
             commits, more = self.history(tag)
@@ -1252,7 +1266,7 @@ class Run:
         pulls, seen = [], set()
         for commit in commits:
             for pull in self.pulls_of(commit["sha"]):
-                pulls += self.carried(pull, seen)
+                pulls += self.carried(pull, commit, seen)
         messages = [c["commit"]["message"] for c in commits]
         values = self.release_values(release, previous, pulls, messages, compare)
         key = tag
@@ -1384,7 +1398,8 @@ class Run:
     def history(self, ref, pages=5):
         """The commits up to REF, newest first, a page of 100 at a time up to PAGES pages: the
         first release holds them all, and has no earlier release to compare with. Also whether
-        there may be more: when the pages run out, or one fails to read. Reading on would cost a
+        there may be more: when the pages run out, or a later one fails to read. The first must
+        read, since a post with no change in it would say so little. Reading on would cost a
         pull request lookup per commit, more than a long history can have within the token's
         1,000 requests an hour and the job's ten minutes, so the post says it holds at least
         these instead."""
@@ -1393,7 +1408,8 @@ class Run:
         # v1.0.0+build.5, would name no commit, and the post would list no change.
         sha = urllib.parse.quote(ref, safe="")
         for page in range(1, pages + 1):
-            batch = self.maybe(f"repos/{self.repo}/commits?sha={sha}&per_page=100&page={page}")
+            path = f"repos/{self.repo}/commits?sha={sha}&per_page=100&page={page}"
+            batch = self.api.first(path) if page == 1 else self.maybe(path)
             commits += batch or []
             if batch is None:
                 return commits, True
