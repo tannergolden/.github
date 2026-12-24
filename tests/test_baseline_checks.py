@@ -3,6 +3,7 @@ fixture repositories and a SHA-1 one, with a stand-in for Gitleaks that runs the
 runs, and the refs of the owner's .github that Workflow lint passes, with a stand-in for zizmor."""
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -833,8 +834,9 @@ class WorkflowLintPins(unittest.TestCase):
         Path(self.repo, ".github/actions/null").mkdir(parents=True)
         Path(self.repo, ".github/actions/null/action.yml").symlink_to(os.devnull)
         Path(workflows, "folder.yml").symlink_to("../actions")
-        with socket.socket(socket.AF_UNIX) as server:
-            server.bind(str(Path(workflows, "socket.yml")))
+        # Linux allows a socket's path 107 bytes, so it is bound by its name from inside the folder.
+        with socket.socket(socket.AF_UNIX) as server, contextlib.chdir(workflows):
+            server.bind("socket.yml")
         result, kept = self.lint()
         self.assertEqual(result.code, 0, result.log)
         self.assertNotIn("unread", self.saved)
