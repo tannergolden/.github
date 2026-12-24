@@ -119,12 +119,22 @@ Then copy each caller from this repository's caller of the same name:
 8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own. Where they differ from the default,
    `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
-   each job that calls a workflow that takes it: `baseline-checks`,
-   `pull-request-checks`, `pull-request-triage` and `dependency-review` in each caller, and
-   `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
-   `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
-   maintained, so it never deletes that branch either.
+   each job that calls a workflow that takes it: `baseline-checks`, `pull-request-checks`,
+   `pull-request-triage` and `dependency-review` in each caller, and `ci-failure` in the 📤 Push
+   caller and in each workflow of the repository's own. Pass `branch-cleanup` the list with
+   `Archived` added, the final branch of a repository no longer maintained, so it never deletes that
+   branch either. Two kinds of repository need more:
+   - **One that tags anywhere but on `Release` and `Preview`** also passes `release-branch` and
+     `prerelease-branch` to `release` and `pull-request-triage`, as
+     [Release's Calling It](Release.md#-calling-it) sets out.
+   - **One that promotes one branch into another** first takes up the four tiers that
+     [The Long-Lived Branches][long-lived] names, with `Development` as its default branch. Branch
+     flow passes a promotion only between them. GitHub deletes any other branch when its pull
+     request merges, since the rulesets guard only them and the default branch.
 9. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
+   Where more than one caller calls a workflow, pass an input in each of them, with the same value.
+   It counts only in the caller that passes it, so the ⏰ Schedule caller's run would undo what the
+   others set. `zizmor-online` is the exception, which only the ⏰ Schedule caller passes.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
    page before you copy one.
@@ -355,6 +365,7 @@ request that adds the callers, or before it:
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [names]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#names-in-the-actions-list
 [lint-test-build]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#lint-test--build
+[long-lived]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-the-long-lived-branches
 [ci-tracking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
 [actions-pins]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#actions-from-other-repositories
 [tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
