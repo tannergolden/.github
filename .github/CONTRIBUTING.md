@@ -101,8 +101,10 @@ write the changelog, so the format matters.
   was made, not only what it does.
 - **Breaking change**: a `!` before the title's colon, and a `BREAKING CHANGE:` footer saying what
   breaks.
-- **Footers**, in this order: `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:`
-  lines and your `Signed-off-by:`, in either order, last.
+- **Footers**, each on one line however long, with no blank line between them, in this order:
+  `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:` lines and your
+  `Signed-off-by:`, in either order, last. With a `BREAKING CHANGE:` footer, `git commit -s` puts a
+  blank line above your sign-off, so take it out.
 
 ### Before You Push
 
