@@ -13,7 +13,7 @@ WORKFLOW = "daily-upkeep.yml"
 SHOWN = "`` x](https://evil.example)|<img src=x>@someone` ``"
 IN_CELL = "`` x](https://evil.example)\\|<img src=x>@someone` ``"
 # HOSTILE as text() writes it: every character that could open a link, tag or mention escaped.
-WORDS = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+WORDS = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
 
 
 def only_as_code(summary):
