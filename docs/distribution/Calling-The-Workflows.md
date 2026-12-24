@@ -44,7 +44,14 @@ out: each accepts an object ID of 40 or 64 characters, so one path serves both.
 ## 📂 Adding The Callers
 
 A repository holds one caller for each kind of event, and each caller calls the workflows for that
-event. Copy each from this repository's caller of the same name:
+event.
+
+First choose the release to pin, as [Pinning Each Call](#-pinning-each-call) sets out, and open this
+page at its tag, in GitHub's branch menu. Its links then lead to that release's callers and pages.
+The default branch can hold an input no release has yet, or leave out a permission the release still
+asks for.
+
+Then copy each caller from this repository's caller of the same name:
 
 | Caller                 | File in the repository    | Copy from                                                                                    | Calls                                                                                                                                                                                                                                     |
 | :--------------------- | :------------------------ | :------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -302,13 +309,13 @@ request that adds the callers, or before it:
 
 ## 🧯 Troubleshooting
 
-| What you see                                                                                                      | Why                                                                                  | What to do                                                                                                 |
-| :---------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
-| ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                      | Merge the pull request that adds them, then run the settings workflow again                                |
-| ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks: …`                                | The caller skips some pull requests, so its check could wait forever                 | Run the caller on every pull request                                                                       |
-| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports, …`                        | A calling job was removed, or the run could not name every check, so it removed none | Remove the check from the ruleset                                                                          |
-| A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant                  | Grant what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
-| Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag        | Pin a release, as [Pinning A Release][pinning] sets out                                                    |
+| What you see                                                                                                      | Why                                                                                                              | What to do                                                                                                          |
+| :---------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------ |
+| ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                                                  | Merge the pull request that adds them, then run the settings workflow again                                         |
+| ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks: …`                                | The caller skips some pull requests, so its check could wait forever                                             | Run the caller on every pull request                                                                                |
+| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports, …`                        | A calling job was removed, or the run could not name every check, so it removed none                             | Remove the check from the ruleset                                                                                   |
+| A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant, or no longer takes an input the call passes | Grant and pass what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
+| Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag                                    | Pin a release, as [Pinning A Release][pinning] sets out                                                             |
 
 ---
 
