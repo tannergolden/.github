@@ -52,11 +52,15 @@ repository's open pull requests and the commit the branch points to. It writes n
 deletion and its run summary.
 
 Every closed pull request runs the job, merged or not, so its check passes rather than shows as
-skipped. The exception is a close made with a workflow run's own token, which starts no run. That
-is how the Stale job of [Daily Upkeep](Daily-Upkeep.md#stale) closes a pull request that waited on
-its author, so its branch stays, as [Keeping Branches Clean][keeping] allows for a pull request
-closed as stale. Its author can reopen the pull request and carry on. On any other event, the job
-is skipped.
+skipped. On any other event, the job is skipped. In two cases GitHub starts no run, so the branch
+stays:
+
+- **The pull request conflicts with its base as it closes.** Delete its branch by hand, with
+  **Delete branch** on the pull request.
+- **A workflow run closes it with its own token.** That is how the Stale job of
+  [Daily Upkeep](Daily-Upkeep.md#stale) closes a pull request that waited on its author, and
+  [Keeping Branches Clean][keeping] lets the branch of one closed as stale stay. Its author can
+  reopen the pull request and carry on.
 
 The step works through these rules in order, and the first that applies ends the job. Each leaves
 the branch where it is, and names its outcome in the summary's heading:
@@ -187,6 +191,7 @@ jobs:
 | `<branch>: deleting it failed: <answer>`       | The deletion failed with an answer other than a 404 or a 422, such as a 403 or a 502, which does not show whether the branch went. The job fails, and the summary says `deletion failed`             | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
 | `<branch> stays: deleting it failed: <answer>` | GitHub answered the deletion with a 422 other than `Reference does not exist`: it will not delete the branch, and its answer says why. The job passes, and the summary says `deletion refused, kept` | Read why in GitHub's answer. If the repository keeps the branch, add it to the caller's `long-lived-branches`, keeping the branches the default names. Otherwise fix the cause and run the job again |
 | `gh api <call> failed: <answer>`               | Listing the repository's open pull requests failed, so the job decided nothing, and the branch stays. The job fails, and the summary says `could not finish` and `The call <call> failed: <answer>`  | Read GitHub's answer in the error, fix its cause, and run the job again                                                                                                                              |
+| No run shows, and the branch stays             | The pull request conflicted with its base as it closed, or a workflow run closed it with its own token, as the Stale job does. GitHub starts no run for either                                       | After a conflict, use **Delete branch** on the pull request. Leave the branch of one closed as stale, so its author can carry on                                                                     |
 | The job shows as skipped                       | A caller ran it on an event other than a pull request closing                                                                                                                                        | Call it only from the 🏁 Pull Request Closed caller, on `pull_request` `closed`                                                                                                                      |
 
 ---
