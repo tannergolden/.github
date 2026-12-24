@@ -21,14 +21,7 @@ OURS = ("Integration", "Preview", "Release", "Experimental", "Release tags")
 
 def remove_routes():
     routes = base_routes()
-    names = OURS + ("Mine",)
-    routes["rulesets"] = (
-        200,
-        [
-            {"id": n, "name": name, "target": "branch", "rules": []}
-            for n, name in enumerate(names, 1)
-        ],
-    )
+    routes["rulesets"] = (200, in_line_rulesets() + [{"id": 6, "name": "Mine", "rules": []}])
     return routes
 
 
@@ -423,9 +416,14 @@ class RemoveRulesets(unittest.TestCase):
         account = Account(routes=remove_routes())
         run_main(m, account)
         read = sorted({path for _, path, _ in account.fake.calls})
+        # Each of the four rulesets is read, for the branches it guards.
         self.assertEqual(
             read,
-            [f"repos/{OWNER}/a", f"repos/{OWNER}/a/rulesets?includes_parents=false&per_page=100"],
+            [
+                f"repos/{OWNER}/a",
+                *(f"repos/{OWNER}/a/rulesets/{number}" for number in range(1, 5)),
+                f"repos/{OWNER}/a/rulesets?includes_parents=false&per_page=100",
+            ],
         )
 
     def test_applying_deletes_only_those_four(self):
@@ -440,6 +438,46 @@ class RemoveRulesets(unittest.TestCase):
         self.assertEqual({meth for meth, _ in account.fake.writes()}, {"DELETE"})
         self.assertEqual(summary.count("- Did delete ruleset"), 4)
         self.assertEqual(code, 0)
+
+    def test_a_ruleset_of_the_repository_s_own_under_one_of_the_names_stays(self):
+        # It guards none of the branches the run's does. One that cannot be read may be either.
+        m = load(repositories="a", remove=True, apply=True)
+        routes = remove_routes()
+        release = routes["rulesets"][1][2]
+        release["conditions"]["ref_name"]["include"] = ["refs/heads/release/*"]
+        code, summary, _ = run_main(m, Account(routes=routes))
+        said = (
+            "- ⚠️ ruleset 'Release' names none of the branches or tags the run's own of that name "
+            "does, so a removal leaves it: delete it by hand if nothing needs it\n"
+        )
+        self.assertIn(said, summary)
+        self.assertNotIn("delete ruleset 'Release'", summary)
+        self.assertEqual(summary.count("- Did delete ruleset"), 3)
+        self.assertEqual(code, 0)
+        # Alone, it is still one the summary speaks of, in either mode.
+        for apply in (False, True):
+            routes["rulesets"] = (200, [release])
+            alone = Account(routes=routes)
+            m = load(repositories="a", remove=True, apply=apply)
+            code, summary, _ = run_main(m, alone)
+            self.assertIn(said, summary)
+            self.assertNotIn("Holds none", summary)
+            self.assertEqual((alone.fake.writes(), code), ([], 0))
+        account = Account(routes=remove_routes())
+        get = account.fake.get
+
+        def fail_preview(path, accept=None):
+            if path.endswith("/rulesets/2"):
+                return 502, {"message": "Server Error"}
+            return get(path, accept)
+
+        account.fake.get = fail_preview
+        code, summary, _ = run_main(m, account)
+        self.assertIn(
+            "- ❌ could not read ruleset 'Preview', so it stays: 502 Server Error\n", summary
+        )
+        self.assertEqual(summary.count("- Did delete ruleset"), 3)
+        self.assertEqual(code, 1)
 
     def test_a_repository_with_none_of_them_says_so(self):
         m = load(repositories="a", remove=True)

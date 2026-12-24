@@ -746,14 +746,14 @@ class Repository:
         return self.ruleset_answer
 
     def set_up_before(self):
-        """Whether an earlier run set the repository up, told by the rulesets it leaves; None when
-        they cannot be read, which rulesets() reports."""
+        """Whether an earlier run set the repository up, told by the last ruleset it makes, Release
+        tags, which a removal leaves; None when the list cannot be read, which rulesets() reports.
+        The other names are ones a repository can have given a ruleset of its own."""
         if self.set_up is None:
             status, listed = self.listed_rulesets()
             if status != 200 or not isinstance(listed, list):
                 return None
-            ours = {r["name"] for r in desired_rulesets([], 1, False)}
-            self.set_up = any(item.get("name") in ours for item in listed)
+            self.set_up = any(item.get("name") == SET_UP_MARKER for item in listed)
         return self.set_up
 
     def keep_open(self, what):
@@ -1486,7 +1486,9 @@ class Repository:
             self.note(
                 "classic branch protection still holds "
                 + self.named(classic, "branch", "branches")
-                + ": convert it to a ruleset, then delete it (Branch Protection)"
+                + ": once an apply has made the rulesets, move any demand of the repository's own "
+                "into them and delete it on each branch they hold, and convert it to a ruleset "
+                "only on another branch (Branch Protection)"
             )
         if unchecked:
             self.note(
@@ -1509,8 +1511,55 @@ class Repository:
             return  # an error says CodeQL default setup could not be read
         archiving = self.repo["default_branch"] == "Archived"
         signatures_noted = unnamed_noted = False
-        for want in desired_rulesets(checks, maintainers, codeql):
+        desired = desired_rulesets(checks, maintainers, codeql)
+        # The run knows its rulesets by name and by the branches or tags they name. GitHub applies
+        # every active ruleset of a branch at once, so one the run did not make can still block a
+        # branch the run's own hold. It stays, and a note says so on each run.
+        ours = {want["name"] for want in desired}
+        default = f"refs/heads/{self.repo['default_branch']}"
+        guards = {want["name"]: named_refs(want, default) for want in desired}
+        taken = {
+            name
+            for name, refs in guards.items()
+            if name in existing and not named_refs(existing[name], default) & refs
+        }
+        held = {r for refs in guards.values() for r in refs if r.startswith("refs/heads/")}
+        for name in sorted((existing.keys() - ours) | taken):
+            other = existing[name]
+            # One that holds only other branches, such as gh-pages or release/*, is no concern of
+            # the run's.
+            active = (other.get("target"), other.get("enforcement")) == ("branch", "active")
+            beside = active and holds(other, held, default)
+            if not beside and name not in taken:
+                continue
+            # A private repository's own rulesets are its own, so its note names none but one that
+            # holds one of the run's names.
+            which = f"ruleset '{name}'" if self.public or name in taken else "a ruleset of its own"
+            said = []
+            stale = stale_checks(other, self.reported) if beside else []
+            if stale:
+                said.append(
+                    f"requires {self.named(stale, 'check', 'checks')}, which no workflow on the "
+                    "default branch reports, so a pull request waits on it"
+                )
+            # One line gives one cure, so a ruleset under one of the run's names gets this alone.
+            if name in taken:
+                said.append(
+                    "names none of the branches or tags the run's own of that name does, so the "
+                    "run leaves it and makes none: rename it"
+                    + (", or delete it where the run's would replace it" if beside else "")
+                    + ", then run again"
+                )
+            else:
+                said.append(
+                    "applies beside the run's own on each branch both hold, the stricter rule "
+                    "winning: delete it where the run's replace it"
+                )
+            self.note(f"{which} {', and '.join(said)}")
+        for want in desired:
             have = existing.get(want["name"])
+            if want["name"] in taken:
+                continue  # the repository's own, under the run's name, as a note says
             if archiving and want["name"] in ARCHIVE_DISABLED:
                 # Branch Protection's archive steps disable these before the default moves.
                 if have is not None and have.get("enforcement") != "active":
@@ -1609,15 +1658,37 @@ class Repository:
                     )
 
     def remove_rulesets(self):
-        """Delete the rulesets the run creates, by name, and leave a repository's own ones. Release
-        tags stays, so set_up_before() still finds a ruleset of the run's."""
+        """Delete the rulesets the run creates, by name, and leave a repository's own ones, with a
+        note on one that has such a name but guards only other branches. Release tags stays, so
+        set_up_before() still finds it."""
         status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
         if status != 200:
             self.error(f"could not read rulesets: {status} {self.redact(message(listed))}")
             return
-        ours = {r["name"] for r in desired_rulesets([], 1, False)} - {SET_UP_MARKER}
+        default = f"refs/heads/{self.repo['default_branch']}"
+        ours = {
+            want["name"]: named_refs(want, default)
+            for want in desired_rulesets([], 1, False)
+            if want["name"] != SET_UP_MARKER
+        }
         for item in listed:
             if item.get("name") in ours:
+                status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
+                if status not in (200, 404):
+                    # Whether it is the run's own is unknown, so it stays.
+                    self.error(
+                        f"could not read ruleset '{item['name']}', so it stays: {status} "
+                        f"{self.redact(message(full))}"
+                    )
+                if status != 200:
+                    continue  # deleted since the list, where the answer is a 404
+                if not named_refs(full, default) & ours[item["name"]]:
+                    self.note(
+                        f"ruleset '{item['name']}' names none of the branches or tags the run's "
+                        "own of that name does, so a removal leaves it: delete it by hand if "
+                        "nothing needs it"
+                    )
+                    continue
                 self.change(
                     f"delete ruleset '{item['name']}'",
                     "DELETE",
@@ -1905,6 +1976,34 @@ def desired_rulesets(checks, maintainers, codeql):
             ],
         },
     ]
+
+
+def named_refs(ruleset, default, part="include"):
+    """The refs RULESET names, as it writes them, among those it includes or, by PART, excludes. The
+    default branch comes as DEFAULT, its ref, by whichever of its two names the ruleset has it."""
+    named = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get(part) or []
+    return {default if ref == "~DEFAULT_BRANCH" else ref for ref in named}
+
+
+def holds(ruleset, refs, default):
+    """Whether RULESET holds one of the branches REFS, where DEFAULT is the default branch."""
+
+    def matched(ref, part):
+        return any(
+            pattern == "~ALL"
+            # As GitHub's fnmatch reads a pattern: a * stops at a slash, and **/ stands for any
+            # number of folders.
+            or re.fullmatch(
+                re.escape(pattern)
+                .replace(r"\*\*/", "(?:.*/)?")
+                .replace(r"\*", "[^/]*")
+                .replace(r"\?", "[^/]"),
+                ref,
+            )
+            for pattern in named_refs(ruleset, default, part)
+        )
+
+    return any(matched(ref, "include") and not matched(ref, "exclude") for ref in refs)
 
 
 def merge_ruleset(have, want, keep_reviews=False):

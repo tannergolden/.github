@@ -318,6 +318,13 @@ STALE = (
     "other app reports it (Branch Protection)"
 )
 
+# What the run says to do about classic branch protection, after the branches it holds.
+CLASSIC = (
+    "once an apply has made the rulesets, move any demand of the repository's own into them and "
+    "delete it on each branch they hold, and convert it to a ruleset only on another branch "
+    "(Branch Protection)"
+)
+
 
 def branch_protection(checks=(), maintainers=1, codeql=True):
     """Branch Protection's five rulesets, as the run sends them to a repository whose workflows

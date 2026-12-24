@@ -87,7 +87,7 @@ environment allows, so no pull request's run can read it.
 | Report what differs         | Every area below  | Nothing: the summary says what applying would change                 |
 | Apply the settings          | Every area below  | Whatever differs, and the summary says what it did                   |
 | List the rulesets to remove | Only the rulesets | Nothing: the summary lists the rulesets a removal would delete       |
-| Remove the rulesets         | Only the rulesets | Deletes the rulesets it creates, all but Release tags, found by name |
+| Remove the rulesets         | Only the rulesets | Deletes its rulesets but Release tags, found by name and by branches |
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
@@ -110,7 +110,14 @@ visibility: take the label from a report made just before.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
   repository creates its rulesets again. The removal leaves Release tags, which guards only version
   tags, so that run can still tell the repository was set up, and leaves who may open issues and
-  pull requests as the owner set it. A removal deletes no ruleset of the repository's own.
+  pull requests as the owner set it. A removal deletes no ruleset of the repository's own. It notes
+  one that has one of the run's names but none of the branches the run's own of that name guards.
+- **Rename a ruleset of the repository's own that has one of the run's names** before the first run:
+  `Integration`, `Preview`, `Release`, `Experimental` or `Release tags`. Where it names one of the
+  branches or tags the run's own does, the run takes it as its own. The default branch counts by
+  its own name too. Where it names only others, the run leaves it, says so, and makes none by that
+  name until it is renamed. It does the same where the ruleset holds the branches by `~ALL` or a
+  pattern such as `refs/heads/Re*`.
 
 ---
 
@@ -140,8 +147,8 @@ Where a setting depends on the repository, the run reads it from the repository:
   answers the same for a private wiki with no pages as for one the token cannot read, so the run
   turns a private wiki off only once it has read another private wiki earlier in the run.
 - **Who may open issues and pull requests.** The first run on a repository limits both to
-  collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
-  opening to everyone as the owner's, made by hand, and leaves it with a note.
+  collaborators. Its Release tags ruleset shows that a run has set the repository up. From then on,
+  the run takes an opening to everyone as the owner's, made by hand, and leaves it with a note.
 - **Outside actions** that the default branch's workflows already use are allowed, each by its full
   path and `@*`, such as `gradle/actions/setup-gradle@*`. So are those that the repository's own
   composite actions call, at any depth. The run cannot see an action that an outside action or
@@ -229,6 +236,15 @@ into its branch merges, as [Branch Protection][branch-protection] sets out. Swap
 every other pull request into that branch, a hotfix into `Release` included. Remove a check only
 where its job is gone and no other app reports it.
 
+GitHub applies every active ruleset of a branch at once, and the stricter rule wins. So the run
+names each other active ruleset that holds a branch its own hold, with any check it requires that no
+job reports. It never changes one: delete it where the run's own replace it.
+
+The run also names each branch that keeps classic branch protection. Once an apply has made the
+rulesets, delete that protection on each branch they hold. First add to the run's ruleset any demand
+worth keeping, such as a required check of the repository's own. Convert it to a ruleset only on
+another branch.
+
 A step can also create a check run through the API, such as a test reporter's. GitHub's
 [troubleshooting page][gh-required-checks] warns that one a step creates with `GITHUB_TOKEN` can
 stay `Expected`, since a required check counts only each workflow's latest check suite: to require
@@ -309,6 +325,7 @@ This repository's run logs are public, so the summary and the log name a private
 | A run fails, as GitHub says an action 'is not allowed in' the repository           | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
 | `❌ could not read … from <repository> at …`                                       | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to the tag of a `.github` release that holds the workflow |
 | `❌ could not read rulesets, so they stay as they are`                             | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
+| `❌ could not read ruleset '…', so it stays: …`                                    | A removal could not tell whether the ruleset is the run's own          | Run it again                                                                            |
 | `❌ could not count maintainers, so the rulesets stay as they are`                 | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |
 | `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`          | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                |
 | `❌ could not read CodeQL default setup, so the rulesets stay as they are`         | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                                   |
@@ -316,7 +333,9 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks: …` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
 | `⚠️ … whose checks the run cannot name, so no ruleset requires them: …`            | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them            |
 | `⚠️ …, so no ruleset requires it: name it after its ID, …`                         | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it                   |
-| `⚠️ classic branch protection still holds …`                                       | A branch keeps its classic protection beside the rulesets              | Convert it to a ruleset, then delete it, as Branch Protection sets out                  |
+| `⚠️ classic branch protection still holds …`                                       | A branch keeps its classic protection beside the rulesets              | Delete it where the rulesets hold the branch, as [set out above](#required-checks)      |
+| `⚠️ … applies beside the run's own on each branch both hold, …`                    | Another active ruleset holds a branch the run's own hold               | Delete it where the run's own replace it, or keep both                                  |
+| `⚠️ ruleset '…' names none of the branches or tags the run's own …`                | It has one of the run's names, but guards other branches or tags       | Rename it, as [Running It](#-running-it) says, then run again                           |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`    | Its job is renamed or gone, or another app reports it                  | After a rename, swap it as Required Checks says. Remove it only if its job is gone      |
 | `⚠️ … reports a check under a name the run cannot work out, …`                     | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
 | `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`                | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |

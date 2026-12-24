@@ -6,7 +6,7 @@ its classic protection, which answers 404 where only rulesets hold it.
 
 import unittest
 
-from fake_api import Fake, area, base_routes, load, repo
+from fake_api import CLASSIC, Fake, area, base_routes, load, repo
 
 
 class ClassicProtection(unittest.TestCase):
@@ -32,10 +32,7 @@ class ClassicProtection(unittest.TestCase):
         )
         self.assertEqual(
             notes,
-            [
-                "classic branch protection still holds Development, hotfix/x: convert it to a "
-                "ruleset, then delete it (Branch Protection)"
-            ],
+            [f"classic branch protection still holds Development, hotfix/x: {CLASSIC}"],
         )
 
     def test_a_branch_name_with_a_slash_is_quoted(self):
@@ -69,8 +66,7 @@ class ClassicProtection(unittest.TestCase):
                 self.assertEqual(
                     [n for n in run.notes if "classic" in n],
                     [
-                        f"classic branch protection still holds {held}: convert it to a ruleset, "
-                        "then delete it (Branch Protection)",
+                        f"classic branch protection still holds {held}: {CLASSIC}",
                         f"could not check {said} for classic branch protection (502 Server Error)",
                     ],
                 )

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fake_api import (
+    CLASSIC,
     DEFAULT_BRANCH,
     DOT_GITHUB,
     MERGE_OPTIONS,
@@ -349,7 +350,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_once_set_up_pull_requests_opened_by_hand_stay_open(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Integration")
+        routes["rulesets"] = ruleset_listing("Integration", "Release tags")
         run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
@@ -390,7 +391,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_once_set_up_issues_opened_by_hand_stay_open(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Mine", "Release")
+        routes["rulesets"] = ruleset_listing("Mine", "Release tags")
         run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, [])
         self.assertIn(
@@ -420,9 +421,10 @@ class WhoMayOpen(unittest.TestCase):
         )
 
     def test_a_ruleset_of_the_repository_s_own_does_not_count_as_set_up(self):
+        # Nor does one under a name the run gives its own, but for the last one it makes.
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Mine")
+        routes["rulesets"] = ruleset_listing("Mine", "Release")
         run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, ["Would let only collaborators open issues"])
 
@@ -1259,11 +1261,7 @@ class PrivateNames(unittest.TestCase):
                     routes[f"branches/{name.replace('/', '%2F')}/protection"] = (200, {"url": "x"})
                 run = self.private(routes)
                 run.rulesets()
-                self.assertIn(
-                    f"classic branch protection still holds {said}: convert it to a ruleset, "
-                    "then delete it (Branch Protection)",
-                    run.notes,
-                )
+                self.assertIn(f"classic branch protection still holds {said}: {CLASSIC}", run.notes)
                 self.assertFalse(any("hotfix" in note for note in run.notes), run.notes)
 
     def test_a_stale_check_gives_how_many_checks(self):
