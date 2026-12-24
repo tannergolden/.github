@@ -7,8 +7,10 @@ where a later reader finds why: write it for them as much as for the reviewer. A
 request is laid out in the same sections, so each one asks only for what a person or a bot can
 answer.
 
-- Answer every section in prose. Where one does not apply, write "None" and say why, rather than
-  deleting it. Footers is the one exception: delete it when it holds no line.
+- Answer every section in the shape its comment gives. Where one does not apply, write "None" and
+  say why, rather than deleting it. Two differ. Validation always keeps its list and its last
+  line, such as "- Not run: the tests, since only a comment changed" and "Not verified: nothing."
+  Footers goes when it holds no line.
 - The title follows Conventional Commits: `type(scope): emoji subject`, with a `!` right before
   the colon for a breaking change. It names the change in the labels, the history and the release
   notes, so make it accurate.
