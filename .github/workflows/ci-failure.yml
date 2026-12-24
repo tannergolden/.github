@@ -41,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
           WORKFLOW: ${{ github.workflow }}
@@ -57,6 +58,7 @@ jobs:
           repo, branch, workflow = os.environ["REPOSITORY"], os.environ["BRANCH"], os.environ["WORKFLOW"]
           server, sha = os.environ["SERVER"], os.environ["SHA"]
           run_url = f"{server}/{repo}/actions/runs/{os.environ['RUN_ID']}"
+          run_link = f"[run {os.environ['RUN_NUMBER']}]({run_url})"  # names_this_run() looks for its address
           title = f"{workflow} is failing on {branch}"
           bot = "github-actions[bot]"  # the account the run's token opens and comments on issues as
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
@@ -216,11 +218,11 @@ jobs:
                       lead = f"{link} already names this run, so it gets no second comment."
                   else:
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/comments",
-                         "-f", f"body=It failed again at {sha}, in [this run]({run_url}):\n\n{names}\n")
+                         "-f", f"body=It failed again at {sha}, in {run_link}:\n\n{names}\n")
                       print(f"#{number}: added this failed run.")
                       lead = f"Added this run to {link}, which tracks the failure."
               else:
-                  body = (f"{workflow} failed on {code(branch)} at {sha}, in [this run]({run_url}).\n\n"
+                  body = (f"{workflow} failed on {code(branch)} at {sha}, in {run_link}.\n\n"
                           f"The jobs that failed:\n\n{names}\n\n"
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
@@ -244,7 +246,7 @@ jobs:
                   for issue in tracking:
                       gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
                          "-f", f"body={workflow} passes on {code(branch)} at {sha} only on a re-run, attempt {attempt} "
-                               f"of [this run]({run_url}). The same commit failed before, so a check may be flaky. "
+                               f"of {run_link}. The same commit failed before, so a check may be flaky. "
                                "A re-run never fixes a failed check, so this issue stays open.")
                       print(f"#{issue['number']}: left open, since this commit passes only on a re-run.")
                       kept.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
@@ -255,7 +257,7 @@ jobs:
               closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
-                     "-f", f"body={workflow} passes again on {code(branch)} at {sha}, in [this run]({run_url}).")
+                     "-f", f"body={workflow} passes again on {code(branch)} at {sha}, in {run_link}.")
                   gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
                   print(f"#{issue['number']}: closed, since the branch passes again.")
                   closed.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")

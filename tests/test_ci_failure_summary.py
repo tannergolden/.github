@@ -11,6 +11,7 @@ SHA = "c" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
     "RUN_ID": "1",
+    "RUN_NUMBER": "41",
     "RUN_ATTEMPT": "1",
     "CHECK_RUN_ID": "7",
     "WORKFLOW": "📤 Push",

@@ -80,9 +80,9 @@ name, such as 📤 Push. An issue or pull request anyone else opens with that ti
 When the label `failure-label` names exists, it lists only the open issues that carry it. When the
 label is missing, the issue it opens has none, so it lists every open issue. Then:
 
-- **On a failure with no issue open**, it opens one. The issue names the commit, links the run,
-  lists the jobs that failed, and says it closes when the branch passes again. It carries the label
-  `failure-label` names, if the repository has that label.
+- **On a failure with no issue open**, it opens one. The issue names the commit, links the run by
+  its number, lists the jobs that failed, and says it closes when the branch passes again. It
+  carries the label `failure-label` names, if the repository has that label.
 - **On a failure with the issue open**, it comments `It failed again at <sha>`, with a link to the
   run and the jobs that failed. A re-run finds its run's link already in the issue, or in a comment
   the job wrote on it, and adds no second one. A link to the run in anyone else's comment does not

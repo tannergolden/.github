@@ -10,6 +10,7 @@ from fake_gh import route, run, step
 ENV = {
     "REPOSITORY": "owner/repo",
     "RUN_ID": "100",
+    "RUN_NUMBER": "41",
     "RUN_ATTEMPT": "1",
     "CHECK_RUN_ID": "7",
     "WORKFLOW": "Push",
@@ -272,7 +273,7 @@ class CIFailure(unittest.TestCase):
         }
         flaky = (
             f"body=Push passes on `Development` at {ENV['SHA']} only on a re-run, attempt 2 of "
-            f"[this run]({RUN}). The same commit failed before, so a check may be flaky. A re-run "
+            f"[run 41]({RUN}). The same commit failed before, so a check may be flaky. A re-run "
             "never fixes a failed check, so this issue stays open."
         )
         for case, (attempt, body, comments, kept) in cases.items():
@@ -427,7 +428,7 @@ class CIFailure(unittest.TestCase):
         exists, which the next run's search asks for. Without the label, it sends none."""
         failed = job(8, "baseline-checks / Gitleaks", "failure")
         body = (
-            f"body=Push failed on `Development` at {ENV['SHA']}, in [this run]({RUN}).\n\n"
+            f"body=Push failed on `Development` at {ENV['SHA']}, in [run 41]({RUN}).\n\n"
             "The jobs that failed:\n\n- `baseline-checks / Gitleaks`\n\n"
             "A failed check on a long-lived branch comes before any other work: whoever merged the "
             "change fixes it or reverts it. This issue closes when the branch passes again.\n"
@@ -450,15 +451,19 @@ class CIFailure(unittest.TestCase):
         with self.subTest("failed"):
             result = self.track([failed], issues=[issue(3), issue(4)])
             self.assertEqual(result.code, 0, result.log)
-            self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues/3/comments")), 1)
+            again = (
+                f"body=It failed again at {ENV['SHA']}, in [run 41]({RUN}):\n\n"
+                "- `baseline-checks / Gitleaks`\n"
+            )
+            self.assertEqual(
+                fields(result, "POST", "repos/owner/repo/issues/3/comments"), [[again]]
+            )
             self.assertEqual(fields(result, "POST", "repos/owner/repo/issues/4/comments"), [])
             self.assertEqual(fields(result, "POST", "repos/owner/repo/issues"), [])
         with self.subTest("passed"):
             result = self.track([PASSED], issues=[issue(3), issue(4)])
             self.assertEqual(result.code, 0, result.log)
-            passes = (
-                f"body=Push passes again on `Development` at {ENV['SHA']}, in [this run]({RUN})."
-            )
+            passes = f"body=Push passes again on `Development` at {ENV['SHA']}, in [run 41]({RUN})."
             for number in (3, 4):
                 path = f"repos/owner/repo/issues/{number}"
                 self.assertEqual(fields(result, "POST", f"{path}/comments"), [[passes]])
