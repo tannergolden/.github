@@ -112,6 +112,9 @@ visibility: take the label from a report made just before.
   tags, so that run can still tell the repository was set up, and leaves who may open issues and
   pull requests as the owner set it. A removal deletes no ruleset of the repository's own. It notes
   one that has one of the run's names but none of the branches the run's own of that name guards.
+- **After a removal, apply the settings again before a promotion merges.** With no ruleset to stop
+  it, GitHub's automatic deletion takes `Preview` or `Experimental` once a promotion from it merges.
+  Or turn that deletion off first, or restore the branch from the promotion's pull request.
 - **Rename a ruleset of the repository's own that has one of the run's names** before the first run:
   `Integration`, `Preview`, `Release`, `Experimental` or `Release tags`. Where it names one of the
   branches or tags the run's own does, the run takes it as its own. The default branch counts by
@@ -260,7 +263,8 @@ Where GitHub answers the list of rulesets, one of them, the list of collaborator
 setup with an error, the run reports it and leaves the rulesets as they are. These failures are
 notes instead:
 
-- A private repository's 403 for its rulesets, since GitHub Free gives it none.
+- A private repository's 403 for its rulesets, since GitHub Free gives it none. GitHub then deletes
+  `Preview` or `Experimental` when a promotion from it merges, as after a removal.
 - A 403 or 404 for the collaborators, which leaves the count unknown: a ruleset the run creates gets
   one maintainer's reviews, and an existing one keeps its own.
 - A failed check for classic branch protection, since the run only reports what that check finds.

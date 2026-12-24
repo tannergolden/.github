@@ -215,9 +215,15 @@ class RulesetsInLine(unittest.TestCase):
         routes["rulesets"] = (403, {"message": "Upgrade to GitHub Pro"})
         run = area(self.m, Fake(routes), repo(public=False), "rulesets")
         self.assertEqual(run.changes, [])
-        self.assertEqual(len(run.notes), 1)
-        self.assertTrue(
-            run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
+        # No ruleset keeps automatic deletion from taking a promotion's branch, so the note says so.
+        self.assertEqual(
+            run.notes,
+            [
+                "could not read rulesets (403 Upgrade to GitHub Pro); a private repository needs "
+                "GitHub Pro for them, and follows Branch Protection without enforcement, so "
+                "GitHub deletes Preview or Experimental when a promotion from it merges: restore "
+                "the branch from its pull request"
+            ],
         )
 
     def test_a_failed_list_of_rulesets_is_an_error_and_changes_nothing(self):

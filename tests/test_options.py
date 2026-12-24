@@ -407,6 +407,13 @@ class RemoveRulesets(unittest.TestCase):
         self.assertNotIn("ruleset 'Release tags'", summary)
         self.assertNotIn("Mine", summary)
         self.assertIn("Removing the rulesets this workflow creates, except Release tags", summary)
+        # Automatic deletion stays on, and those rulesets kept it from taking a promotion's branch.
+        self.assertIn(
+            "Without them, GitHub deletes Preview or Experimental when a promotion from it merges: "
+            "first apply the settings again or turn off its automatic deletion, or restore the "
+            "branch from its pull request.\n",
+            summary,
+        )
         self.assertNotIn("Set by hand", summary)
         self.assertEqual(account.fake.writes(), [])
         self.assertEqual(code, 0)

@@ -1446,7 +1446,8 @@ class Repository:
             self.note(
                 f"could not read rulesets ({status} {self.redact(message(listed))}); a private "
                 "repository needs GitHub Pro for them, and follows Branch Protection without "
-                "enforcement"
+                "enforcement, so GitHub deletes Preview or Experimental when a promotion from it "
+                "merges: restore the branch from its pull request"
             )
             return
         unread = "could not read rulesets, so they stay as they are"
@@ -2252,6 +2253,9 @@ def main():
         out.write(
             f"Removing the rulesets this workflow creates, except {SET_UP_MARKER}, which shows the "
             "next run that the repository was set up: no other setting is read or changed.\n\n"
+            "Without them, GitHub deletes Preview or Experimental when a promotion from it merges: "
+            "first apply the settings again or turn off its automatic deletion, or restore the "
+            "branch from its pull request.\n\n"
         )
     if REPOSITORIES:
         out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
