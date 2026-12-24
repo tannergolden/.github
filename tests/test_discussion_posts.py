@@ -527,7 +527,7 @@ class ReleasePost(unittest.TestCase):
         self.assertTrue(action.startswith("Before you update to v2.0.0:"))
         links = section(body, "🔗 Links")
         self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
-        self.assertIn(f"- Release and its notes: {SERVER}/{REPO}/releases/tag/v2.0.0", links)
+        self.assertIn(f"- [Release and its notes]({SERVER}/{REPO}/releases/tag/v2.0.0)", links)
         self.assertNotIn("#12", links)
         self.assertNotIn("#20", links)
         self.assertIn("<!-- discussion-posts: release v2.0.0 -->", body)
@@ -1519,7 +1519,7 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("[person12](https://github.com/person12)", message)
         # Only the General form's fields that fit a report: not an event's date and place, and
         # not the promises the form asks of a person posting.
-        self.assertIn("### 🔗 Links\n\n- Changes merged: ", made["body"])
+        self.assertIn("### 🔗 Links\n\n- [Changes merged](", made["body"])
         self.assertNotIn("📍 When & Where", made["body"])
         self.assertNotIn("☑️ Before You Post", made["body"])
         self.assertNotIn("_No response_", made["body"])
@@ -2335,6 +2335,27 @@ class FollowsTheForms(unittest.TestCase):
         for kind, (slug, body) in zip(kinds, bodies, strict=True):
             follows(self, body, slug, self.LEFT_OUT[kind])
 
+    def test_each_group_has_a_heading_and_each_link_a_name(self):
+        _, listing = ReleasePost("run").post(
+            pull(12, "feat: ✨ x"), pull(13, "fix: 🐛 y"), notes=""
+        )
+        fake = rich(MonthlySummary("run").fake([pull(12, "feat: ✨ x")], opened=2, closed=1))
+        milestone = {"title": "v2", "html_url": f"{SERVER}/{REPO}/milestone/1", "open_issues": 1}
+        coming = dict(pull(50, "feat: ✨ z"), created_at="2026-11-28T10:00:00Z")
+        fake.routes[f"repos/{REPO}/pulls"] = [coming]
+        fake.routes[f"repos/{REPO}/milestones"] = [milestone]
+        run(fake, "schedule", {}, POSTS="summary")
+        summary = fake.made("createDiscussion")[0]["body"]
+        for body, headings in (
+            (listing, ("✨ Features", "🐛 Fixes")),
+            (summary, ("✨ Features", "🔃 Pull requests open (1)", "🎯 Milestones")),
+        ):
+            with self.subTest(headings=headings):
+                for heading in headings:
+                    self.assertIn(f"\n##### {heading}\n", body)
+                self.assertNotRegex(body, r"(?m)^\*\*[^*]+\*\*$")
+                self.assertNotRegex(body, r"(?<!\()https://")
+
     def test_a_form_s_prefilled_text_default_option_and_one_line_input_are_kept(self):
         data = {
             "body": [
@@ -2476,7 +2497,7 @@ class PostDetails(unittest.TestCase):
             message,
         )
         self.assertIn(
-            f"**🔃 Pull requests open (1)**\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
+            f"##### 🔃 Pull requests open (1)\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
             "[person50](https://github.com/person50), open since 28 November 2026",
             message,
         )
@@ -2515,7 +2536,7 @@ class PostDetails(unittest.TestCase):
             "have the most comments in all:\n\n- [#30: Busy]",
             message,
         )
-        self.assertIn("**🔃 Pull requests open (150)**", message)
+        self.assertIn("##### 🔃 Pull requests open (150)\n", message)
         self.assertIn("And 145 more pull requests.", message)
 
     def test_a_month_without_a_release_says_its_changes_ship_in_a_later_one(self):
@@ -2646,7 +2667,7 @@ class AddsValue(unittest.TestCase):
         )
         self.assertIn(f"- Check the token's scope ([#13]({SERVER}/{REPO}/pull/13))", announcement)
         links = section(body, "🔗 Links")
-        self.assertIn(f"- Every commit in it: {SERVER}/{REPO}/commits/v2.0.0", links)
+        self.assertIn(f"- [Every commit in it]({SERVER}/{REPO}/commits/v2.0.0)", links)
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
 

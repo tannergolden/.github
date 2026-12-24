@@ -247,6 +247,9 @@ finds them among the open discussions, which it reads 100 at a time, up to 1,000
 the summaries a later one takes over from. With more open, it warns that it read only 1,000, and a
 post among the rest stays open.
 
+Each group in a post has a heading of its own, so a screen reader can move between them, and each
+link has a name.
+
 Each post adds what readers can't get where the facts already live, and links the rest. It gives
 the gist of a pull request, never a copy of its description, its diff or the release notes:
 

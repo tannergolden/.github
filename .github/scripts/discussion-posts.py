@@ -1619,7 +1619,7 @@ class Run:
         if groups and not strip_comments(release.get("body")):
             lines = ["#### 📝 What changed"]
             for group_name, group in groups:
-                lines.append(f"\n**{GROUP_EMOJI[group_name]} {group_name}**\n")
+                lines.append(f"\n##### {GROUP_EMOJI[group_name]} {group_name}\n")
                 lines += [
                     f"- {plain(subject(p['title']))} ([#{p['number']}]({p['html_url']}))"
                     for p in group
@@ -1699,14 +1699,14 @@ class Run:
             action = [f"None. Update to {tag} when it suits you to get the changes above."]
 
         noted = " and its notes" if strip_comments(release.get("body")) else ""
-        links = [f"- Release{noted}: {release['html_url']}"]
+        links = [f"- [Release{noted}]({release['html_url']})"]
         if previous:
             links.append(
-                f"- Every change since {previous}: "
-                f"{self.server}/{self.repo}/compare/{previous}...{tag}"
+                f"- [Every change since {previous}]"
+                f"({self.server}/{self.repo}/compare/{previous}...{tag})"
             )
         else:
-            links.append(f"- Every commit in it: {self.server}/{self.repo}/commits/{tag}")
+            links.append(f"- [Every commit in it]({self.server}/{self.repo}/commits/{tag})")
         if assets:
             links.append("- Downloads:")
             links += [
@@ -2023,7 +2023,7 @@ class Run:
                 + shipped
             ]
             for group_name, group in grouped(merged):
-                lines.append(f"\n**{GROUP_EMOJI[group_name]} {group_name}**\n")
+                lines.append(f"\n##### {GROUP_EMOJI[group_name]} {group_name}\n")
                 lines += [
                     f"- {plain(subject(p['title']))} (#{p['number']})"
                     + ("" if one else f" by {self.who(p['user'])}")
@@ -2100,7 +2100,7 @@ class Run:
         if pulls:
             shown = pulls[:5]
             coming.append(
-                f"**🔃 Pull requests open ({len(pulls)})**\n\n"
+                f"##### 🔃 Pull requests open ({len(pulls)})\n\n"
                 + "\n".join(
                     f"- [#{p['number']}: {plain(subject(p['title']))}]({p['html_url']}) by "
                     f"{self.who(p['user'])}, open since {human_date(p['created_at'])}"
@@ -2116,7 +2116,7 @@ class Run:
         )
         if milestones:
             coming.append(
-                "**🎯 Milestones**\n\n"
+                "##### 🎯 Milestones\n\n"
                 + "\n".join(
                     f"- [{plain(m['title'])}]({m['html_url']}): {m.get('closed_issues') or 0} of "
                     f"{(m.get('closed_issues') or 0) + (m.get('open_issues') or 0)} issues closed"
@@ -2155,15 +2155,14 @@ class Run:
 
         site = f"{self.server}/{self.repo}"
         links = [
-            f"- Changes merged: {site}/pulls?q=is%3Apr+is%3Amerged+base%3A"
-            f"{urllib.parse.quote(self.default_branch)}+merged%3A{span}",
-            f"- Issues opened: {self.server}/{self.repo}/issues?q=is%3Aissue+created%3A{span}",
-            f"- Issues closed: {self.server}/{self.repo}/issues?q=is%3Aissue+closed%3A{span}",
-            f"- Discussions started: {self.server}/{self.repo}/discussions?discussions_q="
-            f"created%3A{span}",
+            f"- [Changes merged]({site}/pulls?q=is%3Apr+is%3Amerged+base%3A"
+            f"{urllib.parse.quote(self.default_branch)}+merged%3A{span})",
+            f"- [Issues opened]({site}/issues?q=is%3Aissue+created%3A{span})",
+            f"- [Issues closed]({site}/issues?q=is%3Aissue+closed%3A{span})",
+            f"- [Discussions started]({site}/discussions?discussions_q=created%3A{span})",
         ]
         if releases:
-            links.append(f"- Releases: {self.server}/{self.repo}/releases")
+            links.append(f"- [Releases]({site}/releases)")
         values = {
             "kind": "A general discussion",
             "message": "\n\n".join(message),
