@@ -58,18 +58,23 @@ on:
         default: ''
     outputs:
       version:
-        description: The version the tag names, without its leading v.
+        description: The version the tag names, without its leading v. Empty on a release event.
         value: ${{ jobs.release.outputs.version }}
       previous-tag:
-        description: The previous stable release tag, empty when the tag follows no stable release.
+        description: >-
+          The previous stable release tag, empty when the tag follows no stable release, and on a
+          release event.
         value: ${{ jobs.release.outputs.previous-tag }}
       bump:
         description: >-
           How the version moved from the previous tag: major, minor or patch, or first when the tag
-          follows no stable release.
+          follows no stable release. Empty on a release event.
         value: ${{ jobs.release.outputs.bump }}
       release-url:
-        description: The address of the release, draft or published.
+        description: >-
+          The address of the release. A draft's address is temporary: only people with push access can
+          open it, and it stops working once the release is published, at releases/tag/<tag>. Empty
+          on a release event.
         value: ${{ jobs.release.outputs.release-url }}
 
 permissions: {}
