@@ -65,7 +65,9 @@ on:
       never-committed:
         description: >-
           Newline-separated Git pathspec globs of files that are never committed, such as dependency
-          folders, local environment files and personal OS files. Empty for none.
+          folders, local environment files and personal OS files. A glob matches from the root and
+          its * stays within one folder: start one with **/ to match in any folder, and end a
+          folder's with /**. Empty for none.
         type: string
         required: false
         default: |-
@@ -77,7 +79,8 @@ on:
       allowed-committed:
         description: >-
           Newline-separated Git pathspec globs that never-committed leaves alone, such as the
-          committed .env.example that names each variable. Empty for none.
+          committed .env.example that names each variable. Each matches as a never-committed one
+          does. Empty for none.
         type: string
         required: false
         default: |-
@@ -91,7 +94,8 @@ on:
         default: 1000000
     outputs:
       leaks-found:
-        description: The number of findings, 0 when the scan is clean.
+        description: >-
+          The number of findings, 0 when the scan is clean. Empty when the scan did not finish.
         value: ${{ jobs.secret-scan.outputs.leaks-found }}
 
 permissions: {}
@@ -152,6 +156,7 @@ jobs:
           checked="${RUNNER_TEMP}/gitleaks-config.log"
           rules="${RUNNER_TEMP}/rules"
           clean="${RUNNER_TEMP}/clean"
+          loaded="${RUNNER_TEMP}/gitleaks-rules.sarif"
           mkdir -p "$rules" "$clean"
 
           # Each planned exit goes through finish with its outcome and exit code, and any other exit
@@ -258,6 +263,7 @@ jobs:
                    else "the checked-out merge, which this promotion carries" if promotion else "the checked-out commit")
           config = (f"Gitleaks' default rules, as {code(env('CONFIG'))} from {place} does not load: {code(stopped(env('CHECKED')))}"
                     if env("CONFIG_FROM") == "unloadable"
+                    else f"Gitleaks' default rules, as {code(env('CONFIG'))} from {place} holds no rules" if env("CONFIG_FROM") == "ruleless"
                     else f"{code(env('CONFIG'))} from {place}" if env("CONFIG_FROM")
                     else f"Gitleaks' default rules, as {place} holds no {code(env('CONFIG'))}")
           ignore = f"`.gitleaksignore` from {place}" if env("IGNORE_FROM") else "none"
@@ -271,6 +277,11 @@ jobs:
               icon, words = "❌", "configuration does not load"
               lead = (f"This pull request's {code(env('CONFIG'))} does not load, so nothing was scanned: {code(stopped(env('CHECKED')))}."
                       " Once merged, it would stop the scan of every pull request after it.")
+          elif outcome == "ruleless":
+              icon, words = "❌", "configuration holds no rules"
+              lead = (f"This pull request's {code(env('CONFIG'))} holds no rules, so nothing was scanned. Once merged, it would fail every push, promotion and scheduled scan."
+                      if env("SOURCE_REF") else f"{code(env('CONFIG'))} from {place} holds no rules, so nothing was scanned.")
+              lead += " Start it with `[extend]` and `useDefault = true`, which keep Gitleaks' default rules."
           elif outcome == "removed":
               icon, words = "❌", "configuration removed"
               lead = (f"This pull request removes {code(env('CONFIG'))}, which config-path names, so nothing was scanned."
@@ -290,10 +301,14 @@ jobs:
                   findings = json.load(f)
               icon = "❌"
               words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
-              lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
-                       " add the entry its annotation gives to `.gitleaksignore`: it names no commit, so it can still"
-                       " match after a squash merge or a rebase. For a value that recurs, add an allowlist to the"
-                       " Gitleaks configuration instead.")
+              lead += (" Revoke each credential first, then rewrite a topic branch to drop it. On a long-lived branch it"
+                       " stays in the history, so add the entry that names its commit to `.gitleaksignore`. If one is not a"
+                       " credential, add the entry that names no commit, which can still match after a squash merge or a"
+                       " rebase. Each finding's error in the log gives both entries. For a value that recurs, add an"
+                       " allowlist to the Gitleaks configuration instead, starting it with `[extend]` and"
+                       " `useDefault = true`. A topic pull request reads both files from its base commit, so merge the"
+                       " change there in a pull request of its own, then push to this branch again: a re-run still reads"
+                       " the old base commit.")
               rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
               # Each finding's email, author and secret stay out: the summary is as public as the repository.
               rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
@@ -336,7 +351,9 @@ jobs:
           # only through this pull request, so a fault in it could never be fixed. A back-merge
           # comes from a branch of its own, chore/back-merge-<x>-<y>-<z>, so it is scanned as a
           # topic branch is: an exception by name would let any branch so named weaken its own
-          # scan. Branch names hold no spaces, so the list is matched with its spaces removed.
+          # scan. Branch names hold no spaces, so the list is matched with its spaces removed. They
+          # can hold a comma, so a name such as Development,Preview, which would match two entries
+          # of the list as one, is a topic branch's.
           config="${CONFIG_PATH:-.gitleaks.toml}"
           # Text going into a workflow command, escaped as the runner reads it: % and line breaks
           # anywhere, and : and , in a property's value too.
@@ -346,7 +363,9 @@ jobs:
           # its log is kept for the summary and shown with commands stopped, as the scan's is below.
           loads() {
             local token
-            if (cd "$clean" && gitleaks dir --no-banner --config "$1" .) > "$checked" 2>&1; then
+            rm -f -- "$loaded"
+            if (cd "$clean" && gitleaks dir --no-banner --config "$1" --report-format sarif --report-path "$loaded" .) \
+              > "$checked" 2>&1; then
               return 0
             fi
             printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
@@ -355,11 +374,17 @@ jobs:
             printf '\n::%s::\n' "$token"
             return 1
           }
+          # Whether the configuration loads() just loaded holds no rules, as one with only an
+          # allowlist does, so that every scan with it finds nothing. Gitleaks' SARIF report lists
+          # each rule it loaded, those the configuration extends included. No report, or one that jq
+          # cannot read, shows no rule, so it counts as none.
+          ruleless() { ! [ "$(jq '.runs[0].tool.driver.rules | length' "$loaded" 2> /dev/null)" -gt 0 ] 2> /dev/null; }
+          start="Start it with [extend] and useDefault = true, which keep Gitleaks' default rules."
           source_ref=""
           if [ "$EVENT" = pull_request ]; then
             source_ref="$BASE_SHA"
             if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] \
-              && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+              && [[ "$HEAD_REF" != *,* && ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
               source_ref=""
             fi
           fi
@@ -377,29 +402,46 @@ jobs:
             fi
             # The scan reads the base's copy, so the copy this pull request would merge is tried
             # here. Once merged, a copy that does not load, or the loss of the file config-path
-            # names, would stop the scan of every pull request after it, the fix included, so
-            # either fails now. A base copy that does not load, such as one a newer Gitleaks rejects,
-            # gives way to the default rules, which no pull request can loosen, so the fix can merge.
+            # names, would stop the scan of every pull request after it, the fix included, and a
+            # copy that holds no rules would fail every push, promotion and scheduled scan, so each
+            # fails now. A base copy that does not load, such as one a newer Gitleaks rejects, or
+            # that holds no rules, gives way to the default rules, which no pull request can loosen,
+            # so the fix can merge.
             if [ -f "$config" ]; then
               if [ "$config_from" != base ] || ! cmp -s -- "$config" "${rules}/config.toml"; then
                 if ! loads "$(realpath -- "$config")"; then
                   echo "::error file=$(property "$config"),title=Secret scan::This pull request's $(message "$config") does not load, so once merged it would stop the scan of every pull request after it. Gitleaks' log above says why."
                   finish unloadable 1
                 fi
+                if ruleless; then
+                  echo "::error file=$(property "$config"),title=Secret scan::This pull request's $(message "$config") holds no rules, so once merged it would fail every push, promotion and scheduled scan. ${start}"
+                  finish ruleless 1
+                fi
               fi
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::This pull request removes $(message "$config"), which config-path names, so once merged it would stop the scan of every pull request after it."
               finish removed 1
             fi
-            if [ "$config_from" = base ] && ! loads "${rules}/config.toml"; then
-              echo "::warning title=Secret scan::The base commit's $(message "$config") does not load, so this pull request is scanned with Gitleaks' default rules. Gitleaks' log above says why."
-              rm -- "${rules}/config.toml"
-              config_from=unloadable
+            if [ "$config_from" = base ]; then
+              if ! loads "${rules}/config.toml"; then
+                echo "::warning title=Secret scan::The base commit's $(message "$config") does not load, so this pull request is scanned with Gitleaks' default rules. Gitleaks' log above says why."
+                rm -- "${rules}/config.toml"
+                config_from=unloadable
+              elif ruleless; then
+                echo "::warning title=Secret scan::The base commit's $(message "$config") holds no rules, so this pull request is scanned with Gitleaks' default rules. ${start}"
+                rm -- "${rules}/config.toml"
+                config_from=ruleless
+              fi
             fi
           else
             if [ -f "$config" ]; then
               cp -- "$config" "${rules}/config.toml"
               config_from=tree
+              # One that does not load stops the scan itself, below.
+              if loads "${rules}/config.toml" && ruleless; then
+                echo "::error file=$(property "$config"),title=Secret scan::$(message "$config") holds no rules, so nothing was scanned. ${start}"
+                finish ruleless 1
+              fi
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} does not exist."
               finish no-config 1
@@ -503,10 +545,12 @@ jobs:
           for f in findings:
               # .gitleaksignore matches Gitleaks' own fingerprint, commit:file:rule:line, which keeps
               # any b/ dropped above, or the same without its commit. A squash merge or a rebase gives
-              # the change a new commit, so the entry given leaves the commit out.
-              entry = f["Fingerprint"].removeprefix(f"{f['Commit']}:")
-              entry = entry.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead.")
+              # the change a new commit, so the entry for what is no credential leaves the commit out.
+              # A revoked credential in a long-lived branch's history keeps its commit, so its entry
+              # names it, and a live value on that line later still fails.
+              whole = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              entry = whole.removeprefix(f"{f['Commit']}:")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. If it is a credential, revoke it first, then rewrite a topic branch to drop it. On a long-lived branch it stays in the history, so add {whole} to .gitleaksignore. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead, starting it with [extend] and useDefault = true. A topic pull request reads both files from its base commit, so merge the change there in a pull request of its own, then push to this branch again: a re-run still reads the old base commit.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
@@ -585,9 +629,11 @@ jobs:
             exit 0
           fi
           # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
-          # 2026-09-03, and job.workflow_repository and job.workflow_sha, which name the file a job
-          # comes from. So that scope and those two are let through; drop each -ignore once a
-          # release lists what it lets through.
+          # 2026-09-03, job.workflow_repository and job.workflow_sha, which name the file a job
+          # comes from, the cache-mode key, which candidate and release builds set to none, and a
+          # call to the repository's own action or workflow as $/, the form zizmor asks for. So
+          # those are let through; drop each -ignore once a release knows what it lets through. A
+          # repository lets any other syntax through in its own .github/actionlint.yaml.
           # Its errors come as JSON, for the summary, and become annotations below. As in the secret
           # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
           # its log can start one.
@@ -596,13 +642,16 @@ jobs:
           printf '\n::stop-commands::%s\n' "$token"
           actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
             -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+            -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+            -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+            -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format' \
             -format '{{json .}}' \
             2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
           printf '\n::%s::\n' "$token"
-          # Reading the errors never changes how the step ends.
-          set +e
-          python3 -I - "$part" "$status" <<'PY'
-          import json, pathlib, subprocess, sys
+          # The lines below fail the step on a wrong cache-mode, and if they stop on an error.
+          checked=0
+          python3 -I - "$part" "$status" <<'PY' || checked=$?
+          import json, pathlib, re, subprocess, sys
 
           part, status = sys.argv[1], int(sys.argv[2])
 
@@ -613,6 +662,24 @@ jobs:
           def data(value):
               """A workflow command message: its line breaks escaped, so it stays one command."""
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def cache_modes(path):
+              """The line and value of each cache-mode of a workflow and of its jobs. yq reads the
+              YAML as data, without its lines, so each cache-mode in the text first gets its line
+              number, as in cache-mode-7, and the key yq then gives says which line it is on."""
+              lines = pathlib.Path(path).read_bytes().split(b"\n")
+              text = b"\n".join(line.replace(b"cache-mode", b"cache-mode-%d" % n) for n, line in enumerate(lines, 1))
+              r = subprocess.run(["yq", "--output-format=json", "."], input=text, capture_output=True)
+              if r.returncode:
+                  raise ValueError(r.stderr.decode(errors="replace").strip() or f"yq exited with {r.returncode}")
+              workflow = json.loads(r.stdout or b"null")
+              jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+              for keys in (workflow, *(jobs.values() if isinstance(jobs, dict) else ())):
+                  for key, value in keys.items() if isinstance(keys, dict) else ():
+                      # A key written with an escape, as "cache\x2dmode", has no number.
+                      named = re.fullmatch(r"cache-mode(?:-([0-9]+))?", key)
+                      if named:
+                          yield int(named[1] or 1), value
 
           found = {
               "version": subprocess.run(["actionlint", "-version"], capture_output=True, text=True).stdout.partition("\n")[0],
@@ -629,10 +696,28 @@ jobs:
               title = esc(f"actionlint ({e['kind']})")
               print(f"::error file={esc(e['filepath'])},line={e['line']},col={e['column']},title={title}::{data(e['message'])}")
               found["findings"].append({"file": e["filepath"], "line": e["line"], "rule": e["kind"], "message": e["message"]})
+          # actionlint does not know the key, so it cannot tell a wrong value, and zizmor skips a
+          # workflow that holds one, with only a warning. So the step reads each value itself.
+          wrong, refused = set(), {f["file"] for f in found["findings"]}
+          for path in found["files"]:
+              try:
+                  for line, value in cache_modes(path):
+                      if not isinstance(value, str) or value not in ("none", "read", "write", "write-only"):
+                          given = "empty" if value in (None, "") else value if isinstance(value, str) else json.dumps(value)
+                          wrong.add((path, line, f"cache-mode is {given[:100]}, and GitHub takes only none, read, write or write-only"))
+              except ValueError as error:
+                  # yq refuses some YAML that GitHub reads, so this fails only a workflow that may
+                  # hold the key, and only where actionlint has not failed it.
+                  if path not in refused and b"cache-mode" in pathlib.Path(path).read_bytes():
+                      wrong.add((path, 1, f"yq cannot read this workflow, so its cache-mode is not checked: {str(error)[:300]}"))
+          for path, line, message in sorted(wrong):
+              print(f"::error file={esc(path)},line={line},title=cache-mode::{data(message)}")
+              found["findings"].append({"file": path, "line": line, "rule": "cache-mode", "message": message})
           if errors is None or status not in (0, 1):
               said = [line.strip() for line in pathlib.Path(part, "actionlint.log").read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
               found["error"] = (said[-1:] or [f"exit code {status}"])[0]
           pathlib.Path(part, "actionlint.json").write_text(json.dumps(found), encoding="utf-8")
+          sys.exit(1 if wrong else 0)
           PY
           if [ "$status" -eq 1 ]; then
             echo "actionlint found errors; see the annotations."
@@ -641,9 +726,12 @@ jobs:
             echo "actionlint failed with exit code ${status}."
             exit 1
           fi
+          exit "$checked"
 
+      # It runs after a failed actionlint too, so one run reports what both found.
       - name: Run zizmor
         id: zizmor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
           ONLINE: ${{ inputs.zizmor-online }}
@@ -895,7 +983,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -998,8 +1086,6 @@ jobs:
               lead += f" {' and '.join(failed)} could not finish, so the check is not complete."
           elif found:
               icon, words = "❌", f"{plural(len(found), 'problem')} in {plural(len({f['file'] for f in found}), 'file')}"
-              if z[1] == "not run":
-                  lead += " actionlint found problems, so zizmor, which runs after it, did not run."
           elif z[0] == "⚠️":
               icon, words = "⚠️", f"no problems, {z[1].partition(', ')[2]}"
           else:
@@ -1071,7 +1157,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -1129,7 +1215,8 @@ jobs:
                   f.write("\n".join(out) + "\n")
 
           def git(*args):
-              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              # A tracked file's name can hold bytes that are not UTF-8, which show as U+FFFD.
+              r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
               if r.returncode:
                   command, error = " ".join(("git",) + args), r.stderr.strip() or f"exit code {r.returncode}"
                   summary("❌", "could not finish", f"the command {code(command)} failed with {code(error[:300])}.")
@@ -1154,6 +1241,16 @@ jobs:
                       shown = line.replace("%", "%25")
                       print(f"::warning title=Repository hygiene::The {name} line '{shown}' holds a comma, but each line is one {noun}. Write one {noun} a line.")
           problems = []  # (path, line, message)
+
+          def numbered(path):
+              """A settings file's lines with their numbers, past a byte order mark. The mark is a
+              problem of its own: a checkout reads .gitattributes from Git's index, where the mark
+              becomes part of the first line, so a rule there covers nothing."""
+              with open(path, "rb") as f:
+                  if f.read(3) == b"\xef\xbb\xbf":
+                      problems.append((path, 1, "starts with a byte order mark; save it as UTF-8 without one"))
+              return enumerate(open(path, encoding="utf-8-sig"), 1)
+
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 
           for name in lines("REQUIRED"):
@@ -1174,7 +1271,7 @@ jobs:
                   problems.append((path, 0, "a README belongs at the root; GitHub would show this one in place of the root's"))
 
           if ".gitattributes" in tracked:
-              rules = [(n, l.strip()) for n, l in enumerate(open(".gitattributes", encoding="utf-8"), 1)
+              rules = [(n, l.strip()) for n, l in numbered(".gitattributes")
                        if l.strip() and not l.lstrip().startswith("#")]
               if not rules or rules[0][1].split() != ["*", "text=auto", "eol=lf"]:
                   problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
@@ -1184,7 +1281,7 @@ jobs:
               # section, which a missing root goes before, or the first [*] section, which a missing
               # key goes in. With no such line, the problem is the file's (line 0).
               section, first, star_at, root, star = None, 0, 0, None, {}
-              for number, raw in enumerate(open(".editorconfig", encoding="utf-8"), 1):
+              for number, raw in numbered(".editorconfig"):
                   line = raw.strip()
                   if not line or line[0] in "#;":
                       continue
@@ -1220,7 +1317,7 @@ jobs:
               meta, path = entry.split("\t", 1)
               size = meta.split()[3]
               if size != "-" and int(size) > limit:
-                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it"))
+                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it. For text the source needs, such as a lockfile, raise max-file-bytes"))
 
           # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
           # The rule is for text files: attributes that unset text, as binary does, list as -text,

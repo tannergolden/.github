@@ -3,6 +3,7 @@ fixture repositories and a SHA-1 one, with a stand-in for Gitleaks that runs the
 runs, and the refs of the owner's .github that Workflow lint passes, with a stand-in for zizmor."""
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -331,6 +332,28 @@ class SecretScanRange(unittest.TestCase):
                 self.assertEqual(scanned, commits)
                 self.assertEqual(result.outputs, "leaks-found=0\n")
 
+    def test_the_whole_entry_clears_a_revoked_credential_in_the_history_and_no_live_one(self):
+        # A revoked credential stays in a long-lived branch's history, so every full scan finds it
+        # until .gitleaksignore holds the entry that names its commit. The entry without the commit
+        # would also pass a live credential that takes the same line later.
+        leaked = self.repo.commit("one", {"k.txt": f"key = {MARKER}\n"})
+        self.repo.commit("remove", {"k.txt": "key = none\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 1, result.log)
+        entry = re.search(
+            r"On a long-lived branch it stays in the history, so add (\S+) to \.gitleaksignore\.",
+            result.log,
+        )
+        self.assertEqual(entry[1], f"{leaked}:k.txt:test:1")
+        self.repo.commit("ignore", {".gitleaksignore": f"{entry[1]}\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 0, result.log)
+        live = self.repo.commit("live", {"k.txt": f"key = {MARKER}\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(result.outputs, "leaks-found=1\n")
+        self.assertIn(f"::test in commit {live[:12]}.", result.log)
+
 
 @needs_yq
 class HygieneStep(unittest.TestCase):
@@ -506,6 +529,42 @@ class WorkflowLintPins(unittest.TestCase):
                     [(f["line"], f["rule"], f["severity"], f["message"]) for f in kept],
                     [(n, "unpinned-uses", "high", m) for n, m in zip(lines, messages, strict=True)],
                 )
+
+    def test_a_short_commit_id_of_the_owner_s_dot_github_fails(self):
+        # A branch or a tag can take a short ID's name, so only a full one names a commit.
+        lines = self.calls(f"{CALLED}@deadbeef", f"{CALLED}@{SHA1[:39]}", f"{CALLED}@{SHA256[:63]}")
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([f["line"] for f in kept], lines)
+
+    def test_a_branch_fails_in_a_yaml_file_and_after_a_folded_condition(self):
+        # GitHub runs a .yaml workflow as it runs a .yml one, and a folded if: ends where the next
+        # key of its job starts. zizmor lets both through here, as a ref-pin policy would.
+        self.calls()
+        path = ".github/workflows/other.yaml"
+        Path(self.repo, path).write_text(
+            "on: pull_request\n"
+            "jobs:\n"
+            "  plain:\n"
+            f"    uses: {CALLED}@Development\n"
+            "  folded:\n"
+            "    if: >-\n"
+            "      github.event.pull_request.state == 'open'\n"
+            f"    uses: {CALLED}@Development\n",
+            encoding="utf-8",
+        )
+        result, kept = self.lint()
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([(f["file"], f["line"]) for f in kept], [(path, 4), (path, 8)])
+
+    def test_another_rule_s_finding_stays_on_a_call_that_passes(self):
+        # Only an unpinned-uses finding gives way to the step's own judgment of the ref.
+        line = self.calls(f"{CALLED}@{SHA256}")[0]
+        inherit = finding("secrets-inherit", CALLER, line - 1, "inherits every secret", "Medium")
+        inherit["locations"][0]["concrete"]["feature"] = f"{CALLED}@{SHA256}"
+        result, kept = self.lint(flagged=[line], others=[inherit])
+        self.assertEqual(result.code, 13, result.log)
+        self.assertEqual([(f["line"], f["rule"]) for f in kept], [(line, "secrets-inherit")])
 
     def test_a_uses_line_in_a_block_of_text_is_not_read(self):
         # A run: script, or any other block scalar, can hold lines that read as a step's uses:.
@@ -775,8 +834,9 @@ class WorkflowLintPins(unittest.TestCase):
         Path(self.repo, ".github/actions/null").mkdir(parents=True)
         Path(self.repo, ".github/actions/null/action.yml").symlink_to(os.devnull)
         Path(workflows, "folder.yml").symlink_to("../actions")
-        with socket.socket(socket.AF_UNIX) as server:
-            server.bind(str(Path(workflows, "socket.yml")))
+        # Linux allows a socket's path 107 bytes, so it is bound by its name from inside the folder.
+        with socket.socket(socket.AF_UNIX) as server, contextlib.chdir(workflows):
+            server.bind("socket.yml")
         result, kept = self.lint()
         self.assertEqual(result.code, 0, result.log)
         self.assertNotIn("unread", self.saved)
