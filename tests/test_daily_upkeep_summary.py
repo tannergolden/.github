@@ -683,7 +683,7 @@ class Stale(unittest.TestCase):
 
 TEMPLATE = "## 📝 Summary\n\n<!-- What and why. -->\n\n## ✅ Validation\n\n<!-- How. -->\n"
 LONG_AGO = "2026-01-01T00:00:00Z"
-MARKER = "<!-- Laid out by the Bot Pull Requests workflow at {}. -->"
+MARKER = "<!-- Laid out by Daily Upkeep's Bot pull requests job at {}. -->"
 
 
 def sha(number):

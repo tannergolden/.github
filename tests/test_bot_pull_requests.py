@@ -419,7 +419,7 @@ class RiskAndRollback(BotRun):
 
 ABOVE = "A note from a person, above the layout."
 BELOW = "A note from a person, below the layout."
-START = "<!-- Laid out by the Bot Pull Requests workflow at "
+START = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
 END = "<!-- End of the Bot Pull Requests layout."
 NOTES = "<!-- The bot's own notes."
 # A refusal from GitHub, on two lines, so the warning that names it has a break to escape.

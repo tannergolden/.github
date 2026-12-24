@@ -203,7 +203,7 @@ files alone. Its Summary then says the bot keeps a dependency current, as
 it again.
 
 The layout opens with a comment that names the head commit it was laid out from:
-`<!-- Laid out by the Bot Pull Requests workflow at <commit>. -->`. A comment that starts
+`<!-- Laid out by Daily Upkeep's Bot pull requests job at <commit>. -->`. A comment that starts
 `<!-- End of the Bot Pull Requests layout.` closes it. What a person writes above the first comment
 or below the second stays each time the job lays it out again. In the fold, a comment that starts
 `<!-- The bot's own notes.` opens the bot's notes, which run to the end of the fold. The job finds

@@ -491,7 +491,7 @@ jobs:
 
           repo, owner, server = os.environ["REPOSITORY"], os.environ["OWNER"], os.environ["SERVER"]
           bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
-          marker = "<!-- Laid out by the Bot Pull Requests workflow at "
+          marker = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
           # Ends what the workflow writes, so a person's text above the first marker or below this
           # one stays when new commits lay the description out again.
           end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
