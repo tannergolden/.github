@@ -385,6 +385,24 @@ class CIFailure(unittest.TestCase):
                 self.assertFalse(result.called("PATCH", "issues/4"))
                 self.assertIn("nothing to close", result.summary)
 
+    def test_the_bot_s_issue_for_another_branch_or_workflow_is_left_alone(self):
+        """The bot opens one issue for each workflow and branch, so only its title says which one
+        tracks this run's failure."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        others = [
+            {**issue(4), "title": "Push is failing on Preview"},
+            {**issue(5), "title": "Integration is failing on Development"},
+        ]
+        for case, jobs, opened in (("failed", [failed], 1), ("passed", [PASSED], 0)):
+            with self.subTest(case):
+                result = self.track(jobs, issues=others)
+                self.assertEqual(result.code, 0, result.log)
+                for number in (4, 5):
+                    path = f"repos/owner/repo/issues/{number}"
+                    self.assertEqual(fields(result, "POST", f"{path}/comments"), [])
+                    self.assertEqual(fields(result, "PATCH", path), [])
+                self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues")), opened)
+
     def test_the_search_asks_for_the_label_only_when_it_exists(self):
         """The issue carries the label when it exists, so the search lists only labeled issues.
         Without the label, the issue it opens has none, so every open issue is listed."""
