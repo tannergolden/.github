@@ -775,19 +775,19 @@ class ScheduledAttributes(SizeStep):
     """On a schedule, the checkout is the default branch, but a pull request's own .gitattributes
     says which of its files are generated."""
 
-    def marks_its_own_files(self):
+    def marks_its_own_files(self, mark="linguist-generated"):
         """A branch on origin that marks gen/ generated and adds 500 lines there. Returns its
         head commit."""
         git(self.origin, "switch", "-q", "-c", "feat/gen")
-        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        Path(self.origin, ".gitattributes").write_text(f"gen/** {mark}\n")
         Path(self.origin, "gen").mkdir()
         Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
         git(self.origin, "add", ".")
         git(self.origin, "commit", "-q", "-m", "feat: generated data")
         return git(self.origin, "rev-parse", "HEAD").strip()
 
-    def sweep(self, head, *routes, files=None, **env):
-        head = {"ref": "feat/gen", "sha": head, "repo": {"full_name": "owner/repo"}}
+    def sweep(self, head, *routes, files=None, ref="feat/gen", repo="owner/repo", **env):
+        head = {"ref": ref, "sha": head, "repo": {"full_name": repo}}
         pull = {"number": 7, "labels": [], "head": head}
         routes = [
             *routes,
@@ -801,6 +801,20 @@ class ScheduledAttributes(SizeStep):
         result = self.sweep(self.marks_its_own_files())
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_files_marked_generated_with_a_true_value_are_left_out(self):
+        result = self.sweep(self.marks_its_own_files("linguist-generated=true"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_a_fork_s_development_branch_is_sized_there_too(self):
+        # Only this repository's own long-lived branch is a promotion, which is never sized.
+        head = self.marks_its_own_files()
+        for repo, added in (("someone/repo", {"7": {"size: extra small"}}), ("owner/repo", {})):
+            with self.subTest(repo=repo):
+                result = self.sweep(head, ref="Development", repo=repo)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(changed(result)[0], added)
 
     def test_the_schedule_reads_the_merge_the_pull_request_s_own_run_checks_out(self):
         # The pull request adds 500 lines in gen/ and 500 in vendor/, which it marks generated.

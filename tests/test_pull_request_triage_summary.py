@@ -327,6 +327,11 @@ class SizeLabel(unittest.TestCase):
         self.assertIn(THRESHOLDS + ", which fails this check", result.summary)
         self.assertIn("- **Label:** added `size: extra large`", result.summary)
 
+    def test_as_many_lines_as_extra_large_above_still_pass(self):
+        result = self.size([changed("a.py", 1000)], FAIL_ON_EXTRA_LARGE="true")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, "label=size: large\n")
+
     def test_the_size_labels_come_from_the_size_labels_input(self):
         _, env = step(WORKFLOW, "pr-size", "Count and label")
         self.assertEqual(env["LABELS"], "${{ inputs.size-labels }}")
@@ -1387,6 +1392,13 @@ class ReleasePreviewGate(unittest.TestCase):
         branches = {**self.BRANCHES, "prerelease": ""}
         self.assertEqual(result.summary, self.script_summary({}, branches))
         self.assertTrue(result.summary.startswith("### ➖ Release preview: version notes off\n"))
+
+    def test_the_development_branch_is_the_default_branch_where_the_input_is_empty(self):
+        _, env = step(WORKFLOW, "release-preview", "End early when the pull request gets no note")
+        self.assertEqual(
+            env["DEVELOPMENT_BRANCH"],
+            "${{ inputs.development-branch || github.event.repository.default_branch }}",
+        )
 
     def test_the_checkouts_and_the_script_wait_for_it(self):
         steps = steps_of("release-preview")
