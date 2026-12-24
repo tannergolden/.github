@@ -1154,9 +1154,10 @@ jobs:
               if os.environ["PR_AUTHOR"] in tools:
                   m = re.match(r"^(?P<type>[a-z]+)/", head)
                   if not m or head != head.lower():
-                      problems.append(f"'{head}' must start with '<type>/' and be in lowercase; set the tool's branch name prefix")
+                      problems.append(f"'{head}' must start with '<type>/' and be in lowercase; set the tool's branch name prefix and case")
                   elif m.group("type") not in types:
-                      problems.append(f"'{head}' starts with '{m.group('type')}', which is not one of: {', '.join(sorted(types))}")
+                      # The remedy comes before the list, since the summary cuts a problem at 200 characters.
+                      problems.append(f"'{head}' starts with '{m.group('type')}'; set the tool's branch name prefix to one of: {', '.join(sorted(types))}")
               else:
                   m = topic.match(head)
                   if not m:

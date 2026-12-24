@@ -1179,11 +1179,18 @@ class BranchFlow(unittest.TestCase):
     def test_a_tool_s_branch_without_its_type_or_in_capitals_fails(self):
         # The start of a tool's branch name is still held to the form: a type from the list,
         # then a slash, and lowercase throughout.
-        prefix = "must start with '<type>/' and be in lowercase; set the tool's branch name prefix"
+        prefix = (
+            "must start with '<type>/' and be in lowercase; set the tool's branch name prefix and "
+            "case"
+        )
+        default = "dependabot/npm_and_yarn/lodash-4.17.21"
         cases = {
             "deps/Bump-x": f"'deps/Bump-x' {prefix}",
             "Deps/x": f"'Deps/x' {prefix}",
-            "misc/x": "'misc/x' starts with 'misc', which is not one of: build, feat, fix",
+            "build/nuget/Newtonsoft.Json-13.0.3": f"'build/nuget/Newtonsoft.Json-13.0.3' {prefix}",
+            # The name Dependabot gives a branch when its ecosystem has no entry in dependabot.yml.
+            default: f"'{default}' starts with 'dependabot'; set the tool's branch name prefix to "
+            "one of: build, feat, fix",
         }
         for head, problem in cases.items():
             with self.subTest(head=head):
@@ -1197,6 +1204,12 @@ class BranchFlow(unittest.TestCase):
                 )
                 self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
                 self.assertIn(f"::error title=Branch flow::{problem}\n", result.log)
+        # The summary shows the remedy whole, whatever the list of types.
+        types = "feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security"
+        result = self.check(HEAD_REF=default, PR_AUTHOR="dependabot[bot]", TYPES=types)
+        self.assertIn(
+            "; set the tool's branch name prefix to one of: build, chore, ", result.summary
+        )
 
     def test_a_branch_name_cannot_change_its_annotation(self):
         # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's
