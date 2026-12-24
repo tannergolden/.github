@@ -346,7 +346,7 @@ class ProseLint(unittest.TestCase):
             "- **Read:** no markdownlint or Prettier configuration",
             "#### ✅ markdownlint: no problems\n\n- **Version:** markdownlint-cli2 v0.24.2\n"
             "- **Configuration:** markdownlint's rules, with MD013 and MD033 off, as Document "
-            "Styling sets, and MD041 off for every file",
+            "Styling sets, MD041 off for every file, and MD007 off, since Prettier sets the indent",
             "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
             "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
             "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",
@@ -482,6 +482,9 @@ class ProseLint(unittest.TestCase):
         self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
         self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
         self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+        # Prettier sets the indent of a list from .editorconfig, so MD007 would refuse its output.
+        rules = json.loads((job.temp / "markdownlint" / ".markdownlint.jsonc").read_text())
+        self.assertEqual(rules, dict.fromkeys(("MD007", "MD013", "MD033", "MD041"), False))
 
     def test_each_tool_runs_with_the_options_that_hold_it(self):
         # markdownlint's container sees the checkout read-only and has no network, and the globs

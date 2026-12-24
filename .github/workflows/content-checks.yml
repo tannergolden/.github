@@ -25,7 +25,8 @@ on:
           Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
           when it has one at its root, and otherwise markdownlint's rules with line length (MD013)
           and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off
-          for every file, which Document Styling allows in place of each page's suppression.
+          for every file, which Document Styling allows in place of each page's suppression. The
+          indent of a nested list (MD007) is off too, since Prettier sets it.
         type: string
         required: false
         default: ''
@@ -463,7 +464,7 @@ jobs:
             done
             if [ "${#own[@]}" -eq 0 ]; then
               mkdir -p "${RUNNER_TEMP}/markdownlint"
-              printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
+              printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
                 > "${RUNNER_TEMP}/markdownlint/.markdownlint.jsonc"
               docker_args+=(--volume "${RUNNER_TEMP}/markdownlint:/config:ro")
               args+=(--config /config/.markdownlint.jsonc)
@@ -871,7 +872,8 @@ jobs:
           source = (read("markdownlint.config") or "").splitlines() or [""]
           used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
                   "own": f"{listing(source[1:])} at the root",
-                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, and MD041 off for every file"}.get(source[0])
+                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, MD041 off for every file, "
+                             "and MD007 off, since Prettier sets the indent"}.get(source[0])
           # The step leaves pull as its status when Docker could not pull markdownlint's image.
           why = "could not pull markdownlint-cli2's image in three tries" if status == "pull" else None
           add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
