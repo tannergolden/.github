@@ -1720,8 +1720,8 @@ class RepositoryHygiene(unittest.TestCase):
         )
 
     def test_an_allowed_committed_glob_keeps_a_file_never_committed_matches(self):
-        # A never-committed glob matches at any depth, and an allowed-committed glob takes a file
-        # back out, such as the committed .env.example that names each variable.
+        # A never-committed glob that starts with **/ matches at any depth, and an allowed-committed
+        # glob takes a file back out, such as the committed .env.example that names each variable.
         self.repo.commit(
             {
                 **GOOD,

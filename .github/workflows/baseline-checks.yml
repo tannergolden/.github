@@ -65,7 +65,9 @@ on:
       never-committed:
         description: >-
           Newline-separated Git pathspec globs of files that are never committed, such as dependency
-          folders, local environment files and personal OS files. Empty for none.
+          folders, local environment files and personal OS files. A glob matches from the root and
+          its * stays within one folder: start one with **/ to match in any folder, and end a
+          folder's with /**. Empty for none.
         type: string
         required: false
         default: |-
@@ -77,7 +79,8 @@ on:
       allowed-committed:
         description: >-
           Newline-separated Git pathspec globs that never-committed leaves alone, such as the
-          committed .env.example that names each variable. Empty for none.
+          committed .env.example that names each variable. Each matches as a never-committed one
+          does. Empty for none.
         type: string
         required: false
         default: |-
@@ -91,7 +94,8 @@ on:
         default: 1000000
     outputs:
       leaks-found:
-        description: The number of findings, 0 when the scan is clean.
+        description: >-
+          The number of findings, 0 when the scan is clean. Empty when the scan did not finish.
         value: ${{ jobs.secret-scan.outputs.leaks-found }}
 
 permissions: {}
