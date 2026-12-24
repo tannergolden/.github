@@ -131,19 +131,24 @@ configuration files.
 - **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
   under `.github/workflows/`, hidden and nested ones too. It lets through what its pinned release
   predates: the `vulnerability-alerts` permission scope, `job.workflow_repository`,
-  `job.workflow_sha`, and the `cache-mode` key of a workflow or a job, which candidate and release
-  builds set to `none`, as [Runners, Caches & Provenance][runners] asks. The step fails a
-  `cache-mode` other than `none`, `read`, `write` or `write-only`, since zizmor skips a workflow
-  that holds one. Where actionlint refuses other syntax that GitHub documents, let that through with
-  an `ignore` pattern under `paths` in the repository's own `.github/actionlint.yaml`. It also
-  checks each `run:` script with shellcheck, and reports each of its findings under the rule
-  `shellcheck`, with shellcheck's code, such as `SC2086`, in the message. That shellcheck is the one
-  the runner image carries: this workflow neither pins it nor checks it against a hash, so an image
-  update can add findings. To keep a finding on purpose, put a `# shellcheck disable=<code>` line in
-  the script, or an `ignore` pattern in that same file.
+  `job.workflow_sha`, the `cache-mode` key of a workflow or a job, which candidate and release
+  builds set to `none`, as [Runners, Caches & Provenance][runners] asks, and a `$/` call, as below.
+  The step fails a `cache-mode` other than `none`, `read`, `write` or `write-only`, since zizmor
+  skips a workflow that holds one. Where actionlint refuses other syntax that GitHub documents, let
+  that through with an `ignore` pattern under `paths` in the repository's own
+  `.github/actionlint.yaml`. It also checks each `run:` script with shellcheck, and reports each of
+  its findings under the rule `shellcheck`, with shellcheck's code, such as `SC2086`, in the
+  message. That shellcheck is the one the runner image carries: this workflow neither pins it nor
+  checks it against a hash, so an image update can add findings. To keep a finding on purpose, put a
+  `# shellcheck disable=<code>` line in the script, or an `ignore` pattern in that same file.
 - **zizmor** runs only once actionlint passes, and audits for security flaws: unpinned actions,
   injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
   `zizmor-min-severity` set how strict it is.
+
+Write a call to the repository's own action or workflow with `$/`, such as
+`uses: $/.github/actions/setup`: zizmor refuses the `./` form, as a finding of low severity.
+actionlint does not check the inputs of a `$/` call, nor that the file it names is there. A
+`zizmor-min-severity` of `medium` also lets a `./` call pass, with every other low finding.
 
 zizmor counts only a 40-character ID as a commit pin, but `.github` is a SHA-256 repository, whose
 commit IDs are 64 characters. So the step reads the `uses:` value that each `unpinned-uses` finding

@@ -586,7 +586,8 @@ jobs:
           fi
           # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
           # 2026-09-03, job.workflow_repository and job.workflow_sha, which name the file a job
-          # comes from, and the cache-mode key, which candidate and release builds set to none. So
+          # comes from, the cache-mode key, which candidate and release builds set to none, and a
+          # call to the repository's own action or workflow as $/, the form zizmor asks for. So
           # those are let through; drop each -ignore once a release knows what it lets through. A
           # repository lets any other syntax through in its own .github/actionlint.yaml.
           # Its errors come as JSON, for the summary, and become annotations below. As in the secret
@@ -598,6 +599,8 @@ jobs:
           actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
             -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
             -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+            -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+            -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format' \
             -format '{{json .}}' \
             2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
           printf '\n::%s::\n' "$token"

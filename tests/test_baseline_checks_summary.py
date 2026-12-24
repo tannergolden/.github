@@ -935,10 +935,16 @@ class WorkflowLint(unittest.TestCase):
     def test_syntax_the_pinned_actionlint_predates_passes_and_a_misspelling_of_it_fails(self):
         # Each message is one actionlint 1.7.12 gives, cut after the words a pattern can match.
         key = 'unexpected key "{}" for "{}" section. expected one of "concurrency", "defaults"'
+        action = (
+            'specifying action "{}" in invalid format because ref is missing. available formats'
+        )
+        called = 'reusable workflow call "{}" at "uses" is not following the format "owner/repo/'
         cases = {
             "vulnerability-alerts": 'unknown permission scope "vulnerability-alerts"',
             "cache-mode of a workflow": key.format("cache-mode", "workflow"),
             "cache-mode of a job": key.format("cache-mode", "job"),
+            "the repository's own action": action.format("$/.github/actions/setup"),
+            "the repository's own workflow": called.format("$/.github/workflows/build.yml"),
         }
         for case, message in cases.items():
             with self.subTest(case):
@@ -949,6 +955,8 @@ class WorkflowLint(unittest.TestCase):
         refused = {
             "a misspelled key": key.format("cache-mod", "job"),
             "the key of a step": key.format("cache-mode", "step"),
+            "another repository's action without a ref": action.format("actions/checkout"),
+            "another repository's workflow without a ref": called.format("o/r/.github/w.yml"),
         }
         for case, message in refused.items():
             with self.subTest(case):
