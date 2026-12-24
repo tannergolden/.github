@@ -232,7 +232,11 @@ jobs:
           : > "${RUNNER_TEMP}/files.bin"
           if [ "${#include[@]}" -gt 0 ]; then
             matched="$(git ls-files -z -- "${include[@]}" | tr -cd '\0' | wc -c)"
-            git ls-files -z -- "${include[@]}" "${exclude[@]}" > "${RUNNER_TEMP}/files.bin"
+            # A symbolic link, mode 120000, is left out: the file it leads to is listed under its own
+            # name, Prettier refuses a link it is given, and lychee would read the file's relative
+            # links from the link's folder.
+            git ls-files -z -s -- "${include[@]}" "${exclude[@]}" \
+              | sed -z '/^120000 /d; s/^[^\t]*\t//' > "${RUNNER_TEMP}/files.bin"
             if [ "$matched" = 0 ]; then
               echo "::warning title=Prose lint::No tracked file matches the include globs, so no file was checked."
             fi

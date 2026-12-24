@@ -48,9 +48,11 @@ why.
 
 Prose lint checks the files that `include` matches, every Markdown file the repository tracks
 unless the caller names others. It leaves out what `exclude` matches, and every `node_modules`
-folder. Each line of either is one glob, read without the spaces around it, and a line that holds a
-comma warns, since it is most likely two globs. An `include` with no glob checks no file, and one
-whose globs match no tracked file checks none and warns. It runs these checks in order, and once one
+folder. It also leaves out symbolic links, since the file a link leads to is checked under its own
+name: a file `include` does not match stays unchecked, linked or not. Each line of either is one
+glob, read without the spaces around it, and a line that holds a comma warns, since it is most
+likely two globs. An `include` with no glob checks no file, and one whose globs match no tracked
+file checks none and warns. It runs these checks in order, and once one
 fails, the checks after it do not run:
 
 | Check                  | Tool                                              | Fails on                                                      |
@@ -280,7 +282,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `Its step, Run markdownlint, could not pull markdownlint-cli2's image in three tries: …`                                          | Docker Hub refused or failed each of the three pulls, so markdownlint and the checks after it did not run                                                              | Run the job again later; the summary quotes Docker's last error                                                                    |
 | `Prose lint: include matches no file` or `No tracked file matches the include globs, so no file was checked.`                     | No tracked file matches any glob in `include`, such as a mistyped one, so the job checked nothing, and passes                                                          | Correct the globs the summary lists, one to a line                                                                                 |
 | `The <input> line '<line>' holds a comma, but each line is one glob. Write one glob a line.`                                      | A line of `include` or `exclude` holds a comma: most likely two globs, read as one that matches no file                                                                | Write one glob a line. A glob that holds a comma on purpose matches as written                                                     |
-| `Prose lint: no files to check`                                                                                                   | `exclude` leaves out every file `include` matches, or `include` names no glob, and the job passes                                                                      | Check the globs the summary lists, if files should have been checked                                                               |
+| `Prose lint: no files to check`                                                                                                   | `include` names no glob, or `exclude` leaves out every file it matches, or it matches only symbolic links. The job passes                                              | Check the globs the summary lists, if files should have been checked                                                               |
 | `GitHub detects no license file; the repository's license is <id>.`                                                               | GitHub detects no license at the commit checked                                                                                                                        | Add the license file at the root, as [The License][license] sets out                                                               |
 | `The license call failed (<error>), which this check counts as no license; the repository's license is <id>.`                     | The call that asks GitHub for the license failed, such as with a server error, so the check could not tell                                                             | Run the job again; the error in the parentheses says why the call failed                                                           |
 | `GitHub detects the license as <id>, but the repository's license is <id>.`                                                       | The license file holds another license, or `expected-license` differs from GitHub's identifier, case included                                                          | Correct whichever is wrong: the license file, or the identifier the caller passes                                                  |

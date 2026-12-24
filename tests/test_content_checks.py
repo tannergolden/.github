@@ -47,6 +47,39 @@ class SetUpNode(unittest.TestCase):
         self.assertNotIn("cache", found["with"])
 
 
+@needs_yq
+class ListTheFiles(unittest.TestCase):
+    def listed(self, files, links=()):
+        """Runs the step with its default globs over a repository that tracks FILES and LINKS,
+        pairs of a symbolic link and what it leads to; returns the names it lists."""
+        script, _ = step("content-checks.yml", "prose-lint", "List the files")
+        with tempfile.TemporaryDirectory() as folder:
+            repo, env = Path(folder, "repo"), {"PATH": os.environ["PATH"], "HOME": folder}
+            for name in files:
+                Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, name).write_text("# Title\n", encoding="utf-8")
+            for name, target in links:
+                Path(repo, name).symlink_to(target)
+            subprocess.run(
+                ["git", "init", "-q", "--object-format=sha256", repo], env=env, check=True
+            )
+            subprocess.run(["git", "-C", repo, "add", "-A"], env=env, check=True)
+            given = {name: inputs()[name]["default"] for name in ("include", "exclude")}
+            values = {"INCLUDE": given["include"], "EXCLUDE": given["exclude"]}
+            result = run(script, {**values, "RUNNER_TEMP": folder}, cwd=repo)
+            self.assertEqual(result.code, 0, result.log)
+            found = Path(folder, "files.bin").read_bytes().decode().split("\0")[:-1]
+        self.assertIn(f"count={len(found)}\n", result.outputs)
+        return found
+
+    def test_a_symbolic_link_is_left_out_and_every_other_name_is_kept(self):
+        # CLAUDE.md often leads to AGENTS.md. A name may hold a tab or a line break, or start as
+        # the mode of a link does.
+        files = ["120000 a.md", "AGENTS.md", "docs/a\tb.md", "docs/one\ntwo.md", "docs/日本.md"]
+        links = [("CLAUDE.md", "AGENTS.md"), ("docs/index.md", "../AGENTS.md")]
+        self.assertEqual(self.listed(files, links), files)
+
+
 # What the step says after why it refuses a package.yaml.
 UNREAD = (
     ". Without a YAML parser this check cannot read a package.yaml as Prettier does, so it refuses"
