@@ -362,7 +362,10 @@ jobs:
           # runs it when it is JavaScript, so that file is always read, and refused unless it is
           # JSON or YAML.
           given = os.environ["CONFIG"]
-          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
+          # Git tracks names that are not UTF-8 too: each such byte is kept, and prints as a ?.
+          sys.stdout.reconfigure(errors="replace")
+          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, encoding="utf-8",
+                                 errors="surrogateescape", check=True).stdout.split("\0")
           if given and given not in files:
               files.append(given)
           checked, problems = [], []
@@ -620,8 +623,9 @@ jobs:
             args+=(--offline)
           fi
           # The log shows what lychee says when it cannot run, and the summary step reads the copy.
+          # lychee reads each path as a glob, so a [ in one, as in docs/[locale], is escaped.
           status=0
-          "${RUNNER_TEMP}/lychee/lychee" "${args[@]}" -- "${files[@]}" 2>&1 | tee "${part}/links.log" || status=$?
+          "${RUNNER_TEMP}/lychee/lychee" "${args[@]}" -- "${files[@]//\[/[[]}" 2>&1 | tee "${part}/links.log" || status=$?
           echo "$status" > "${part}/links.status"
           # The report lists every broken link; the run summary shows the first 50. It quotes file
           # names as they are, and a name can hold a line break, so workflow commands stay stopped
@@ -650,7 +654,8 @@ jobs:
           set -euo pipefail
           python3 -I - "${RUNNER_TEMP}/files.bin" <<'PY'
           import json, os, re, sys
-          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8").split("\0") if f]
+          sys.stdout.reconfigure(errors="replace")
+          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0") if f]
           forbidden = os.environ.get("FORBIDDEN", "")
           phrases = [p.strip().lower() for p in os.environ.get("BANNED", "").splitlines() if p.strip()]
           patterns = [(p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])")) for p in phrases]

@@ -106,6 +106,7 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 ["git", "init", "-q", "--object-format=sha256", folder], env=env, check=True
             )
             for name, text in files.items():
+                name = os.fsdecode(name)
                 Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(folder, name).write_text(text, encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
@@ -290,6 +291,15 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
             {"e/.markdownlint-cli2.jsonc": "extends ./x.cjs, which is not a JSON or YAML file"},
         )
 
+    def test_a_name_that_is_not_utf_8_stops_nothing_and_hides_nothing(self):
+        # A name in Latin-1, anywhere in the repository, is one the step reads past.
+        result, _ = self.refuse({b"tests/sample-\xe9.txt": "x\n", "README.md": "# Title\n"})
+        self.assertEqual(result.code, 0, result.log)
+        result, refused = self.refuse({b"sample-\xe9/.prettierrc.js": "module.exports = {};\n"})
+        self.assertEqual(result.code, 1, result.log)
+        why = "is a JavaScript or TypeScript configuration"
+        self.assertEqual(refused, {"sample-?/.prettierrc.js": why})
+
     def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
         # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
         # package after comments that hold quotes, and is refused.
@@ -459,6 +469,7 @@ class CheckLinks(unittest.TestCase):
             temp, repo = Path(folder, "runner-temp"), Path(folder, "repo")
             repo.mkdir()
             for name, body in files.items():
+                Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(repo, name).write_bytes(body)
             tools = {
                 Path(folder, "bin", "curl"): "exit 0\n",
@@ -502,6 +513,14 @@ class CheckLinks(unittest.TestCase):
     def test_a_caller_that_passes_true_also_fetches_links_to_other_sites(self):
         self.assertNotIn("--offline", self.lychee("true")[0])
 
+    def test_a_path_with_brackets_is_given_to_lychee_as_a_glob_that_matches_it(self):
+        # lychee reads each path as a glob, where [slug] matches one letter and no such folder.
+        files = {"app/[slug]/README.md": b"", "docs/[a.md": b"", "docs/b].md": b""}
+        args, _ = self.lychee(files=files)
+        self.assertEqual(
+            args[args.index("--") + 1 :], ["app/[[]slug]/README.md", "docs/[[]a.md", "docs/b].md"]
+        )
+
     def test_lychee_reads_each_file_through_the_job_s_own_program(self):
         # lychee runs the program a preprocess setting names in the repository's configuration,
         # and a setting on its command line wins. A file that is not UTF-8 gives nothing, as when
@@ -521,11 +540,11 @@ class CheckCharactersAndPhrases(unittest.TestCase):
     def setUp(self):
         self.script, _ = step("content-checks.yml", "prose-lint", "Check characters and phrases")
 
-    def found(self, document, banned="delve\nmaster"):
+    def found(self, document, banned="delve\nmaster", name=b"guide.md"):
         """Runs the step over one document, and returns the line and the phrase of each finding."""
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "guide.md").write_text(document, encoding="utf-8")
-            Path(folder, "files.bin").write_bytes(b"guide.md\0")
+            Path(folder, os.fsdecode(name)).write_text(document, encoding="utf-8")
+            Path(folder, "files.bin").write_bytes(name + b"\0")
             env = {"FORBIDDEN": "", "BANNED": banned, "RUNNER_TEMP": folder}
             result = run(self.script, env, cwd=folder)
             problems = json.loads(Path(folder, "prose-lint", "phrases.json").read_text())
@@ -550,6 +569,9 @@ class CheckCharactersAndPhrases(unittest.TestCase):
         for case, (document, expected) in cases.items():
             with self.subTest(case):
                 self.assertEqual(self.found(document), expected)
+
+    def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
+        self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])
 
 
 # A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step
