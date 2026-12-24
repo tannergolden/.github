@@ -97,7 +97,8 @@ cannot loosen the check on itself. A promotion runs the copy it carries.
 Each pull request's `semver:` label says how far it moves the version:
 
 - **Pull Request Triage sets the label** from the pull request's title, by the
-  [bump table][version-numbers], or `semver: major` when the pull request says it is breaking.
+  [bump table][version-numbers]. It is at least `semver: minor` when the pull request carries
+  `type: deprecation`, and `semver: major` when it says it is breaking.
 - **A change to a shipped file takes at least `semver: patch`**, whatever its title, so a `docs`,
   `test` or `ci` title cannot hold back a release. Here the shipped files are
   `.github/workflows/[!.]*.yml` and `.github/scripts/*`, which
@@ -105,8 +106,24 @@ Each pull request's `semver:` label says how far it moves the version:
   Request Triage. A script that only this repository's callers run errs toward a release.
   [`.github-release-tag.yml`](../../.github/workflows/.github-release-tag.yml) passes the same
   patterns to the release check, so a commit no pull request merged counts the same way.
+- **A check that finds more is a MINOR**, as [Version Numbers][version-numbers] sets. It can come
+  from a later version of a tool, an action Dependabot raises or a longer default list. Title its
+  pull request `feat`, so its candidate soaks. Pull Request Triage takes off a `semver:` label the
+  title does not call for, even one set by hand.
 - **A promotion or hotfix pull request gets a version note.** Pull Request Triage's Release preview
   job works out the version the labels of the pull requests it holds lead to, and comments it there.
+- **A change taken back before its release still counts.** The version, the notes and the release
+  post read each merged pull request, not the code. The revert of an interface change takes a
+  `Not breaking:` line, since a `!` would count too. Once the revert merges, finish
+  by hand:
+  - Retitle the pull request it takes back for what is left, such as
+    `chore(<scope>): <emoji> <subject>, taken back by #12`, and take out its `BREAKING CHANGE:`
+    footer. Pull Request Triage then sets the `semver:` label anew, and sets back one changed by
+    hand.
+  - Take off `type: security` or `type: deprecation` where it stays, first from the issue that pull
+    request closed.
+  - Reopen that issue. The release would otherwise mark it as shipped, since it holds the commit
+    that closed it.
 
 ---
 
