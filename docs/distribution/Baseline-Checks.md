@@ -78,7 +78,9 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
   fork's pull request never counts as a promotion, whatever its branch is called.
 - **On a push**, it scans the commits the push added, with the checked-out commit's files. A push
   that creates a branch or tag, or moves one from a commit the clone lacks, scans the commits no
-  other branch holds. A push that deletes one has nothing to scan, and passes.
+  other branch holds. A push that deletes one has nothing to scan, and passes. When several branches
+  are pushed together for the first time, each run leaves the commits they share to the others, and
+  none scans them. So start the `⏰ Schedule` caller once by hand, which scans the full history.
 - **On the schedule**, or with `scan-full-history`, it scans every commit on every branch and tag.
 - **On a manual run**, `workflow_dispatch`, it scans every commit too, so a manual run of the
   `⏰ Schedule` caller scans as the schedule does.
@@ -387,7 +389,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `is stored with CRLF line endings; text files are stored with LF`                                                                  | Git stores a text file with CRLF, or mixed, line endings, and no `eol=crlf` attribute covers it                                   | Run `git add --renormalize .` and commit, as [When Something Slips Through][slips] sets out                                                                                   |
 | `the command <command> failed with <error>.`                                                                                       | A Git command the hygiene check runs failed, and the summary quotes Git's error                                                   | Fix what Git's error names                                                                                                                                                    |
 | `it stopped with <error>.`                                                                                                         | The hygiene check hit an error it does not expect, such as a `.gitattributes` or `.editorconfig` that is not UTF-8                | Read the traceback in the step's log, and save any such file as UTF-8                                                                                                         |
-| `could not finish`, with `… log says why.`                                                                                         | A step stopped before the check ended: a checkout, an install or the check itself                                                 | Read the log of the step the summary names                                                                                                                                    |
+| `could not finish`, with `… log says why.`                                                                                         | A checkout, an install or the check itself stopped early. With PyPI down, pip says `No matching distribution found`               | Read the log of the step the summary names. If a download failed, run the job again later: `www.githubstatus.com` and `status.python.org` list outages of GitHub and PyPI     |
 
 ---
 
