@@ -183,8 +183,9 @@ def done(outcome, **outputs):
 
 
 class ProseLintJob:
-    """One run of the Prose lint job in a scratch repository, its steps in order: each is skipped
-    once a step before it failed, as on a runner."""
+    """One run of the Prose lint job in a scratch repository, its steps in order: each check runs
+    whatever the others found, and markdownlint and Prettier only once their configuration passed,
+    as on a runner."""
 
     def __init__(self, files, **inputs):
         self.folder = tempfile.TemporaryDirectory()
@@ -226,14 +227,13 @@ class ProseLintJob:
         }
         self.steps = {"checkout": done("success"), "node": done("success")}
         self.results = {}
-        self.failed = False
 
     def close(self):
         self.folder.cleanup()
 
     def real(self, step_id, name, when=True, **env):
         """Runs a step's script, unless the runner would skip it."""
-        if self.failed or not when:
+        if not when:
             self.steps[step_id] = done("skipped")
             return None
         script, _ = step(WORKFLOW, "prose-lint", name)
@@ -241,7 +241,6 @@ class ProseLintJob:
         result = run(script, {"RUNNER_TEMP": self.temp, "PATH": path, **env}, cwd=self.repo)
         outputs = dict(line.split("=", 1) for line in result.outputs.splitlines() if "=" in line)
         self.steps[step_id] = done("success" if result.code == 0 else "failure", **outputs)
-        self.failed = self.failed or result.code != 0
         self.results[step_id] = result
         return result
 
@@ -249,7 +248,7 @@ class ProseLintJob:
         """What a step that downloads its tool leaves: the tool's version, its output and its exit
         code, which its step exits with. A status of None is a step that failed before the tool
         ran."""
-        if self.failed or not when:
+        if not when:
             self.steps[step_id] = done("skipped")
             return
         (self.temp / "prose-lint" / f"{step_id}.version").write_text(version + "\n")
@@ -259,7 +258,6 @@ class ProseLintJob:
             (self.temp / "prose-lint" / f"{step_id}.status").write_text(f"{status}\n")
         # lychee's step fails on a broken link, which lychee exits 2 on.
         self.steps[step_id] = done("success" if status == 0 else "failure")
-        self.failed = self.failed or status != 0
 
     def run(
         self,
@@ -275,13 +273,14 @@ class ProseLintJob:
         self.real("files", "List the files", INCLUDE=self.inputs["INCLUDE"], **self.only("EXCLUDE"))
         found = self.steps["files"]["outputs"].get("count", "0") != "0"
         self.real("config", "Refuse configuration that runs code", found, **self.only("CONFIG"))
+        read = self.steps["config"]["outcome"] == "success"
         _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
         status, out, err = markdownlint
         failures, refused = pull
         self.real(
             "markdownlint",
             "Run markdownlint",
-            found,
+            read,
             CONFIG=self.inputs["CONFIG"],
             IMAGE=env["IMAGE"],
             DOCKER_STATUS=status,
@@ -292,7 +291,7 @@ class ProseLintJob:
             DOCKER_PULL_ERR=refused,
         )
         status, log = prettier
-        self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, found)
+        self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, read)
         status, out, err = spelling
         (self.typos / "out").write_text(out, encoding="utf-8")
         (self.typos / "err").write_text(err, encoding="utf-8")
@@ -440,12 +439,12 @@ class ProseLint(unittest.TestCase):
             summary,
         )
 
-    def test_markdownlint_problems_are_listed_and_stop_the_checks_after_it(self):
+    def test_markdownlint_problems_are_listed_and_the_checks_after_it_still_run(self):
         result = self.job().run(markdownlint=(1, MARKDOWNLINT_PASS, MARKDOWNLINT_FINDINGS))
         self.assertEqual(result.code, 0, result.log)
         summary = result.summary
         self.assertTrue(summary.startswith("### ❌ Prose lint: 3 problems in 2 files\n"), summary)
-        self.assertIn("markdownlint found problems, so the checks after it did not run.", summary)
+        self.assertIn("Formatting. markdownlint found problems.\n", summary)
         self.assertIn(
             "#### ❌ markdownlint: 3 problems in 2 files\n\n"
             "- **Version:** markdownlint-cli2 v0.24.2",
@@ -462,11 +461,68 @@ class ProseLint(unittest.TestCase):
             "Actual: 3\\] |",
             summary,
         )
-        for title in ("Prettier", "Spelling", "Links", "Characters and phrases"):
-            self.assertIn(
-                f"#### ➖ {title}: not run\n\nA check before it failed, so it did not run.",
-                summary,
-            )
+        self.assertNotIn("not run", summary)
+        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
+
+    def test_one_run_lists_what_every_check_found(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nWe delve in.\n"}
+        result = self.job(files).run(
+            markdownlint=(1, MARKDOWNLINT_PASS, MARKDOWNLINT_FINDINGS),
+            prettier=(1, "Checking formatting...\n[warn] docs/guide.md\n"),
+        )
+        summary = result.summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 5 problems in 3 files\n"), summary)
+        self.assertIn(
+            "markdownlint, Prettier and Characters and phrases found problems.\n", summary
+        )
+        for heading in ("markdownlint: 3 problems", "Prettier: 1 problem", "phrases: 1 problem"):
+            self.assertIn(heading, summary)
+
+    def test_a_check_that_cannot_finish_leaves_the_others_findings(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nWe delve in.\n"}
+        summary = self.job(files).run(prettier=(None, "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "\n\nPrettier could not finish. Characters and phrases found problems.\n", summary
+        )
+        # A check whose findings only its log holds leaves no total to give.
+        summary = self.job(files).run(markdownlint=(1, "", "No line it reads.\n")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: problems found\n"), summary)
+
+    def test_a_refused_configuration_leaves_the_checks_that_do_not_read_it(self):
+        files = {
+            **FILES,
+            ".prettierrc.js": "module.exports = {};\n",
+            "docs/words.md": "# Words\n\nWe delve in.\n",
+        }
+        out = (
+            '{"type":"typo","path":"docs/words.md","line_num":3,"typo":"colour",'
+            '"corrections":["color"]}'
+        )
+        summary = self.job(files).run(spelling=(2, out + "\n", "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 3 problems in 2 files\n"), summary)
+        self.assertIn(
+            "Configuration, Spelling and Characters and phrases found problems. markdownlint and "
+            "Prettier did not run, since the Configuration check did not pass.\n",
+            summary,
+        )
+
+    def test_each_check_runs_after_another_fails_and_the_job_still_fails(self):
+        listed = "${{ !cancelled() && steps.files.outputs.count > 0"
+        accepted = "${{ !cancelled() && steps.config.outcome == 'success' }}"
+        steps = job_steps("prose-lint")
+        conditions = {s.get("id"): s.get("if") for s in steps}
+        for check, condition in (
+            ("markdownlint", accepted),
+            ("prettier", accepted),
+            ("spelling", f"{listed} && inputs.check-spelling }}}}"),
+            ("links", f"{listed} && inputs.check-links }}}}"),
+            ("phrases", f"{listed} }}}}"),
+        ):
+            with self.subTest(check):
+                self.assertEqual(conditions[check], condition)
+        # A step that may fail without failing the job would let a problem through.
+        self.assertEqual([s["name"] for s in steps if "continue-on-error" in s], ["Summarize"])
 
     def test_the_markdownlint_step_keeps_its_exit_code_and_log(self):
         job = self.job()
@@ -515,7 +571,7 @@ class ProseLint(unittest.TestCase):
         self.assertIn(f"Pull 2 of 3 failed:\n{PULL_REFUSED}", markdownlint.log)
         self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
 
-    def test_an_image_that_cannot_be_pulled_stops_the_checks_and_says_so(self):
+    def test_an_image_that_cannot_be_pulled_fails_its_check_and_says_so(self):
         job = self.job()
         summary = job.run(pull=(3, PULL_REFUSED)).summary
         markdownlint = job.results["markdownlint"]
@@ -530,7 +586,7 @@ class ProseLint(unittest.TestCase):
             '"https://registry-1.docker.io/v2/": denied: Just a moment...`.',
             summary,
         )
-        self.assertIn("#### ➖ Prettier: not run", summary)
+        self.assertIn("#### ✅ Prettier: no problems", summary)
 
     def test_markdownlint_warnings_alone_pass_with_a_warning(self):
         warning = "README.md:3 warning MD009/no-trailing-spaces Trailing spaces\n"
@@ -592,7 +648,7 @@ class ProseLint(unittest.TestCase):
         self.assertIn(
             "| `docs/colour-name.md` |  | `colour` | Should be color, in the file name |", summary
         )
-        self.assertIn("#### ➖ Links: not run", summary)
+        self.assertIn("#### ✅ Links: no broken links", summary)
 
     def test_broken_links_show_where_each_is(self):
         report = LYCHEE_COUNTS.format(total=3, passed=1, failed=2) + LYCHEE_ERRORS
@@ -650,13 +706,18 @@ class ProseLint(unittest.TestCase):
         files = {**FILES, ".markdownlint.cjs": "module.exports = {};\n", ".prettierrc": '"x"\n'}
         summary = self.job(files).run().summary
         self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
-        self.assertIn("Configuration found problems, so the checks after it did not run.", summary)
+        self.assertIn(
+            "Configuration found problems. markdownlint and Prettier did not run, since the "
+            "Configuration check did not pass.\n",
+            summary,
+        )
         self.assertIn("- **Read:** `.markdownlint.cjs`, `.prettierrc`", summary)
         self.assertIn(
             "| `.markdownlint.cjs` | is a JavaScript or TypeScript configuration |", summary
         )
         self.assertIn("| `.prettierrc` | names a shared configuration package |", summary)
         self.assertIn("#### ➖ markdownlint: not run", summary)
+        self.assertIn("#### ✅ Links: no broken links", summary)
 
     def test_a_prettier_configuration_naming_a_package_is_refused_in_any_format(self):
         files = {
@@ -698,7 +759,7 @@ class ProseLint(unittest.TestCase):
         self.assertEqual(spelling.code, 78, spelling.log)
         self.assertIn("::error title=Spelling::typos failed with exit code 78.", spelling.log)
         self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
-        self.assertIn("Spelling could not finish, so the checks after it did not run.", summary)
+        self.assertIn("\n\nSpelling could not finish.\n", summary)
         self.assertIn(
             "#### ❌ Spelling: could not finish\n\nIts step, Check spelling, stopped with exit "
             "code 78: `` TOML parse error at line 1, column 5 | 1 | [bad | ^ unclosed table, "

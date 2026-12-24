@@ -46,14 +46,14 @@ why.
 
 ### Prose Lint
 
-Prose lint checks the files that `include` matches, every Markdown file the repository tracks
-unless the caller names others. It leaves out what `exclude` matches, and every `node_modules`
-folder. It also leaves out symbolic links, since the file a link leads to is checked under its own
-name: a file `include` does not match stays unchecked, linked or not. Each line of either is one
-glob, read without the spaces around it, and a line that holds a comma warns, since it is most
-likely two globs. An `include` with no glob checks no file, and one whose globs match no tracked
-file checks none and warns. It runs these checks in order, and once one
-fails, the checks after it do not run:
+Prose lint checks the files that `include` matches, every Markdown file the repository tracks unless
+the caller names others. It leaves out what `exclude` matches, and every `node_modules` folder. It
+also leaves out symbolic links, since the file a link leads to is checked under its own name: a file
+`include` does not match stays unchecked, linked or not. Each line of either is one glob, read
+without the spaces around it, and a line that holds a comma warns, since it is most likely two
+globs. An `include` with no glob checks no file, and one whose globs match no tracked file checks
+none and warns. Each check below runs whatever the others find, so one run reports every problem.
+Only markdownlint and Prettier wait on Configuration, since they would read what it refuses:
 
 | Check                  | Tool                                              | Fails on                                                      |
 | :--------------------- | :------------------------------------------------ | :------------------------------------------------------------ |
@@ -120,8 +120,8 @@ fork or from Dependabot.
 Its run summary opens with the result, such as `Prose lint: 3 problems in 2 files`. It then counts
 the files by extension, gives the `include` and `exclude` globs, and lists the files in a collapsed
 section. Each check then has a section with its tool's version, the configuration it read, and a
-table of what it found. A check shows as off when its input turns it off, and as not run when a
-check before it failed. A long list is cut short, and the log holds all of it.
+table of what it found. A check shows as off when its input turns it off, and as not run when
+Configuration did not pass. A long list is cut short, and the log holds all of it.
 
 ### License Check
 
@@ -293,7 +293,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `<step> failed, so no check ran; its log says why.`                                                                               | Check out, Set up Node.js or List the files failed                                                                                                                     | Read that step's log for the cause                                                                                                         |
 | `Its step, <step>, stopped with exit code <n>: …` or `Its step, <step>, failed before it finished; …`                             | A tool could not run, or its step failed before the tool ran                                                                                                           | Fix the cause the summary quotes, or the step's log gives, such as a broken configuration file                                             |
 | `Its step, Run markdownlint, stopped with exit code <n>: …`, with the error `EROFS`                                               | The markdownlint configuration sets `fix: true`, but markdownlint sees the checkout read-only                                                                          | Take `fix` out of the configuration, and pass `--fix` when you run markdownlint-cli2 yourself                                              |
-| `Its step, Run markdownlint, could not pull markdownlint-cli2's image in three tries: …`                                          | Docker Hub refused or failed each of the three pulls, so markdownlint and the checks after it did not run                                                              | Run the job again later; the summary quotes Docker's last error                                                                            |
+| `Its step, Run markdownlint, could not pull markdownlint-cli2's image in three tries: …`                                          | Docker Hub refused or failed each of the three pulls, so markdownlint did not run                                                                                      | Run the job again later; the summary quotes Docker's last error                                                                            |
 | `Prose lint: include matches no file` or `No tracked file matches the include globs, so no file was checked.`                     | No tracked file matches any glob in `include`, such as a mistyped one, so the job checked nothing, and passes                                                          | Correct the globs the summary lists, one to a line                                                                                         |
 | `The <input> line '<line>' holds a comma, but each line is one glob. Write one glob a line.`                                      | A line of `include` or `exclude` holds a comma: most likely two globs, read as one that matches no file                                                                | Write one glob a line. A glob that holds a comma on purpose matches as written                                                             |
 | `Prose lint: no files to check`                                                                                                   | `include` names no glob, or `exclude` leaves out every file it matches, or it matches only symbolic links. The job passes                                              | Check the globs the summary lists, if files should have been checked                                                                       |

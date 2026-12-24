@@ -260,6 +260,8 @@ jobs:
           echo "matched=${matched}" >> "$GITHUB_OUTPUT"
           echo "Checking ${count} files."
 
+      # Each check runs whatever the others find, so one run reports every problem. Only markdownlint
+      # and Prettier wait on this step, since they would read the configuration it refuses.
       - name: Refuse configuration that runs code
         id: config
         if: steps.files.outputs.count != '0'
@@ -438,7 +440,7 @@ jobs:
 
       - name: Run markdownlint
         id: markdownlint
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
         env:
           CONFIG: ${{ inputs.markdownlint-config }}
           # markdownlint-cli2 v0.24.2, pinned by the digest of its multi-platform image.
@@ -519,7 +521,7 @@ jobs:
 
       - name: Run Prettier
         id: prettier
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
         env:
           SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           PRETTIER_VERSION: 3.10.2
@@ -555,7 +557,7 @@ jobs:
 
       - name: Check spelling
         id: spelling
-        if: steps.files.outputs.count != '0' && inputs.check-spelling
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 && inputs.check-spelling }}
         env:
           TYPOS_REQUIREMENT: >-
             typos==1.53.0
@@ -608,7 +610,7 @@ jobs:
 
       - name: Check links
         id: links
-        if: steps.files.outputs.count != '0' && inputs.check-links
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 && inputs.check-links }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EXTERNAL: ${{ inputs.check-external-links }}
@@ -667,7 +669,7 @@ jobs:
 
       - name: Check characters and phrases
         id: phrases
-        if: steps.files.outputs.count != '0'
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 }}
         env:
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
@@ -798,6 +800,9 @@ jobs:
           def plural(count, noun):
               return f"{count} {noun}{'' if count == 1 else 's'}"
 
+          def both(names):
+              return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
           def listing(values):
               """Untrusted names as code, cut at 50."""
               shown = ", ".join(code(v) for v in values[:50])
@@ -847,7 +852,7 @@ jobs:
               if off:
                   icon, words, lead, facts = "➖", "off", f"The {off} input turns it off.", ()
               elif state == "skipped":
-                  icon, words, lead, facts = "➖", "not run", "A check before it failed, so it did not run.", ()
+                  icon, words, lead, facts = "➖", "not run", "The Configuration check did not pass, so this one did not run.", ()
               elif result in ("fail", "warn"):
                   icon, noun = ("❌", noun) if result == "fail" else ("⚠️", "warning")
                   found = len({row[0] for row in rows})
@@ -999,18 +1004,27 @@ jobs:
               lines = ["### ➖ Prose lint: no files to check", "",
                        "No tracked file matches these globs, so there is nothing to check.", "", *scope]
           else:
-              failed = next((s for s in sections if s[0] == "❌"), None)
+              failed = [s for s in sections if s[0] == "❌" and s[2] != "could not finish"]
+              broken = [s[1] for s in sections if s[2] == "could not finish"]
               warned = next((s for s in sections if s[0] == "⚠️"), None)
-              after = ", so the checks after it did not run." if any(s[2] == "not run" for s in sections) else "."
               checked = f"Checked {plural(len(files), 'file')} against Document Styling & Formatting."
-              if failed and failed[2] == "could not finish":
-                  icon, outcome, lead = "❌", "could not finish", f"{failed[1]} could not finish{after}"
+              found = f" {both([s[1] for s in failed])} found problems." if failed else ""
+              if broken:
+                  icon, outcome, lead = "❌", "could not finish", f"{both(broken)} could not finish.{found}"
               elif failed:
-                  icon, outcome, lead = "❌", failed[2], f"{checked} {failed[1]} found problems{after}"
+                  # One check's own words, or the total of several, whose tables follow.
+                  rows = [row for s in failed for row in s[6]]
+                  total = f"{plural(len(rows), 'problem')} in {plural(len({row[0] for row in rows}), 'file')}"
+                  if not all(s[6] for s in failed):
+                      total = "problems found"  # a check whose findings only its log holds
+                  icon, outcome, lead = "❌", failed[0][2] if len(failed) == 1 else total, checked + found
               elif warned:
                   icon, outcome, lead = "⚠️", warned[2], f"{checked} {warned[1]} found warnings, and no problems."
               else:
                   icon, outcome, lead = "✅", f"no problems in {plural(len(files), 'file')}", checked
+              held = [s[1] for s in sections if s[2] == "not run"]
+              if held:
+                  lead += f" {both(held)} did not run, since the Configuration check did not pass."
               off = [s[1] for s in sections if s[2] == "off"]
               if off:
                   lead += f" {' and '.join(off)} {'is' if len(off) == 1 else 'are'} off by input."
