@@ -131,19 +131,32 @@ configuration files.
 - **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
   under `.github/workflows/`, hidden and nested ones too. It lets through what its pinned release
   predates: the `vulnerability-alerts` permission scope, `job.workflow_repository`,
-  `job.workflow_sha`, the `cache-mode` key of a workflow or a job, which candidate and release
-  builds set to `none`, as [Runners, Caches & Provenance][runners] asks, and a `$/` call, as below.
-  The step fails a `cache-mode` other than `none`, `read`, `write` or `write-only`, since zizmor
-  skips a workflow that holds one. Where actionlint refuses other syntax that GitHub documents, let
-  that through with an `ignore` pattern under `paths` in the repository's own
-  `.github/actionlint.yaml`. It also checks each `run:` script with shellcheck, and reports each of
-  its findings under the rule `shellcheck`, with shellcheck's code, such as `SC2086`, in the
-  message. That shellcheck is the one the runner image carries: this workflow neither pins it nor
-  checks it against a hash, so an image update can add findings. To keep a finding on purpose, put a
-  `# shellcheck disable=<code>` line in the script, or an `ignore` pattern in that same file.
+  `job.workflow_sha`, the `cache-mode` key and the `$/` call described below. Candidate and release
+  builds set `cache-mode` to `none`, as [Runners, Caches & Provenance][runners] asks. The step fails
+  a `cache-mode` other than `none`, `read`, `write` or `write-only`, since zizmor skips a workflow
+  that holds one. Where actionlint refuses other syntax that GitHub documents, let that through with
+  an `ignore` pattern under `paths` in the repository's own `.github/actionlint.yaml`. It also
+  checks each `run:` script with shellcheck, and reports each of its findings under the rule
+  `shellcheck`, with shellcheck's code, such as `SC2086`, in the message. That shellcheck is the one
+  the runner image carries: this workflow neither pins it nor checks it against a hash, so an image
+  update can add findings. To keep a finding on purpose, put a `# shellcheck disable=<code>` line in
+  the script, or an `ignore` pattern in that same file. Where a job's runner comes from a matrix,
+  actionlint reads each script as Bash, so give a PowerShell step `shell: pwsh`.
 - **zizmor** runs whatever actionlint found, and audits for security flaws: unpinned actions,
   injectable expressions, excess permissions and leaked credentials. `zizmor-persona` and
   `zizmor-min-severity` set how strict it is.
+
+To keep a zizmor finding on purpose, end the line its annotation names with a comment of its own,
+`# zizmor: ignore[<rule>]` and the reason. A `uses:` line that ends in a version comment takes this
+one after it. For a line inside a `run:` script, put the comment on the `run:` line. A workflow that
+runs on `workflow_run` or `issue_comment` always gets the finding `dangerous-triggers`, so review
+it, then keep the finding on the trigger's line.
+
+zizmor counts a workflow that a push to `Release` starts as one that publishes, so a dependency
+cache there gets the finding `cache-poisoning`, and some setup actions cache by default. Turn the
+cache off with `package-manager-cache: false` for `setup-node`, `cache: false` for `setup-go` or
+`enable-cache: false` for `setup-uv`. For any action, `cache-mode: none` on the job does the same.
+Where the workflow ships nothing, keep the finding on purpose instead, on the `uses:` line.
 
 Write a call to the repository's own action or workflow with `$/`, such as
 `uses: $/.github/actions/setup`: zizmor refuses the `./` form, as a finding of low severity.
@@ -335,7 +348,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `Git cannot list the commits to scan (<range>), so none were scanned.`                                                             | Git could not list the range the event names, such as one with a commit the clone lacks                                           | Read Git's error in the step's log, beside the range the summary gives                                                                                                                     |
 | `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                             |
 | `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow, or shellcheck, which it runs, found a problem in a `run:` script     | Fix each error at the file and line its annotation gives. Where the syntax is correct, or to keep a shellcheck finding, ignore it as [Workflow Lint](#workflow-lint) sets out              |
-| `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives                                                                                                                                 |
+| `❌ zizmor: <n> findings in <m> files`                                                                                             | zizmor found a flaw at or above `zizmor-min-severity`. On the schedule, an online audit can find one in an action a workflow uses | Fix each finding at the file and line its annotation gives. For a `cache-poisoning` finding, or to keep one on purpose, see [Workflow Lint](#workflow-lint)                                |
 | `<repository> is called at <ref>, not at a full commit ID or a release tag`                                                        | A `uses:` of the owner's `.github` names a branch, or another ref that can move                                                   | Pin a release, as [Pinning A Release][pinning] sets out                                                                                                                                    |
 | `The Run zizmor step could not read <path>, so it could not check the calls to the owner's .github in it: <error>`                 | A workflow or action file is not UTF-8 text, or the step could not open a file or list a folder                                   | Save the file as UTF-8 text, or fix what the quoted error names                                                                                                                            |
 | `zizmor-persona must be regular, pedantic or auditor.` or `zizmor-min-severity must be informational, low, medium or high.`        | The caller passes a value the input does not take                                                                                 | Pass a value the message lists, or leave the input out                                                                                                                                     |
