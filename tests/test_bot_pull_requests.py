@@ -2,8 +2,10 @@
 request, run as the workflow runs it, with a fake gh that serves one open pull request and records
 the description it writes."""
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "daily-upkeep.yml"
+TRIAGE = ROOT / ".github" / "workflows" / "pull-request-triage.yml"
 TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 
 FAKE_GH = textwrap.dedent(
@@ -301,6 +304,53 @@ class RiskAndRollback(BotRun):
             "workflows did while it was merged. Dependabot may open the update again",
             text,
         )
+
+    def test_a_dependency_in_a_file_it_does_not_know_is_still_called_out(self):
+        title = "build(deps): bump a from 4.1.0 to 4.2.0"
+        text = self.risk(title, file="gradle/libs.versions.toml")
+        self.assertIn(
+            "- It changes a dependency, in a file this workflow does not know by name.", text
+        )
+        self.assertNotIn("changes no file this workflow knows", text)
+        # A change that is no dependency update keeps the plain sentence.
+        text = self.risk("docs: fix a typo", login="some-bot[bot]", file="README.md")
+        self.assertIn(
+            "- It changes no file this workflow knows as a dependency, workflow, ownership or "
+            "secret file.",
+            text,
+        )
+
+    def test_it_knows_each_lockfile_size_label_leaves_out_and_each_pin(self):
+        known = next(
+            re.compile(ast.literal_eval(node.value.args[0]))
+            for node in ast.walk(ast.parse(script()))
+            if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", "") == "dependency_files"
+        )
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(TRIAGE)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        lockfiles = json.loads(out)["on"]["workflow_call"]["inputs"]["lockfiles"]["default"].split()
+        self.assertIn("package-lock.json", lockfiles)
+        pins = [
+            "Dockerfile",
+            "Containerfile",
+            "app.Containerfile",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".devcontainer/devcontainer-lock.json",
+            ".devcontainer-lock.json",
+        ]
+        for name in lockfiles + pins:
+            with self.subTest(name):
+                self.assertRegex(name, known)
+        # Each also holds settings that are no dependency, and a bot may change those alone.
+        for name in (".devcontainer/devcontainer.json", "deno.json", "flake.nix"):
+            with self.subTest(name):
+                self.assertNotRegex(name, known)
 
     def test_a_minor_update_is_not_called_safe_outright(self):
         text = self.risk("build(deps): bump a from 4.1.0 to 4.2.0", file="package.json")

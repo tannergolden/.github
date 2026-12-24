@@ -630,14 +630,17 @@ jobs:
                           found.append(line.strip())
               return sorted(found, key=lambda l: footer_keys.index(l.split(":", 1)[0].strip().lower()))
 
-          # The files a change to dependencies touches, by name, and the areas the template asks to call out.
+          # The files a change to dependencies touches, by name, and the areas the template asks to call
+          # out. A pull request that changes these files alone counts as a dependency update, so a name
+          # that mostly holds other settings, such as devcontainer.json or deno.json, is left out.
           dependency_files = re.compile(
               r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
               r"requirements[\w.-]*\.(txt|in)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
               r"Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|"
               r"build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|mix\.(exs|lock)|"
               r"pubspec\.(yaml|lock)|packages\.lock\.json|Directory\.Packages\.props|[^/]+\.csproj|"
-              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?Dockerfile(\.\w+)?|"
+              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?(Docker|Container)file(\.\w+)?|"
+              r"deno\.lock|pdm\.lock|Podfile\.lock|flake\.lock|rust-toolchain(\.toml)?|\.?devcontainer-lock\.json|"
               r"(docker-)?compose\.ya?ml)$")
           def areas(files):
               found = []
@@ -789,6 +792,9 @@ jobs:
                   items = [bullet(f"It takes effect when it merges into `{f['base']}`.")]
                   if f["areas"]:
                       items.append(bullet(f"It changes {listed(f['areas'], code=False)}."))
+                  elif f["dependency"] and f["files"]:
+                      # No list of names can hold every dependency file, so say when none matched.
+                      items.append(bullet("It changes a dependency, in a file this workflow does not know by name."))
                   else:
                       items.append(bullet("It changes no file this workflow knows as a dependency, "
                                           "workflow, ownership or secret file."))

@@ -181,10 +181,11 @@ section by its heading's words:
   where its notes hold them, and a `Not verified:` line, kept on one line, ends it with what those
   checks leave to the reviewer.
 - **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
-  takes effect on, and whether it changes a dependency, workflow, ownership or secret file. It names
-  each major version jump, or else each minor or patch one, that the title or the bot's first
-  paragraph gives, and any breaking change, and says how to undo it. Where the job cannot see
-  something, such as a step after the merge, it says so.
+  takes effect on, and whether it changes a dependency, workflow, ownership or secret file. Where it
+  knows none of the files of a dependency update, it says so. It names each major version jump, or
+  else each minor or patch one, that the title or the bot's first paragraph gives, and any breaking
+  change, and says how to undo it. Where the job cannot see something, such as a step after the
+  merge, it says so.
 - **Footers** holds the `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and
   `Signed-off-by:` lines the commits carry, each once, in that order. With none, it is left out, as
   the template asks.
