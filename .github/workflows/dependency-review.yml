@@ -31,7 +31,8 @@ on:
       allow-dependencies-licenses:
         description: >-
           Comma-separated package URLs, such as pkg:npm/example, whose license the owner approved
-          even though it is outside the allowlist. Empty for none.
+          even though it is outside the allowlist. A version in the URL is ignored: each covers
+          every version of the package, whatever its license. Empty for none.
         type: string
         required: false
         default: ''
