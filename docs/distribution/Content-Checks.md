@@ -88,8 +88,9 @@ The repository's own files and the inputs change each check:
   passes `check-external-links: true`, and lychee then fetches each one, in every file it checks, on
   every run. A link written as a full address counts as one to another site, even where it leads to
   the repository's own files. A `lychee.toml` or `.lycheeignore` at the root narrows it, but by
-  default a `scheme` setting there does not leave out links to files. The job hands lychee the
-  run's token, so checking links to GitHub does not hit GitHub's rate limit.
+  default a `scheme` setting there does not leave out links to files. A `preprocess` setting has no
+  effect, since the program it names would be the repository's code. The job hands lychee the run's
+  token, so checking links to GitHub does not hit GitHub's rate limit.
 - **Characters and phrases** fails on a character from `forbidden-characters` anywhere in a file,
   code included: by default, the em dash (U+2014). The input holds its characters written together,
   so a comma or space between them is forbidden too. It fails on a phrase from `banned-phrases`,

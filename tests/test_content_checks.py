@@ -388,46 +388,72 @@ class CheckLinks(unittest.TestCase):
     def setUp(self):
         self.script, self.env = step("content-checks.yml", "prose-lint", "Check links")
 
-    def lychee_args(self, external):
-        """Runs the step over one file with EXTERNAL set to this, with stand-ins for lychee's
-        download (curl and tar do nothing, and sha256sum passes) and a lychee that writes each
-        argument it gets on a line of its own and passes; returns those arguments."""
+    def lychee(self, external="false", files=None):
+        """Runs the step over FILES, a dict of each name and its bytes, with EXTERNAL set to this,
+        and with stand-ins for lychee's download: curl and tar do nothing, and sha256sum passes.
+        The stand-in for lychee writes each argument it gets on a line of its own, then runs the
+        program --preprocess names on each file, as lychee does, and passes. Returns the arguments
+        and what that program gave for each file."""
+        files = {"README.md": b"# Title\n"} if files is None else files
         with tempfile.TemporaryDirectory() as folder:
-            temp = Path(folder, "runner-temp")
+            temp, repo = Path(folder, "runner-temp"), Path(folder, "repo")
+            repo.mkdir()
+            for name, body in files.items():
+                Path(repo, name).write_bytes(body)
             tools = {
                 Path(folder, "bin", "curl"): "exit 0\n",
                 Path(folder, "bin", "sha256sum"): "cat > /dev/null\n",
                 Path(folder, "bin", "tar"): "exit 0\n",
-                temp / "lychee" / "lychee": f'printf "%s\\n" "$@" > "{folder}/args"\n',
+                temp / "lychee" / "lychee": (
+                    f'printf "%s\\n" "$@" > "{folder}/args"\n'
+                    'while [ $# -gt 2 ] && [ "$1" != --preprocess ]; do shift; done\n'
+                    'n=0; while IFS= read -r -d "" file; do\n'
+                    f'"$2" "$file" > "{folder}/$n" || exit 1; n=$((n + 1))\n'
+                    'done < "$RUNNER_TEMP/files.bin"\n'
+                ),
             }
             for path, body in tools.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
                 path.chmod(0o755)
-            (temp / "files.bin").write_bytes(b"README.md\0")
+            (temp / "files.bin").write_bytes(b"".join(os.fsencode(name) + b"\0" for name in files))
             env = {
                 **self.env,
                 "EXTERNAL": external,
                 "PATH": f"{folder}/bin{os.pathsep}{os.environ['PATH']}",
                 "RUNNER_TEMP": str(temp),
             }
-            result = run(self.script, env)
+            result = run(self.script, env, cwd=repo)
             self.assertEqual(result.code, 0, result.log)
-            return Path(folder, "args").read_text(encoding="utf-8").splitlines()
+            args = Path(folder, "args").read_text(encoding="utf-8").splitlines()
+            return args, [Path(folder, str(n)).read_bytes() for n in range(len(files))]
 
     def test_a_caller_that_passes_nothing_checks_only_links_within_the_repository(self):
         # A required check that fetched other sites would wait on them, so by default lychee runs
         # offline. GitHub writes a boolean input into the step's env as true or false.
         self.assertEqual(self.env["EXTERNAL"], "${{ inputs.check-external-links }}")
         default = {True: "true", False: "false"}[inputs()["check-external-links"]["default"]]
-        args = self.lychee_args(default)
+        args, _ = self.lychee(default)
         self.assertIn("--offline", args)
         # A link that starts with / leads from the repository's root, and an anchor is checked too.
         self.assertTrue(args[args.index("--root-dir") + 1].startswith("/"), args)
         self.assertIn("--include-fragments", args)
 
     def test_a_caller_that_passes_true_also_fetches_links_to_other_sites(self):
-        self.assertNotIn("--offline", self.lychee_args("true"))
+        self.assertNotIn("--offline", self.lychee("true")[0])
+
+    def test_lychee_reads_each_file_through_the_job_s_own_program(self):
+        # lychee runs the program a preprocess setting names in the repository's configuration,
+        # and a setting on its command line wins. A file that is not UTF-8 gives nothing, as when
+        # lychee skips it, and a name can start with a dash.
+        text = "# Title \u00a9\n\nSee [it](docs/a.md).\n"
+        files = {
+            "README.md": text.encode(),
+            "latin.md": text.encode("latin-1"),
+            "-n.md": b"# Dash\n",
+        }
+        _, read = self.lychee(files=files)
+        self.assertEqual(read, [files["README.md"], b"", files["-n.md"]])
 
 
 @needs_yq

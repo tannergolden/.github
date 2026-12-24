@@ -595,9 +595,20 @@ jobs:
           echo "${LYCHEE_SHA256}  ${archive}" | sha256sum --check --strict
           mkdir -p "${RUNNER_TEMP}/lychee"
           tar -xzf "$archive" -C "${RUNNER_TEMP}/lychee" --strip-components 1 lychee-x86_64-unknown-linux-gnu/lychee
+          # lychee runs the program a preprocess setting names, and reads that setting from the
+          # repository's lychee.toml, pyproject.toml, Cargo.toml or package.json. One given here wins
+          # over them all, so lychee reads each file through this program and no other. It gives
+          # nothing for a file that is not UTF-8, which lychee would skip.
+          cat > "${RUNNER_TEMP}/lychee/read" <<'SH'
+          #!/bin/sh
+          iconv -f UTF-8 -t UTF-8 -- "$1" > /dev/null 2>&1 || exit 0
+          exec cat -- "$1"
+          SH
+          chmod +x "${RUNNER_TEMP}/lychee/read"
           mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
           # GITHUB_TOKEN lets lychee check links to GitHub without hitting its rate limit.
           args=(--no-progress --root-dir "$PWD" --include-fragments --format markdown --output "${RUNNER_TEMP}/links.md")
+          args+=(--preprocess "${RUNNER_TEMP}/lychee/read")
           if [ "$EXTERNAL" != true ]; then
             args+=(--offline)
           fi
