@@ -380,6 +380,22 @@ class Validation(Described):
             with self.subTest(line=line):
                 self.assert_fails(described(evidence=line + "\n"), no_item(line))
 
+    def test_an_item_wrong_only_in_its_spacing_is_told_so(self):
+        # The error quotes the line with its spaces collapsed, which is then the form it asks for.
+        spacing = "; its spacing is wrong: use single plain spaces, and none before the dash"
+        for line in (
+            " - Pass on Head: unit tests",
+            "-  Pass on Head: unit tests",
+            "-\tPass on Head: unit tests",
+            "- Pass  on Head: unit tests",
+            "- Pass\u00a0on Head: unit tests",
+        ):
+            with self.subTest(line=line):
+                self.assert_fails(
+                    described(evidence=line + "\n"),
+                    no_item("- Pass on Head: unit tests") + spacing,
+                )
+
     def test_each_item_is_read(self):
         evidence = "- Pass on Head: unit tests\n- Unit tests pass.\n- Passed on Head: lint\n"
         result = self.lint(described(evidence=evidence))

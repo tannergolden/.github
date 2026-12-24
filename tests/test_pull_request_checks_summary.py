@@ -600,6 +600,24 @@ class ConventionalCommits(unittest.TestCase):
             result.log,
         )
 
+    def test_each_wrong_validation_line_shows_in_its_row(self):
+        # The message for an item in another form is over 200 characters before it quotes the line,
+        # so rows cut there were all the same. One wrong only in its spacing has the longest one.
+        lines = ["- [x] unit tests pass", "- lint passes", f"-  Pass on Head: {'x' * 80}"]
+        section = "\n".join(lines)
+        body = f"Why.\n\n## Validation\n\n{section}\n\nNot verified: nothing.\n"
+        result = self.check([commit(1)], BODY=body)
+        self.assertEqual(result.code, 1)
+        rows = [row for row in result.summary.split("\n") if row.startswith("| Description |")]
+        ends = [
+            "and the check: '\\- \\[x\\] unit tests pass' |",
+            "and the check: '\\- lint passes' |",
+            "its spacing is wrong: use single plain spaces, and none before the dash |",
+        ]
+        self.assertEqual(len(rows), len(ends), result.summary)
+        for row, end in zip(rows, ends, strict=True):
+            self.assertTrue(row.endswith(end), row)
+
     def test_a_longer_number_leaves_the_title_less_room(self):
         # The squash merge adds ' (#<number>)' to the title, and the commit it makes holds at most
         # 72 characters: up to pull request 999 that leaves the 65 the input sets, and from 1000,

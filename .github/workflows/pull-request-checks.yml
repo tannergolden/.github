@@ -543,9 +543,10 @@ jobs:
 
           def problem(where, place, item, shown=None):
               """A problem: plain in the log as WHERE: ITEM, and in the summary's row at PLACE as
-              SHOWN, or else ITEM, escaped."""
+              SHOWN, or else ITEM, escaped. A problem that quotes a line does so after its own words,
+              which can pass 200 characters, so a row is cut at 400."""
               problems.append(f"{where}: {item}")
-              rows.append((place, text((shown or item)[:200])))
+              rows.append((place, text((shown or item)[:400])))
 
           # The code points Unicode 18.0 marks Emoji or Extended_Pictographic (emoji-data.txt),
           # first to last. Extended_Pictographic takes in the code points Unicode keeps for emoji to
@@ -856,9 +857,12 @@ jobs:
                               f"such as '- {bare.group(1)}: Prose lint, it needs a live token': {shown}"]
                   if bare:
                       return [f"a Validation item names no check after ': '; name it, with any detail after it: {shown}"]
+                  # The line is quoted with its spaces collapsed, so one wrong only in those looks right.
+                  spacing = ("; its spacing is wrong: use single plain spaces, and none before the dash"
+                             if item_form.match(" ".join(line.split())) else "")
                   return ["a Validation item does not read '- <result> on <commits>: <check>'; start it with Pass, Fail, "
                           "Fixed, Pending, Skipped or Not run, then ' on ' and each commit ID in backticks, comma-separated, "
-                          f"or 'on Head', then ': ' and the check: {shown}"]
+                          f"or 'on Head', then ': ' and the check: {shown}{spacing}"]
               result, ran_on = m.group(1), m.group(2)
               if result in ("Pass", "Fail", "Fixed") and not ran_on:
                   return [f"a Validation item says {result} but not where it ran; write '{result} on `<commit>`:' or "
