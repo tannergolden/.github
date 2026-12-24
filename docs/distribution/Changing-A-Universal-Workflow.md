@@ -222,7 +222,10 @@ moves. Raise a tool that is behind in a `build` pull request of its own:
 
 1. **Wait out the cooldown.** Take a release only once it is seven days old, the cooldown
    [`dependabot.yml`](../../.github/dependabot.yml) sets for the actions. Read its notes for a
-   change in what the tool reports or in the settings it reads.
+   change in what the tool reports or in the settings it reads. Where it reports more than before,
+   title the pull request `feat(<scope>)` in place of `build`, as
+   [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets. A check that finds
+   more is a MINOR, so its candidate soaks.
 2. **Take its checksum from the publisher**, so the pin matches what the publisher released rather
    than what reached you:
 
