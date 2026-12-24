@@ -381,6 +381,39 @@ class ProseLint(unittest.TestCase):
         self.assertIn("- **Scope:** every link, fetching other sites too", summary)
         self.assertIn("- **Configuration:** `lychee.toml` at the root", summary)
 
+    def test_a_project_file_that_holds_a_tool_s_settings_is_named(self):
+        # Each tool reads one configuration: its own file, or else the first of Cargo.toml and
+        # pyproject.toml, then package.json for lychee, that holds a table for it. lychee reads
+        # .lycheeignore as well.
+        typos, lychee = "Spelling: no misspellings", "Links: no broken links"
+        python = "[tool.typos]\n[tool.lychee]\nmax_redirects = 3\n"
+        rust = '[package]\nname = "x"\n[package.metadata.typos]\n[package.metadata.lychee]\n'
+        cases = (
+            ({"pyproject.toml": python}, "`pyproject.toml`", "`pyproject.toml`"),
+            ({"pyproject.toml": python, "Cargo.toml": rust}, "`Cargo.toml`", "`Cargo.toml`"),
+            ({"Cargo.toml": "[workspace.metadata.typos]\n"}, "`Cargo.toml`", None),
+            ({"package.json": '{"lychee": {}, "typos": {}}\n'}, None, "`package.json`"),
+            ({"package.json": "[]\n", "pyproject.toml": "tool = 3\n"}, None, None),
+            ({"Cargo.toml": "[broken\n", "pyproject.toml": python}, *["`pyproject.toml`"] * 2),
+            (
+                {"typos.toml": "", "lychee.toml": "", ".lycheeignore": "", "Cargo.toml": rust},
+                "`typos.toml`",
+                "`lychee.toml`, `.lycheeignore`",
+            ),
+            (
+                {".lycheeignore": "", "pyproject.toml": python},
+                "`pyproject.toml`",
+                "`pyproject.toml`, `.lycheeignore`",
+            ),
+        )
+        for files, *expected in cases:
+            with self.subTest(files):
+                summary = self.job({**FILES, **files}).run().summary
+                for heading, name in zip((typos, lychee), expected, strict=True):
+                    section = summary.split(f"#### ✅ {heading}\n", 1)[1].split("\n#### ", 1)[0]
+                    where = f"{name} at the root" if name else "none at the root"
+                    self.assertIn(f"- **Configuration:** {where}\n", section)
+
     def test_a_markdownlint_file_the_tool_does_not_read_leaves_the_default_on(self):
         read = [".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml"]
         read += [f".markdownlint.{end}" for end in ("jsonc", "json", "yaml", "yml")]

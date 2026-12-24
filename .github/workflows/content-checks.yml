@@ -32,14 +32,16 @@ on:
       check-spelling:
         description: >-
           Check spelling with typos. A _typos.toml, typos.toml or .typos.toml in the repository
-          adds words and paths to leave alone.
+          adds words and paths to leave alone, or else typos' table in Cargo.toml or
+          pyproject.toml.
         type: boolean
         required: false
         default: true
       check-links:
         description: >-
           Check links and anchors with lychee, resolving '/' from the repository root. A
-          lychee.toml or .lycheeignore at the root narrows it.
+          lychee.toml at the root narrows it, or else lychee's table in Cargo.toml or
+          pyproject.toml, or its key in package.json. A .lycheeignore narrows it too.
         type: boolean
         required: false
         default: true
@@ -725,7 +727,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          import collections, json, os, re, secrets, sys
+          import collections, json, os, re, secrets, sys, tomllib
 
           temp = os.environ["RUNNER_TEMP"]
           part = os.path.join(temp, "prose-lint")
@@ -778,8 +780,30 @@ jobs:
               shown = ", ".join(code(v) for v in values[:50])
               return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
 
-          def at_root(*names):
-              found = [n for n in names if os.path.isfile(n)]
+          # Where a project file holds a tool's settings, by the keys that lead to its table.
+          tables = {"Cargo.toml": (("workspace", "metadata"), ("package", "metadata")),
+                    "pyproject.toml": (("tool",),), "package.json": ((),)}
+
+          def holds(name, tool):
+              """Whether a project file at the root holds a table for this tool."""
+              try:
+                  with open(name, "rb") as f:
+                      whole = json.load(f) if name.endswith(".json") else tomllib.load(f)
+              except (OSError, ValueError, RecursionError):
+                  return False
+              for keys in tables[name]:
+                  held = whole
+                  for key in keys:
+                      held = held.get(key) if isinstance(held, dict) else None
+                  if isinstance(held, dict) and tool in held:
+                      return True
+              return False
+
+          def at_root(tool, own, projects, also=()):
+              """The configuration a tool reads: its own files, or else the first project file that
+              holds a table for it, and the files it reads as well as either."""
+              found = [n for n in own if os.path.isfile(n)] or [n for n in projects if holds(n, tool)][:1]
+              found += [n for n in also if os.path.isfile(n)]
               return f"{listing(found)} at the root" if found else "none at the root"
 
           def stopped(step, log, status, why=None):
@@ -882,9 +906,10 @@ jobs:
                   else:
                       message = "Misspelled" + ("" if where else " in the file name") + ", and typos has no suggestion"
                   rows.append((str(item.get("path", "")), where, str(item.get("typo", "")), message))
+          settings = at_root("typos", ("_typos.toml", "typos.toml", ".typos.toml"), ("Cargo.toml", "pyproject.toml"))
           add("Spelling", "spelling", {"": None, "0": "pass", "2": "fail"}.get(status, "error"),
               rows, (("File", "code"), ("Line", "text"), ("Word", "code"), ("Message", "text")), noun="misspelling",
-              facts=version("spelling.version") + [f"- **Configuration:** {at_root('_typos.toml', 'typos.toml', '.typos.toml')}"],
+              facts=version("spelling.version") + [f"- **Configuration:** {settings}"],
               off=None if os.environ["CHECK_SPELLING"] == "true" else "check-spelling",
               error=stopped("spelling", read("spelling.log"), status))
 
@@ -905,8 +930,8 @@ jobs:
                       rows.append((path, m[3] or "", m[2].removeprefix(root), m[4] or m[1]))
           scope = ("every link, fetching other sites too" if os.environ["EXTERNAL"] == "true"
                    else "links within the repository only, since check-external-links is false")
-          facts = version("links.version") + [f"- **Scope:** {scope}",
-                                              f"- **Configuration:** {at_root('lychee.toml', '.lycheeignore')}"]
+          settings = at_root("lychee", ("lychee.toml",), ("Cargo.toml", "pyproject.toml", "package.json"), (".lycheeignore",))
+          facts = version("links.version") + [f"- **Scope:** {scope}", f"- **Configuration:** {settings}"]
           if counts:
               extra = "".join(f", {counts[k]} {w}" for k, w in (("Timeouts", "timed out"), ("Excluded", "excluded")) if counts.get(k))
               facts.append(f"- **Links:** {counts.get('Total', 0)} checked, {counts.get('Successful', 0)} passed, "
