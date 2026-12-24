@@ -478,7 +478,9 @@ class Form:
         self.slug = slug
         self.title_prefix = data.get("title") or ""
         labels = data.get("labels") or []
-        self.labels = [labels] if isinstance(labels, str) else list(labels)
+        if isinstance(labels, str):
+            labels = [name.strip() for name in labels.split(",") if name.strip()]
+        self.labels = list(labels)
         self.fields = [item for item in data.get("body") or [] if item.get("type") != "markdown"]
         # Each dropdown value a post wanted that the form has no option for, as (label, value),
         # for the run's summary.
@@ -746,7 +748,6 @@ def listed(words):
 
 # How a closed issue's reason reads in a list.
 CLOSED_AS = {"completed": "done", "not_planned": "not planned", "duplicate": "a duplicate"}
-FIRST_TIMERS = {"FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"}
 
 
 def size(count):
@@ -867,6 +868,9 @@ class Run:
         # still name it, so a caller that lists it keeps working.
         self.posts.add("summary")
         self.close_after = int(env.get("CLOSE_AFTER_DAYS") or 30)
+        # A number below 0 means never, as Daily Upkeep's day counts read it.
+        if self.close_after < 0:
+            self.posts.discard("close")
         # Empty for none, as with question-label: the default only when it is unset.
         self.help_order = [
             x.strip()
@@ -1625,13 +1629,6 @@ class Run:
         thanks = [u for login, u in sorted(authors.items()) if login != self.owner]
         if thanks:
             line = "Thanks to " + listed(self.who(u) for u in thanks) + " for the changes in it."
-            firsts = [
-                p
-                for p in pulls
-                if p.get("author_association") in FIRST_TIMERS and self.is_person(p.get("user"))
-            ]
-            for p in firsts:
-                line += f" {self.who(p['user'])} made their first contribution in #{p['number']}."
             announcement.append("#### 🙌 Contributors\n\n" + line)
 
         since = f" at {previous} or earlier" if previous else ""
@@ -1755,9 +1752,11 @@ class Run:
             self.notes.append(f"{what}, so the label calls for nothing.")
             return
         question_label = self.env.get("QUESTION_LABEL", "question")
-        if label == question_label and "question" in self.posts:
+        # GitHub takes a label's name in any case, so the input's case need not match.
+        asked = label.casefold() == question_label.casefold()
+        if asked and "question" in self.posts:
             self.question(issue)
-        elif label != question_label:
+        elif not asked:
             self.notes.append(
                 f"Only the question label, {code(question_label)}, calls for a post, so there is "
                 "nothing to post."
@@ -1794,7 +1793,8 @@ class Run:
         number = issue["number"]
         label = self.env.get("QUESTION_LABEL", "question")
         now = self.api.get(f"repos/{self.repo}/issues/{number}")
-        if now.get("state") != "open" or label not in labels_of(now):
+        held = {name.casefold() for name in labels_of(now)}
+        if now.get("state") != "open" or label.casefold() not in held:
             print(f"#{number} is no longer an open issue labeled {label!r}, so it is left alone.")
             self.notes.append(
                 f"{shown} is no longer an open issue labeled {code(label)}, so it is left alone."
@@ -1857,7 +1857,11 @@ class Run:
         if "close" in self.posts:
             self.sweep()
         else:
-            self.notes.append("The posts input leaves out closing the posts that are done.")
+            self.notes.append(
+                "The posts input leaves out closing the posts that are done."
+                if self.close_after >= 0
+                else "close-after-days is below 0, so no post closes for being quiet."
+            )
 
     def month_counts(self, start, end):
         """How much happened from START up to END: releases, changes merged, issues opened and
@@ -2089,19 +2093,6 @@ class Run:
                 )
                 + " for taking part."
             )
-            firsts = sorted(
-                {
-                    p["user"]["login"]: p["user"]
-                    for p in merged
-                    if p.get("author_association") in FIRST_TIMERS and self.is_person(p.get("user"))
-                }.items()
-            )
-            if firsts:
-                line += (
-                    " A warm welcome to "
-                    + listed(self.who(u) for _, u in firsts)
-                    + ", whose first change here merged this month."
-                )
             message.append("#### 🙌 People\n\n" + line)
 
         coming = []
@@ -2139,7 +2130,7 @@ class Run:
         latest = self.latest()
         if latest and not releases:
             message.append(
-                f"No release this month: the latest is [{latest['tag_name']}]"
+                f"No release in {start:%B}: the latest is [{latest['tag_name']}]"
                 f"({latest.get('html_url') or ''}), published {human_date(latest['published_at'])}."
             )
 

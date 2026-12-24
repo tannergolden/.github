@@ -364,6 +364,8 @@ class RenderForms(unittest.TestCase):
         made = posts.Form("x", data)
         self.assertEqual(made.render("Hello", {"a": "1"}), ("[News] Hello", "### A\n\n1"))
         self.assertEqual(made.labels, ["news"])
+        # GitHub reads one string of names with commas between them as a list too.
+        self.assertEqual(posts.Form("x", {"labels": "bug, triage,"}).labels, ["bug", "triage"])
 
     def test_a_multiple_choice_dropdown_joins_its_options(self):
         data = {
@@ -1388,6 +1390,13 @@ class IssuePosts(unittest.TestCase):
         )
         self.assertIn(f"Pointed #5 to Q&A and closed it: {where}", out)
 
+    def test_the_question_label_matches_in_any_letter_case(self):
+        # GitHub finds a label whatever the case, so the input's need not be the repository's.
+        item = issue(5, "Why?", ["Question"], "x")
+        fake = self.fake(item)
+        run(fake, "issues", self.labeled(item, "Question"), QUESTION_LABEL="question")
+        self.assertEqual([w[0] for w in fake.writes], ["POST", "PATCH"])
+
     def test_the_questions_category_input_picks_the_category(self):
         item = issue(5, "Why?", ["question"], "x")
         fake = self.fake(item)
@@ -1884,6 +1893,16 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, now=SWEEP_DAY, CLOSE_AFTER_DAYS="7")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
 
+    def test_zero_days_closes_each_post_and_a_number_below_zero_none(self):
+        for days, closed in (("0", [("D_1", "OUTDATED")]), ("-1", [])):
+            with self.subTest(days=days):
+                quiet = self.node(1, "release", "v1.0.0", "2026-01-01T00:00:00Z")
+                fake = FakeGitHub(discussions=[quiet])
+                job, _ = run(fake, "schedule", {}, now=SWEEP_DAY, CLOSE_AFTER_DAYS=days)
+                self.assertEqual(self.closed(fake), closed)
+                said = "close-after-days is below 0, so no post closes for being quiet."
+                self.assertEqual(said in job.notes, not closed)
+
     def test_a_note_says_why_before_each_close(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
         run(fake, "schedule", {}, now=SWEEP_DAY)
@@ -2346,9 +2365,6 @@ class PostDetails(unittest.TestCase):
             total_commits=14,
             files=[{"additions": 100, "deletions": 20}, {"additions": 5, "deletions": 0}],
         )
-        security = pull(13, "fix(api): 🔒 check the token's scope", ["type: security"])
-        security["author_association"] = "FIRST_TIME_CONTRIBUTOR"
-        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [security]
         run(fake, "release", release.event())
         body = fake.made("updateDiscussion")[0]["body"]
         announcement = section(body, "📢 Announcement")
@@ -2369,8 +2385,7 @@ class PostDetails(unittest.TestCase):
         self.assertIn("#### 🔒 Security fixes\n\n**Check the token's scope**", announcement)
         self.assertIn(
             "#### 🙌 Contributors\n\nThanks to [person12](https://github.com/person12) and "
-            "[person13](https://github.com/person13) for the changes in it. "
-            "[person13](https://github.com/person13) made their first contribution in #13.",
+            "[person13](https://github.com/person13) for the changes in it.",
             announcement,
         )
         self.assertIn(
@@ -2402,7 +2417,6 @@ class PostDetails(unittest.TestCase):
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
         newcomer = pull(13, "fix(api): 🐛 fix it", ["type: bug"])
-        newcomer["author_association"] = "FIRST_TIME_CONTRIBUTOR"
         fake = rich(summary.fake([pull(12, "feat: ✨ add a flag"), newcomer], opened=1))
         q = f"search/issues?q=repo:{REPO}"
         october = "2026-10-01..2026-10-31"
@@ -2458,9 +2472,7 @@ class PostDetails(unittest.TestCase):
         self.assertIn(
             "#### 🙌 People\n\nThanks to [asker](https://github.com/asker) (1 issue), "
             "[person12](https://github.com/person12) (1 change) and "
-            "[person13](https://github.com/person13) (1 change) for taking part. A warm welcome "
-            "to [person13](https://github.com/person13), whose first change here merged this "
-            "month.",
+            "[person13](https://github.com/person13) (1 change) for taking part.",
             message,
         )
         self.assertIn(
@@ -2735,7 +2747,7 @@ class AddsValue(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            f"No release this month: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
+            f"No release in November: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
             "published 3 October 2026.",
             message,
         )

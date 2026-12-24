@@ -180,9 +180,9 @@ what the job's own account wrote, or in the discussion a release links to. So a 
 pastes stands in for nothing, and never closes as an automated post. One in text the post copies is
 broken, so it names no post either.
 
-**On an issue that takes the label `question-label` names**, the job points it to Q&A, which
-`questions-category` names, and closes it as not planned. It reads the issue again first,
-and leaves alone one that has closed or lost the label since. Its comment opens
+**On an issue that takes the label `question-label` names**, in any letter case, the job points it
+to Q&A, which `questions-category` names, and closes it as not planned. It reads the issue again
+first, and leaves alone one that has closed or lost the label since. Its comment opens
 `Thanks for asking.`, links the category, and says `This issue closes as not planned.` It copies
 nothing from the issue. The job starts no discussion for the question. The asker does, so they can
 mark the reply that answers them, which only a discussion's author or a maintainer can.
@@ -225,8 +225,7 @@ and changes, and its message holds:
 - **Issues**: what the closed ones were closed as, and how many of those opened are still open.
 - **Most discussed**: up to three issues or pull requests updated that month with the most
   comments in all.
-- **People**: thanks to each person but the owner whose change merged or who opened an issue. A
-  welcome goes to each whose first change here merged that month.
+- **People**: thanks to each person but the owner whose change merged or who opened an issue.
 - **Coming up**: the open pull requests, listing up to five, and up to five open milestones.
 - **How to take part**: up to five open issues labeled with one of `help-labels`, and a link to
   every issue labeled with the first. With `help-labels` empty, the summary leaves it out.
@@ -239,13 +238,14 @@ earlier one still open the same way, such as one left open by a run that stopped
 
 Then, unless `posts` leaves out `close`, the job closes each automated post that is done. A release
 post or a summary closes as outdated after `close-after-days` quiet days, with no comment or reply.
-A note goes up first, which says `This <what> has had no new comments or replies for <days>`. The
+With 0, each closes at the next daily run, and with a number below 0, none closes for being quiet. A
+note goes up first, which says `This <what> has had no new comments or replies for <days>`. The
 quiet days count from the post's start, its chosen answer, or its newest comment or reply. For
 those, the job reads the post's ten newest comments and the newest reply under each. It closes only
-posts its own account wrote, and a release's linked discussion that the release post filled in.
-It finds them among the open discussions, which it reads 100 at a time, up to 1,000, as it does to
-find the summaries a later one takes over from. With more open, it warns that it read only 1,000,
-and a post among the rest stays open.
+posts its own account wrote, and a release's linked discussion that the release post filled in. It
+finds them among the open discussions, which it reads 100 at a time, up to 1,000, as it does to find
+the summaries a later one takes over from. With more open, it warns that it read only 1,000, and a
+post among the rest stays open.
 
 Each post adds what readers can't get where the facts already live, and links the rest. It gives
 the gist of a pull request, never a copy of its description, its diff or the release notes:
@@ -315,7 +315,7 @@ post instead of an input: the repository's own, or else its owner's, as
 | `questions-category`     | string | `q-a`                          | The slug of the category a question asked as an issue is pointed to.                                                                                                     |
 | `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty for none.                                                                        |
 | `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue. Empty for none.                                                                                     |
-| `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes.                                                                                     |
+| `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes. 0 closes each at the next daily run, and a number below 0 closes none.              |
 
 <!-- end of generated block -->
 
