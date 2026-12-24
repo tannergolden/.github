@@ -585,9 +585,10 @@ jobs:
             exit 0
           fi
           # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
-          # 2026-09-03, and job.workflow_repository and job.workflow_sha, which name the file a job
-          # comes from. So that scope and those two are let through; drop each -ignore once a
-          # release lists what it lets through.
+          # 2026-09-03, job.workflow_repository and job.workflow_sha, which name the file a job
+          # comes from, and the cache-mode key, which candidate and release builds set to none. So
+          # those are let through; drop each -ignore once a release knows what it lets through. A
+          # repository lets any other syntax through in its own .github/actionlint.yaml.
           # Its errors come as JSON, for the summary, and become annotations below. As in the secret
           # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
           # its log can start one.
@@ -596,13 +597,14 @@ jobs:
           printf '\n::stop-commands::%s\n' "$token"
           actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
             -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+            -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
             -format '{{json .}}' \
             2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
           printf '\n::%s::\n' "$token"
-          # Reading the errors never changes how the step ends.
-          set +e
-          python3 -I - "$part" "$status" <<'PY'
-          import json, pathlib, subprocess, sys
+          # The lines below fail the step on a wrong cache-mode, and if they stop on an error.
+          checked=0
+          python3 -I - "$part" "$status" <<'PY' || checked=$?
+          import json, pathlib, re, subprocess, sys
 
           part, status = sys.argv[1], int(sys.argv[2])
 
@@ -613,6 +615,24 @@ jobs:
           def data(value):
               """A workflow command message: its line breaks escaped, so it stays one command."""
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def cache_modes(path):
+              """The line and value of each cache-mode of a workflow and of its jobs. yq reads the
+              YAML as data, without its lines, so each cache-mode in the text first gets its line
+              number, as in cache-mode-7, and the key yq then gives says which line it is on."""
+              lines = pathlib.Path(path).read_bytes().split(b"\n")
+              text = b"\n".join(line.replace(b"cache-mode", b"cache-mode-%d" % n) for n, line in enumerate(lines, 1))
+              r = subprocess.run(["yq", "--output-format=json", "."], input=text, capture_output=True)
+              if r.returncode:
+                  raise ValueError(r.stderr.decode(errors="replace").strip() or f"yq exited with {r.returncode}")
+              workflow = json.loads(r.stdout or b"null")
+              jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+              for keys in (workflow, *(jobs.values() if isinstance(jobs, dict) else ())):
+                  for key, value in keys.items() if isinstance(keys, dict) else ():
+                      # A key written with an escape, as "cache\x2dmode", has no number.
+                      named = re.fullmatch(r"cache-mode(?:-([0-9]+))?", key)
+                      if named:
+                          yield int(named[1] or 1), value
 
           found = {
               "version": subprocess.run(["actionlint", "-version"], capture_output=True, text=True).stdout.partition("\n")[0],
@@ -629,10 +649,28 @@ jobs:
               title = esc(f"actionlint ({e['kind']})")
               print(f"::error file={esc(e['filepath'])},line={e['line']},col={e['column']},title={title}::{data(e['message'])}")
               found["findings"].append({"file": e["filepath"], "line": e["line"], "rule": e["kind"], "message": e["message"]})
+          # actionlint does not know the key, so it cannot tell a wrong value, and zizmor skips a
+          # workflow that holds one, with only a warning. So the step reads each value itself.
+          wrong, refused = set(), {f["file"] for f in found["findings"]}
+          for path in found["files"]:
+              try:
+                  for line, value in cache_modes(path):
+                      if not isinstance(value, str) or value not in ("none", "read", "write", "write-only"):
+                          given = "empty" if value in (None, "") else value if isinstance(value, str) else json.dumps(value)
+                          wrong.add((path, line, f"cache-mode is {given[:100]}, and GitHub takes only none, read, write or write-only"))
+              except ValueError as error:
+                  # yq refuses some YAML that GitHub reads, so this fails only a workflow that may
+                  # hold the key, and only where actionlint has not failed it.
+                  if path not in refused and b"cache-mode" in pathlib.Path(path).read_bytes():
+                      wrong.add((path, 1, f"yq cannot read this workflow, so its cache-mode is not checked: {str(error)[:300]}"))
+          for path, line, message in sorted(wrong):
+              print(f"::error file={esc(path)},line={line},title=cache-mode::{data(message)}")
+              found["findings"].append({"file": path, "line": line, "rule": "cache-mode", "message": message})
           if errors is None or status not in (0, 1):
               said = [line.strip() for line in pathlib.Path(part, "actionlint.log").read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
               found["error"] = (said[-1:] or [f"exit code {status}"])[0]
           pathlib.Path(part, "actionlint.json").write_text(json.dumps(found), encoding="utf-8")
+          sys.exit(1 if wrong else 0)
           PY
           if [ "$status" -eq 1 ]; then
             echo "actionlint found errors; see the annotations."
@@ -641,6 +679,7 @@ jobs:
             echo "actionlint failed with exit code ${status}."
             exit 1
           fi
+          exit "$checked"
 
       - name: Run zizmor
         id: zizmor

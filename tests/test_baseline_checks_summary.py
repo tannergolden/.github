@@ -722,16 +722,24 @@ class Gitleaks(unittest.TestCase):
 
 
 # actionlint 1.7.12 prints its version on the first of three lines, and with -format
-# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors.
+# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors. It
+# leaves out each error whose message an -ignore pattern matches.
 FAKE_ACTIONLINT = """
-    import os, sys
+    import json, os, re, sys
 
-    if sys.argv[1:] == ["-version"]:
+    args = sys.argv[1:]
+    if args == ["-version"]:
         print("1.7.12\\ninstalled by downloading from release page\\nbuilt with go1.26.1 compiler")
         sys.exit(0)
-    sys.stdout.write(open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read())
+    said = open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read()
+    status = int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0"))
+    if status == 1:
+        ignored = [args[n + 1] for n, arg in enumerate(args) if arg == "-ignore"]
+        left = [e for e in json.loads(said) if not any(re.search(i, e["message"]) for i in ignored)]
+        said, status = json.dumps(left), 1 if left else 0
+    sys.stdout.write(said)
     sys.stderr.write(os.environ.get("FAKE_ACTIONLINT_LOG", ""))
-    sys.exit(int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0")))
+    sys.exit(status)
 """
 
 # zizmor 1.33.1 prints "zizmor 1.33.1" for --version, its findings as a JSON array with --format
@@ -923,6 +931,103 @@ class WorkflowLint(unittest.TestCase):
         )
         self.assertIn("- **zizmor:** persona `regular`", summary)
         self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+
+    def test_syntax_the_pinned_actionlint_predates_passes_and_a_misspelling_of_it_fails(self):
+        # Each message is one actionlint 1.7.12 gives, cut after the words a pattern can match.
+        key = 'unexpected key "{}" for "{}" section. expected one of "concurrency", "defaults"'
+        cases = {
+            "vulnerability-alerts": 'unknown permission scope "vulnerability-alerts"',
+            "cache-mode of a workflow": key.format("cache-mode", "workflow"),
+            "cache-mode of a job": key.format("cache-mode", "job"),
+        }
+        for case, message in cases.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        refused = {
+            "a misspelled key": key.format("cache-mod", "job"),
+            "the key of a step": key.format("cache-mode", "step"),
+        }
+        for case, message in refused.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, _, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+
+    def test_a_cache_mode_that_github_does_not_take_fails_at_its_line(self):
+        # actionlint does not know the key, and zizmor skips a workflow with another value, so a
+        # wrong one would leave the workflow unaudited under a passing check.
+        workflow = "on: push\n{}jobs:\n  a:\n{}    runs-on: ubuntu-24.04\n"
+        caller = (
+            "on: push\njobs:\n  a:\n    cache-mode: {}\n    uses: o/r/.github/workflows/b.yml@v1\n"
+        )
+        path = Path(self.repo, WORKFLOWS[1])
+        for value in ("none", "read", "write", "write-only", '"none" # why', ">-\n      none"):
+            for text in (
+                workflow.format(f"cache-mode: {value}\n", ""),
+                workflow.format("", f"    cache-mode: {value}\n"),
+                caller.format(value),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                    self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        wrong = {
+            "no-cache": "no-cache",
+            "read-write": "read-write",
+            "true": "true",
+            "": "empty",
+            "''": "empty",
+            "[none]": '["none"]',
+            "${{ inputs.mode }}": "${{ inputs.mode }}",
+            "\n      no-cache": "no-cache",
+        }
+        for value, given in wrong.items():
+            for line, text in (
+                (2, workflow.format(f"cache-mode: {value}\n", "")),
+                (4, workflow.format("", f"    cache-mode: {value}\n")),
+                (4, caller.format(value)),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+                    self.assertIn(
+                        f"::error file={WORKFLOWS[1]},line={line},title=cache-mode::cache-mode is "
+                        f"{given}, and GitHub takes only none, read, write or write-only\n",
+                        runs["ACTIONLINT"].log,
+                    )
+                    self.assertIn("#### ❌ actionlint: 1 problem in 1 file\n", summary)
+                    self.assertIn(f"| `{WORKFLOWS[1]}` | {line} | `cache-mode` | ", summary)
+
+    def test_the_words_cache_mode_elsewhere_in_a_workflow_are_no_key(self):
+        text = "on: push\n# cache-mode: x\njobs:\n  a:\n    steps:\n      - run: 'cache-mode: x'\n"
+        Path(self.repo, WORKFLOWS[1]).write_text(text, encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+
+    def test_a_workflow_yq_cannot_read_fails_only_where_it_may_hold_a_cache_mode(self):
+        # The runner's yq refuses some YAML that GitHub reads.
+        yq = self.folder / "bin" / "yq"
+        yq.write_text("#!/bin/sh\necho 'Error: bad value' >&2\nexit 1\n", encoding="utf-8")
+        yq.chmod(0o755)
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+        Path(self.repo, WORKFLOWS[1]).write_text("cache-mode: none\n", encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        said = "yq cannot read this workflow, so its cache-mode is not checked: Error: bad value\n"
+        self.assertIn(
+            f"::error file={WORKFLOWS[1]},line=1,title=cache-mode::{said}", runs["ACTIONLINT"].log
+        )
+        # Where actionlint has failed the workflow, its error is the one to fix.
+        errors = [lint_error(WORKFLOWS[1], 1, "syntax-check", "could not parse as YAML")]
+        runs, _, _ = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        self.assertNotIn("title=cache-mode", runs["ACTIONLINT"].log)
 
     def test_zizmor_findings_keep_its_exit_code_and_annotations_and_fill_a_table(self):
         injection = finding(
