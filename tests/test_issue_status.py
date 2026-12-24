@@ -538,6 +538,22 @@ class IssueStatus(unittest.TestCase):
                 self.assertTrue(runs(job.get("if"), github))
         self.assertEqual(granted("release-tag"), granted("tracking"))
 
+    def test_a_pre_release_turned_into_a_full_release_runs_it(self):
+        # GitHub sends released alone for that change, and published alone for a pre-release.
+        path = WORKFLOWS / ".github-release-tag.yml"
+        started = {
+            github.event.action: github
+            for _, github in events([(path, read(path))])
+            if github.event_name == "release"
+        }
+        self.assertEqual(set(started), {"published", "released"})
+        job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
+        for action, github in started.items():
+            with self.subTest(action):
+                self.assertTrue(runs(job["if"], github))
+        edited = Context(event_name="release", event=Context(action="edited"))
+        self.assertFalse(runs(job["if"], edited))
+
     def test_tracking_runs_it_when_an_issue_closes_or_reopens(self):
         path = WORKFLOWS / ".github-tracking.yml"
         workflow = read(path)

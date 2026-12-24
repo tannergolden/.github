@@ -181,9 +181,11 @@ It runs on:
 
 ## 🏷️ Release Tag
 
-Checks a pushed version tag and drafts its release. When a full release is published, it announces
-the release in Discussions and takes `status: awaiting release` off each issue it ships. Nothing is
-cancelled once it starts, but a newer run for the same event and tag replaces one still waiting.
+Checks a pushed version tag and drafts its release. When a full release is published, or a
+pre-release is turned into one, it announces the release in Discussions and takes
+`status: awaiting release` off each issue it ships. A full release sends both `published` and
+`released`, so it starts two runs, one after the other, and the second posts nothing more. Nothing
+is cancelled once it starts, but a newer run for the same event and tag replaces one still waiting.
 The discussion posts jobs of one tag go one at a time, so a later one finds the post an earlier one
 started, and a newer one replaces one still waiting.
 
@@ -192,7 +194,7 @@ started, and a newer one replaces one still waiting.
 It runs on:
 
 - `push`: tags `v*.*.*`
-- `release`: `published`
+- `release`: `published`, `released`
 
 | Calling job        | Calls                                                 | Grants                                                                                                                                                                                                                                                                                                            | Passes                                                                       |
 | :----------------- | :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |

@@ -6,14 +6,15 @@ name: 🏷️ Release Tag
 # anyone can use it.
 # Once a full release is published, the issue status workflow takes 'status: awaiting release'
 # off the issues it ships: on the release published, or on the tag push when the release job
-# publishes it at once, which starts no run of its own. Tracking runs on no release, so each
-# release runs it once.
+# publishes it at once, which starts no run of its own. A full release sends both published and
+# released, whose runs go one at a time, and the second posts nothing more and finds no label left
+# to take off. A pre-release turned into a full release sends released alone.
 
 on:
   push:
     tags: ['v*.*.*']
   release:
-    types: [published]
+    types: [published, released]
 
 permissions: {}
 

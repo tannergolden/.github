@@ -44,7 +44,7 @@ jobs:
       (github.event_name == 'pull_request'
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
       || (github.event_name == 'issues' && contains(fromJSON('["closed", "reopened"]'), github.event.action))
-      || (github.event_name == 'release' && github.event.action == 'published')
+      || (github.event_name == 'release' && contains(fromJSON('["published", "released"]'), github.event.action))
       || (github.event_name == 'push' && github.ref_type == 'tag')
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch'
