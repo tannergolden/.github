@@ -153,10 +153,52 @@ class RequiredChecks(unittest.TestCase):
                 self.assertEqual(found, [])
                 self.assertIn(
                     f".github/workflows/lint.yml filters its pull_request trigger by {key}, so "
-                    "no ruleset requires its checks: every required check runs on every pull "
+                    "the run requires none of its checks: every required check runs on every pull "
                     "request (Branch Protection)",
                     notes,
                 )
+
+    def test_a_workflow_whose_types_leave_out_an_open_pull_request_is_not_required(self):
+        # Its check would wait for good on a new pull request, or on a push to one.
+        lint = "on:\n  pull_request:\n    types: {}\njobs:\n  lint:\n    steps: []\n"
+        for types, required in (
+            ("[closed]", False),
+            ("closed", False),
+            ("[opened, reopened]", False),
+            ("synchronize", False),
+            ("[opened, synchronize]", True),
+            ("[labeled, synchronize, opened]", True),
+            ("[]", True),
+        ):
+            with self.subTest(types=types):
+                note = (
+                    ".github/workflows/lint.yml filters its pull_request trigger by types, so the "
+                    "run requires none of its checks: every required check runs on every pull "
+                    "request (Branch Protection)"
+                )
+                self.assertEqual(
+                    self.checks(files(lint=lint.format(types))),
+                    (["lint"], []) if required else ([], [note]),
+                )
+
+    def test_a_filtered_workflow_with_no_check_to_require_draws_no_note(self):
+        # Dropping its filter would change nothing, such as for the callers that run on a close.
+        for job in (
+            f"  tracking:\n    uses: {DOT_GITHUB}/.github/workflows/tracking.yml@abc\n",
+            "  tidy:\n    steps: []\n",
+        ):
+            with self.subTest(job=job):
+                closed = f"on:\n  pull_request:\n    types: [closed]\njobs:\n{job}"
+                self.assertEqual(self.checks(files(closed=closed)), ([], []))
+        # A build job that calls another account's workflow is left out for what it calls.
+        closed = (
+            "on:\n  pull_request:\n    types: closed\n"
+            "jobs:\n  build:\n    uses: someone/x/.github/workflows/build.yml@abc\n"
+        )
+        self.assertEqual(
+            self.checks(files(closed=closed)),
+            ([], [f"the job build in .github/workflows/closed.yml calls a workflow, {UNNAMED}"]),
+        )
 
     def test_a_workflow_that_never_runs_on_pull_requests_is_not_required(self):
         found, _ = self.checks(

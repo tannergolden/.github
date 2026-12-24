@@ -1195,8 +1195,9 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.notes,
             [
-                "a workflow filters its pull_request trigger by paths, so no ruleset requires its "
-                "checks: every required check runs on every pull request (Branch Protection)"
+                "a workflow filters its pull_request trigger by paths, so the run requires none "
+                "of its checks: every required check runs on every pull request (Branch "
+                "Protection)"
             ],
         )
 
