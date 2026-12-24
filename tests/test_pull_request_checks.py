@@ -433,17 +433,20 @@ class Validation(Described):
                 )
 
     def test_an_item_with_nothing_after_its_colon_fails(self):
-        for evidence in ("- Pass on Head:\n", "- Pass on Head: \n"):
+        # Spaces after the colon name no check either, a no-break space included.
+        for evidence in (f"- Pass on Head:{spaces}\n" for spaces in ("", " ", "  ", " \u00a0")):
             with self.subTest(evidence=evidence):
                 self.assert_fails(
                     described(evidence=evidence),
                     "a Validation item names no check after ': '; name it, with any detail after "
                     "it: '- Pass on Head:'",
                 )
+        result = self.lint(described(evidence="- Pass on Head:  unit tests\n"))
+        self.assertEqual(result.code, 0, result.log)
         for word in ("Skipped", "Not run"):
             with self.subTest(word=word):
                 self.assert_fails(
-                    described(evidence=f"- {word}:\n"),
+                    described(evidence=f"- {word}:  \n"),
                     f"a Validation item says {word} with no check or reason; give both after "
                     f"': ', such as '- {word}: Prose lint, it needs a live token': '- {word}:'",
                 )

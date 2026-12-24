@@ -150,7 +150,7 @@ summary's **Rules** line shows what held on the run. It applies the standard thi
   each top-level item must read so, opened by `-` or `*` and a space:
 
   ```text
-  ^- (Pass|Fail|Fixed|Pending|Skipped|Not run)( on (`[0-9a-f]{7,64}`(, `[0-9a-f]{7,64}`)*|Head))?: (.+)$
+  ^- (Pass|Fail|Fixed|Pending|Skipped|Not run)( on (`[0-9a-f]{7,64}`(, `[0-9a-f]{7,64}`)*|Head))?: (.*\S.*)$
   ```
 
   The result word comes first, then where the check ran: `on` and each commit ID it ran on, 7 to 64

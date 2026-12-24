@@ -829,8 +829,8 @@ jobs:
           # the commits it ran on and the check, in that order, so the check's own words can never
           # be taken for the commits, then a closing 'Not verified:' line.
           item_form = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
-                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.+)$")
-          # An item with nothing after its colon, named as such rather than as no item at all.
+                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.*\S.*)$")
+          # An item with nothing but spaces after its colon, named as such rather than as no item at all.
           bare_item = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
                                  r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?:\s*$")
           # A top-level list item: an indent of two or more puts a line under the item above it.
