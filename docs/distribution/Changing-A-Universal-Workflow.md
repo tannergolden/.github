@@ -376,9 +376,11 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
 [Pull Request Checks](Pull-Request-Checks.md). For a universal workflow, the steps are these:
 
 1. **Branch from the default branch**, named `<type>/<topic>`, such as `feat/content-checks-input`.
-2. **Commit each task on its own**, such as the workflow and its tests, then its page, each titled
-   `type(scope): emoji subject` and signed off with `git commit -s`. A commit an AI shaped carries a
-   `Co-Authored-By:` line too.
+2. **Commit each task on its own**, such as the workflow with its tests and its page. Title each
+   commit `type(scope): emoji subject`, and sign it so GitHub shows it as **Verified**. Sign it off
+   too, with `git commit -s`, as the person who answers for the change. An agent commits with that
+   person's git identity, never its own, and a commit an AI shaped carries a `Co-Authored-By:` line
+   too.
 3. **Fill in the [pull request template](../../.github/pull_request_template.md)** in full. In
    Validation, give a line to each test file you add or change and each check you ran, such as
    ``- Pass on `1a2b3c4`: unit tests``, and end with the `Not verified:` line. Add the
