@@ -270,6 +270,10 @@ name from this repository at the release the call pins, as
            update-types: ['minor', 'patch']
    ```
 
+   The file also holds an entry for every other kind of pin the repository has, such as an `npm`
+   entry for its packages. Each takes the same schedule, cooldown, commit message and branch name
+   settings, as [Version Updates][version-updates] in Dependency Management sets out.
+
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
 3. **Keep** each pin on a release's tag. Dependabot raises the tag to each later release in a pull
@@ -302,7 +306,12 @@ request that adds the callers, or before it:
   `All rights reserved.` in its README's footer, as [The License][license] sets out and
   [License Check](Content-Checks.md#license-check) reads it.
 - **`.github/dependabot.yml`**, with the `github-actions` entry that
-  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives.
+  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives, and one for every
+  other kind of pin the repository has.
+- **`.github/release.yml`**, where the repository calls Release: a copy of
+  [this repository's `release.yml`](../../.github/release.yml). It sorts the release notes into
+  groups and leaves the promotions out. GitHub never takes it from the account's `.github`
+  repository, as [the Release job](Release.md#release) sets out.
 - **Its own pull request template, if it keeps one.** Conventional commits, in Pull Request Checks,
   fails a description whose Validation section is laid out otherwise than its
   [Conventional Commits](Pull-Request-Checks.md#conventional-commits) section sets out, and GitHub
@@ -380,6 +389,7 @@ request that adds the callers, or before it:
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-required-checks
 [dm-actions]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
+[version-updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
 [root-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
 [going-public]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md#going-public
 [license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
