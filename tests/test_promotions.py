@@ -156,9 +156,13 @@ class InterfaceScript(unittest.TestCase):
 
 FAKE_GITLEAKS = textwrap.dedent(
     """\
-    import os, shutil, sys
+    import json, os, shutil, sys
 
     args = sys.argv[1:]
+    # As the real one does when asked for a report, it lists each rule it loaded, here one.
+    if "--report-path" in args:
+        with open(args[args.index("--report-path") + 1], "w", encoding="utf-8") as report:
+            json.dump({"runs": [{"tool": {"driver": {"rules": [{"id": "marker"}]}}}]}, report)
     shutil.copy(args[args.index("--config") + 1], os.environ["FAKE_CONFIG_COPY"])
     """
 )

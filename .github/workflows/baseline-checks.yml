@@ -152,6 +152,7 @@ jobs:
           checked="${RUNNER_TEMP}/gitleaks-config.log"
           rules="${RUNNER_TEMP}/rules"
           clean="${RUNNER_TEMP}/clean"
+          loaded="${RUNNER_TEMP}/gitleaks-rules.sarif"
           mkdir -p "$rules" "$clean"
 
           # Each planned exit goes through finish with its outcome and exit code, and any other exit
@@ -258,6 +259,7 @@ jobs:
                    else "the checked-out merge, which this promotion carries" if promotion else "the checked-out commit")
           config = (f"Gitleaks' default rules, as {code(env('CONFIG'))} from {place} does not load: {code(stopped(env('CHECKED')))}"
                     if env("CONFIG_FROM") == "unloadable"
+                    else f"Gitleaks' default rules, as {code(env('CONFIG'))} from {place} holds no rules" if env("CONFIG_FROM") == "ruleless"
                     else f"{code(env('CONFIG'))} from {place}" if env("CONFIG_FROM")
                     else f"Gitleaks' default rules, as {place} holds no {code(env('CONFIG'))}")
           ignore = f"`.gitleaksignore` from {place}" if env("IGNORE_FROM") else "none"
@@ -271,6 +273,11 @@ jobs:
               icon, words = "❌", "configuration does not load"
               lead = (f"This pull request's {code(env('CONFIG'))} does not load, so nothing was scanned: {code(stopped(env('CHECKED')))}."
                       " Once merged, it would stop the scan of every pull request after it.")
+          elif outcome == "ruleless":
+              icon, words = "❌", "configuration holds no rules"
+              lead = (f"This pull request's {code(env('CONFIG'))} holds no rules, so nothing was scanned. Once merged, it would fail every push, promotion and scheduled scan."
+                      if env("SOURCE_REF") else f"{code(env('CONFIG'))} from {place} holds no rules, so nothing was scanned.")
+              lead += " Start it with `[extend]` and `useDefault = true`, which keep Gitleaks' default rules."
           elif outcome == "removed":
               icon, words = "❌", "configuration removed"
               lead = (f"This pull request removes {code(env('CONFIG'))}, which config-path names, so nothing was scanned."
@@ -346,7 +353,9 @@ jobs:
           # its log is kept for the summary and shown with commands stopped, as the scan's is below.
           loads() {
             local token
-            if (cd "$clean" && gitleaks dir --no-banner --config "$1" .) > "$checked" 2>&1; then
+            rm -f -- "$loaded"
+            if (cd "$clean" && gitleaks dir --no-banner --config "$1" --report-format sarif --report-path "$loaded" .) \
+              > "$checked" 2>&1; then
               return 0
             fi
             printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
@@ -355,6 +364,12 @@ jobs:
             printf '\n::%s::\n' "$token"
             return 1
           }
+          # Whether the configuration loads() just loaded holds no rules, as one with only an
+          # allowlist does, so that every scan with it finds nothing. Gitleaks' SARIF report lists
+          # each rule it loaded, those the configuration extends included. No report, or one that jq
+          # cannot read, shows no rule, so it counts as none.
+          ruleless() { ! [ "$(jq '.runs[0].tool.driver.rules | length' "$loaded" 2> /dev/null)" -gt 0 ] 2> /dev/null; }
+          start="Start it with [extend] and useDefault = true, which keep Gitleaks' default rules."
           source_ref=""
           if [ "$EVENT" = pull_request ]; then
             source_ref="$BASE_SHA"
@@ -377,29 +392,46 @@ jobs:
             fi
             # The scan reads the base's copy, so the copy this pull request would merge is tried
             # here. Once merged, a copy that does not load, or the loss of the file config-path
-            # names, would stop the scan of every pull request after it, the fix included, so
-            # either fails now. A base copy that does not load, such as one a newer Gitleaks rejects,
-            # gives way to the default rules, which no pull request can loosen, so the fix can merge.
+            # names, would stop the scan of every pull request after it, the fix included, and a
+            # copy that holds no rules would fail every push, promotion and scheduled scan, so each
+            # fails now. A base copy that does not load, such as one a newer Gitleaks rejects, or
+            # that holds no rules, gives way to the default rules, which no pull request can loosen,
+            # so the fix can merge.
             if [ -f "$config" ]; then
               if [ "$config_from" != base ] || ! cmp -s -- "$config" "${rules}/config.toml"; then
                 if ! loads "$(realpath -- "$config")"; then
                   echo "::error file=$(property "$config"),title=Secret scan::This pull request's $(message "$config") does not load, so once merged it would stop the scan of every pull request after it. Gitleaks' log above says why."
                   finish unloadable 1
                 fi
+                if ruleless; then
+                  echo "::error file=$(property "$config"),title=Secret scan::This pull request's $(message "$config") holds no rules, so once merged it would fail every push, promotion and scheduled scan. ${start}"
+                  finish ruleless 1
+                fi
               fi
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::This pull request removes $(message "$config"), which config-path names, so once merged it would stop the scan of every pull request after it."
               finish removed 1
             fi
-            if [ "$config_from" = base ] && ! loads "${rules}/config.toml"; then
-              echo "::warning title=Secret scan::The base commit's $(message "$config") does not load, so this pull request is scanned with Gitleaks' default rules. Gitleaks' log above says why."
-              rm -- "${rules}/config.toml"
-              config_from=unloadable
+            if [ "$config_from" = base ]; then
+              if ! loads "${rules}/config.toml"; then
+                echo "::warning title=Secret scan::The base commit's $(message "$config") does not load, so this pull request is scanned with Gitleaks' default rules. Gitleaks' log above says why."
+                rm -- "${rules}/config.toml"
+                config_from=unloadable
+              elif ruleless; then
+                echo "::warning title=Secret scan::The base commit's $(message "$config") holds no rules, so this pull request is scanned with Gitleaks' default rules. ${start}"
+                rm -- "${rules}/config.toml"
+                config_from=ruleless
+              fi
             fi
           else
             if [ -f "$config" ]; then
               cp -- "$config" "${rules}/config.toml"
               config_from=tree
+              # One that does not load stops the scan itself, below.
+              if loads "${rules}/config.toml" && ruleless; then
+                echo "::error file=$(property "$config"),title=Secret scan::$(message "$config") holds no rules, so nothing was scanned. ${start}"
+                finish ruleless 1
+              fi
             elif [ -n "$CONFIG_PATH" ]; then
               echo "::error title=Secret scan::${CONFIG_PATH} does not exist."
               finish no-config 1

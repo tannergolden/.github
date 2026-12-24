@@ -84,10 +84,11 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
 
 On a pull request, it also tries the configuration the pull request would merge, when that copy
 differs from the base's. Once merged, a copy Gitleaks cannot load, or the loss of the file
-`config-path` names, would stop the scan of every pull request after it, the fix included, so
-either fails the scan now. A base copy that does not load, such as one a newer Gitleaks rejects,
-gives way to Gitleaks' default rules with a warning, so the pull request that fixes it can merge.
-No pull request can loosen the default rules.
+`config-path` names, would stop the scan of every pull request after it, the fix included. A copy
+that holds no rules, such as one with only an allowlist, would fail every push, promotion and
+scheduled scan. So each of these fails the scan now. A base copy that does not load, such as one a
+newer Gitleaks rejects, or that holds no rules, gives way to Gitleaks' default rules with a warning,
+so the pull request that fixes it can merge. No pull request can loosen the default rules.
 
 Each merge's own changes are scanned too, such as a conflict resolution. The step counts the commits
 before Gitleaks runs, since Gitleaks reports no leaks when its own `git log` fails. So a range Git
@@ -98,6 +99,7 @@ cannot list fails the scan. The job fails on:
 - A `config-path` that names a missing file.
 - A pull request whose copy of the configuration does not load, or that removes the file
   `config-path` names.
+- A configuration that holds no rules, in the pull request's copy or in the checked-out commit.
 - A range of commits that Git cannot list.
 - Gitleaks stopping on an error, or any step stopping before the scan ends.
 
@@ -109,17 +111,17 @@ above it, the scan of the push fails again, and its annotation gives another ent
 to a value added while resolving a merge's conflict: Gitleaks names its file with `b/` in front
 there, but not in the commit a squash merge makes, which is no merge. A value that recurs, such as a
 test token in many files, goes in an `[[allowlists]]` table in the configuration instead. A
-configuration made for one keeps Gitleaks' default rules only with `[extend]` and
-`useDefault = true`: without them it holds no rules, and the scan finds nothing.
+configuration made for one keeps Gitleaks' default rules only when it starts with `[extend]` and
+`useDefault = true`: without them it holds no rules, and the scan refuses it.
 
 It writes nothing to the repository: its results go to annotations, its summary and the
 `leaks-found` output. Its summary says what it scanned, and why when it scanned the full history.
 It then gives the **Range**, **Commits in range**, **Commits scanned**, **Configuration** and
 **Ignore file**, each file with where it came from, and the Gitleaks version. When the base's
-configuration does not load, **Configuration** names the default rules and quotes why.
-**Commits scanned** is Gitleaks' own count, which leaves out commits that add no lines. On a leak, a
-**Findings** table gives each one's rule, file, line and commit. It never gives the author, email or
-secret, since the summary is as public as the repository.
+configuration does not load or holds no rules, **Configuration** names the default rules and says
+why. **Commits scanned** is Gitleaks' own count, which leaves out commits that add no lines. On a
+leak, a **Findings** table gives each one's rule, file, line and commit. It never gives the author,
+email or secret, since the summary is as public as the repository.
 
 ### Workflow Lint
 
@@ -343,8 +345,10 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `… If it is not a credential, add <file>:<rule>:<line> to .gitleaksignore; …`                                                      | The finding is a false positive or a test value                                                                                   | Add the entry, or put a value that recurs in an allowlist, as [Secret Scan](#secret-scan) sets out. A topic pull request reads both files from its base commit, so merge that change first |
 | `<path> is not in the base commit.` or `<path> does not exist.`                                                                    | `config-path` names a file missing from the commit the scan reads                                                                 | Correct `config-path`, or merge the file first: a topic pull request reads it from its base commit                                                                                         |
 | `This pull request's <path> does not load, so once merged it would stop the scan of every pull request after it.`                  | Gitleaks cannot load the pull request's copy of its configuration, such as one with a regex that does not compile                 | Fix the file until Gitleaks loads it. Gitleaks' log, just above the error, says why                                                                                                        |
+| `This pull request's <path> holds no rules, so …` or `<path> holds no rules, so nothing was scanned. …`                            | The configuration has no rules of its own and leaves out the default ones, as one with only an allowlist does                     | Start it with `[extend]` and `useDefault = true`, as [Secret Scan](#secret-scan) sets out                                                                                                  |
 | `This pull request removes <path>, which config-path names, so once merged it would stop the scan of every pull request after it.` | The pull request deletes or moves the file the caller's `config-path` names                                                       | Keep the file. To move it, merge a copy at the target path first, then the `config-path` change, then the removal                                                                          |
 | `The base commit's <path> does not load, so this pull request is scanned with Gitleaks' default rules.`                            | The base's configuration does not load, such as one a newer Gitleaks rejects, so the scan uses the default rules                  | Fix the configuration in a pull request of its own. Until it merges, each pull request is scanned with the default rules                                                                   |
+| `The base commit's <path> holds no rules, so this pull request is scanned with Gitleaks' default rules. …`                         | The base's configuration holds only an allowlist, or nothing                                                                      | Give it `[extend]` and `useDefault = true` in a pull request of its own                                                                                                                    |
 | `Git cannot list the commits to scan (<range>), so none were scanned.`                                                             | Git could not list the range the event names, such as one with a commit the clone lacks                                           | Read Git's error in the step's log, beside the range the summary gives                                                                                                                     |
 | `Gitleaks failed with exit code <code>.`                                                                                           | Gitleaks stopped on an error, such as a configuration it cannot parse, and the summary quotes it                                  | Fix what the quoted line names                                                                                                                                                             |
 | `❌ actionlint: <n> problems in <m> files`                                                                                         | actionlint found a syntax or expression error in a workflow, or shellcheck, which it runs, found a problem in a `run:` script     | Fix each error at the file and line its annotation gives. Where the syntax is correct, or to keep a shellcheck finding, ignore it as [Workflow Lint](#workflow-lint) sets out              |

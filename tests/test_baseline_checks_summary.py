@@ -110,8 +110,9 @@ class Repo:
 # says, logs to stderr and exits 0 when clean, 2 (--exit-code 2) on leaks and 1 on an error. Like
 # Gitleaks, it stops with a fatal line before it scans when its configuration does not load, here
 # one that holds BROKEN, and quotes the configuration, as Gitleaks' panic over a regex does; "dir"
-# scans a directory, which here holds nothing to find. Each scan's configuration goes to
-# FAKE_CONFIGS.
+# scans a directory, which here holds nothing to find, and its SARIF report lists each rule it
+# loaded: none unless the configuration has a rule or extends the default ones. Each scan's
+# configuration goes to FAKE_CONFIGS.
 FAKE_GITLEAKS = """
     import json, os, shutil, sys
 
@@ -127,6 +128,12 @@ FAKE_GITLEAKS = """
         sys.stderr.write(config)
         sys.exit(1)
     if args[0] == "dir":
+        if os.environ.get("FAKE_NO_RULES_REPORT"):
+            sys.exit(0)
+        held = "useDefault = true" in config or "[[rules]]" in config
+        driver = {"name": "gitleaks", "rules": [{"id": "test-marker"}] if held else []}
+        with open(args[args.index("--report-path") + 1], "w", encoding="utf-8") as report:
+            json.dump({"runs": [{"tool": {"driver": driver}}]}, report)
         sys.exit(0)
     with open(os.environ["FAKE_CONFIGS"], "a", encoding="utf-8") as configs:
         configs.write(config)
@@ -632,6 +639,99 @@ class Gitleaks(unittest.TestCase):
                     "parsing config: toml: expected character ]`",
                     result.summary,
                 )
+
+    def test_a_pull_request_whose_own_configuration_holds_no_rules_fails_before_it_can_merge(self):
+        # An allowlist alone, an empty file and one with a title alone each load, and every scan
+        # with one finds nothing.
+        for config in ("[[allowlists]]\npaths = ['^tests/']\n", "# none\n", 'title = "none"\n'):
+            with self.subTest(config):
+                head = self.repo.commit({".gitleaks.toml": config})
+                result = self.scan(HEAD_SHA=head)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(
+                    "::error file=.gitleaks.toml,title=Secret scan::This pull request's "
+                    ".gitleaks.toml holds no rules, so once merged it would fail every push, "
+                    "promotion and scheduled scan. Start it with [extend] and useDefault = true, "
+                    "which keep Gitleaks' default rules.\n",
+                    result.log,
+                )
+                self.assertEqual(
+                    result.summary,
+                    "### ❌ Gitleaks: configuration holds no rules\n\n"
+                    "This pull request's `.gitleaks.toml` holds no rules, so nothing was scanned. "
+                    "Once merged, it would fail every push, promotion and scheduled scan. Start "
+                    "it with `[extend]` and `useDefault = true`, which keep Gitleaks' default "
+                    "rules.\n",
+                )
+                self.assertFalse(self.calls.exists())
+        # With a rule of its own, it is a configuration like any other.
+        head = self.repo.commit({".gitleaks.toml": "[[rules]]\nid = 'test-marker'\n"})
+        self.assertEqual(self.scan(HEAD_SHA=head).code, 0)
+
+    def test_a_configuration_whose_rules_cannot_be_counted_is_refused(self):
+        # Without a report from Gitleaks, or without a jq that works, nothing shows that a file
+        # holds a rule, so the scan does not pass it.
+        head = self.repo.commit({".gitleaks.toml": "[[rules]]\nid = 'test-marker'\n"})
+        self.assertEqual(self.scan(HEAD_SHA=head).code, 0)
+        refused = "::error file=.gitleaks.toml,title=Secret scan::{}.gitleaks.toml holds no rules"
+        jq = self.folder / "bin" / "jq"
+        for case, env in {"no report": {"FAKE_NO_RULES_REPORT": "1"}, "no jq": {}}.items():
+            if case == "no jq":
+                jq.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+                jq.chmod(0o755)
+            with self.subTest(case, scan="pull request"):
+                result = self.scan(HEAD_SHA=head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(refused.format("This pull request's "), result.log)
+            with self.subTest(case, scan="push"):
+                result = self.push(self.base, head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(refused.format(""), result.log)
+
+    def test_a_checked_out_configuration_that_holds_no_rules_fails_every_other_scan(self):
+        head = self.repo.commit({".gitleaks.toml": "[[allowlists]]\npaths = ['^tests/']\n"})
+        cases = {
+            "the checked-out commit": dict(EVENT="push", BEFORE=self.base, AFTER=head),
+            "the checked-out commit on a schedule": dict(EVENT="schedule"),
+            "the checked-out merge, which this promotion carries": dict(HEAD_REF="Development"),
+        }
+        for case, env in cases.items():
+            with self.subTest(case):
+                result = self.scan(HEAD_SHA=head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(result.outputs, "")
+                self.assertIn(
+                    "::error file=.gitleaks.toml,title=Secret scan::.gitleaks.toml holds no rules, "
+                    "so nothing was scanned. Start it with [extend] and useDefault = true, which "
+                    "keep Gitleaks' default rules.\n",
+                    result.log,
+                )
+                self.assertEqual(
+                    result.summary,
+                    "### ❌ Gitleaks: configuration holds no rules\n\n"
+                    f"`.gitleaks.toml` from {case.removesuffix(' on a schedule')} holds no rules, "
+                    "so nothing was scanned. Start it with `[extend]` and `useDefault = true`, "
+                    "which keep Gitleaks' default rules.\n",
+                )
+                self.assertFalse(self.calls.exists())
+
+    def test_a_base_configuration_that_holds_no_rules_gives_way_to_the_default_rules(self):
+        base = self.repo.commit({".gitleaks.toml": "[[allowlists]]\npaths = ['^tests/']\n"})
+        head = self.repo.commit({".gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        result = self.scan(BASE_SHA=base, HEAD_SHA=head)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Secret scan::The base commit's .gitleaks.toml holds no rules, so this "
+            "pull request is scanned with Gitleaks' default rules. Start it with [extend] and "
+            "useDefault = true, which keep Gitleaks' default rules.\n",
+            result.log,
+        )
+        self.assertEqual(self.configs.read_text(encoding="utf-8"), "[extend]\nuseDefault = true\n")
+        self.assertIn(
+            "- **Configuration:** Gitleaks' default rules, as `.gitleaks.toml` from the base "
+            "commit holds no rules\n",
+            result.summary,
+        )
 
     def test_a_range_git_cannot_list_fails_with_a_summary(self):
         result = self.scan(HEAD_SHA="d" * 64)
