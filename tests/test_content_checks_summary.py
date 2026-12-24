@@ -221,6 +221,7 @@ class ProseLintJob:
             "SINGLE_QUOTE": "true",
             "FORBIDDEN": "\u2014",
             "BANNED": "delve\nrobust",
+            "ALLOWED": "",
             **inputs,
         }
         self.steps = {"checkout": done("success"), "node": done("success")}
@@ -310,7 +311,10 @@ class ProseLintJob:
         check = found and self.inputs["CHECK_LINKS"] == "true"
         self.left("links", "lychee 0.24.2", parts, status, check)
         self.real(
-            "phrases", "Check characters and phrases", found, **self.only("FORBIDDEN", "BANNED")
+            "phrases",
+            "Check characters and phrases",
+            found,
+            **self.only("FORBIDDEN", "BANNED", "ALLOWED"),
         )
         script, _ = step(WORKFLOW, "prose-lint", "Summarize")
         env = {k: v for k, v in self.inputs.items() if k != "CONFIG"}
@@ -355,7 +359,8 @@ class ProseLint(unittest.TestCase):
             "- **Scope:** links within the repository only, since check-external-links is false\n"
             "- **Configuration:** none at the root\n- **Links:** 1 checked, 1 passed, 0 failed",
             "#### ✅ Characters and phrases: no problems\n\n"
-            "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2",
+            "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2\n"
+            "- **Allowed phrases:** none\n",
         ):
             self.assertIn(section, summary)
         self.assertEqual(summary.count("\n### "), 0, "one heading for the job")
@@ -622,6 +627,24 @@ class ProseLint(unittest.TestCase):
         )
         self.assertIn("| `docs/words.md` | 3 | `delve` | Banned phrase; say it plainly |", summary)
         self.assertNotIn("`robust`", summary)
+
+    def test_allowed_phrases_are_named_and_not_counted_as_banned(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nA robust plan.\n"}
+        summary = self.job(files, ALLOWED="Robust\n").run().summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 4 files\n"), summary)
+        self.assertIn("- **Banned phrases:** 1\n- **Allowed phrases:** `robust`\n", summary)
+        summary = self.job(files, ALLOWED="Robust\nHarn\ndelve in").run().summary
+        self.assertIn(
+            "- **Banned phrases:** 1\n"
+            "- **Allowed phrases:** `robust`, `harn`, `delve in`; not on the list: `harn`, "
+            "`delve in`\n",
+            summary,
+        )
+        summary = self.job(files, ALLOWED="Robust\ndelve").run().summary
+        self.assertIn(
+            "- **Banned phrases:** none, since the allowed-phrases input takes out each one\n",
+            summary,
+        )
 
     def test_configuration_that_runs_code_is_refused_and_listed(self):
         files = {**FILES, ".markdownlint.cjs": "module.exports = {};\n", ".prettierrc": '"x"\n'}

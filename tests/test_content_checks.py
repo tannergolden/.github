@@ -541,12 +541,12 @@ class CheckCharactersAndPhrases(unittest.TestCase):
     def setUp(self):
         self.script, _ = step("content-checks.yml", "prose-lint", "Check characters and phrases")
 
-    def found(self, document, banned="delve\nmaster", name=b"guide.md"):
+    def found(self, document, banned="delve\nmaster", allowed="", name=b"guide.md"):
         """Runs the step over one document, and returns the line and the phrase of each finding."""
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, os.fsdecode(name)).write_text(document, encoding="utf-8")
             Path(folder, "files.bin").write_bytes(name + b"\0")
-            env = {"FORBIDDEN": "", "BANNED": banned, "RUNNER_TEMP": folder}
+            env = {"FORBIDDEN": "", "BANNED": banned, "ALLOWED": allowed, "RUNNER_TEMP": folder}
             result = run(self.script, env, cwd=folder)
             problems = json.loads(Path(folder, "prose-lint", "phrases.json").read_text())
         self.assertEqual(result.code, 1 if problems else 0, result.log)
@@ -627,6 +627,19 @@ class CheckCharactersAndPhrases(unittest.TestCase):
             with self.subTest(phrase):
                 lines = [line for line, _ in self.found(document, phrase)]
                 self.assertEqual(lines, [1, 3])
+
+    def test_an_allowed_phrase_comes_out_of_the_list_and_the_rest_stays(self):
+        banned = "harness\nharnesses\nit's worth noting\ndelve"
+        document = "The harness.\nTwo harnesses.\nIt's worth noting.\nDelve.\n"
+        for allowed, left in (
+            ("", [1, 2, 3, 4]),
+            ("  Harness \n\n", [2, 3, 4]),
+            ("HARNESSES\nIt\u2019s worth noting", [1, 4]),
+            ("no such entry", [1, 2, 3, 4]),
+        ):
+            with self.subTest(allowed):
+                found = self.found(document, banned, allowed)
+                self.assertEqual([line for line, _ in found], left)
 
     def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
         self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])

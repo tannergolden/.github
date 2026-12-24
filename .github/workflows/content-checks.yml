@@ -151,6 +151,13 @@ on:
           simply
           easily
           quickly
+      allowed-phrases:
+        description: >-
+          Newline-separated entries to take out of banned-phrases, in any case, so a caller that
+          allows one keeps the rest of the default list without a copy of it. Empty for none.
+        type: string
+        required: false
+        default: ''
       expected-license:
         description: >-
           The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or
@@ -664,6 +671,7 @@ jobs:
         env:
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
         run: |
           set -euo pipefail
           python3 -I - "${RUNNER_TEMP}/files.bin" <<'PY'
@@ -671,8 +679,12 @@ jobs:
           sys.stdout.reconfigure(errors="replace")
           files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0") if f]
           forbidden = os.environ.get("FORBIDDEN", "")
-          # A curly apostrophe counts as the plain one, in a phrase as in the text.
-          phrases = [p.strip().lower().replace("’", "'") for p in os.environ.get("BANNED", "").splitlines() if p.strip()]
+          def entries(name):
+              """An input's phrases, one to a line, in lower case and without the space around them.
+              A curly apostrophe counts as the plain one, as it does in the text."""
+              return [p.strip().lower().replace("’", "'") for p in os.environ.get(name, "").splitlines() if p.strip()]
+          allowed = entries("ALLOWED")
+          phrases = [p for p in entries("BANNED") if p not in allowed]
           patterns = [(p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])")) for p in phrases]
           def esc(value):
               return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
@@ -734,6 +746,7 @@ jobs:
           SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -958,11 +971,18 @@ jobs:
           found = read("phrases.json")
           rows = [tuple(map(str, row)) for row in json.loads(found)] if found else []
           forbidden = sorted(set(os.environ["FORBIDDEN"]))
-          banned = [p for p in os.environ["BANNED"].splitlines() if p.strip()]
+          # The entries of both inputs, compared as Check characters and phrases compares them.
+          given, allowed = ([p.strip().lower().replace("’", "'") for p in os.environ[name].splitlines() if p.strip()]
+                            for name in ("BANNED", "ALLOWED"))
+          banned = [p for p in given if p not in allowed]
+          # An entry that matches nothing in the list allows nothing, most likely by a typing mistake.
+          unknown = [p for p in allowed if p not in given]
+          none = "none, since the allowed-phrases input takes out each one" if given else "none, since the banned-phrases input is empty"
           add("Characters and phrases", "phrases", None if found is None else "fail" if rows else "pass",
               rows, (("File", "code"), ("Line", "text"), ("Found", "code"), ("Message", "text")),
               facts=[f"- **Forbidden characters:** {', '.join(f'U+{ord(c):04X}' for c in forbidden[:50]) or 'none'}",
-                     f"- **Banned phrases:** {len(banned) or 'none, since the banned-phrases input is empty'}"])
+                     f"- **Banned phrases:** {len(banned) or none}",
+                     f"- **Allowed phrases:** {listing(allowed) or 'none'}" + (f"; not on the list: {listing(unknown)}" if unknown else "")])
 
           # Each line is one glob without the space around it, as List the files reads it.
           include = [g.strip() for g in os.environ["INCLUDE"].splitlines() if g.strip()]
