@@ -87,11 +87,11 @@ class CIFailure(unittest.TestCase):
             ],
         )
 
-    def test_another_job_cancelled_or_unfinished_leaves_the_issue_as_it_is(self):
+    def test_another_job_still_unfinished_leaves_the_issue_as_it_is(self):
         cases = {
-            "cancelled": job(8, "baseline-checks / Gitleaks", "cancelled"),
             # Its check run ID starts with this job's, which must not pass for it.
             "still running": job(70, "content-checks / Prose lint", None, "in_progress"),
+            "still queued": job(8, "baseline-checks / Gitleaks", None, "queued"),
         }
         for case, other in cases.items():
             with self.subTest(case):
@@ -101,7 +101,7 @@ class CIFailure(unittest.TestCase):
                 self.assertFalse(result.called("PATCH", "repos/owner/repo/issues"))
                 note = (
                     f"Left the tracking issue as it is: {other['name']} "
-                    f"({other['conclusion'] or other['status']}) did not finish, so this run "
+                    f"({other['status']}) did not finish, so this run "
                     "cannot tell whether Development passes."
                 )
                 self.assertIn(note, result.log)
@@ -115,6 +115,24 @@ class CIFailure(unittest.TestCase):
             result = self.track([failed, PASSED], issues=[issue(3)])
             self.assertEqual(result.code, 0, result.log)
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
+            self.assertIn("#3: added this failed run.", result.log)
+
+    def test_a_job_past_its_time_limit_is_tracked_as_a_failure(self):
+        """GitHub ends a job that runs past timeout-minutes as cancelled, and a cancelled run skips
+        this job, so a cancelled job beside no failed one is a failure to track."""
+        cancelled = job(8, "test / Unit tests", "cancelled")
+        with self.subTest("no issue open"):
+            result = self.track([cancelled, PASSED])
+            self.assertEqual(result.code, 0, result.log)
+            opened = fields(result, "POST", "repos/owner/repo/issues")
+            self.assertEqual(len(opened), 1, result.log)
+            self.assertIn("The jobs that failed:\n\n- `test / Unit tests`\n", opened[0][1])
+            self.assertIn("#9: opened for this failure.", result.log)
+        with self.subTest("an issue open"):
+            result = self.track([cancelled, PASSED], issues=[issue(3)])
+            self.assertEqual(result.code, 0, result.log)
+            self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
+            self.assertFalse(result.called("PATCH", "repos/owner/repo/issues"))
             self.assertIn("#3: added this failed run.", result.log)
 
     def test_a_failed_job_is_tracked_even_when_another_was_cancelled(self):
@@ -162,6 +180,8 @@ class CIFailure(unittest.TestCase):
         cases = {
             # Overlapping failed runs would each open an issue.
             "failed": ([job(8, "baseline-checks / Gitleaks", "failure")], []),
+            # A newer run in the job's concurrency group cancelled it, so that run decides.
+            "cancelled by a newer run": ([job(8, "test / Unit tests", "cancelled")], []),
             # An older run that passes and finishes late would close it while the tip fails.
             "passed": ([PASSED], [issue(3)]),
         }

@@ -135,9 +135,11 @@ jobs:
               sys.exit(1)
           jobs[:] = [(j["name"], j.get("conclusion") or j.get("status") or "unknown") for j in others]
           failed = sorted(j["name"] for j in others if j.get("conclusion") in ("failure", "timed_out"))
-          waiting = sorted(j["name"] for j in others if j.get("conclusion") in ("cancelled", None))
-          unsettled = sorted(f"{j['name']} ({j.get('conclusion') or j.get('status')})" for j in others
-                             if j.get("conclusion") in ("cancelled", None))
+          # GitHub ends a job that runs past its time limit as cancelled. A cancelled run skips this
+          # job, so where no job failed, a cancelled one counts as failed.
+          failed = failed or sorted(j["name"] for j in others if j.get("conclusion") == "cancelled")
+          waiting = sorted(j["name"] for j in others if j.get("conclusion") is None)
+          unsettled = sorted(f"{j['name']} ({j.get('status')})" for j in others if j.get("conclusion") is None)
           head = f"{len(failed)} failed {'job' if len(failed) == 1 else 'jobs'} on {code(branch)}"
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
@@ -154,7 +156,7 @@ jobs:
                   summary("✅", f"{code(branch)} passes", "This repository has issues turned off, so no issue tracks failures.")
               sys.exit(0)
           # A failed job settles that the branch fails, even when a fail-fast matrix cancels the rest.
-          # Without one, a job that was cancelled or has not finished leaves open whether it passes.
+          # Without one, a job that has not finished leaves open whether it passes.
           if not failed and unsettled:
               leave(f"Left the tracking issue as it is: {', '.join(unsettled)} did not finish, "
                     f"so this run cannot tell whether {branch} passes.",
