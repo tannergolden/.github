@@ -20,11 +20,13 @@ What it shows:
 - outputs: a reusable workflow's outputs.
 - jobs: a reusable workflow's jobs, the name each reports its check under, and the permissions each
   asks for, with the reason beside each.
-- calling-job: the job that calls a reusable workflow at a release, granting what its jobs ask for.
+- calling-job: the job that calls a reusable workflow at a release, granting what its jobs ask for,
+  and, below it, where to add the if: the 🔀 Pull Request caller guards it with.
 - caller: one of this repository's callers, with its events and the jobs it calls.
 
-It reads each workflow file with the yq GitHub's runners carry, as the other workflow tests do. YAML
-drops comments, so the reason beside each permission is read from the file's lines.
+It reads each workflow file with mikefarah's yq, the Go one GitHub's runners carry, as the other
+workflow tests do; the yq that pip installs is kislyuk's, a different tool. YAML drops comments, so
+the reason beside each permission is read from the file's lines.
 """
 
 import functools
@@ -55,6 +57,11 @@ BLOCK = re.compile(START.pattern + r"\n(?P<body>.*?)" + re.escape(END), re.DOTAL
 
 # A default with more lines than this is left in its workflow file, where it reads as a list.
 LONGEST_LIST = 8
+
+# The caller that gates a merge, and the guard each of its jobs that gates one carries, so a label
+# or an edit after the pull request closes skips it.
+PULL_REQUEST_CALLER = ".github-pull-request.yml"
+OPEN_ONLY = "github.event.pull_request.state == 'open'"
 
 # The lines of a job's permissions: block, each with the reason beside it.
 JOB = re.compile(r"^  (?P<job>[A-Za-z0-9_-]+):\s*$")
@@ -205,7 +212,8 @@ def link(page, name):
 
 
 def default(spec, page, name):
-    """An input's default as a table cell, or that a caller must pass it."""
+    """An input's default as a table cell, or that a caller must pass it. A default over several
+    lines shows one entry a line, so a newline list never reads as a comma-separated one."""
     if spec.get("required"):
         return "Required"
     value = spec.get("default")
@@ -220,7 +228,7 @@ def default(spec, page, name):
     lines = [line for line in str(value).splitlines() if line.strip()]
     if len(lines) > LONGEST_LIST:
         return f"The list in {link(page, name)}"
-    return ", ".join(code(line) for line in lines)
+    return "<br />".join(code(line) for line in lines)
 
 
 def call(doc):
@@ -306,12 +314,47 @@ def calling_job(name, text, doc, page):
             lines.append(f"      {scope}: {level_name}{comment}")
     else:
         lines.append("    permissions: {}")
-    lines.append(f"    uses: {REPOSITORY}/.github/workflows/{name}@<release-commit> # <version>")
+    lines.append(f"    uses: {REPOSITORY}/.github/workflows/{name}@<version>")
     if required:
         lines.append("    with:")
         lines.extend(f"      {key}: <{key}>" for key in required)
     lines.append("```")
-    return "\n".join(lines)
+    guard = gate_guard(name)
+    return "\n".join(lines) + (f"\n\n{guard}" if guard else "")
+
+
+def calling(doc, name):
+    """The jobs of a caller that call a workflow in .github/workflows by local path."""
+    return [
+        job or {}
+        for job in (doc.get("jobs") or {}).values()
+        if str((job or {}).get("uses") or "").split("@")[0] == f"./.github/workflows/{name}"
+    ]
+
+
+def gate_guard(name):
+    """Where the guard on a 🔀 Pull Request job that gates the merge goes, as a line below the
+    calling job, or None for a workflow that caller runs unguarded. The block leaves the guard out:
+    it is also the 📤 Push or ⏰ Schedule job where those call the workflow, and there it would skip
+    every run. A condition other than the guard fails, rather than be explained wrongly."""
+    caller_doc = workflow(PULL_REQUEST_CALLER)[1]
+    conditions = [str(job.get("if") or "") for job in calling(caller_doc, name)]
+    if not any(conditions):
+        return None
+    if conditions != [OPEN_ONLY]:
+        raise ValueError(f"the 🔀 Pull Request caller runs it with {conditions}, not {OPEN_ONLY}")
+    others = [
+        prose(workflow(other)[1].get("name") or other)
+        for other in callers()
+        if other != PULL_REQUEST_CALLER and calling(workflow(other)[1], name)
+    ]
+    line = (
+        f"In {prose(caller_doc.get('name'))}, add `if: {OPEN_ONLY}`, so it skips on a closed pull "
+        "request."
+    )
+    if others:
+        line += f" Leave it out of {joined(others)}, where it would skip every run."
+    return line
 
 
 def events(on):
@@ -364,7 +407,8 @@ def called(uses, page):
 
 
 def passes(given):
-    """The inputs a calling job passes, as a table cell."""
+    """The inputs a calling job passes, as a table cell. A value over several lines shows below
+    its input, one entry a line, so a newline list never reads as a comma-separated one."""
     if not given:
         return "Nothing"
     cells = []
@@ -372,7 +416,10 @@ def passes(given):
         if isinstance(value, bool):
             value = str(value).lower()
         lines = [line for line in str(value).splitlines() if line.strip()]
-        cells.append(code(key) + ": " + ", ".join(code(line) for line in lines))
+        if len(lines) > 1:
+            cells.append(code(key) + ":<br />" + "<br />".join(code(line) for line in lines))
+        else:
+            cells.append(code(key) + ": " + "".join(code(line) for line in lines))
     return "<br />".join(cells)
 
 
@@ -386,9 +433,12 @@ def caller(name, text, doc, page):
     rows = []
     notes = []
     own = []
+    guarded = []
     for job_id, job in (doc.get("jobs") or {}).items():
         job = job or {}
         label = prose(job.get("name") or job_id)
+        if OPEN_ONLY in str(job.get("if", "")):
+            guarded.append(code(label))
         if "uses" not in job:
             own.append(code(label))
             continue
@@ -410,6 +460,9 @@ def caller(name, text, doc, page):
                 f"{code(label)} runs after {after}"
                 + (", whatever their results." if always else ".")
             )
+    if guarded:
+        verb = "skips" if len(guarded) == 1 else "skip"
+        notes.append(f"{joined(guarded)} {verb} on a closed pull request.")
     if own:
         verb = "runs steps of its" if len(own) == 1 else "run steps of their"
         notes.append(f"{joined(own)} {verb} own rather than call a workflow.")

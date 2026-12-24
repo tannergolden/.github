@@ -1,5 +1,6 @@
 """Dependency Review: whether a pull request is a promotion, found by running the step's script as
-the workflow runs it, and what the later steps make of the answer, read from the workflow file."""
+the workflow runs it, and what the later steps make of the answer, read from the workflow file, as
+is whether the job runs at all."""
 
 import json
 import re
@@ -8,6 +9,7 @@ import unittest
 
 from fake_api import needs_yq
 from fake_gh import WORKFLOWS, run, step
+from test_workflows import Context, read, runs
 
 ENV = {
     "REPOSITORY": "owner/repo",
@@ -21,7 +23,8 @@ REVIEW, CHECK = "Review the dependency changes", "Fail when the review could not
 
 
 def review_steps():
-    """The review job's steps by name, read with the yq GitHub's runners carry."""
+    """The review job's steps by name, read with mikefarah's yq, the Go one GitHub's runners
+    carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOWS / "dependency-review.yml")],
         check=True,
@@ -65,12 +68,33 @@ class DependencyReview(unittest.TestCase):
         steps = review_steps()
         self.review, self.check = steps[REVIEW], steps.get(CHECK)
 
+    def test_the_job_runs_only_on_a_public_repository_s_pull_requests(self):
+        """In a private repository, dependency review runs only with GitHub Code Security or GitHub
+        Advanced Security, which no personal account can buy, so the job skips one, and no input
+        can run it there."""
+        job = read(WORKFLOWS / "dependency-review.yml")["jobs"]["review"]
+        self.assertNotIn("inputs.", str(job["if"]))
+        cases = {
+            "a pull request in a public repository": ("pull_request", False, True),
+            "a pull request in a private repository": ("pull_request", True, False),
+            "a push to a public repository": ("push", False, False),
+        }
+        for case, (event, private, runs_it) in cases.items():
+            with self.subTest(case):
+                repository = Context(private=private)
+                github = Context(event_name=event, event=Context(repository=repository))
+                self.assertIs(runs(job["if"], github), runs_it)
+
     def test_a_promotion_continues_past_what_warn_only_still_fails(self):
         """warn-only leaves the action failing on a license it cannot resolve, so the step
         continues on error exactly when warn-only is on, and GitHub takes only a boolean there."""
         cases = {
             "a promotion": ({"HEAD_REF": "Development"}, True),
             "a topic branch": ({}, False),
+            "a branch whose name joins two long-lived ones": (
+                {"HEAD_REF": "Development,Preview"},
+                False,
+            ),
             "a fork's branch named like a long-lived one": (
                 {"HEAD_REF": "Development", "HEAD_REPOSITORY": "someone/repo"},
                 False,
@@ -86,6 +110,28 @@ class DependencyReview(unittest.TestCase):
                 self.assertEqual(warn_only, "true" if promotion else "false")
                 continues = value(self.review.get("continue-on-error", False), context)
                 self.assertIs(continues, promotion)
+
+    def test_the_action_takes_each_rule_a_caller_sets(self):
+        """Dropped or misspelled here, an input would leave the action on a rule of its own, and
+        the caller's allowlist or severity would go unread while the review passes."""
+        rules = (
+            "fail-on-severity",
+            "fail-on-scopes",
+            "allow-licenses",
+            "allow-dependencies-licenses",
+        )
+        for name in rules:
+            with self.subTest(name):
+                self.assertEqual(self.review["with"].get(name), f"${{{{ inputs.{name} }}}}")
+
+    def test_a_list_written_over_lines_names_each_of_its_branches(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = run(self.script, {**ENV, "HEAD_REF": head, "LONG_LIVED": written})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("warn-only=true\n", result.outputs)
 
     def test_a_review_that_could_not_finish_fails_even_on_a_promotion(self):
         """The action sets dependency-changes once its API calls have answered, whatever it found,

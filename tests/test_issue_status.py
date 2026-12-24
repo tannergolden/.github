@@ -1,12 +1,15 @@
 """Issue Status: the step that keeps each issue's status label true as its pull requests move, run
 as the workflow runs it with a fake gh, and the callers that run it."""
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.parse
+from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import WORKFLOWS, route, run, step
@@ -15,6 +18,7 @@ from test_workflows import Context, events, read, runs
 REVIEW = "status: needs review"
 PROGRESS = "status: in progress"
 RELEASE = "status: awaiting release"
+TRIAGE = "status: needs triage"
 SHA = "a" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
@@ -36,6 +40,7 @@ ENV = {
 }
 SWEEP = {"EVENT": "schedule", "ACTION": ""}
 TAG_PUSH = {"EVENT": "push", "ACTION": "", "TAG": "v1.2.0", "PRERELEASE": ""}
+REOPENED = {"EVENT": "issues", "ACTION": "reopened", "STATE_REASON": "reopened"}
 # Every repository has pull requests on and every label, and takes each label change.
 BASE = [
     route(r"^repos/[^/]+/[^/]+$", {"has_pull_requests": True}),
@@ -73,12 +78,17 @@ def graphql(closes=(), open_pulls=(), closer=None):
         },
         "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
-    return route(r"^graphql$", {"data": {"repository": repository}})
+    return route(r"^graphql$", {"data": {"repository": repository}}, method="POST")
 
 
 def listed(number, *labels):
     """An issue as the REST API lists it."""
     return {"number": number, "labels": [{"name": label} for label in labels]}
+
+
+def issue_labels(number, *names):
+    """The answer to a read of issue NUMBER's labels, as the API lists them, 100 a page or not."""
+    return route(rf"/issues/{number}/labels(\?per_page=100)?$", [{"name": name} for name in names])
 
 
 def granted(caller):
@@ -100,6 +110,21 @@ def removed(result, number, label):
     return any("DELETE" in args and path in args for args in result.calls)
 
 
+class GitVariables(unittest.TestCase):
+    def test_importing_fake_gh_drops_the_repository_git_passes_on(self):
+        # As a hook or git rebase --exec in a linked worktree starts the tests.
+        passed = {"GIT_DIR": "/elsewhere/.git", "GIT_INDEX_FILE": "/elsewhere/.git/index"}
+        done = subprocess.run(
+            [sys.executable, "-c", "import fake_gh, os; print(*os.environ)"],
+            cwd=Path(__file__).resolve().parent,
+            env={**os.environ, **passed},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(set(done.stdout.split()) & set(passed), set())
+
+
 @needs_yq
 class IssueStatus(unittest.TestCase):
     def setUp(self):
@@ -118,7 +143,10 @@ class IssueStatus(unittest.TestCase):
             config = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
             unsigned = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
             command = ["git", "-C", folder, *config, *unsigned, *args]
-            return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+            # A home of its own keeps a person's hooks and settings off these commits.
+            env = {"PATH": os.environ["PATH"], "HOME": folder}
+            done = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+            return done.stdout
 
         git("init", "-q", "--object-format=sha256")
         git("commit", "-q", "--allow-empty", "-m", "fix: one")
@@ -143,10 +171,10 @@ class IssueStatus(unittest.TestCase):
             "repository": {"nameWithOwner": "owner/repo"},
         }
         timeline = {"issue": {"timelineItems": {"nodes": [{"closer": merged}]}}}
-        closed = route(r"^graphql$", {"data": {"repository": timeline}})
+        closed = route(r"^graphql$", {"data": {"repository": timeline}}, method="POST")
         for marked in ("status: blocked", "status: on hold"):
             with self.subTest(marked):
-                labels = route(r"/issues/7/labels$", [marked, REVIEW, "type: bug"])
+                labels = issue_labels(7, marked, REVIEW, "type: bug")
                 result = self.status([closed, labels], EVENT="issues", ACTION="closed")
                 self.assertEqual(result.code, 0, result.log)
                 self.assertTrue(removed(result, 7, marked))
@@ -230,6 +258,17 @@ class IssueStatus(unittest.TestCase):
         self.assertIn("::error title=Issue status::status-prefix must not be empty", result.log)
         self.assertEqual(result.calls, [])
 
+    def test_an_empty_review_label_stops_the_run_before_any_change(self):
+        # GitHub lists every open issue for an empty label filter, whatever status each one has.
+        every_open = route(r"/issues\?state=open&labels=(%20)*&", [[listed(7, "status: ready")]])
+        for review in ("", "  "):
+            with self.subTest(review):
+                result = self.status([every_open, graphql()], **SWEEP, REVIEW=review)
+                self.assertEqual(result.code, 1)
+                error = "::error title=Issue status::review-label must not be empty"
+                self.assertIn(error, result.log)
+                self.assertEqual(result.calls, [])
+
     def test_a_label_already_gone_counts_as_removed(self):
         gone = route(
             r"/issues/7/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"
@@ -268,7 +307,7 @@ class IssueStatus(unittest.TestCase):
         for reason in ("not_planned", "duplicate"):
             for status in (REVIEW, PROGRESS):
                 with self.subTest(reason=reason, status=status):
-                    labels = route(r"/issues/7/labels$", [status, "type: bug"])
+                    labels = issue_labels(7, status, "type: bug")
                     result = self.status(
                         [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
                     )
@@ -282,23 +321,55 @@ class IssueStatus(unittest.TestCase):
                         result.summary,
                     )
 
-    def test_an_issue_closed_as_a_duplicate_keeps_any_other_status(self):
-        labels = route(r"/issues/7/labels$", ["status: needs triage", "type: bug"])
-        result = self.status([labels], EVENT="issues", ACTION="closed", STATE_REASON="duplicate")
-        self.assertEqual(result.code, 0, result.log)
-        self.assertFalse(any("DELETE" in args for args in result.calls))
+    def test_an_issue_closed_without_a_merge_loses_every_status_label(self):
+        others = ("status: needs triage", "status: ready", "status: needs info", "status: stale")
+        # Closed as completed with no closer behind it, the issue was closed by hand.
+        for reason in ("not_planned", "duplicate", "completed"):
+            with self.subTest(reason):
+                labels = issue_labels(7, *others, "type: bug")
+                result = self.status(
+                    [graphql(), labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                )
+                self.assertEqual(result.code, 0, result.log)
+                for label in others:
+                    self.assertTrue(removed(result, 7, label), label)
+                self.assertFalse(removed(result, 7, "type: bug"))
+                self.assertFalse(any("POST" in args for args in result.calls))
 
-    def test_a_blocked_or_on_hold_issue_closed_as_not_planned_keeps_its_labels(self):
-        for reason in ("not_planned", "duplicate"):
+    def test_a_blocked_or_on_hold_issue_closed_without_a_merge_loses_its_labels_too(self):
+        # Closing the issue ends its work, so a hold no longer keeps its status labels.
+        for reason in ("not_planned", "duplicate", "completed"):
             for marked in ("status: blocked", "status: on hold"):
                 with self.subTest(reason=reason, marked=marked):
-                    labels = route(r"/issues/7/labels$", [marked, PROGRESS])
+                    labels = issue_labels(7, marked, PROGRESS)
                     result = self.status(
-                        [labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
+                        [graphql(), labels], EVENT="issues", ACTION="closed", STATE_REASON=reason
                     )
                     self.assertEqual(result.code, 0, result.log)
-                    self.assertFalse(any("DELETE" in args for args in result.calls))
-                    self.assertIn(f"#7 is marked '{marked}' by hand", result.log)
+                    self.assertTrue(removed(result, 7, marked))
+                    self.assertTrue(removed(result, 7, PROGRESS))
+                    self.assertNotIn(f"#7 is marked '{marked}' by hand", result.log)
+
+    def test_a_closed_issue_loses_a_status_label_past_the_thirtieth(self):
+        # GitHub lists 30 labels to a page unless a read asks for more.
+        names = [*(f"area: {n}" for n in range(1, 36)), PROGRESS]
+        pages = [
+            route(r"/issues/7/labels$", [{"name": name} for name in names[:30]]),
+            route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in names]),
+        ]
+        merged = {"__typename": "Commit", "oid": SHA, "repository": {"nameWithOwner": "owner/repo"}}
+        cases = {"as not planned": ("not_planned", None), "by a change": ("completed", merged)}
+        for how, (reason, closer) in cases.items():
+            with self.subTest(how):
+                result = self.status(
+                    [graphql(closer=closer), *pages],
+                    EVENT="issues",
+                    ACTION="closed",
+                    STATE_REASON=reason,
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(removed(result, 7, PROGRESS))
+                self.assertEqual(added(result, 7, RELEASE), closer is not None)
 
     def test_only_a_change_merged_here_awaits_a_release_here(self):
         closers = {
@@ -313,12 +384,71 @@ class IssueStatus(unittest.TestCase):
             for repository, awaits in (("owner/repo", True), ("other/repo", False)):
                 with self.subTest(kind=kind, repository=repository):
                     from_repository = {**closer, "repository": {"nameWithOwner": repository}}
-                    labels = route(r"/issues/7/labels$", [REVIEW])
+                    labels = issue_labels(7, REVIEW)
                     result = self.status(
                         [graphql(closer=from_repository), labels], EVENT="issues", ACTION="closed"
                     )
                     self.assertEqual(result.code, 0, result.log)
                     self.assertEqual(added(result, 7, RELEASE), awaits)
+
+    def test_a_reopened_issue_loses_awaiting_release_and_takes_its_pull_requests_status(self):
+        cases = {
+            "no open pull request": ([], TRIAGE),
+            "one open for review": ([pull(13, issue(7, RELEASE))], REVIEW),
+            "only a draft": ([pull(13, issue(7, RELEASE), draft=True)], PROGRESS),
+        }
+        for case, (open_pulls, status) in cases.items():
+            with self.subTest(case):
+                labels = issue_labels(7, RELEASE, "type: bug")
+                result = self.status([graphql(open_pulls=open_pulls), labels], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(removed(result, 7, RELEASE))
+                self.assertFalse(removed(result, 7, "type: bug"))
+                for label in (REVIEW, PROGRESS, TRIAGE):
+                    self.assertEqual(added(result, 7, label), label == status)
+                # With no open pull request listing them, the step reads the labels, 100 a page.
+                read = "repos/owner/repo/issues/7/labels?per_page=100"
+                self.assertEqual(any(read in args for args in result.calls), not open_pulls)
+
+    def test_a_reopened_issue_under_a_hold_loses_only_awaiting_release(self):
+        # No release waits to ship an open issue, so the hold keeps every status label but that one.
+        for marked in ("status: blocked", "status: on hold"):
+            for open_pulls in ([], [pull(13, issue(7, marked, RELEASE, PROGRESS))]):
+                with self.subTest(marked=marked, open_pulls=len(open_pulls)):
+                    labels = issue_labels(7, marked, RELEASE, PROGRESS)
+                    result = self.status([graphql(open_pulls=open_pulls), labels], **REOPENED)
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(removed(result, 7, RELEASE))
+                    self.assertFalse(removed(result, 7, marked))
+                    self.assertFalse(removed(result, 7, PROGRESS))
+                    self.assertFalse(any("POST" in args for args in result.calls))
+                    # The hold keeps off only the status an open pull request would set.
+                    held = f"#7 is marked '{marked}' by hand" in result.log
+                    self.assertEqual(held, bool(open_pulls))
+
+    def test_a_reopened_issue_with_no_status_left_goes_back_to_triage(self):
+        # A close by hand takes every status label off, so a reopen finds none to go by.
+        cases = {
+            "no label at all": ([], True),
+            "only its type": (["type: bug"], True),
+            "a status a workflow's close left on": (["status: needs info", "status: stale"], False),
+            "a hold": (["status: on hold"], False),
+        }
+        for case, (labels, triaged) in cases.items():
+            with self.subTest(case):
+                answers = [graphql(), issue_labels(7, *labels)]
+                result = self.status(answers, **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(added(result, 7, TRIAGE), triaged)
+                self.assertFalse(any("DELETE" in args for args in result.calls))
+
+    def test_a_reopened_issue_takes_triage_beside_a_release_label_of_another_prefix(self):
+        answers = [graphql(), issue_labels(7, "unreleased")]
+        result = self.status(answers, **REOPENED, RELEASE="unreleased")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(removed(result, 7, "unreleased"))
+        self.assertTrue(added(result, 7, TRIAGE))
+        self.assertIn("| `unreleased` | `status: needs triage` | reopened |", result.summary)
 
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}
@@ -327,7 +457,7 @@ class IssueStatus(unittest.TestCase):
                 with self.subTest(repository=repository, event=event):
                     answer = graphql(closes=[issue(7, repo=repository)])
                     # The issue closed by hand, so the step reads its labels too.
-                    labels = route(r"/issues/7/labels$", [])
+                    labels = issue_labels(7)
                     result = self.status([answer, labels], REPOSITORY=repository, **env)
                     self.assertEqual(result.code, 0, result.log)
                     flags = {}
@@ -377,6 +507,21 @@ class IssueStatus(unittest.TestCase):
         path = "repos/owner/repo/releases/tags/v1.2.0"
         self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
 
+    def test_an_empty_release_label_ends_a_release_run_before_any_call(self):
+        # An empty label filter would list every closed issue, and read what closed each one.
+        events = {
+            "release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "tag push": TAG_PUSH,
+        }
+        for event, env in events.items():
+            with self.subTest(event):
+                published = route(r"/releases/tags/", {"draft": False, "prerelease": False})
+                closed = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+                result = self.status([published, closed, graphql()], **{**env, "RELEASE": ""})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.calls, [])
+                self.assertIn("release-label is empty", result.log)
+
     def test_the_job_and_its_checkout_run_on_a_version_tag_push(self):
         job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
         checkout = next(s for s in job["steps"] if s.get("name") == "Check out the history")
@@ -394,6 +539,13 @@ class IssueStatus(unittest.TestCase):
         _, env = step("issue-status.yml", "status", "Set the status labels")
         self.assertEqual(env["TAG"], "${{ github.event.release.tag_name || github.ref_name }}")
 
+    def test_the_job_runs_when_an_issue_closes_or_reopens(self):
+        job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
+        for action, runs_on_it in (("closed", True), ("reopened", True), ("labeled", False)):
+            with self.subTest(action):
+                github = Context(event_name="issues", event=Context(action=action))
+                self.assertEqual(runs(job["if"], github), runs_on_it)
+
     def test_release_tag_runs_it_after_the_release_job_on_both_its_events(self):
         path = WORKFLOWS / ".github-release-tag.yml"
         workflow = read(path)
@@ -406,6 +558,33 @@ class IssueStatus(unittest.TestCase):
             with self.subTest(event):
                 self.assertTrue(runs(job.get("if"), github))
         self.assertEqual(granted("release-tag"), granted("tracking"))
+
+    def test_a_pre_release_turned_into_a_full_release_runs_it(self):
+        # GitHub sends released alone for that change, and published alone for a pre-release.
+        path = WORKFLOWS / ".github-release-tag.yml"
+        started = {
+            github.event.action: github
+            for _, github in events([(path, read(path))])
+            if github.event_name == "release"
+        }
+        self.assertEqual(set(started), {"published", "released"})
+        job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
+        for action, github in started.items():
+            with self.subTest(action):
+                self.assertTrue(runs(job["if"], github))
+        edited = Context(event_name="release", event=Context(action="edited"))
+        self.assertFalse(runs(job["if"], edited))
+
+    def test_tracking_runs_it_when_an_issue_closes_or_reopens(self):
+        path = WORKFLOWS / ".github-tracking.yml"
+        workflow = read(path)
+        self.assertEqual(
+            workflow["jobs"]["issue-status"]["uses"], "./.github/workflows/issue-status.yml"
+        )
+        started = {
+            (github.event_name, github.event.action) for _, github in events([(path, workflow)])
+        }
+        self.assertLessEqual({("issues", "closed"), ("issues", "reopened")}, started)
 
 
 if __name__ == "__main__":

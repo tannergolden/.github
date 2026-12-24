@@ -6,7 +6,7 @@ its classic protection, which answers 404 where only rulesets hold it.
 
 import unittest
 
-from fake_api import Fake, area, base_routes, load, repo
+from fake_api import CLASSIC, Fake, area, base_routes, load, repo
 
 
 class ClassicProtection(unittest.TestCase):
@@ -19,7 +19,7 @@ class ClassicProtection(unittest.TestCase):
         for name in classic:
             routes[f"branches/{name.replace('/', '%2F')}/protection"] = (200, {"url": "x"})
         fake = Fake(routes)
-        run = area(self.m, fake, repo(self.m), "rulesets")
+        run = area(self.m, fake, repo(), "rulesets")
         return [n for n in run.notes if "classic" in n], fake
 
     def test_branches_held_only_by_rulesets_are_not_named(self):
@@ -32,10 +32,7 @@ class ClassicProtection(unittest.TestCase):
         )
         self.assertEqual(
             notes,
-            [
-                "classic branch protection still holds Development, hotfix/x: convert it to a "
-                "ruleset, then delete it (Branch Protection)"
-            ],
+            [f"classic branch protection still holds Development, hotfix/x: {CLASSIC}"],
         )
 
     def test_a_branch_name_with_a_slash_is_quoted(self):
@@ -46,6 +43,33 @@ class ClassicProtection(unittest.TestCase):
     def test_no_protected_branch_asks_nothing_more(self):
         _, fake = self.run_with([], [])
         self.assertFalse(any(path.endswith("/protection") for _, path, _ in fake.calls))
+
+    def test_a_failed_list_of_protected_branches_is_a_note(self):
+        # Taken for no protected branch, it would hide classic protection that still holds.
+        routes = base_routes()
+        routes["branches"] = (502, {"message": "Server Error"})
+        run = area(self.m, Fake(routes), repo(), "rulesets")
+        self.assertIn("could not check for classic branch protection (502 Server Error)", run.notes)
+
+    def test_a_branch_whose_protection_cannot_be_read_is_a_note(self):
+        # A private repository's branch names are its own, so its note counts them.
+        for public, said, held in (
+            (True, "hotfix/x", "Development"),
+            (False, "1 branch", "1 branch"),
+        ):
+            with self.subTest(public=public):
+                routes = base_routes()
+                routes["branches"] = (200, [{"name": "Development"}, {"name": "hotfix/x"}])
+                routes["branches/Development/protection"] = (200, {"url": "x"})
+                routes["branches/hotfix%2Fx/protection"] = (502, {"message": "Server Error"})
+                run = area(self.m, Fake(routes), repo(public=public), "rulesets")
+                self.assertEqual(
+                    [n for n in run.notes if "classic" in n],
+                    [
+                        f"classic branch protection still holds {held}: {CLASSIC}",
+                        f"could not check {said} for classic branch protection (502 Server Error)",
+                    ],
+                )
 
 
 if __name__ == "__main__":

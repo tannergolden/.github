@@ -31,8 +31,8 @@ _Report privately. Fix first. Disclose by agreement._
 ## 💡 Overview
 
 A vulnerability is a flaw that lets someone see, change or disrupt what they should not. Ideas that
-only harden something belong in this repository's discussions or issues. A flaw in someone else's code, such as a
-dependency, goes to its owner.
+only harden something belong in this repository's discussions or issues. A flaw in someone else's
+code, such as a dependency, goes to its owner.
 
 > [!IMPORTANT]
 > **Never report a vulnerability in public**: not in an issue, discussion, pull request or commit.
@@ -58,8 +58,8 @@ the latest code still has it, or if you can't tell.
 
 ### 1. Submit The Report
 
-Use GitHub's private vulnerability reporting: open this repository's **Security** tab and select
-**Report a vulnerability**. Only you and the maintainers of this repository see the report.
+Use GitHub's private vulnerability reporting: open this repository's **Security and quality** tab
+and select **Report a vulnerability**. Only you and this repository's maintainers see the report.
 
 If this repository doesn't offer it,
 [report it in the owner's `.github` repository](https://github.com/tannergolden/.github/security/advisories/new)
@@ -95,9 +95,10 @@ There is no bug bounty or other payment for reports.
 
 ### 4. Credit For Reporters
 
-If this repository is public, the vulnerability is published as a security advisory once the fix
-ships, and the advisory credits you unless you would rather stay anonymous. Say in the report how
-you'd like to be credited.
+If this repository is public and users must act, such as by updating, the vulnerability is
+published as a security advisory once the fix ships, and the advisory credits you unless you would
+rather stay anonymous. Otherwise you're credited the same way where the fix is announced, such as in
+the release notes. Say in the report how you'd like to be credited.
 
 ---
 
@@ -122,12 +123,12 @@ Every repository on the account has:
 
 - **Dependabot alerts and security updates**, which warn of a dependency with a known vulnerability
   or one that is malware, and open a pull request that moves it to a fixed version.
-- **Dependency review**, which flags a vulnerable dependency a pull request adds.
-- **Secret scanning**, which looks for committed credentials in every pull request and push.
+- **Secret scanning** of every pull request and every push to a long-lived branch, for committed
+  credentials, once the repository calls the account's shared checks.
 
 A public repository also turns on private vulnerability reporting, GitHub's secret scanning with
-push protection, and code scanning with CodeQL. Check this repository's **Security** tab for what is
-active here.
+push protection, code scanning with CodeQL, and dependency review, which flags a vulnerable
+dependency a pull request adds. The **Security and quality** tab shows what is active here.
 
 ---
 

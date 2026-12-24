@@ -53,7 +53,8 @@ def commands(log):
 
 
 def job_steps(job):
-    """A job's steps by name, conditions and all, read with the yq GitHub's runners carry."""
+    """A job's steps by name, conditions and all, read with mikefarah's yq, the Go one
+    GitHub's runners carry."""
     out = subprocess.run(
         ["yq", "--output-format=json", ".", str(WORKFLOW_FOLDER / "baseline-checks.yml")],
         check=True,
@@ -109,8 +110,9 @@ class Repo:
 # says, logs to stderr and exits 0 when clean, 2 (--exit-code 2) on leaks and 1 on an error. Like
 # Gitleaks, it stops with a fatal line before it scans when its configuration does not load, here
 # one that holds BROKEN, and quotes the configuration, as Gitleaks' panic over a regex does; "dir"
-# scans a directory, which here holds nothing to find. Each scan's configuration goes to
-# FAKE_CONFIGS.
+# scans a directory, which here holds nothing to find, and its SARIF report lists each rule it
+# loaded: none unless the configuration has a rule or extends the default ones. Each scan's
+# configuration goes to FAKE_CONFIGS.
 FAKE_GITLEAKS = """
     import json, os, shutil, sys
 
@@ -126,6 +128,12 @@ FAKE_GITLEAKS = """
         sys.stderr.write(config)
         sys.exit(1)
     if args[0] == "dir":
+        if os.environ.get("FAKE_NO_RULES_REPORT"):
+            sys.exit(0)
+        held = "useDefault = true" in config or "[[rules]]" in config
+        driver = {"name": "gitleaks", "rules": [{"id": "test-marker"}] if held else []}
+        with open(args[args.index("--report-path") + 1], "w", encoding="utf-8") as report:
+            json.dump({"runs": [{"tool": {"driver": driver}}]}, report)
         sys.exit(0)
     with open(os.environ["FAKE_CONFIGS"], "a", encoding="utf-8") as configs:
         configs.write(config)
@@ -259,8 +267,15 @@ class Gitleaks(unittest.TestCase):
         self.assertEqual(result.outputs, "leaks-found=2\n")
         self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 2 leaks in 2 commits\n"))
         self.assertIn(
-            "Revoke each credential first, then remove it from the history. If one is not a "
-            "credential, add the fingerprint its annotation gives to `.gitleaksignore`.",
+            "Revoke each credential first, then rewrite a topic branch to drop it. On a long-lived "
+            "branch it stays in the history, so add the entry that names its commit to "
+            "`.gitleaksignore`. If one is not a credential, add the entry that names no commit, "
+            "which can still match after a squash merge or a rebase. Each finding's error in the "
+            "log gives both entries. For a value that recurs, add an allowlist to the Gitleaks "
+            "configuration instead, starting it with `[extend]` and `useDefault = true`. A topic "
+            "pull request reads both files from its base commit, so merge the change there in a "
+            "pull request of its own, then push to this branch again: a re-run still reads the old "
+            "base commit.\n",
             result.summary,
         )
         commit = f"[`{'c' * 12}`]({SERVER}/owner/repo/commit/{'c' * 64})"
@@ -272,10 +287,18 @@ class Gitleaks(unittest.TestCase):
         )
         for private in ("Ada Example", "ada@example.com", "REDACTED", "feat: add the settings"):
             self.assertNotIn(private, result.summary)
-        # The annotations stay as they were.
+        # Each annotation gives the entry for a revoked credential, which names the commit, and
+        # the one for what is no credential, which does not.
         self.assertIn(
             "::error file=app/.env,line=3,title=Secret scan::test-marker in commit cccccccccccc. "
-            "Revoke the credential first, then remove it.",
+            "If it is a credential, revoke it first, then rewrite a topic branch to drop it. On a "
+            "long-lived branch it stays in the history, so add "
+            f"{'c' * 64}:app/.env:test-marker:3 to .gitleaksignore. If it is not a credential, add "
+            "app/.env:test-marker:3 to .gitleaksignore; for a value that recurs, add an allowlist "
+            "to the Gitleaks configuration instead, starting it with [extend] and useDefault = "
+            "true. A topic pull request reads both files from its base commit, so merge the change "
+            "there in a pull request of its own, then push to this branch again: a re-run still "
+            "reads the old base commit.\n",
             result.log,
         )
 
@@ -335,6 +358,14 @@ class Gitleaks(unittest.TestCase):
         self.assertIn(
             "- **Configuration:** `.gitleaks.toml` from the checked-out commit", result.summary
         )
+
+    def test_gitleaks_ignores_allow_comments_and_redacts_each_secret(self):
+        # A gitleaks:allow comment sits in the change itself, so heeding it would let a pull
+        # request hide its own credential.
+        self.push(self.base, self.head)
+        called = json.loads(self.calls.read_text(encoding="utf-8").splitlines()[0])
+        for flag in ("--ignore-gitleaks-allow", "--redact"):
+            self.assertIn(flag, called)
 
     def test_a_range_with_no_commits_has_nothing_to_scan(self):
         # A force-push back to an earlier commit adds none.
@@ -416,6 +447,21 @@ class Gitleaks(unittest.TestCase):
                 self.assertIn("- **Range:** the full history, `--all`", result.summary)
                 self.assertIn("- **Commits in range:** 3", result.summary)
 
+    def test_a_manual_run_scans_the_full_history_without_a_notice(self):
+        # A manual run, such as one of the Schedule caller, scans the full history as the schedule
+        # does. Any other event that names no range of commits scans it too, and says so.
+        notice = (
+            "::notice title=Secret scan::'merge_group' names no range of new commits, so the whole "
+            "history is scanned.\n"
+        )
+        for event, said in (("workflow_dispatch", ""), ("schedule", ""), ("merge_group", notice)):
+            with self.subTest(event):
+                result = self.scan(EVENT=event)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.log.count("::notice"), 1 if said else 0, result.log)
+                self.assertIn(said, result.log)
+                self.assertIn("- **Range:** the full history, `--all`", result.summary)
+
     def test_the_configuration_and_ignore_file_name_where_they_came_from(self):
         self.repo.commit({".gitleaksignore": "c" * 64 + ":cfg.ini:test-marker:1\n"})
         self.head = self.repo.git("rev-parse", "HEAD")
@@ -432,6 +478,30 @@ class Gitleaks(unittest.TestCase):
             "- **Ignore file:** `.gitleaksignore` from the checked-out merge", result.summary
         )
 
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.scan(HEAD_REF=head, LONG_LIVED=written)
+                self.assertIn(
+                    "- **Configuration:** `.gitleaks.toml` from the checked-out merge, which this "
+                    "promotion carries",
+                    result.summary,
+                )
+
+    def test_a_name_that_joins_two_long_lived_ones_with_a_comma_is_a_topic_branch_s(self):
+        # Git allows a comma in a branch name, so the text of the list holds this one too.
+        head = self.repo.commit({".gitleaksignore": "cfg.ini:test-marker:1\n"})
+        for name in ("Development,Preview", "Experimental,Development", "Preview,Release"):
+            with self.subTest(name):
+                result = self.scan(HEAD_REF=name, HEAD_SHA=head)
+                self.assertIn(
+                    "- **Configuration:** `.gitleaks.toml` from the base commit\n"
+                    "- **Ignore file:** none\n",
+                    result.summary,
+                )
+
     def test_without_a_configuration_the_default_rules_are_named(self):
         self.repo.git("rm", "-q", ".gitleaks.toml")
         self.repo.git("commit", "-q", "-m", "chore: drop the configuration")
@@ -442,16 +512,39 @@ class Gitleaks(unittest.TestCase):
             result.summary,
         )
 
-    def test_a_sha1_repository_is_refused_with_a_summary(self):
+    def test_a_sha1_repository_is_scanned_and_its_commits_linked(self):
+        # Its IDs are 40 characters, and the null ID of a ref a push creates or deletes is 40
+        # zeros, so the summary reads both as it reads a SHA-256 repository's.
         self.repo = Repo(self.folder / "sha1", object_format="sha1")
-        result = self.push(self.base, self.head)
-        self.assertEqual(result.code, 1, result.log)
-        self.assertEqual(
-            result.summary,
-            "### ❌ Gitleaks: not a SHA-256 repository\n\n"
-            "This workflow scans SHA-256 repositories only, so it scanned nothing here.\n",
-        )
-        self.assertFalse(self.calls.exists())
+        base = self.repo.commit({".gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        self.repo.commit({"a.txt": "a\n"})
+        head = self.repo.commit({"b.txt": "b\n"})
+        self.assertEqual(len(head), 40)
+        with self.subTest("a pull request with a leak"):
+            result = self.scan(leaks=[leak(commit=head)], status=2, BASE_SHA=base, HEAD_SHA=head)
+            self.assertEqual(result.code, 1, result.log)
+            self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 1 leak in 2 commits\n"))
+            self.assertIn(f"- **Range:** {self.compared(base, head)}\n", result.summary)
+            commit = f"[`{head[:12]}`]({SERVER}/owner/repo/commit/{head})"
+            self.assertIn(f"| `test-marker` | `cfg.ini` | 1 | {commit} |\n", result.summary)
+        self.repo.git("update-ref", "refs/remotes/origin/Development", base)
+        with self.subTest("a created branch"):
+            result = self.push("0" * 40, head, REF_NAME="feat/x")
+            self.assertEqual(result.code, 0, result.log)
+            self.assertIn(
+                "This push created the branch `feat/x`, so no earlier commit marks where its new "
+                "commits start.",
+                result.summary,
+            )
+            self.assertIn("- **Commits in range:** 2\n", result.summary)
+        with self.subTest("a deleted branch"):
+            result = self.push(head, "0" * 40)
+            self.assertEqual(result.code, 0, result.log)
+            self.assertEqual(
+                result.summary,
+                "### ➖ Gitleaks: nothing to scan\n\n"
+                "This push deleted `Development`, so it added no commits to scan.\n",
+            )
 
     def test_a_named_configuration_that_is_missing_stops_the_scan_with_a_summary(self):
         result = self.scan(CONFIG_PATH="ci/gitleaks.toml")
@@ -578,6 +671,99 @@ class Gitleaks(unittest.TestCase):
                     result.summary,
                 )
 
+    def test_a_pull_request_whose_own_configuration_holds_no_rules_fails_before_it_can_merge(self):
+        # An allowlist alone, an empty file and one with a title alone each load, and every scan
+        # with one finds nothing.
+        for config in ("[[allowlists]]\npaths = ['^tests/']\n", "# none\n", 'title = "none"\n'):
+            with self.subTest(config):
+                head = self.repo.commit({".gitleaks.toml": config})
+                result = self.scan(HEAD_SHA=head)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(
+                    "::error file=.gitleaks.toml,title=Secret scan::This pull request's "
+                    ".gitleaks.toml holds no rules, so once merged it would fail every push, "
+                    "promotion and scheduled scan. Start it with [extend] and useDefault = true, "
+                    "which keep Gitleaks' default rules.\n",
+                    result.log,
+                )
+                self.assertEqual(
+                    result.summary,
+                    "### ❌ Gitleaks: configuration holds no rules\n\n"
+                    "This pull request's `.gitleaks.toml` holds no rules, so nothing was scanned. "
+                    "Once merged, it would fail every push, promotion and scheduled scan. Start "
+                    "it with `[extend]` and `useDefault = true`, which keep Gitleaks' default "
+                    "rules.\n",
+                )
+                self.assertFalse(self.calls.exists())
+        # With a rule of its own, it is a configuration like any other.
+        head = self.repo.commit({".gitleaks.toml": "[[rules]]\nid = 'test-marker'\n"})
+        self.assertEqual(self.scan(HEAD_SHA=head).code, 0)
+
+    def test_a_configuration_whose_rules_cannot_be_counted_is_refused(self):
+        # Without a report from Gitleaks, or without a jq that works, nothing shows that a file
+        # holds a rule, so the scan does not pass it.
+        head = self.repo.commit({".gitleaks.toml": "[[rules]]\nid = 'test-marker'\n"})
+        self.assertEqual(self.scan(HEAD_SHA=head).code, 0)
+        refused = "::error file=.gitleaks.toml,title=Secret scan::{}.gitleaks.toml holds no rules"
+        jq = self.folder / "bin" / "jq"
+        for case, env in {"no report": {"FAKE_NO_RULES_REPORT": "1"}, "no jq": {}}.items():
+            if case == "no jq":
+                jq.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+                jq.chmod(0o755)
+            with self.subTest(case, scan="pull request"):
+                result = self.scan(HEAD_SHA=head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(refused.format("This pull request's "), result.log)
+            with self.subTest(case, scan="push"):
+                result = self.push(self.base, head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(refused.format(""), result.log)
+
+    def test_a_checked_out_configuration_that_holds_no_rules_fails_every_other_scan(self):
+        head = self.repo.commit({".gitleaks.toml": "[[allowlists]]\npaths = ['^tests/']\n"})
+        cases = {
+            "the checked-out commit": dict(EVENT="push", BEFORE=self.base, AFTER=head),
+            "the checked-out commit on a schedule": dict(EVENT="schedule"),
+            "the checked-out merge, which this promotion carries": dict(HEAD_REF="Development"),
+        }
+        for case, env in cases.items():
+            with self.subTest(case):
+                result = self.scan(HEAD_SHA=head, **env)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(result.outputs, "")
+                self.assertIn(
+                    "::error file=.gitleaks.toml,title=Secret scan::.gitleaks.toml holds no rules, "
+                    "so nothing was scanned. Start it with [extend] and useDefault = true, which "
+                    "keep Gitleaks' default rules.\n",
+                    result.log,
+                )
+                self.assertEqual(
+                    result.summary,
+                    "### ❌ Gitleaks: configuration holds no rules\n\n"
+                    f"`.gitleaks.toml` from {case.removesuffix(' on a schedule')} holds no rules, "
+                    "so nothing was scanned. Start it with `[extend]` and `useDefault = true`, "
+                    "which keep Gitleaks' default rules.\n",
+                )
+                self.assertFalse(self.calls.exists())
+
+    def test_a_base_configuration_that_holds_no_rules_gives_way_to_the_default_rules(self):
+        base = self.repo.commit({".gitleaks.toml": "[[allowlists]]\npaths = ['^tests/']\n"})
+        head = self.repo.commit({".gitleaks.toml": "[extend]\nuseDefault = true\n"})
+        result = self.scan(BASE_SHA=base, HEAD_SHA=head)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Secret scan::The base commit's .gitleaks.toml holds no rules, so this "
+            "pull request is scanned with Gitleaks' default rules. Start it with [extend] and "
+            "useDefault = true, which keep Gitleaks' default rules.\n",
+            result.log,
+        )
+        self.assertEqual(self.configs.read_text(encoding="utf-8"), "[extend]\nuseDefault = true\n")
+        self.assertIn(
+            "- **Configuration:** Gitleaks' default rules, as `.gitleaks.toml` from the base "
+            "commit holds no rules\n",
+            result.summary,
+        )
+
     def test_a_range_git_cannot_list_fails_with_a_summary(self):
         result = self.scan(HEAD_SHA="d" * 64)
         self.assertEqual(result.code, 1, result.log)
@@ -650,18 +836,41 @@ class Gitleaks(unittest.TestCase):
                 result = run(summarize["run"], {"CHECKOUT": "success", "SCAN": scan})
                 self.assertEqual(result.summary, "")
 
+    def test_the_check_and_each_annotation_are_named_secret_scan(self):
+        # The job's name is the second half of the check a ruleset requires,
+        # baseline-checks / Secret scan, and each annotation the job writes carries it too.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOW_FOLDER / "baseline-checks.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.loads(out)["jobs"]["secret-scan"]
+        self.assertEqual(job["name"], "Secret scan")
+        titles = re.findall(r"title=([^:]*)::", "\n".join(s.get("run", "") for s in job["steps"]))
+        self.assertTrue(titles)
+        self.assertEqual(set(titles), {"Secret scan"})
+
 
 # actionlint 1.7.12 prints its version on the first of three lines, and with -format
-# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors.
+# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors. It
+# leaves out each error whose message an -ignore pattern matches.
 FAKE_ACTIONLINT = """
-    import os, sys
+    import json, os, re, sys
 
-    if sys.argv[1:] == ["-version"]:
+    args = sys.argv[1:]
+    if args == ["-version"]:
         print("1.7.12\\ninstalled by downloading from release page\\nbuilt with go1.26.1 compiler")
         sys.exit(0)
-    sys.stdout.write(open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read())
+    said = open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read()
+    status = int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0"))
+    if status == 1:
+        ignored = [args[n + 1] for n, arg in enumerate(args) if arg == "-ignore"]
+        left = [e for e in json.loads(said) if not any(re.search(i, e["message"]) for i in ignored)]
+        said, status = json.dumps(left), 1 if left else 0
+    sys.stdout.write(said)
     sys.stderr.write(os.environ.get("FAKE_ACTIONLINT_LOG", ""))
-    sys.exit(int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0")))
+    sys.exit(status)
 """
 
 # zizmor 1.33.1 prints "zizmor 1.33.1" for --version, its findings as a JSON array with --format
@@ -764,8 +973,9 @@ class WorkflowLint(unittest.TestCase):
         install="success",
         **env,
     ):
-        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: a
-        step after a failed one is skipped, and the summary step runs after either."""
+        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: both
+        tools run once the install worked, whatever either found, and the summary step runs
+        after either."""
         Path(self.folder, "actionlint.out").write_text(json.dumps(list(errors)), encoding="utf-8")
         Path(self.folder, "zizmor.out").write_text(json.dumps(list(findings)), encoding="utf-8")
         temp = tempfile.mkdtemp(dir=self.folder)
@@ -776,6 +986,7 @@ class WorkflowLint(unittest.TestCase):
             "ONLINE": "false",
             "PERSONA": "regular",
             "MIN_SEVERITY": "low",
+            "OWNER": "owner",
             "FAKE_CALLS": str(self.calls),
             "FAKE_ACTIONLINT_OUT": str(self.folder / "actionlint.out"),
             "FAKE_ACTIONLINT_STATUS": str(lint_status),
@@ -784,14 +995,13 @@ class WorkflowLint(unittest.TestCase):
             "FAKE_AUDITED": "\n".join(audited),
             **env,
         }
-        runs, outcomes, failed = {}, {"INSTALL": install}, install != "success"
+        runs, outcomes = {}, {"INSTALL": install}
         for key, name in (("ACTIONLINT", "Run actionlint"), ("ZIZMOR", "Run zizmor")):
-            if failed:
+            if install != "success":
                 outcomes[key] = "skipped"
                 continue
             runs[key] = run(self.steps[name], values, cwd=self.repo)
-            failed = runs[key].code != 0
-            outcomes[key] = "failure" if failed else "success"
+            outcomes[key] = "failure" if runs[key].code else "success"
         summary = run(self.steps["Summarize the lint"], {**values, **outcomes}, cwd=self.repo)
         self.assertEqual(summary.code, 0, summary.log)
         return runs, summary.summary, summary.log
@@ -803,7 +1013,9 @@ class WorkflowLint(unittest.TestCase):
             summary,
             "### ✅ Workflow lint: no problems in 3 files\n\n"
             "Checked the GitHub Actions files with actionlint, for syntax and expression errors, "
-            "and with zizmor, for security flaws.\n\n"
+            "and with zizmor, for security flaws. actionlint also checks each `run:` script with "
+            "the runner's shellcheck, whose findings a repository can ignore in "
+            "`.github/actionlint.yaml`.\n\n"
             "- **Files checked:** 3\n"
             "- **actionlint:** 1.7.12\n"
             "- **zizmor:** 1.33.1, persona `regular`, minimum severity `low`, offline\n\n"
@@ -837,9 +1049,7 @@ class WorkflowLint(unittest.TestCase):
         )
         self.assertIn("actionlint found errors; see the annotations.", runs["ACTIONLINT"].log)
         self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 1 file\n"))
-        self.assertIn(
-            "actionlint found problems, so zizmor, which runs after it, did not run.", summary
-        )
+        self.assertNotIn("did not run", summary)
         self.assertIn(
             "#### ❌ actionlint: 2 problems in 1 file\n\n"
             "| File | Line | Rule | Message |\n| --- | ---: | --- | --- |\n"
@@ -848,8 +1058,126 @@ class WorkflowLint(unittest.TestCase):
             "is untrusted |\n",
             summary,
         )
-        self.assertIn("- **zizmor:** persona `regular`", summary)
-        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+        self.assertIn("- **zizmor:** 1.33.1, persona `regular`", summary)
+        self.assertTrue(summary.endswith("#### ✅ zizmor: no findings in 2 files\n"))
+
+    def test_zizmor_runs_after_actionlint_finds_errors_so_one_run_shows_what_both_found(self):
+        # Without a status function in its condition, a step does not run after a failed one.
+        self.assertEqual(
+            job_steps("workflow-lint")["Run zizmor"].get("if"),
+            "${{ !cancelled() && steps.install.outcome == 'success' }}",
+        )
+        errors = [lint_error(WORKFLOWS[1], 1, "events", 'unknown Webhook event "pushh"')]
+        findings = [finding("artipacked", "action.yml", 4, "no persist-credentials")]
+        _, summary, _ = self.lint(errors=errors, lint_status=1, findings=findings, zizmor_status=14)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 2 files\n"))
+        self.assertIn("#### ❌ actionlint: 1 problem in 1 file\n", summary)
+        self.assertIn("#### ❌ zizmor: 1 finding in 1 file\n", summary)
+
+    def test_syntax_the_pinned_actionlint_predates_passes_and_a_misspelling_of_it_fails(self):
+        # Each message is one actionlint 1.7.12 gives, cut after the words a pattern can match.
+        key = 'unexpected key "{}" for "{}" section. expected one of "concurrency", "defaults"'
+        action = (
+            'specifying action "{}" in invalid format because ref is missing. available formats'
+        )
+        called = 'reusable workflow call "{}" at "uses" is not following the format "owner/repo/'
+        cases = {
+            "vulnerability-alerts": 'unknown permission scope "vulnerability-alerts"',
+            "cache-mode of a workflow": key.format("cache-mode", "workflow"),
+            "cache-mode of a job": key.format("cache-mode", "job"),
+            "the repository's own action": action.format("$/.github/actions/setup"),
+            "the repository's own workflow": called.format("$/.github/workflows/build.yml"),
+        }
+        for case, message in cases.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        refused = {
+            "a misspelled key": key.format("cache-mod", "job"),
+            "the key of a step": key.format("cache-mode", "step"),
+            "another repository's action without a ref": action.format("actions/checkout"),
+            "another repository's workflow without a ref": called.format("o/r/.github/w.yml"),
+        }
+        for case, message in refused.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, _, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+
+    def test_a_cache_mode_that_github_does_not_take_fails_at_its_line(self):
+        # actionlint does not know the key, and zizmor skips a workflow with another value, so a
+        # wrong one would leave the workflow unaudited under a passing check.
+        workflow = "on: push\n{}jobs:\n  a:\n{}    runs-on: ubuntu-24.04\n"
+        caller = (
+            "on: push\njobs:\n  a:\n    cache-mode: {}\n    uses: o/r/.github/workflows/b.yml@v1\n"
+        )
+        path = Path(self.repo, WORKFLOWS[1])
+        for value in ("none", "read", "write", "write-only", '"none" # why', ">-\n      none"):
+            for text in (
+                workflow.format(f"cache-mode: {value}\n", ""),
+                workflow.format("", f"    cache-mode: {value}\n"),
+                caller.format(value),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                    self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        wrong = {
+            "no-cache": "no-cache",
+            "read-write": "read-write",
+            "true": "true",
+            "": "empty",
+            "''": "empty",
+            "[none]": '["none"]',
+            "${{ inputs.mode }}": "${{ inputs.mode }}",
+            "\n      no-cache": "no-cache",
+        }
+        for value, given in wrong.items():
+            for line, text in (
+                (2, workflow.format(f"cache-mode: {value}\n", "")),
+                (4, workflow.format("", f"    cache-mode: {value}\n")),
+                (4, caller.format(value)),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+                    self.assertIn(
+                        f"::error file={WORKFLOWS[1]},line={line},title=cache-mode::cache-mode is "
+                        f"{given}, and GitHub takes only none, read, write or write-only\n",
+                        runs["ACTIONLINT"].log,
+                    )
+                    self.assertIn("#### ❌ actionlint: 1 problem in 1 file\n", summary)
+                    self.assertIn(f"| `{WORKFLOWS[1]}` | {line} | `cache-mode` | ", summary)
+
+    def test_the_words_cache_mode_elsewhere_in_a_workflow_are_no_key(self):
+        text = "on: push\n# cache-mode: x\njobs:\n  a:\n    steps:\n      - run: 'cache-mode: x'\n"
+        Path(self.repo, WORKFLOWS[1]).write_text(text, encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+
+    def test_a_workflow_yq_cannot_read_fails_only_where_it_may_hold_a_cache_mode(self):
+        # The runner's yq refuses some YAML that GitHub reads.
+        yq = self.folder / "bin" / "yq"
+        yq.write_text("#!/bin/sh\necho 'Error: bad value' >&2\nexit 1\n", encoding="utf-8")
+        yq.chmod(0o755)
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+        Path(self.repo, WORKFLOWS[1]).write_text("cache-mode: none\n", encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        said = "yq cannot read this workflow, so its cache-mode is not checked: Error: bad value\n"
+        self.assertIn(
+            f"::error file={WORKFLOWS[1]},line=1,title=cache-mode::{said}", runs["ACTIONLINT"].log
+        )
+        # Where actionlint has failed the workflow, its error is the one to fix.
+        errors = [lint_error(WORKFLOWS[1], 1, "syntax-check", "could not parse as YAML")]
+        runs, _, _ = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        self.assertNotIn("title=cache-mode", runs["ACTIONLINT"].log)
 
     def test_zizmor_findings_keep_its_exit_code_and_annotations_and_fill_a_table(self):
         injection = finding(
@@ -1002,6 +1330,100 @@ class WorkflowLint(unittest.TestCase):
         self.assertEqual(runs["ZIZMOR"].code, 3)
         self.assertIn("zizmor stopped: `error: no inputs collected`", summary)
 
+    def test_a_file_the_zizmor_step_cannot_read_stops_it_and_the_summary_says_so(self):
+        # The zizmor step reads each workflow itself, for calls to .github, so it stops on one that
+        # is not UTF-8 even where zizmor finishes.
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "The Run zizmor step could not read `.github/workflows/latin-1.yml`, so it could not "
+            "check the calls to the owner's `.github` in it: `'utf-8' codec can't decode byte "
+            "0xe9 in position 2: invalid continuation byte`\n",
+            summary,
+        )
+        self.assertNotIn("zizmor stopped", summary)
+
+    def test_each_file_the_zizmor_step_cannot_read_is_named_in_an_annotation_and_the_summary(self):
+        # A name can hold a percent sign, a comma, a colon or a line break, which the annotation
+        # escapes, so it names the file and runs no other workflow command.
+        for name in (".github/workflows/50%,x.yml", f".github/workflows/{INJECTED}.yml"):
+            Path(self.repo, name).write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        error = "'utf-8' codec can't decode byte 0xe9 in position 2: invalid continuation byte"
+        for name, shown in (
+            (".github/workflows/50%25%2Cx.yml", ".github/workflows/50%25,x.yml"),
+            (
+                ".github/workflows/y%0A%3A%3Awarning title=Injected%3A%3Ax.yml",
+                ".github/workflows/y%0A::warning title=Injected::x.yml",
+            ),
+        ):
+            self.assertIn(
+                f"::error file={name},title=Workflow lint::The Run zizmor step could not read "
+                f"{shown}, so it could not check the calls to the owner's .github in it: {error}\n",
+                runs["ZIZMOR"].log,
+            )
+        # Commands resume once zizmor has run, and then only the two annotations run.
+        ran = commands(runs["ZIZMOR"].log)
+        self.assertEqual([ran[0], *ran[2:]], ["stop-commands", "error", "error"], ran)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "The Run zizmor step could not read `.github/workflows/50%,x.yml`, so it could not "
+            f"check the calls to the owner's `.github` in it: `{error}`\n\n"
+            "The Run zizmor step could not read `.github/workflows/y ::warning "
+            "title=Injected::x.yml`, so it could not check the calls to the owner's `.github` in "
+            f"it: `{error}`\n",
+            summary,
+        )
+
+    def test_a_file_the_zizmor_step_cannot_read_is_named_after_zizmor_s_error_on_it(self):
+        # zizmor stops on a workflow that is not UTF-8, and the line of its error that the summary
+        # quotes does not name the file.
+        Path(self.repo, ".github/workflows/latin-1.yml").write_bytes(b"# \xe9\non: push\n")
+        runs, summary, _ = self.lint(
+            audited=[],
+            zizmor_status=1,
+            FAKE_ZIZMOR_LOG="fatal: no audit was performed\n"
+            "failed to load file://./.github/workflows/latin-1.yml as workflow\n\n"
+            "Caused by:\n"
+            "    0: I/O error: stream did not contain valid UTF-8\n"
+            "    1: stream did not contain valid UTF-8\n",
+        )
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "zizmor stopped: `1: stream did not contain valid UTF-8`\n\n"
+            "The Run zizmor step could not read `.github/workflows/latin-1.yml`, so it could not "
+            "check the calls to the owner's `.github` in it: `'utf-8' codec can't decode byte "
+            "0xe9 in position 2: invalid continuation byte`\n",
+            summary,
+        )
+
+    def test_a_file_the_zizmor_step_cannot_read_is_named_when_zizmor_stops_on_its_settings(self):
+        # zizmor stops on a bad configuration before it reads any file, and skips a file that git
+        # ignores, but the zizmor step reads every action.
+        Path(self.repo, ".gitignore").write_text("ignored/\n", encoding="utf-8")
+        Path(self.repo, ".github/zizmor.yml").write_text("rules: [not a map\n", encoding="utf-8")
+        Path(self.repo, "ignored").mkdir()
+        Path(self.repo, "ignored/action.yml").write_bytes(b"# \xe9\nruns:\n  using: composite\n")
+        runs, summary, _ = self.lint(
+            audited=[],
+            zizmor_status=1,
+            FAKE_ZIZMOR_LOG="fatal: no audit was performed\nerror: configuration error in .\n",
+        )
+        self.assertEqual(runs["ZIZMOR"].code, 1)
+        self.assertIn(
+            "#### ❌ zizmor: could not finish\n\n"
+            "zizmor stopped: `error: configuration error in .`\n\n"
+            "The Run zizmor step could not read `ignored/action.yml`, so it could not check the "
+            "calls to the owner's `.github` in it: `'utf-8' codec can't decode byte 0xe9 in "
+            "position 2: invalid continuation byte`\n",
+            summary,
+        )
+
     def test_a_step_that_stops_before_it_saves_its_results_could_not_finish(self):
         temp = Path(tempfile.mkdtemp(dir=self.folder))
         # A file where the steps keep their results stops the first one before it saves any.
@@ -1014,7 +1436,12 @@ class WorkflowLint(unittest.TestCase):
             "Its step stopped before it saved what actionlint found; the step's log says why.\n",
             summary,
         )
-        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+        self.assertTrue(
+            summary.endswith(
+                "#### ❌ zizmor: could not finish\n\nIts step stopped before it "
+                "saved what zizmor found; the step's log says why.\n"
+            )
+        )
 
     def test_a_failed_install_says_neither_tool_ran(self):
         _, summary, _ = self.lint(install="failure")
@@ -1067,7 +1494,7 @@ class WorkflowLint(unittest.TestCase):
             runs["ZIZMOR"].log,
         )
         self.assertIn(
-            f"| {SHOWN_CELL} | 1 | `template-injection` (high) | a flaw: x\\]\\(https://evil\\.example"
+            f"| {SHOWN_CELL} | 1 | `template-injection` (high) | a flaw: x\\]\\(https\\://evil\\.example"
             "\\)\\|\\<img src=x\\>\\@someone\\` |",
             summary,
         )
@@ -1110,6 +1537,24 @@ class RepositoryHygiene(unittest.TestCase):
     def check(self, cwd=None, **env):
         return run(self.script, {**HYGIENE, **env}, cwd=cwd or self.repo.path)
 
+    def store_as_is(self, files):
+        """Commits files with their bytes as they are, as Git holds a file committed before the
+        attributes that would convert it, until it is renormalized."""
+        for name, content in files.items():
+            (self.repo.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo.path / name).write_bytes(content)
+            blob = self.repo.git("hash-object", "-w", "--no-filters", name)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+
+    def problems(self, result):
+        """The problems a run annotated, as (file, message), in the order it found them."""
+        return re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+
     def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
         head = self.repo.commit(GOOD)
         result = self.check()
@@ -1124,6 +1569,26 @@ class RepositoryHygiene(unittest.TestCase):
             "- **Never committed:** `**/node_modules/**`, `**/.env`, except `**/.env.example`\n"
             "- **Size limit:** 1,000 bytes a file, unless Git LFS holds it\n",
         )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two, which as one match nothing.
+        self.repo.commit(GOOD)
+        result = self.check(
+            REQUIRED="README.md, .gitignore",
+            NEVER="**/node_modules/**\n**/.env,**/50%.log",
+            ALLOWED="**/.env.example, **/.env.sample",
+        )
+        for name, line, noun in (
+            ("required-files", "README.md, .gitignore", "file"),
+            ("never-committed", "**/.env,**/50%25.log", "glob"),
+            ("allowed-committed", "**/.env.example, **/.env.sample", "glob"),
+        ):
+            self.assertIn(
+                f"::warning title=Repository hygiene::The {name} line '{line}' holds a comma, "
+                f"but each line is one {noun}. Write one {noun} a line.\n",
+                result.log,
+            )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
 
     def test_on_a_pull_request_it_names_the_merge_commit_it_checked(self):
         head = self.repo.commit(GOOD)
@@ -1159,11 +1624,147 @@ class RepositoryHygiene(unittest.TestCase):
             "| `node_modules/pkg/index.js` |  | is never committed: dependency folders, local "
             "environment and OS files stay out of Git |\n"
             "| `big.txt` |  | is 2,000 bytes, over 1,000: a release asset, Git LFS or storage "
-            "outside Git holds it |\n"
+            "outside Git holds it\\. For text the source needs, such as a lockfile, raise "
+            "max\\-file\\-bytes |\n"
             "| `notes.txt` |  | is stored with CRLF line endings; text files are stored with "
             "LF |\n",
             result.summary,
         )
+
+    def test_a_file_whose_attributes_unset_text_keeps_its_line_endings(self):
+        # binary unsets text, as -text does, so Git stores the file's bytes as they are, CRLF or
+        # mixed, and renormalizing would change nothing. A text file stored with CRLF still fails.
+        attributes = "* text=auto eol=lf\n*.svg binary\n*.csv -text\n"
+        self.repo.commit(
+            {
+                **GOOD,
+                ".gitattributes": attributes,
+                "logo.svg": "<svg>\r\n</svg>\r\n",
+                "data.csv": "a,b\r\nc,d\n",
+            }
+        )
+        self.store_as_is({"notes.txt": b"a\r\nb\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        crlf = "is stored with CRLF line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", crlf)])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 1 problem in 1 file\n")
+        )
+
+    def test_a_file_whose_attributes_set_eol_crlf_may_be_stored_with_crlf(self):
+        # A file that must keep CRLF takes text eol=crlf, which Git stores with LF. One that Git
+        # still stores with CRLF, from before its rule came, passes too.
+        attributes = "* text=auto eol=lf\n*.bat text eol=crlf\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "run.bat": "@echo off\r\n"})
+        self.store_as_is({"old.bat": b"@echo off\r\n"})
+        stored = self.repo.git("ls-files", "--eol", "run.bat", "old.bat").splitlines()
+        self.assertEqual([line.split()[0] for line in stored], ["i/crlf", "i/lf"], stored)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Repository hygiene: no problems in 6 files\n")
+        )
+
+    def test_a_readme_directly_in_dot_github_fails(self):
+        # GitHub shows the first README it finds in .github/, the root, then docs/, in any case and
+        # with any extension or none, so one directly in .github/ shows in place of the root's. One
+        # in docs/ shows only when the root has none, and one deeper in .github/ never shows.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".github/README.md": "# Repository\n",
+                ".github/readme": "Repository\n",
+                ".github/ISSUE_TEMPLATE/README.md": "# Forms\n",
+                "docs/README.md": "# Documentation\n",
+            }
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        readme = "a README belongs at the root; GitHub would show this one in place of the root's"
+        self.assertEqual(
+            self.problems(result), [(".github/README.md", readme), (".github/readme", readme)]
+        )
+        self.assertIn(
+            "| `.github/README.md` |  | a README belongs at the root; GitHub would show this one "
+            "in place of the root's |\n",
+            result.summary,
+        )
+
+    def test_a_codeowners_in_dot_github_or_docs_fails(self):
+        # GitHub reads the first CODEOWNERS it finds in .github/, the root, then docs/, so one in
+        # .github/ takes the root's place, and one in docs/ is never read.
+        owners = "* @owner\n"
+        self.repo.commit(
+            {**GOOD, "CODEOWNERS": owners, ".github/CODEOWNERS": owners, "docs/CODEOWNERS": owners}
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        placed = (
+            "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"
+        )
+        self.assertEqual(
+            self.problems(result), [(".github/CODEOWNERS", placed), ("docs/CODEOWNERS", placed)]
+        )
+
+    def test_a_tracked_file_an_ignore_rule_matches_fails(self):
+        # Git keeps tracking a file added before its ignore rule, or added with --force. A file a
+        # ! rule takes back out of the ignore rules passes.
+        self.repo.commit({**GOOD, ".gitignore": "*.log\n!keep.log\n", "keep.log": "kept\n"})
+        (self.repo.path / "debug.log").write_text("debug\n", encoding="utf-8")
+        self.repo.git("add", "--force", "debug.log")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.problems(result), [("debug.log", "is tracked although an ignore rule matches it")]
+        )
+
+    def test_an_allowed_committed_glob_keeps_a_file_never_committed_matches(self):
+        # A never-committed glob that starts with **/ matches at any depth, and an allowed-committed
+        # glob takes a file back out, such as the committed .env.example that names each variable.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".env": "TOKEN=x\n",
+                ".env.example": "TOKEN=\n",
+                "app/.env.local": "TOKEN=x\n",
+                "app/.env.example": "TOKEN=\n",
+            }
+        )
+        result = self.check(NEVER="**/.env*", ALLOWED="**/.env.example")
+        self.assertEqual(result.code, 1, result.log)
+        never = (
+            "is never committed: dependency folders, local environment and OS files stay out of Git"
+        )
+        self.assertEqual(self.problems(result), [(".env", never), ("app/.env.local", never)])
+
+    def test_a_file_git_lfs_holds_is_measured_by_its_pointer(self):
+        # Git LFS keeps a file's content outside Git, which holds a small pointer in its place, so
+        # the size limit reads the pointer, even where the checkout fetched the content. A file Git
+        # holds itself over the limit still fails.
+        attributes = "* text=auto eol=lf\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "big.txt": "x" * 2000})
+        pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 5000\n"
+        self.store_as_is({"video.bin": pointer.encode()})
+        (self.repo.path / "video.bin").write_bytes(b"\0" * 5000)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        over = (
+            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it. "
+            "For text the source needs, such as a lockfile, raise max-file-bytes"
+        )
+        self.assertEqual(self.problems(result), [("big.txt", over)])
+
+    def test_a_text_file_stored_with_mixed_line_endings_fails(self):
+        # A text file committed before it was renormalized can hold CRLF on some lines and LF on
+        # others.
+        self.repo.commit(GOOD)
+        self.store_as_is({"notes.txt": b"a\r\nb\nc\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        mixed = "is stored with MIXED line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", mixed)])
 
     def test_editorconfig_problems_point_at_the_line_to_change(self):
         # A wrong value is shown at its own line, a missing root at the section it goes before,
@@ -1207,6 +1808,28 @@ class RepositoryHygiene(unittest.TestCase):
                 self.assertIn(
                     f"| `.editorconfig` | {expected[0][0] or ''} | {root} |\n", result.summary
                 )
+
+    def test_a_settings_file_that_starts_with_a_byte_order_mark_fails_for_the_mark_alone(self):
+        # The rest of each file is right, so the mark is the only problem named.
+        marked = "starts with a byte order mark; save it as UTF-8 without one"
+        for name in (".gitattributes", ".editorconfig"):
+            with self.subTest(name):
+                self.repo.commit({**GOOD, name: "\ufeff" + GOOD[name]})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(self.problems(result), [(name, marked)])
+                self.assertIn(f"| `{name}` | 1 | {marked} |\n", result.summary.replace("\\-", "-"))
+
+    def test_a_file_name_that_is_not_utf_8_is_read_and_its_problems_named(self):
+        # Git tracks a name as bytes, such as this one in Latin-1.
+        name = os.fsdecode(b"\xe9.txt")
+        self.repo.commit({**GOOD, name: "x\n"})
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.repo.commit({name: "x" * 2000})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual([path for path, _ in self.problems(result)], ["\ufffd.txt"])
 
     def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
         self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
@@ -1299,7 +1922,7 @@ class RepositoryHygiene(unittest.TestCase):
         result = self.check(REF_NAME=HOSTILE, REQUIRED=f"README.md\n{HOSTILE}")
         self.assertIn(f"on {SHOWN} against the Repository Hygiene rules.", result.summary)
         self.assertIn(f"- **Required at the root:** `README.md`, {SHOWN}\n", result.summary)
-        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https://evil\\.example\\)", result.summary)
+        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https\\://evil\\.example\\)", result.summary)
         tracked = "`` node_modules/x](evil.example)\\|<img src=x>@someone` ``"
         self.assertIn(f"| {tracked} |  |", result.summary)
         # Only ever inside a code span, which renders no link, tag or mention.

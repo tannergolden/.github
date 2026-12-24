@@ -47,9 +47,9 @@ have a reason and, where it changes behavior, a test.
 
 ### 1. Propose The Change
 
-If this repository has a license, what you submit is licensed under it too. If it has none, or you
-can't open a pull request, don't send code: your request is the contribution, and
-[@tannergolden](https://github.com/tannergolden) may make the change.
+If this repository has a license, what you submit is licensed under it too. If it has none and you
+aren't a collaborator here, or you can't open a pull request, don't send code. Your request is the
+contribution, and [@tannergolden](https://github.com/tannergolden) may make the change.
 
 Found a security vulnerability? Don't fix it in public: a public issue, discussion, pull request or
 commit shows everyone the flaw before a fix ships. Report it privately, as the
@@ -71,7 +71,9 @@ every issue, discussion, pull request, review and commit.
 ### 3. Branching
 
 - **Start from the default branch and open the pull request into it.** Other long-lived branches
-  take promotions, not topic branches.
+  take promotions, not topic branches, unless the change is a spike or a hotfix, as
+  [Branching Strategy & Workflow](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-topic-branches)
+  sets out.
 - **Name the branch `<type>/<topic>`**: a commit type below, then what the work is, as in
   `feat/sign-in-page` or `fix/login-error`.
 - **Never name it after who or which tool made it.** Made-up names like
@@ -99,8 +101,10 @@ write the changelog, so the format matters.
   was made, not only what it does.
 - **Breaking change**: a `!` before the title's colon, and a `BREAKING CHANGE:` footer saying what
   breaks.
-- **Footers**, in this order: `BREAKING CHANGE:`, `Refs:`, `Closes:`, any `Co-Authored-By:`, then
-  your `Signed-off-by:` last.
+- **Footers**, each on one line however long, with no blank line between them, in this order:
+  `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:` lines and your
+  `Signed-off-by:`, in either order, last. With a `BREAKING CHANGE:` footer, `git commit -s` puts a
+  blank line above your sign-off, so take it out.
 
 ### Before You Push
 
@@ -146,14 +150,17 @@ This is a rule, not a preference:
 
 ### Workflow Authoring
 
-- **Every workflow runs on an event or a schedule**, never a manual trigger.
+- **Every workflow runs on an event or a schedule**, never a manual trigger, except the account's
+  settings workflow and the `⏰ Schedule` caller, as
+  [Continuous Integration & Delivery](https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause)
+  allows.
 - **Grant nothing by default**: open with `permissions: {}`, and give each job only what it needs,
   with a comment that says why.
 - **Pin every action from another repository to a full commit SHA**, with its version in a comment.
 - **Never run a pull request's code in a run with secrets or a write token**, and pass untrusted
   text, such as a title, through `env:`.
-- **Set `timeout-minutes` on every job**, and call the README's commands rather than repeating
-  their work in steps.
+- **Set `timeout-minutes` on every job that runs steps**, and call the README's commands rather
+  than repeating their work in steps.
 
 ---
 
@@ -192,7 +199,7 @@ A commit an AI helped with ends like this:
 
 ```text
 Co-Authored-By: <model> <vendor no-reply address>
-Signed-off-by: Your Name <you@example.com>
+Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 ```
 
 ---
@@ -210,22 +217,28 @@ Signed-off-by: Your Name <you@example.com>
   Open it as a draft while it is not ready.
 - **Fill in the
   [pull request template](https://github.com/tannergolden/.github/blob/HEAD/.github/pull_request_template.md)
-  in full.** The title follows the commit format, within 65 characters, and the body says what
-  changed and why, how it was tested, the risk, and the issues it closes, such as `Closes: #123`.
-  One with no description may be closed.
+  in full.** The title follows the commit format, within 65 characters up to pull request 999 and
+  one fewer for each digit past three. The body says what changed and why, how it was tested, the
+  risk, and the issues it closes, such as `Closes: #123`. One with no description may be closed.
 - **Sign off every commit.** A `Signed-off-by:` line certifies the Developer Certificate of
   Origin: that you wrote the change or have the right to submit it. Git adds it from your git
-  identity:
+  identity, so set `git config user.email` to your ID-based GitHub no-reply address,
+  `ID+USERNAME@users.noreply.github.com`, before you run:
 
   ```bash
   git commit -s
   ```
 
+- **Sign every commit too**, with an SSH or GPG key on your GitHub account, so GitHub shows it as
+  **Verified**. Signing off does not do that, and a commit that is not Verified can block the merge.
+  [Git Commands](https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#commit-signing-with-ssh)
+  sets it up.
+
 ### 2. CI Gating
 
-- **Every pull request runs this repository's checks**, on the result of merging it into its base
-  branch: lint, test, build and the checks every repository on the account shares, such as the
-  secret scan and the commit title check.
+- **Every pull request runs the checks this repository has set up**, on the result of merging it
+  into its base branch: its own lint, test and build, and the account's shared checks, such as the
+  secret scan and the commit title check, where it calls them.
 - **Every required check must pass before it merges.** Fix a failing check before you ask for
   review. A re-run tells you whether a failure is flaky; it never fixes one.
 

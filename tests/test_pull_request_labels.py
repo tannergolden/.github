@@ -1,5 +1,6 @@
-"""Pull Request Labels: the semver label a pull request event sets, run as the workflow runs it,
-with a fake gh that serves the pull request's files and records the labels it adds."""
+"""The Type and semver labels job of Pull Request Triage: the semver label a pull request event
+sets, run as the workflow runs it, with a fake gh that serves the pull request's files and records
+the labels it adds."""
 
 import base64
 import http.server
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -30,7 +32,7 @@ FAKE_GH = textwrap.dedent(
     if args[0] == "api":
         args = args[1:]
     path = next(a for a in args if a.startswith("repos/"))
-    if path.endswith("/labels") and "--jq" in args:
+    if path.endswith("/labels?per_page=100") and "--jq" in args:
         print("[]")
     elif "/files" in path:
         files = json.loads(os.environ["FAKE_FILES"])
@@ -159,7 +161,7 @@ FAKE_DEPENDABOT_GH = textwrap.dedent(
         log.write(json.dumps(args) + "\\n")
     state = json.loads(os.environ["FAKE_STATE"])
     path = next(a for a in args[1:] if a.startswith("repos/"))
-    if path.endswith("/labels") and "--jq" in args:
+    if path.endswith("/labels?per_page=100") and "--jq" in args:
         print("[]")
     elif "/commits" in path:
         print(json.dumps([[{"commit": {"message": m}} for m in state["commits"]]]))
@@ -391,11 +393,11 @@ def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
     a label's removal, which succeeds by default."""
     return [
         route(r"^repos/owner/repo$", {"has_pull_requests": True}),
-        route(r"/issues/7/labels$", json.dumps(list(current))),
+        route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in current]),
         route(r"/pulls\?state=open", [list(pulls)]),
         route(r"/pulls\?state=closed", []),
         route(r"^repos/owner/repo/labels/", {}),
-        route(r"^graphql$", closing(*issue_labels)),
+        route(r"^graphql$", closing(*issue_labels), method="POST"),
         remove or route(r"/issues/\d+/labels/", method="DELETE"),
         route(r"/issues/\d+/labels$", method="POST"),
     ]
@@ -448,11 +450,99 @@ class TitleSwaps(unittest.TestCase):
         # 'type: performance' from the issue it closes, which this run cannot read.
         current = ["type: bug", "semver: patch", "type: security", "type: performance"]
         env = {**LABEL_ENV, "INHERITED": "type: performance"}
-        unreadable = route(r"^graphql$", status=1, stderr="gh: Server Error (HTTP 502)")
+        unreadable = route(
+            r"^graphql$", method="POST", status=1, stderr="gh: Server Error (HTTP 502)"
+        )
         routes = [unreadable, *label_routes(current=current)]
         result = run(self.script, env, routes)
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(changed(result), ({}, {}))
+
+
+@needs_yq
+class BreakingFooters(unittest.TestCase):
+    """A 'BREAKING CHANGE:' footer in the description takes 'semver: major', read as Pull Request
+    Checks reads it, so one in an HTML comment or a code fence counts for nothing."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def added(self, body):
+        result = run(self.script, {**LABEL_ENV, "BODY": body}, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        return changed(result)[0]["7"]
+
+    def test_a_footer_counts_only_where_a_reader_sees_it(self):
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        self.assertEqual(self.added(f"Why.\n\n{footer}"), {"type: bug", "semver: major"})
+        for body in (f"Why.\n\n<!--\n{footer}\n-->", f"Why.\n\n```text\n{footer}\n```"):
+            with self.subTest(body=body):
+                self.assertEqual(self.added(body), {"type: bug", "semver: patch"})
+
+    def test_an_opener_inside_a_line_hides_a_footer_only_up_to_a_close_in_its_paragraph(self):
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        # With no '-->' after it, or one only past a blank line, which ends its paragraph, the
+        # '<!--' is text, and the footer shows.
+        for body in (f"Why `<!--` matters.\n\n{footer}", f"Why <!-- a note\n\n{footer}\n-->"):
+            with self.subTest(body=body):
+                self.assertEqual(self.added(body), {"type: bug", "semver: major"})
+        # A '-->' on a later line of its paragraph makes it a comment, which hides the footer.
+        hidden = f"Why <!-- a note\n{footer}\n-->"
+        self.assertEqual(self.added(hidden), {"type: bug", "semver: patch"})
+
+    def test_a_body_of_unclosed_comment_openers_labels_fast(self):
+        # Were each '<!--' to read ahead for its '-->', 10,000 of them would take seconds.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                self.assertEqual(self.added("Why.\n\n" + openers), {"type: bug", "semver: patch"})
+                self.assertLess(time.monotonic() - start, 1)
+
+
+@needs_yq
+class Deprecations(unittest.TestCase):
+    """'type: deprecation' takes 'semver: minor' whatever the title's type, whether the pull request
+    carries it or takes it from an issue it closes. Only a breaking change takes more."""
+
+    def setUp(self):
+        self.script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def added(self, title, current=(), issue_labels=()):
+        """The labels the step adds to pull request 7 with this title, carrying these labels and
+        closing an issue that carries those."""
+        routes = label_routes(current=current, issue_labels=issue_labels)
+        result = run(self.script, {**LABEL_ENV, "TITLE": title}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        return changed(result)[0]["7"]
+
+    def test_a_fix_carrying_a_deprecation_takes_minor(self):
+        added = self.added("fix(x): 🐛 a", current=["type: deprecation"])
+        self.assertEqual(added, {"type: bug", "semver: minor"})
+
+    def test_a_docs_title_closing_a_deprecation_issue_takes_minor(self):
+        # A docs title alone takes 'semver: none'; the deprecation it inherits outranks that.
+        added = self.added("docs(x): 📝 a", issue_labels=["type: deprecation"])
+        self.assertEqual(added, {"type: deprecation", "semver: minor"})
+
+    def test_a_breaking_fix_carrying_a_deprecation_takes_major(self):
+        added = self.added("fix(x)!: 🐛 a", current=["type: deprecation"])
+        self.assertEqual(added, {"type: bug", "semver: major"})
+
+
+@needs_yq
+class ClosingIssues(unittest.TestCase):
+    """A pull request takes each label inherited-labels names from the issues it closes, where an
+    entry that ends in a colon takes every label that starts with it."""
+
+    def test_an_issue_gives_its_area_and_security_labels_and_no_other(self):
+        # 'type: security' is also the label a security title sets, yet it comes from the issue
+        # beside the fix title's own type label.
+        script, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+        issue_labels = ["area: forms", "type: security", "priority: high"]
+        result = run(script, LABEL_ENV, label_routes(issue_labels=issue_labels))
+        self.assertEqual(result.code, 0, result.log)
+        added = changed(result)[0]["7"]
+        self.assertEqual(added, {"type: bug", "semver: patch", "area: forms", "type: security"})
 
 
 SIZE_ENV = {
@@ -548,6 +638,95 @@ class ForkPromotions(SizeStep):
         self.assertNotIn("type: release", result.log)
 
 
+@needs_yq
+class BackMerges(SizeStep):
+    """A back-merge, from chore/back-merge-<x>-<y>-<z> in this repository, brings the release
+    branch's reviewed changes back down after a hotfix: like a promotion, it is not sized and takes
+    only the promotion label. A fork's branch of that name, or a branch named otherwise, is a topic
+    branch."""
+
+    HEAD = "chore/back-merge-1-4-1"
+    TOPICS = (
+        {"HEAD_REPOSITORY": "someone/repo", "READ_ONLY": "true"},
+        {"HEAD_REF": "chore/back-merge-1-4"},
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.labels, _ = step("pull-request-triage.yml", "pr-labels", "Label by the title")
+
+    def test_a_back_merge_is_not_sized(self):
+        files = [changed_file("a.py", 1500)]
+        result = self.size(files, HEAD_REF=self.HEAD, FAIL_ON_EXTRA_LARGE="true")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            f"A back-merge from {self.HEAD} carries changes already reviewed, so it is not sized.",
+            result.log,
+        )
+        self.assertEqual(result.outputs, "label=\n")
+        self.assertEqual(changed(result), ({}, {}))
+        self.assertEqual(
+            result.summary,
+            "### ➖ Size label: back-merge, not sized\n\n"
+            f"[#7](https://github.com/owner/repo/pull/7) comes from `{self.HEAD}`, a back-merge "
+            "branch of this repository, which brings the release branch's changes, already "
+            "reviewed, back down: it is not sized.\n",
+        )
+        for env in self.TOPICS:
+            with self.subTest(env=env):
+                result = self.size(
+                    files, **{"HEAD_REF": self.HEAD, **env}, FAIL_ON_EXTRA_LARGE="true"
+                )
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(result.outputs, "label=size: extra large\n")
+
+    def test_a_back_merge_takes_only_the_promotion_label(self):
+        result = run(self.labels, {**LABEL_ENV, "HEAD_REF": self.HEAD}, label_routes())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            f"A back-merge from {self.HEAD} brings back pull requests already labeled, so it takes "
+            "only the promotion label.",
+            result.log,
+        )
+        self.assertEqual(changed(result), ({"7": {"type: release"}}, {}))
+        for env in self.TOPICS:
+            with self.subTest(env=env):
+                result = run(
+                    self.labels, {**LABEL_ENV, "HEAD_REF": self.HEAD, **env}, label_routes()
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("Wants ['semver: patch', 'type: bug']", result.log)
+                self.assertNotIn("type: release", result.log)
+
+    def test_a_scheduled_run_passes_over_a_back_merge_as_it_does_a_promotion(self):
+        head = {"ref": self.HEAD, "sha": "f" * 64, "repo": {"full_name": "owner/repo"}}
+        pulls = route(r"/pulls\?state=open", [[{"number": 7, "labels": [], "head": head}]])
+        on = route(r"^repos/owner/repo$", {"has_pull_requests": True})
+        result = self.size([], routes=[on, pulls], EVENT="schedule")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(f"#7: a back-merge from {self.HEAD}, not sized.", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Size label: no open pull request to size\n\nEvery open pull request is a "
+                "back-merge, which carries changes already reviewed, so none is sized.\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "- **Open pull requests:** 0 sized, 0 relabeled; back-merges, not sized: "
+            "[#7](https://github.com/owner/repo/pull/7)\n",
+            result.summary,
+        )
+        back_merge = open_pull(7, "fix(x): 🐛 a", [], head=self.HEAD)
+        fork = open_pull(8, "fix(x): 🐛 a", [], head=self.HEAD, repo="someone/repo")
+        routes = label_routes(pulls=[back_merge, fork])
+        result = run(self.labels, {**LABEL_ENV, "EVENT": "schedule"}, routes)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            changed(result)[0], {"7": {"type: release"}, "8": {"type: bug", "semver: patch"}}
+        )
+
+
 class PrivateGit(http.server.BaseHTTPRequestHandler):
     """Serves the repositories in server.root over git's smart HTTP as GitHub serves a private
     one: only to x-access-token with server.token."""
@@ -596,19 +775,19 @@ class ScheduledAttributes(SizeStep):
     """On a schedule, the checkout is the default branch, but a pull request's own .gitattributes
     says which of its files are generated."""
 
-    def marks_its_own_files(self):
+    def marks_its_own_files(self, mark="linguist-generated"):
         """A branch on origin that marks gen/ generated and adds 500 lines there. Returns its
         head commit."""
         git(self.origin, "switch", "-q", "-c", "feat/gen")
-        Path(self.origin, ".gitattributes").write_text("gen/** linguist-generated\n")
+        Path(self.origin, ".gitattributes").write_text(f"gen/** {mark}\n")
         Path(self.origin, "gen").mkdir()
         Path(self.origin, "gen", "data.txt").write_text("x\n" * 500)
         git(self.origin, "add", ".")
         git(self.origin, "commit", "-q", "-m", "feat: generated data")
         return git(self.origin, "rev-parse", "HEAD").strip()
 
-    def sweep(self, head, *routes, files=None, **env):
-        head = {"ref": "feat/gen", "sha": head, "repo": {"full_name": "owner/repo"}}
+    def sweep(self, head, *routes, files=None, ref="feat/gen", repo="owner/repo", **env):
+        head = {"ref": ref, "sha": head, "repo": {"full_name": repo}}
         pull = {"number": 7, "labels": [], "head": head}
         routes = [
             *routes,
@@ -622,6 +801,20 @@ class ScheduledAttributes(SizeStep):
         result = self.sweep(self.marks_its_own_files())
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_files_marked_generated_with_a_true_value_are_left_out(self):
+        result = self.sweep(self.marks_its_own_files("linguist-generated=true"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(changed(result)[0], {"7": {"size: extra small"}})
+
+    def test_a_fork_s_development_branch_is_sized_there_too(self):
+        # Only this repository's own long-lived branch is a promotion, which is never sized.
+        head = self.marks_its_own_files()
+        for repo, added in (("someone/repo", {"7": {"size: extra small"}}), ("owner/repo", {})):
+            with self.subTest(repo=repo):
+                result = self.sweep(head, ref="Development", repo=repo)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(changed(result)[0], added)
 
     def test_the_schedule_reads_the_merge_the_pull_request_s_own_run_checks_out(self):
         # The pull request adds 500 lines in gen/ and 500 in vendor/, which it marks generated.
@@ -721,45 +914,6 @@ class LabelsAlreadyGone(SizeStep):
         self.assertEqual(result.code, 1)
         removal = "repos/owner/repo/issues/7/labels/semver%3A%20minor"
         self.assertIn(f"gh api DELETE {removal} failed: {FAILED}", result.log)
-
-
-@needs_yq
-class ScriptSource(unittest.TestCase):
-    """Release Preview runs the release script from the commit the run resolved this workflow to,
-    as the run's referenced workflows list it."""
-
-    OWN = "someone/app " + "a" * 64
-    SHARED = "tannergolden/.github " + "b" * 64
-    REFUSED = (
-        "::error title=Release preview::The run does not name one triage workflow to run the "
-        "release script of"
-    )
-
-    def setUp(self):
-        self.script, _ = step(
-            "pull-request-triage.yml", "release-preview", "Find the commit this workflow runs from"
-        )
-
-    def source(self, *entries):
-        """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
-        return run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
-
-    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
-        result = self.source(self.OWN, self.SHARED)
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
-
-    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
-        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
-        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
-        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
-            with self.subTest(entries=entries):
-                result = self.source(*entries)
-                self.assertEqual(result.code, 1)
-                # Every entry, on the one line an annotation shows.
-                listed = ", ".join(entries) or "none"
-                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 
 @needs_yq

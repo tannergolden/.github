@@ -6,32 +6,32 @@ name: 🏷️ Release Tag
 # anyone can use it.
 # Once a full release is published, the issue status workflow takes 'status: awaiting release'
 # off the issues it ships: on the release published, or on the tag push when the release job
-# publishes it at once, which starts no run of its own. Tracking runs on no release, so each
-# release runs it once.
+# publishes it at once, which starts no run of its own. A full release sends both published and
+# released, whose runs go one at a time, and the second posts nothing more and finds no label left
+# to take off. A pre-release turned into a full release sends released alone.
 
 on:
   push:
     tags: ['v*.*.*']
   release:
-    types: [published]
+    types: [published, released]
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One group per event and tag: GitHub keeps one run of a group pending and cancels it when a
+  # newer one queues, so the run of a tag's push and that of its release never cancel each other.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
     name: release
     permissions:
-      actions: read # find the commit of the release workflow, to run its script
       contents: write # draft the release, or fill in its notes
-      pull-requests: read # read the semver label of each pull request the release holds
+      pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
     uses: ./.github/workflows/release.yml
     with:
-      release-branch: Release
-      prerelease-branch: Preview
       # The same patterns the pull request caller passes to Pull Request Triage, so a commit no
       # pull request merged counts by the files it changes as a pull request does.
       shipped-paths: |-
@@ -42,8 +42,12 @@ jobs:
     name: discussion-posts
     # After the release job, so a release it publishes at once is announced from the tag push.
     needs: release
+    # A tag's push and its release can both post for it, so this job keeps a group of its own,
+    # keyed on the tag alone: one waits for the other, and then finds the post it started.
+    concurrency:
+      group: ${{ github.workflow }}-discussion-posts-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
-      actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start the release's post in Announcements
       issues: write # unused on a release; the workflow's job asks for it

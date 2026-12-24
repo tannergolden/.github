@@ -54,10 +54,9 @@ none passes an input, as [Callers](../references/Callers.md) shows:
 ### Discussion Posts
 
 The job runs [`discussion-posts.py`](../../.github/scripts/discussion-posts.py), the script beside
-the workflow, from the workflow's own commit. Its first step finds that commit in the run's list of
-the reusable workflows it calls. The next checks out only `.github/scripts` at that commit, so a
-caller pinned to a release runs that release's script. The script then picks the work from the
-event:
+the workflow, from the workflow's own commit, which GitHub names in `job.workflow_sha`. It checks
+out only `.github/scripts` at that commit, so a caller pinned to a release runs that release's
+script. The script then picks the work from the event:
 
 | Event                             | What the job does                                                                       |
 | :-------------------------------- | :-------------------------------------------------------------------------------------- |
@@ -100,43 +99,79 @@ names, as the form's `A release`. A pre-release gets no post, since a candidate 
 `It is a pre-release, which gets no announcement.` A draft gets no post until it is published, which
 starts the run that posts it, and the summary says
 `It is a draft, which gets no announcement until it is published.` The post covers the pull requests
-merged since the previous published release that is not a pre-release. A promotion, labeled
-`type: release`, stands for the pull requests it carries, which the job finds from its commits. A
-first release has no release before it, so the job reads the commits up to its tag, up to five pages
-of 100. Where the history runs on past them, or a page fails to read, the post says it holds at
-least what it counted.
+merged since the previous published release that is not a pre-release. A promotion or a back-merge,
+labeled `type: release`, is no change of its own. Each commit it brings counts where the previous
+release does not hold it. One that was squashed by mistake stands for the pull requests it carries,
+which the job finds from its commits.
 
-A pull request breaks compatibility when it carries `breaking-label`, has a `!` before its title's
-colon, or has a breaking-change footer in its description. It deprecates something when it carries
-`deprecation-label`, and fixes a vulnerability when it carries `type: security`. The post fills
-each field of the form by its id:
+A first release has no release before it, so the job reads the commits up to its tag, up to five
+pages of 100. Where the history runs on past them, or a later page fails to read, the post says it
+holds at least what it counted. Where the first page fails, the run does too, rather than post a
+release with no change in it. GitHub lists at most 300 of the files a comparison changes, so a
+release with 300 says `at least 300 files changed`, and leaves out the lines added and removed.
 
-| Field          | What the release post puts there                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| :------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | `A release`                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `version`      | The release's tag                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `date`         | `Now: it was published on <date>.`                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `announcement` | What it holds, by kind of change, leading with what breaks, what it fixes for security and what it deprecates. Then the days since the release before, the pull requests and people behind it, the commits and lines changed, and the files to download. Then a section on each breaking change, security fix and deprecation, with its pull request's lead. It lists every change only when the release has no notes, and thanks each contributor but the owner |
-| `impact`       | Who it affects: everyone on an earlier version once they update, and what a breaking change, a security fix or neither means for them. A breaking pull request adds the points of its Risk & Rollback section meant for readers                                                                                                                                                                                                                                  |
-| `urgency`      | `Action is required` for a breaking pull request or a breaking-change footer in a commit message or a description, `Action is recommended` for a security fix or a deprecation, and `No action is needed` otherwise                                                                                                                                                                                                                                              |
-| `action`       | What to do before updating: each breaking-change footer, each breaking pull request without one (its description says what to change), what to move off before the next major release, and the vulnerability to update for. Otherwise, that nothing is needed                                                                                                                                                                                                    |
-| `links`        | The release, and its notes where it has some. Then every change since the release before, or every commit for a first release, and each file to download with its size. Then `Questions about this release, or trouble updating?`, which asks readers to reply there                                                                                                                                                                                             |
-| `checklist`    | The required box, and the box that says the post names who is affected                                                                                                                                                                                                                                                                                                                                                                                           |
+A pull request breaks compatibility when it carries `semver: major`, has a `!` before its title's
+colon, or has a breaking-change footer in its description. A commit that no pull request merged does
+by the `!` or the footer of its own message. The job reads a description as
+[Pull Request Checks](../distribution/Pull-Request-Checks.md#conventional-commits) does, so a footer
+or a heading in an HTML comment or a code fence counts for nothing. A pull request deprecates
+something when it carries `type: deprecation`, and closes or hardens something when it carries
+`type: security`. These are the names
+[Pull Request Triage](../distribution/Pull-Request-Triage.md#type-and-semver-labels) gives by
+default and the release notes group by, and no input changes them. So where a repository's
+`type-labels` pairs `security` with another label, the post gives a pull request with that label no
+security urgency, highlight, section, line on who it affects or step.
+
+A first release breaks nothing and leaves nobody exposed, since no one held a release before it. So
+its post asks nobody to act over either, and each change counts in its group alone.
+
+A later release fixes a vulnerability when one of its commits merged an advisory's temporary private
+fork, or when its notes name an advisory, such as `GHSA-xxxx-xxxx-xxxx`. The post then says so in
+place of the softer words for `type: security`. A line GitHub generates in the notes names none,
+since a pull request's title may mention an advisory the release does not fix. So name the advisory
+in your own words before you publish the release, and only where the release fixes it.
+
+The post counts what no pull request shows where it tells readers of it: a breaking commit, or the
+merge of an advisory's fork. The opening gives those as
+`<number> changes no pull request here shows`. The title counts each such merge as a security fix,
+or as a breaking change where it breaks something.
+
+A change taken back before the release counts too, until its pull request is edited as
+[Choosing The Version](../distribution/Versioning-&-Rollout.md#-choosing-the-version) sets out. If
+the post is out by then, run the job again, and it fills the post in anew.
+
+The post fills each field of the form by its id:
+
+| Field          | What the release post puts there                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | `A release`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `version`      | The release's tag                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `date`         | `Now: it was published on <date>.`                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `announcement` | What it holds, by kind of change, leading with what breaks, a vulnerability it fixes or its security changes, and what it deprecates. Then the days since the release before, the pull requests and people behind it, the commits and lines changed, and the files to download. Then a section on each breaking change, security fix and deprecation, with its pull request's lead. It lists every change only when the release has no notes, and thanks each contributor but the owner |
+| `impact`       | Who it affects: everyone on an earlier version once they update. Then what a breaking change, a vulnerability or a security change means for them, or that nothing in it changes how existing use works. A first release, or one that holds a revert, makes no promise that existing use stays the same. A breaking pull request adds the points of its Risk & Rollback section meant for readers                                                                                       |
+| `urgency`      | `Action is required` for a breaking pull request, a breaking commit no pull request merged, or a breaking-change footer in a commit message or a description, `Action is recommended` for a vulnerability fixed, a security change or a deprecation, and `No action is needed` otherwise                                                                                                                                                                                                |
+| `action`       | What to do before updating: each breaking-change footer, and each breaking change without one, with where to read what to change. Then, each on its own, the vulnerability to update for or each security change to read, and what to move off before the next major release. Otherwise, that nothing is needed                                                                                                                                                                         |
+| `links`        | The release, and its notes where it has some. Then every change since the release before, or every commit for a first release, and each file to download with its size. Then `Questions about this release, or trouble updating?`, which asks readers to reply there                                                                                                                                                                                                                    |
+| `checklist`    | The required box, and the box that says the post names who is affected                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The title names the release and up to two kinds of change, in this order: breaking changes, security
-fixes, features and fixes. It reads `<emoji> <name> released: <kinds>`, with 💥 for a breaking
-change, 🔒 for a security fix and 🚀 otherwise. A release whose changes are none of those kinds
-reads `upkeep only` in their place, and one that holds no change ends at `released`.
+fixes, features and fixes, then the other groups readers notice, which the monthly summary below
+lists. It reads `<emoji> <name> released: <kinds>`, with 💥 for a breaking change, 🔒 for a security
+fix and 🚀 otherwise. A release whose changes are all upkeep reads `upkeep only` in their place, and
+one that holds no change ends at `released`.
 
 A person who publishes a release can link a discussion to it. The job then fills in that
 discussion, its title included, rather than start a second. Where the job's token can't edit it,
-the job posts the release post as a reply under it, without the form's checkboxes, and only once.
+the job posts the release post as a reply under it, without the form's checkboxes, and only once:
+a run that repeats finds the reply among the discussion's 100 oldest or 100 newest comments.
 
 **On a pushed tag**, the job posts the tag's release the same way, when the
 [Release](../distribution/Release.md) workflow published it at once. A release that run's
 token publishes starts no run of its own, so the 🏷️ Release Tag caller calls this job after its
-`release` job. A tag whose release is missing or still a draft gets no post yet, and the summary
-says `No published release was found for it, so its post waits for one.` Publishing the draft then
+`release` job. A tag with a pre-release part, such as `v1.0.0-rc.4`, gets no post, and the summary
+says `It is a pre-release, which gets no announcement.` Any other tag whose release is missing or
+still a draft gets no post yet, and the summary says
+`No published release was found for it, so its post waits for one.` Publishing the draft then
 starts the run that posts it. Only a 404 means the release is not out yet. Any other error reading
 it fails the run, so a published release is never left unannounced.
 
@@ -146,11 +181,12 @@ run that repeats finds it among the category's discussions, which it reads 100 a
 newest until it finds the marker or reaches the oldest, so nothing is posted twice. It fills in a
 release post again, and leaves a summary, a reply or a comment as it is. A marker counts only in
 what the job's own account wrote, or in the discussion a release links to. So a copy someone else
-pastes stands in for nothing, and never closes as an automated post.
+pastes stands in for nothing, and never closes as an automated post. One in text the post copies is
+broken, so it names no post either.
 
-**On an issue that takes the label `question-label` names**, the job points it to Q&A, which
-`questions-category` names, and closes it as not planned. It reads the issue again first,
-and leaves alone one that has closed or lost the label since. Its comment opens
+**On an issue that takes the label `question-label` names**, in any letter case, the job points it
+to Q&A, which `questions-category` names, and closes it as not planned. It reads the issue again
+first, and leaves alone one that has closed or lost the label since. Its comment opens
 `Thanks for asking.`, links the category, and says `This issue closes as not planned.` It copies
 nothing from the issue. The job starts no discussion for the question. The asker does, so they can
 mark the reply that answers them, which only a discussion's author or a maintainer can.
@@ -168,8 +204,9 @@ The first run of a month that finds no summary yet, up to the 7th in UTC, posts 
 category `general-category` names. The later days make up for a run GitHub dropped or that failed,
 and on any other day the summary says `No monthly summary is due`. Every caller gets the summary,
 since the `posts` input can't leave it out. The job reads what the month brought: pull requests
-merged into the default branch, leaving out promotions, issues opened and closed, and releases
-published.
+merged into the default branch, leaving out promotions, issues opened and closed, and full releases
+published. So it counts neither a hotfix nor what merged into `Experimental` before `Development`
+was the default branch.
 
 A month with nothing in it gets no summary, and the run says
 `Nothing happened in <month>, so there is no summary.` Nor does a month with no release, no change
@@ -184,43 +221,66 @@ and changes, and its message holds:
 
 - **In numbers**: the month beside the one before, from releases and changes merged to commits and
   discussions started.
-- **Releases**: each one published that month. In a month with none, a line after Coming up names
-  the most recent release instead.
-- **Changes merged**: each change by group, with its author and day. Merged is not released, so it
-  names the month's releases that may hold some, and says the rest ship in a later release.
+- **Releases**: each full release published that month. A pre-release is left out, as it gets no
+  post. In a month with none, a line after Coming up names the latest full release, if there is one.
+- **Changes merged**: each change by group, with its author and day. The groups follow the release
+  notes' order, so a change labeled both `type: bug` and `type: accessibility` shows under
+  Accessibility, as it does there. Merged is not released, so it names the month's releases that
+  may hold some, and says the rest ship in a later release.
 - **Issues**: what the closed ones were closed as, and how many of those opened are still open.
 - **Most discussed**: up to three issues or pull requests updated that month with the most
   comments in all.
-- **People**: thanks to each person but the owner whose change merged or who opened an issue. A
-  welcome goes to each whose first change here merged that month.
+- **People**: thanks to each person but the owner whose change merged or who opened an issue. Delete
+  spam rather than close it, since a closed issue still counts here and its author is thanked.
 - **Coming up**: the open pull requests, listing up to five, and up to five open milestones.
 - **How to take part**: up to five open issues labeled with one of `help-labels`, and a link to
-  every issue labeled with the first.
+  every issue labeled with the first. With `help-labels` empty, the summary leaves it out.
 
 Its `links` lead to the month's merged changes, issues opened and closed, discussions started and
 releases. Once posted, the summary closes each earlier summary still open, even when `posts` leaves
 out `close`, after a note that opens `The summary for <month> is up, so this one is closing` and
-links the summary that takes over.
+links the summary that takes over. A later run that finds the summary posted already closes any
+earlier one still open the same way, such as one left open by a run that stopped before closing it.
 
 Then, unless `posts` leaves out `close`, the job closes each automated post that is done. A release
 post or a summary closes as outdated after `close-after-days` quiet days, with no comment or reply.
-A note goes up first, which says `This <what> has had no new comments or replies for <days>`. The
+With 0, each closes at the next daily run, and with a number below 0, none closes for being quiet. A
+note goes up first, which says `This <what> has had no new comments or replies for <days>`. The
 quiet days count from the post's start, its chosen answer, or its newest comment or reply. For
 those, the job reads the post's ten newest comments and the newest reply under each. It closes only
-posts its own account wrote, and a release's linked discussion that the release post filled in.
+posts its own account wrote, and a release's linked discussion that the release post filled in. It
+finds them among the open discussions, which it reads 100 at a time, up to 1,000, as it does to find
+the summaries a later one takes over from. With more open, it warns that it read only 1,000, and a
+post among the rest stays open.
+
+Each group in a post has a heading of its own, so a screen reader can move between them, and each
+link has a name.
 
 Each post adds what readers can't get where the facts already live, and links the rest. It gives
 the gist of a pull request, never a copy of its description, its diff or the release notes:
 
 - **A pull request's lead** is the first paragraph of its Summary section, or else of its
-  description. It drops sentences about how the pull request was made, such as its commits or the
-  AI that helped. It also drops a note on what the pull request leaves out.
+  description. It drops sentences about how the pull request was made, such as its commits or the AI
+  that helped. It also drops a note on what the pull request leaves out, and ends at its first line
+  of HTML.
 - **A breaking pull request's Risk & Rollback points** reach `impact`, without those for
-  maintainers. These are how to roll back, where the change reaches on merge, and any step after
-  the merge.
+  maintainers. These are how to roll back, where the change reaches on merge, and any step after the
+  merge. A description that Bot pull requests laid out adds no points.
 - **The release notes** stay on the release page, which the post links. The post lists every change
   only when the release has no notes.
-- **A person** shows as a link to their profile, not a mention, so nobody is notified.
+- **A person** shows as a link to their profile, not a mention. A bot, such as `dependabot[bot]`,
+  has no profile at its name, so it shows by name, without a link.
+- **A title**, of an issue, a pull request or a milestone, shows with its Markdown and each web
+  address escaped, so it can't add a link, an image or a tag.
+- **Text the post copies**, a lead, a Risk & Rollback point or a breaking-change footer, keeps its
+  Markdown, but an HTML tag in it shows as text, outside code.
+- **A mention** in a title or in copied text gets a zero-width space after its `@`, so nobody is
+  notified. An `@` after a letter or a digit, as in an email address, starts no mention, so it
+  stays as it is.
+- **Code and addresses** in copied text stay as written, so a command or a link still works when
+  copied: code spans, fenced code blocks, the address of a link or an image, and web addresses.
+  GitHub finds no mention in them. Where GitHub might read one as text, such as a code span that
+  may end on a later line, its mentions get the space too.
 
 A post warns rather than fails when the repository lacks its category, its form or a label the form
 names. So does a post whose form lacks a dropdown option it wants, or asks for what the job can't
@@ -262,11 +322,9 @@ post instead of an input: the repository's own, or else its owner's, as
 | `announcements-category` | string | `announcements`                | The slug of the category for release posts.                                                                                                                              |
 | `general-category`       | string | `general`                      | The slug of the category for the monthly summary.                                                                                                                        |
 | `questions-category`     | string | `q-a`                          | The slug of the category a question asked as an issue is pointed to.                                                                                                     |
-| `breaking-label`         | string | `semver: major`                | The label of a pull request that breaks compatibility, for the release post.                                                                                             |
-| `deprecation-label`      | string | `type: deprecation`            | The label of a pull request that deprecates or removes something, for the release post.                                                                                  |
-| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand.                                                                                        |
-| `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue.                                                                                                     |
-| `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes.                                                                                     |
+| `help-labels`            | string | `help wanted,good first issue` | Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty for none.                                                                        |
+| `question-label`         | string | `question`                     | The label that points an issue's author to Q&A and closes the issue. Empty for none.                                                                                     |
+| `close-after-days`       | number | `30`                           | Days with no new comment or reply before a release post or a monthly summary closes. 0 closes each at the next daily run, and a number below 0 closes none.              |
 
 <!-- end of generated block -->
 
@@ -285,14 +343,13 @@ event leaves one unused, as [Callers](../references/Callers.md) notes beside eac
 grants nothing by default and uses no secret. The script reaches GitHub through `gh` with the job's
 token, and the checkout keeps no credentials. Its callers run it on releases, tags, labeled issues
 and the schedule, never on a pull request, and on one it would post nothing. So it never meets the
-read-only token of a run that a fork or Dependabot starts, as
-[Coping With Every Repository][coping] sets out.
+read-only token of a run that a fork starts, as [Coping With Every Repository][coping] sets out.
 
 <!-- generated by tests/doc_blocks.py from discussion-posts.yml: jobs -->
 
-| Job              | ID                 | Asks for                                                                                                                                                                                                                                                                                                                                                                                                         |
-| :--------------- | :----------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Discussion posts | `discussion-posts` | `actions: read`: find the commit this workflow runs from, to run its script<br />`contents: read`: read the forms, the releases and the commits they hold<br />`discussions: write`: start, fill in, comment on and close the posts<br />`issues: write`: point a question's author to Q&A, and close the issue<br />`pull-requests: read`: read the labels and description of each pull request a release holds |
+| Job              | ID                 | Asks for                                                                                                                                                                                                                                                                                                                        |
+| :--------------- | :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Discussion posts | `discussion-posts` | `contents: read`: read the forms, the releases and the commits they hold<br />`discussions: write`: start, fill in, comment on and close the posts<br />`issues: write`: point a question's author to Q&A, and close the issue<br />`pull-requests: read`: read the labels and description of each pull request a release holds |
 
 <!-- end of generated block -->
 
@@ -301,7 +358,7 @@ read-only token of a run that a fork or Dependabot starts, as
 ## 📞 Calling It
 
 A repository calls it from its ⏰ Schedule, 💬 Issue Labeled and 🏷️ Release Tag callers. Each calls
-it at a release's commit, as [Pinning A Release][pinning] sets out. It needs no input. In
+it at a release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. In
 🏷️ Release Tag, the calling job needs the `release` job, so a release that job publishes at once is
 announced from the tag push. This is the calling job, and its name is the first half of the job's
 name in a run, `discussion-posts / Discussion posts`:
@@ -313,12 +370,11 @@ jobs:
   discussion-posts:
     name: discussion-posts
     permissions:
-      actions: read # find the commit this workflow runs from, to run its script
       contents: read # read the forms, the releases and the commits they hold
       discussions: write # start, fill in, comment on and close the posts
       issues: write # point a question's author to Q&A, and close the issue
       pull-requests: read # read the labels and description of each pull request a release holds
-    uses: tannergolden/.github/.github/workflows/discussion-posts.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/discussion-posts.yml@<version>
 ```
 
 <!-- end of generated block -->
@@ -327,22 +383,23 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                                                                                                            | Because                                                                                                                                                                                                                         | Do this                                                                                                                                                                                       |
-| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `The run does not name one discussion posts workflow to run the script of: <entries>.`                                                                                  | The run lists each reusable workflow it calls with its commit. It holds no entry for `discussion-posts.yml`, or more than one the step can't choose between. A caller's own file of that name gives way to a single other entry | Call the workflow from one repository at one commit, as the calling job under [Calling It](#-calling-it) does. The entries after the colon show what the run found                            |
-| `Finding the commit this workflow runs from failed, so the script did not run, and nothing was posted or closed.`                                                       | The first step stopped, on the error above or on a failed read of the run                                                                                                                                                       | Read that step's log, fix what it names, then re-run the job                                                                                                                                  |
-| `Checking out the script from <repository> at <commit> failed, so nothing was posted or closed.`                                                                        | Checking out `.github/scripts` at the workflow's commit failed                                                                                                                                                                  | Read the checkout step's log, then re-run the job                                                                                                                                             |
-| `It could not start: <error>. Nothing was posted or closed.`                                                                                                            | The script stopped before it read anything, such as on `Unknown posts: <names>`, when `posts` names a post the job does not make                                                                                                | Pass `posts` only the posts its description names, or leave it empty                                                                                                                          |
-| `The call <call> failed: <error>.`, with `<command> failed: <error>` in the log                                                                                         | A call failed, and the summary quotes its error: a request to GitHub, or yq reading a form. On a pushed tag, any answer about its release but a 404 stops the run                                                               | Fix what the error names, such as a permission the calling job lacks or a form yq can't read, then re-run the job. A run that repeats posts nothing twice                                     |
-| `A GraphQL call failed: <error>.`, in the summary and the log                                                                                                           | GitHub's GraphQL API answered a read or a change with an error, which the summary quotes                                                                                                                                        | Fix what the error names, then re-run the job                                                                                                                                                 |
-| `It stopped on <error>: <detail>. The log has the traceback.`, with `It stopped on <error>: <detail>` in the log                                                        | The script stopped on an error it does not expect                                                                                                                                                                               | Read the traceback in the step's log. A fix to the script reaches a repository with the release its pins move to, as [Versioning & Rollout](../distribution/Versioning-&-Rollout.md) sets out |
-| `<repository> has no discussion category <slug>, so nothing is posted to it.`, or `the repository has no discussion category <slug>` in the summary                     | The repository has no category with the slug the post's category input names, so the post is skipped. A question's issue stays open                                                                                             | Check that Discussions is on, as [Features][features] sets, and that the category exists. Or pass the slug of the category to use                                                             |
-| `No form for the <slug> category, so nothing is posted to it.`, or `there is no form for the <slug> category` in the summary                                            | Neither the repository nor its owner's `.github` repository holds `.github/DISCUSSION_TEMPLATE/<slug>.yml`                                                                                                                      | Add the form to the repository, or to the owner's `.github` repository for every repository without one                                                                                       |
-| `Skipped the <post> post <key>: the <slug> form requires <fields>.`, or `form requires fields the workflow has nothing for: <fields>` in the summary                    | The form requires a field the job has nothing for, or a dropdown option it can't pick                                                                                                                                           | Make the field optional, or give it a value the post can keep: prefilled text, or a dropdown's default option                                                                                 |
-| `No <label> option matches <value>; using <option>.`, or `The field <label> of the <slug> form has no option <value>, so the post chose <option>.` in the summary       | A dropdown lacks the option the post wants, such as `A release`, so the post took `Something else`                                                                                                                              | Put the option back in the form's dropdown, worded as the summary quotes it                                                                                                                   |
-| `The form's label <label> does not exist, so the post goes without it.`, or `The form's label <label> does not exist here, so the post went without it.` in the summary | The form's `labels` names a label the repository lacks                                                                                                                                                                          | Create the label in the repository, or take it out of the form                                                                                                                                |
-| `Commented on <issue> to point it to <category>, but it is still open.`                                                                                                 | The comment went up, then closing the issue failed, and the run stopped                                                                                                                                                         | Re-run the job: it finds its comment, and closes the issue without a second one                                                                                                               |
-| `Commented on <post> that it closes as <reason>, but it is still open: <why>.`                                                                                          | The note went up, then closing the post failed. The note counts as activity, so the post waits `close-after-days` days again                                                                                                    | Close the post by hand, or leave it for a later run                                                                                                                                           |
+| The run says                                                                                                                                                              | Because                                                                                                                                                                                                                                                                                        | Do this                                                                                                                                                                                                                                                                                                                          |
+| :------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GitHub did not name the repository and commit this workflow runs from.`                                                                                                  | `job.workflow_repository` or `job.workflow_sha` came empty, so the job stopped rather than run a script from another place                                                                                                                                                                     | Run the job again. On GitHub Enterprise Server, check that its version sets both                                                                                                                                                                                                                                                 |
+| `Finding the commit this workflow runs from failed, so the script did not run, and nothing was posted or closed.`                                                         | The first step stopped, on the error above                                                                                                                                                                                                                                                     | Do what the row above says                                                                                                                                                                                                                                                                                                       |
+| `Checking out the script from <repository> at <commit> failed, so nothing was posted or closed.`                                                                          | Checking out `.github/scripts` at the workflow's commit failed                                                                                                                                                                                                                                 | Read the checkout step's log, then re-run the job                                                                                                                                                                                                                                                                                |
+| `It could not start: <error>. Nothing was posted or closed.`                                                                                                              | The script stopped before it read anything, such as on `Unknown posts: <names>`, when `posts` names a post the job does not make                                                                                                                                                               | Pass `posts` only the posts its description names, or leave it empty                                                                                                                                                                                                                                                             |
+| `The call <call> failed: <error>.`, with `<call> failed: <error>` in the log                                                                                              | A call failed, and the summary and the log name it and quote its error. A request to GitHub shows by its method and path, such as `gh api GET repos/<owner>/<repo>/releases/<id>`, and yq reading a form by its command. On a pushed tag, any answer about its release but a 404 stops the run | Fix what the error names, such as a form yq can't read, then re-run the job. A run that repeats posts nothing twice                                                                                                                                                                                                              |
+| `A GraphQL call failed: <error>.`, in the summary and the log                                                                                                             | GitHub's GraphQL API answered a read or a change with an error, which the summary quotes                                                                                                                                                                                                       | Fix what the error names, then re-run the job                                                                                                                                                                                                                                                                                    |
+| `It stopped on <error>: <detail>. The log has the traceback.`, with `It stopped on <error>: <detail>` in the log                                                          | The script stopped on an error it does not expect                                                                                                                                                                                                                                              | Read the traceback in the step's log. A fix to the script reaches a repository with the release its pins move to, as [Versioning & Rollout](../distribution/Versioning-&-Rollout.md) sets out                                                                                                                                    |
+| `<repository> has no discussion category <slug>, so nothing is posted to it.`, or `the repository has no discussion category <slug>` in the summary                       | The repository has no category with the slug the post's category input names, so the post is skipped. A question's issue stays open                                                                                                                                                            | Check that Discussions is on, as [Features][features] sets, and that the category exists. Then re-run the job, which makes the post. It makes a monthly summary only in a month's first seven days. Or pass the slug of the category to use, which counts from the next event, since a re-run keeps the caller it first ran with |
+| `No form for the <slug> category, so nothing is posted to it.`, or `there is no form for the <slug> category` in the summary                                              | Neither the repository nor its owner's `.github` repository holds `.github/DISCUSSION_TEMPLATE/<slug>.yml`                                                                                                                                                                                     | Add the form to the repository, then re-run the job, which makes the post. It makes a monthly summary only in a month's first seven days. For every repository without one, add it to the owner's `.github` repository, where it works only from the release the caller's pin moves to                                           |
+| `Skipped the <post> post <key>: the <slug> form requires <fields>.`, or `form requires fields the workflow has nothing for: <fields>` in the summary                      | The form requires a field the job has nothing for, or a dropdown option it can't pick                                                                                                                                                                                                          | Make the field optional, or give it a value the post can keep: prefilled text, or a default option in a dropdown the repository added. In a dropdown the post fills, put back the option it wants. Then re-run the job. A fix in the owner's `.github` works only from the release the caller's pin moves to                     |
+| `No <label> option matches <value>; using <option>.`, or `The field <label> of the <slug> form has no option <value>, so the post chose <option>.` in the summary         | A dropdown lacks the option the post wants, such as `A release`, so the post took `Something else`                                                                                                                                                                                             | Put the option back in the form's dropdown, worded as the summary quotes it                                                                                                                                                                                                                                                      |
+| `The form's label <label> does not exist, so the post goes without it.`, or `The form's label <label> does not exist here, so the post went without it.` in the summary   | The form's `labels` names a label the repository lacks                                                                                                                                                                                                                                         | Create the label in the repository, and put it on this post by hand, since a re-run adds no label. Or take it out of the form                                                                                                                                                                                                    |
+| `Commented on <issue> to point it to <category>, but it is still open.`                                                                                                   | The comment went up, then closing the issue failed, and the run stopped                                                                                                                                                                                                                        | Re-run the job: it finds its comment, and closes the issue without a second one                                                                                                                                                                                                                                                  |
+| `Commented on <post> that it closes as <reason>, but it is still open: <why>.`                                                                                            | The note went up, then closing the post failed. The note counts as activity, so the post waits `close-after-days` days again                                                                                                                                                                   | Close the post by hand, or leave it for a later run                                                                                                                                                                                                                                                                              |
+| `More than 1,000 discussions are open, and the run reads only 1,000, so any of its posts among the rest stays open.`, or the same with `read` and `stayed` in the summary | The job reads up to 1,000 open discussions, 100 at a time, to find its release posts and summaries, and more are open. One of them among the rest is not closed when it goes quiet, nor when a later summary takes over from it                                                                | Close the discussions that are done until 1,000 or fewer are open. Until then, close a quiet release post or summary by hand                                                                                                                                                                                                     |
 
 ---
 

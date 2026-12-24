@@ -4,7 +4,9 @@ name: 📤 Push
 # A topic branch is checked through its pull request, so its pushes run nothing here and its
 # pull request shows each check once. A promotion's head is a long-lived branch's tip, so its
 # pull request also lists the checks this push ran. Pushes also relabel the open pull requests
-# a change to their base puts in conflict.
+# a change to their base puts in conflict. This repository's own lint and test run on the same
+# pushes in .github-integration.yml, a workflow of its own, so ci-failure here cannot need them:
+# it reads only the jobs of this run, and Integration tracks their failures with its own.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the
 # same commit, so a change is checked by the versions it changes.
 
@@ -15,8 +17,8 @@ on:
 permissions: {}
 
 concurrency:
-  # One group per commit, so every commit that lands is checked, and none is cancelled.
-  group: ${{ github.workflow }}-${{ github.sha }}
+  # Each run gets a group of its own, so every commit that lands is checked, and none is cancelled.
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +35,6 @@ jobs:
       pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/content-checks.yml
     with:
-      check-external-links: false
       expected-license: none
 
   ci-failure:

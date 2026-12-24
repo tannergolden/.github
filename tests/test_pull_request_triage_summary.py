@@ -1,17 +1,26 @@
 """Pull Request Triage: the run summary of each job, run as the workflow runs its steps with a fake
-gh: Size label, Type and semver labels, and Release preview's search for its script, whose script
-step writes its own summary (tests/test_release_version.py)."""
+gh: Size label, Type and semver labels, and the steps around Release preview's script, which writes
+its own summary (tests/test_release_version.py)."""
 
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fake_api import needs_yq
 from fake_gh import HOSTILE, WORKFLOWS, route, run, step
 from test_pull_request_labels import git
+from test_workflows import Context, runs
+
+SCRIPT = WORKFLOWS.parent / "scripts" / "release-version.py"
+spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
+rv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rv)
 
 WORKFLOW = "pull-request-triage.yml"
 PULL = "https://github.com/owner/repo/pull"
@@ -197,6 +206,21 @@ class SizeLabel(unittest.TestCase):
         self.assertTrue(result.called("POST", "issues/12/labels"))
         self.assertIn("label=size: small", result.outputs)
 
+    def test_a_lockfiles_line_with_a_comma_is_warned_about(self):
+        # Each line is one name, so a comma most likely joins two, which as one match no file:
+        # the lockfile is counted.
+        files = [changed("src/app.py", 3), changed("package-lock.json", 40)]
+        result = self.size(files, LOCKFILES="package-lock.json, 50%.lock\nuv.lock")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::warning title=Pull request size::The lockfiles line 'package-lock.json, "
+            "50%25.lock' holds a comma, but each line is one file name. Write one file name a "
+            "line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 1, result.log)
+        self.assertIn("- **Counted:** 43 lines in 2 files\n", result.summary)
+
     def test_a_label_already_set_is_left_as_it_is(self):
         result = self.size([changed("a.py", 3)], labels=["size: extra small"])
         self.assertTrue(
@@ -269,6 +293,27 @@ class SizeLabel(unittest.TestCase):
             "- **Label:** `size: medium` does not exist here, so none was added", result.summary
         )
 
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with no size label.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.size(routes=[failing, *self.routes([changed("a.py", 60)])])
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request size::The call GET "
+            "repos/owner/repo/labels/size%253A%2520medium failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Size label: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/size%3A%20medium` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+
     def test_an_extra_large_pull_request_fails_where_the_caller_asks(self):
         result = self.size([changed("a.py", 1500)], FAIL_ON_EXTRA_LARGE="true")
         self.assertEqual(result.code, 1)
@@ -282,13 +327,26 @@ class SizeLabel(unittest.TestCase):
         self.assertIn(THRESHOLDS + ", which fails this check", result.summary)
         self.assertIn("- **Label:** added `size: extra large`", result.summary)
 
+    def test_as_many_lines_as_extra_large_above_still_pass(self):
+        result = self.size([changed("a.py", 1000)], FAIL_ON_EXTRA_LARGE="true")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.outputs, "label=size: large\n")
+
+    def test_the_size_labels_come_from_the_size_labels_input(self):
+        _, env = step(WORKFLOW, "pr-size", "Count and label")
+        self.assertEqual(env["LABELS"], "${{ inputs.size-labels }}")
+
     def test_a_wrong_number_of_labels_stops_it(self):
         result = self.size(LABELS="small, large")
         self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Pull request size::size-labels must name exactly five labels.",
+            result.log,
+        )
         self.assertEqual(
             result.summary,
-            "### ❌ Size label: could not finish\n\nThe `labels` input must name exactly five "
-            "size labels, smallest to largest, but it names 2: `small`, `large`.\n",
+            "### ❌ Size label: could not finish\n\nThe `size-labels` input must name exactly "
+            "five size labels, smallest to largest, but it names 2: `small`, `large`.\n",
         )
 
     def test_a_failed_call_is_its_own_failure(self):
@@ -574,8 +632,10 @@ class TypeAndSemverLabels(unittest.TestCase):
         repository unless missing. Earlier routes win."""
         routes = [
             *routes,
-            route(r"/issues/7/labels$", json.dumps(list(current))),
-            route(r"^graphql$", ISSUES),
+            route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in current]),
+            # GitHub gives 30 labels to a call that asks for no number of them.
+            route(r"/issues/7/labels$", [{"name": name} for name in current[:30]], method="GET"),
+            route(r"^graphql$", ISSUES, method="POST"),
             route(r"/issues/7/labels/", method="DELETE"),
             route(r"/issues/7/labels$", method="POST"),
             *([] if missing else [route(r"repos/owner/repo/labels/")]),
@@ -627,7 +687,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary,
         )
         self.assertIn("- **Retitled from:** feat: ✨ drop the old flag", result.summary)
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_breaking_change_footer_with_a_hyphen_counts_too(self):
         # Conventional Commits and the release script take either form of the footer.
@@ -665,7 +725,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             "- Add `type: feature`\n- Remove `semver: patch`\n- Remove `type: bug`\n",
             result.summary,
         )
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_title_that_is_no_conventional_commit_changes_nothing(self):
         result = self.label(["semver: patch"], TITLE="Update things")
@@ -678,7 +738,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             )
         )
         self.assertIn("- **Labels now:** `semver: patch`", result.summary)
-        self.assertFalse(result.called("POST", "labels") or result.called("DELETE", "labels"))
+        self.assertFalse(result.called("POST", "/labels") or result.called("DELETE", "labels"))
 
     def test_a_promotion_takes_only_the_promotion_label(self):
         result = self.label([], HEAD_REF="Development")
@@ -724,6 +784,27 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn("- **Labels now:** none", result.summary)
 
+    def test_a_failed_label_lookup_is_its_own_failure(self):
+        # Only a 404 says the label is missing here. A 502 says nothing about it, so the job stops
+        # and names the call, rather than warn and pass with the label left off.
+        failing = route(r"repos/owner/repo/labels/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.label([], failing, TITLE="fix: 🐛 a", INHERITED="")
+        self.assertEqual(result.code, 1, result.log)
+        # The runner turns %25 back into %, so the annotation shows the call as it was made.
+        self.assertIn(
+            "::error title=Pull request labels::The call GET "
+            "repos/owner/repo/labels/semver%253A%2520patch failed: gh: Server Error (HTTP 502)\n",
+            result.log,
+        )
+        self.assertEqual(
+            result.summary,
+            "### ❌ Type and semver labels: could not finish\n\nThe call "
+            "`GET repos/owner/repo/labels/semver%3A%20patch` failed: "
+            "`gh: Server Error (HTTP 502)`\n",
+        )
+        self.assertNotIn("does not exist here", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+
     def test_a_dependabot_fix_takes_the_security_label(self):
         result = self.label(
             [],
@@ -741,11 +822,43 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn("- Added `type: security`", result.summary)
 
+    def test_a_merged_pull_request_fixes_an_alert_only_by_the_merged_rule(self):
+        # The step's own expression gives the merge time: empty while the pull request is open.
+        _, env = step(WORKFLOW, "pr-labels", "Label by the title")
+        self.assertEqual(env["MERGED_AT"], "${{ github.event.pull_request.merged_at }}")
+        # GitHub opens the alert again after a revert, so a label taken off by hand stays off.
+        fixed = {**ALERT, "state": "fixed", "fixed_at": "2026-11-20T10:05:00Z"}
+        for alert, takes in ((ALERT, False), (fixed, True)):
+            with self.subTest(state=alert["state"]):
+                result = self.label(
+                    ["semver: patch", "type: chore"],
+                    route(r"/pulls/7/commits", [[{"commit": {"message": COMMIT}}]]),
+                    route(r"/dependabot/alerts", [[alert]]),
+                    AUTHOR="dependabot[bot]",
+                    TITLE=BUMP,
+                    MERGED_AT="2026-11-20T10:00:00Z",
+                    INHERITED="",
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual("- Added `type: security`" in result.summary, takes)
+
+    def test_a_label_past_the_30th_is_seen(self):
+        # An issue holds up to 100 labels, and GitHub gives 30 a page by default.
+        current = [f"area: {n}" for n in range(30)] + ["semver: patch", "type: bug"]
+        result = self.label(current, TITLE="fix: 🐛 a", INHERITED="")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Type and semver labels: labels already right\n"),
+            result.summary,
+        )
+
     def test_unreadable_alerts_are_a_warning_in_the_summary(self):
+        # The annotation takes GitHub's error on one line, with % escaped, and 300 characters of it.
+        error = "gh: Dependabot alerts are\n100% off (HTTP 403)" + "." * 300
         result = self.label(
             [],
             route(r"/pulls/7/commits", [[{"commit": {"message": COMMIT}}]]),
-            route(r"/dependabot/alerts", status=1, stderr="gh: Forbidden (HTTP 403)"),
+            route(r"/dependabot/alerts", status=1, stderr=error),
             AUTHOR="dependabot[bot]",
             TITLE=BUMP,
             INHERITED="",
@@ -757,17 +870,44 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn(
             "#### Warnings (1)\n\n- The Dependabot alerts could not be read, so no Dependabot "
-            "pull request is labeled as a security fix. Check that Dependabot alerts are on and "
-            "the caller grants `vulnerability-alerts: read`.\n",
+            "pull request is labeled as a security fix. Either they are off here, or GitHub did "
+            f"not answer. The error: `gh: Dependabot alerts are 100% off (HTTP 403){'.' * 255}`\n",
+            result.summary,
+        )
+        self.assertIn(
+            "Either they are off here, or GitHub did not answer. The error: gh: Dependabot alerts "
+            f"are 100%25 off (HTTP 403){'.' * 255}\n",
+            result.log,
+        )
+
+    def test_unreadable_commits_leave_a_dependabot_fix_unknown(self):
+        # A grouped update's title names no package, so without its commits the job cannot tell
+        # whether it fixes an alert.
+        result = self.label(
+            [],
+            route(r"/pulls/7/commits", status=1, stderr="gh: Server Error (HTTP 502)"),
+            route(r"/dependabot/alerts", [[ALERT]]),
+            AUTHOR="dependabot[bot]",
+            TITLE="chore(deps): 📦 bump the npm group with 2 updates",
+            INHERITED="",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.summary.startswith("### ⚠️ Type and semver labels: added 2 labels\n"))
+        self.assertIn(
+            "- **Security fix:** unknown: its commits could not be read\n", result.summary
+        )
+        self.assertIn(
+            f"#### Warnings (1)\n\n- The commits of [#7]({PULL}/7) could not be read, so only its "
+            "title says what it updates. The error: `gh: Server Error (HTTP 502)`\n",
             result.summary,
         )
 
     def test_unreadable_closing_issues_are_unknown(self):
-        result = self.label([], route(r"^graphql$", status=1, stderr="gh: HTTP 502"))
+        result = self.label([], route(r"^graphql$", method="POST", status=1, stderr="gh: HTTP 502"))
         self.assertIn("- **From closing issues:** unknown: they could not be read", result.summary)
         self.assertIn(
             f"- The issues [#7]({PULL}/7) closes could not be read, so it takes no label from "
-            "them.",
+            "them. The error: `gh: HTTP 502`\n",
             result.summary,
         )
 
@@ -782,6 +922,11 @@ class TypeAndSemverLabels(unittest.TestCase):
             "not be read, so it is taken to ship one\n",
             result.summary,
         )
+        self.assertIn(
+            f"- The files [#7]({PULL}/7) changes could not be read, so it is taken to ship one. "
+            "The error: `gh: Server Error (HTTP 502)`\n",
+            result.summary,
+        )
         shipped = route(r"/pulls/7/files", [[{"filename": "src/app.py"}]])
         result = self.label([], shipped, TITLE="docs: 📝 fix a typo", SHIPPED="src/**")
         self.assertEqual(result.code, 0, result.log)
@@ -790,6 +935,40 @@ class TypeAndSemverLabels(unittest.TestCase):
             "`shipped-paths` names\n",
             result.summary,
         )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two: a pair gives its type the rest
+        # of the line as its label, and a pattern matches no file.
+        files = route(r"/pulls/7/files", [[{"filename": "src/app.py"}]])
+        result = self.label(
+            [],
+            files,
+            TITLE="docs: 📝 fix a typo",
+            TYPE_LABELS="feat=type: feature, fix=type: bug\ndocs=type: docs",
+            SHIPPED="src/**, lib/**\n50%,x",
+            INHERITED="",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Type and semver labels: added 2 labels\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "#### Warnings (3)\n\n"
+            "- The `type-labels` line `feat=type: feature, fix=type: bug` holds a comma, but each "
+            "line is one pair. Write one pair a line.\n"
+            "- The `shipped-paths` line `src/**, lib/**` holds a comma, but each line is one "
+            "pattern. Write one pattern a line.\n"
+            "- The `shipped-paths` line `50%,x` holds a comma, but each line is one pattern. "
+            "Write one pattern a line.\n",
+            result.summary,
+        )
+        self.assertIn(
+            "::warning title=Pull request labels::The shipped-paths line '50%25,x' holds a comma, "
+            "but each line is one pattern. Write one pattern a line.\n",
+            result.log,
+        )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
 
     def test_a_failed_call_is_its_own_failure(self):
         failing = route(
@@ -858,7 +1037,9 @@ class TypeAndSemverLabels(unittest.TestCase):
             pull(61, updated_at="2026-10-01T00:00:00Z", merged_at="2026-10-01T00:00:00Z"),
         ]
         release = {"tag_name": "v1.2.0", "published_at": "2026-11-01T10:00:00Z"}
-        result = self.schedule(open_pulls, merged, route(r"/releases/latest$", release))
+        commit = {"commit": {"committer": {"date": "2026-10-31T16:00:00Z"}}}
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule(open_pulls, merged, latest, [route(r"/commits/v1\.2\.0$", commit)])
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(
             result.summary.startswith(
@@ -868,7 +1049,8 @@ class TypeAndSemverLabels(unittest.TestCase):
         for fact in (
             "- **Open pull requests:** 55, 54 changed",
             "- **Merged since the latest release:** 1, 0 changed",
-            "- **Latest release:** `v1.2.0`, published `2026-11-01T10:00:00Z`",
+            "- **Latest release:** `v1.2.0`, counted from its commit's date, "
+            "`2026-10-31T16:00:00Z`",
         ):
             self.assertIn(fact, result.summary)
         self.assertIn(
@@ -885,6 +1067,80 @@ class TypeAndSemverLabels(unittest.TestCase):
             result.summary,
         )
         self.assertNotIn(f"[#61]({PULL}/61)", result.summary)
+
+    def test_merged_ones_count_from_the_date_of_the_release_s_commit(self):
+        # The release holds no pull request merged after its tag's commit was made. Its created_at
+        # is when its annotated tag was made, and it was published later still. Pull request 62
+        # merged after the commit but before the tag, so the sweep labels it for the next release.
+        # Pull request 63 merged before the commit was made, though after the commit's author date.
+        release = {
+            "tag_name": "v1.2.0",
+            "created_at": "2026-12-15T00:38:11Z",
+            "published_at": "2026-12-15T00:44:46Z",
+        }
+        dates = {
+            "author": {"date": "2026-12-13T08:00:00Z"},
+            "committer": {"date": "2026-12-14T11:21:34Z"},
+        }
+        commit = route(r"/commits/v1\.2\.0$", {"commit": dates})
+        merged = [
+            pull(62, updated_at="2026-12-14T18:00:00Z", merged_at="2026-12-14T18:00:00Z"),
+            pull(63, updated_at="2026-12-14T09:00:00Z", merged_at="2026-12-14T09:00:00Z"),
+        ]
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule(merged=merged, latest=latest, extra=[commit])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "#### Merged since the latest release (1)\n\n| Pull request | Change | Labels now |\n"
+            f"| --- | --- | --- |\n| [#62]({PULL}/62) | Added `semver: patch`; Added `type: bug` | "
+            "`semver: patch`, `type: bug` |\n",
+            result.summary,
+        )
+        self.assertNotIn(f"[#63]({PULL}/63)", result.summary)
+        self.assertIn(
+            "- **Latest release:** `v1.2.0`, counted from its commit's date, "
+            "`2026-12-14T11:21:34Z`\n",
+            result.summary,
+        )
+
+    def test_an_unreadable_release_commit_leaves_the_merged_ones_unchecked(self):
+        # With no date for the release's commit, the job cannot tell which merged pull requests the
+        # release holds, so it warns and labels only the open ones, as with an unreadable release.
+        release = {
+            "tag_name": "v1.2.0",
+            "created_at": "2026-12-15T00:38:11Z",
+            "published_at": "2026-12-15T00:44:46Z",
+        }
+        failing = route(r"/commits/v1\.2\.0$", status=1, stderr="gh: Server Error (HTTP 502)")
+        merged = [pull(60, updated_at="2026-12-16T00:00:00Z", merged_at="2026-12-16T00:00:00Z")]
+        latest = route(r"/releases/latest$", release)
+        result = self.schedule([pull(1)], merged, latest, [failing])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Type and semver labels: checked 1 pull request, 1 changed\n\nLabeled each "
+                "open pull request by its title, the issues it closes and, for Dependabot, the "
+                "alerts it fixes. It labeled no merged pull request, since the latest release's "
+                "commit could not be read.\n"
+            )
+        )
+        self.assertIn(
+            "- **Merged since the latest release:** not checked, since the latest release's commit "
+            "could not be read\n",
+            result.summary,
+        )
+        self.assertIn(
+            "- **Latest release:** `v1.2.0`, whose commit could not be read, so no merged pull "
+            "request was labeled\n",
+            result.summary,
+        )
+        self.assertIn(
+            "#### Warnings (1)\n\n- The latest release's commit could not be read, so merged pull "
+            "requests were not labeled. The error: `gh: Server Error (HTTP 502)`\n",
+            result.summary,
+        )
+        self.assertNotIn(f"[#60]({PULL}/60)", result.summary)
+        self.assertFalse(result.called("GET", "pulls?state=closed"))
 
     def test_a_schedule_swaps_the_type_label_another_title_set(self):
         # A title changed in a run that could not write: the schedule swaps its type label.
@@ -930,7 +1186,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn(
             "#### Warnings (1)\n\n- The latest release could not be read, so merged pull requests "
-            "were not labeled.\n",
+            "were not labeled. The error: `gh: Server Error (HTTP 500)`\n",
             result.summary,
         )
 
@@ -964,7 +1220,7 @@ class TypeAndSemverLabels(unittest.TestCase):
             INHERITED="",
         )
         self.assertEqual(result.code, 0, result.log)
-        escaped = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+        escaped = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
         self.assertIn(f"- **Title:** fix: {escaped}", result.summary)
         self.assertIn(f"- **Retitled from:** {escaped}", result.summary)
         self.assertIn(f"- **Type label:** {SHOWN}", result.summary)
@@ -980,7 +1236,9 @@ class TypeAndSemverLabels(unittest.TestCase):
             "labels": {"nodes": [{"name": name} for name in names]},
         }
         closes = {"closingIssuesReferences": {"nodes": [issue]}}
-        issues = route(r"^graphql$", {"data": {"repository": {"pullRequest": closes}}})
+        issues = route(
+            r"^graphql$", {"data": {"repository": {"pullRequest": closes}}}, method="POST"
+        )
         result = self.schedule([pull(1)], extra=[issues], INHERITED="area:")
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(commands(result.log), [])
@@ -993,8 +1251,9 @@ class TypeAndSemverLabels(unittest.TestCase):
 
 
 @needs_yq
-class FailedCheckouts(unittest.TestCase):
-    """A failed checkout skips the steps that write a job's summary, so a last step writes it."""
+class FailedSetup(unittest.TestCase):
+    """A step that fails before a job's script skips the one that writes the job's summary, so a
+    last step writes it."""
 
     def test_a_failed_checkout_gives_the_size_job_its_heading(self):
         steps = steps_of("pr-size")
@@ -1009,7 +1268,7 @@ class FailedCheckouts(unittest.TestCase):
             "pull request was sized; the step's log says why.\n",
         )
 
-    def test_a_failed_checkout_gives_the_release_preview_job_its_heading(self):
+    def test_a_failed_setup_step_gives_the_release_preview_job_its_heading(self):
         steps = steps_of("release-preview")
         checkouts = [
             s.get("id") for s in steps if s.get("uses", "").startswith("actions/checkout@")
@@ -1019,15 +1278,22 @@ class FailedCheckouts(unittest.TestCase):
         self.assertEqual(
             last["if"],
             "${{ failure() && (steps.checkout.outcome == 'failure' "
-            "|| steps.script.outcome == 'failure') }}",
+            "|| steps.source.outcome == 'failure' || steps.script.outcome == 'failure') }}",
         )
-        self.assertEqual(last["env"], {"CHECKOUT": "${{ steps.checkout.outcome }}"})
-        for checkout, failed in (
-            ("failure", "Checking out the repository"),
-            ("success", "Checking out the release script"),
+        self.assertEqual(
+            last["env"],
+            {
+                "CHECKOUT": "${{ steps.checkout.outcome }}",
+                "SOURCE": "${{ steps.source.outcome }}",
+            },
+        )
+        for checkout, source, failed in (
+            ("failure", "skipped", "Checking out the repository"),
+            ("success", "failure", "Finding the commit this workflow runs from"),
+            ("success", "success", "Checking out the release script"),
         ):
-            with self.subTest(checkout=checkout):
-                result = run(last["run"], {"CHECKOUT": checkout})
+            with self.subTest(checkout=checkout, source=source):
+                result = run(last["run"], {"CHECKOUT": checkout, "SOURCE": source})
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual(
                     result.summary,
@@ -1037,57 +1303,134 @@ class FailedCheckouts(unittest.TestCase):
 
 
 @needs_yq
-class ReleasePreviewSource(unittest.TestCase):
-    """The step before the script: when it fails, the script never runs, so it writes the job's
-    summary itself."""
+class ReleasePreviewGate(unittest.TestCase):
+    """The first step, on a pull request event: a pull request that gets no note ends the job
+    there, before the full checkout and the checkout of the script, with the summary the script
+    would write."""
+
+    BRANCHES = {"development": "Development", "prerelease": "Preview", "release": "Release"}
 
     def setUp(self):
         self.script, _ = step(
-            WORKFLOW, "release-preview", "Find the commit this workflow runs from"
+            WORKFLOW, "release-preview", "End early when the pull request gets no note"
         )
 
-    def find(self, *routes):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.temp = Path(folder.name)
-        env = {"REPOSITORY": "owner/repo", "RUN_ID": "5", "RUNNER_TEMP": folder.name}
-        return run(self.script, env, routes)
+    def gate(self, base, head, repo="owner/repo", state="open", prerelease="Preview", moved=""):
+        env = {
+            "REPOSITORY": "owner/repo",
+            "NUMBER": "7",
+            "STATE": state,
+            "BASE_REF": base,
+            "HEAD_REF": head,
+            "HEAD_REPOSITORY": repo,
+            "RETARGETED_FROM": moved,
+            "DEVELOPMENT_BRANCH": "Development",
+            "PRERELEASE_BRANCH": prerelease,
+            "RELEASE_BRANCH": "Release",
+        }
+        return run(self.script, env)
 
-    def test_the_commit_found_leaves_the_summary_and_any_entry_passed_over_to_the_script(self):
-        result = self.find(route(r"actions/runs/5$", f"owner/.github {'a' * 40}\n"))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.summary, "")
-        self.assertIn("repository=owner/.github\n", result.outputs)
-        self.assertFalse((self.temp / "release-script-source").exists())
-        # The caller's own file of the same name, passed over, for the script's summary to name.
-        own, shared = f"owner/repo {'a' * 40}", f"owner/.github {'b' * 40}"
-        result = self.find(route(r"actions/runs/5$", f"{own}\n{shared}\n"))
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.summary, "")
-        self.assertEqual((self.temp / "release-script-source").read_text(), f"{shared}\n{own}\n")
+    def script_summary(self, pull, branches):
+        """The summary release-version.py writes for pull request 7 when it gets no note."""
+        report = {"repo": "owner/repo", "branches": branches, "notes": [], "others": [pull]}
+        env = {"NUMBER": "7", "GITHUB_SERVER_URL": "https://github.com"}
+        with mock.patch.dict(os.environ, env):
+            return "\n".join(rv.preview_summary(report)) + "\n"
 
-    def test_an_unreadable_run_is_its_own_failure(self):
-        result = self.find(route(r"actions/runs/5$", status=1, stderr="gh: Not Found (HTTP 404)"))
-        self.assertEqual(result.code, 1)
-        self.assertIn("gh: Not Found (HTTP 404)", result.log)
+    def test_it_ends_the_job_for_each_pull_request_the_script_gives_no_note(self):
+        cases = [
+            # base, head, head repository, state
+            ("Preview", "Development", "owner/repo", "open"),
+            ("Release", "Preview", "owner/repo", "open"),
+            ("Release", "fix/urgent", "owner/repo", "open"),
+            ("Development", "feat/x", "owner/repo", "open"),
+            ("Release", "Development", "owner/repo", "open"),
+            ("Preview", f"feat/{HOSTILE}", "owner/repo", "open"),
+            ("Preview", "Development", "fork/repo", "open"),
+            # A fork deleted since: the event names no head repository.
+            ("Release", "fix/urgent", "", "open"),
+            ("Release", "fix/urgent", "owner/repo", "closed"),
+        ]
+        for base, head, repo, state in cases:
+            with self.subTest(base=base, head=head, repo=repo, state=state):
+                result = self.gate(base, head, repo, state)
+                self.assertEqual(result.code, 0, result.log)
+                pull = {
+                    "number": 7,
+                    "state": state,
+                    "base": {"ref": base},
+                    "head": {"ref": head, "repo": {"full_name": repo} if repo else None},
+                }
+                if rv.kind_of(pull, "owner/repo", self.BRANCHES) and state == "open":
+                    self.assertEqual((result.outputs, result.summary, result.log), ("", "", ""))
+                    continue
+                self.assertEqual(result.outputs, "note=false\n")
+                self.assertEqual(result.summary, self.script_summary(pull, self.BRANCHES))
+                self.assertEqual(
+                    result.log, "#7 is no open promotion or hotfix, so it gets no version note.\n"
+                )
+
+    def test_a_base_moved_off_a_promotion_s_branch_goes_on_to_the_script(self):
+        # The script then edits a note the pull request had to say it no longer applies.
+        for moved in ("Release", "Preview"):
+            with self.subTest(moved=moved):
+                result = self.gate("Development", "fix/a", moved=moved)
+                self.assertEqual((result.code, result.outputs, result.summary), (0, "", ""))
+        # Off any other branch, or from a fork or once closed, it has no note to change.
+        for moved, repo, state in (
+            ("Experimental", "owner/repo", "open"),
+            ("Release", "fork/repo", "open"),
+            ("Release", "owner/repo", "closed"),
+        ):
+            with self.subTest(moved=moved, repo=repo, state=state):
+                result = self.gate("Development", "fix/a", repo, state, moved=moved)
+                self.assertEqual((result.code, result.outputs), (0, "note=false\n"))
+
+    def test_with_notes_off_it_ends_the_job_for_every_pull_request(self):
+        result = self.gate("Preview", "Development", prerelease="")
+        self.assertEqual((result.code, result.outputs), (0, "note=false\n"), result.log)
+        branches = {**self.BRANCHES, "prerelease": ""}
+        self.assertEqual(result.summary, self.script_summary({}, branches))
+        self.assertTrue(result.summary.startswith("### ➖ Release preview: version notes off\n"))
+
+    def test_the_development_branch_is_the_default_branch_where_the_input_is_empty(self):
+        _, env = step(WORKFLOW, "release-preview", "End early when the pull request gets no note")
         self.assertEqual(
-            result.summary,
-            "### ❌ Release preview: could not finish\n\nIt could not find the release script to "
-            "work a version out with, so no version note was written: "
-            "`The run could not be read: gh: Not Found (HTTP 404)`\n",
+            env["DEVELOPMENT_BRANCH"],
+            "${{ inputs.development-branch || github.event.repository.default_branch }}",
         )
 
-    def test_a_run_naming_two_sources_is_its_own_failure(self):
-        result = self.find(route(r"actions/runs/5$", f"{HOSTILE} a\n{HOSTILE} b\n"))
-        self.assertEqual(result.code, 1)
-        self.assertIn("::error title=Release preview::The run does not name one", result.log)
-        self.assertTrue(result.summary.startswith("### ❌ Release preview: could not finish\n"))
-        # Every entry, as the annotation lists them.
-        self.assertIn(
-            "``The run does not name one triage workflow to run the release script of: "
-            f"{HOSTILE} a, {HOSTILE} b.``",
-            result.summary,
+    def test_the_checkouts_and_the_script_wait_for_it(self):
+        steps = steps_of("release-preview")
+        self.assertEqual(
+            (steps[0]["id"], steps[0]["if"]), ("gate", "github.event_name == 'pull_request'")
         )
+        # Each step up to the script's; the last writes the summary of a failed checkout.
+        for later in steps[1:-1]:
+            with self.subTest(step=later["name"]):
+                self.assertEqual(later["if"], "steps.gate.outputs.note != 'false'")
+        self.assertEqual(steps[-2]["name"], "Write the version note")
+
+
+@needs_yq
+class ReleasePreviewOrder(unittest.TestCase):
+    def test_it_runs_after_the_labels_job_whatever_that_ended_in(self):
+        """A hotfix's note counts its semver label above its title, and a label the labels job
+        changes with this run's token starts no run, so the note waits for that job."""
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.loads(out)["jobs"]["release-preview"]
+        self.assertEqual(job["needs"], "pr-labels")
+        for event in ("pull_request", "schedule", "workflow_dispatch", "push"):
+            for status in ("success", "failure", "cancelled"):
+                with self.subTest(event=event, status=status):
+                    expected = event != "push" and status != "cancelled"
+                    github = Context(event_name=event)
+                    self.assertEqual(runs(job["if"], github, status=status), expected)
 
 
 if __name__ == "__main__":

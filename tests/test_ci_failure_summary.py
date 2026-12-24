@@ -11,6 +11,7 @@ SHA = "c" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
     "RUN_ID": "1",
+    "RUN_NUMBER": "41",
     "RUN_ATTEMPT": "1",
     "CHECK_RUN_ID": "7",
     "WORKFLOW": "📤 Push",
@@ -22,6 +23,8 @@ ENV = {
 }
 TITLE = "📤 Push is failing on Development"
 ISSUE_5 = "[#5](https://github.com/owner/repo/issues/5)"
+# The open issue that tracks the failure, opened by the account the run's token acts as.
+TRACKING = {"number": 5, "title": TITLE, "user": {"login": "github-actions[bot]", "type": "Bot"}}
 
 
 def job(name, conclusion, check_run=1, status="completed"):
@@ -126,17 +129,16 @@ class CIFailureSummary(unittest.TestCase):
         )
 
     def test_a_later_failure_adds_the_run_to_the_open_issue(self):
-        result = self.track(routes(FAILED, issues=[{"number": 5, "title": TITLE}]))
+        result = self.track(routes(FAILED, issues=[TRACKING]))
         self.assertTrue(result.called("POST", "issues/5/comments"))
         self.assertIn(f"Added this run to {ISSUE_5}, which tracks the failure.", result.summary)
 
     def test_a_rerun_says_the_issue_names_it_already(self):
         run_link = {
-            "body": "It failed again, in [this run](https://github.com/owner/repo/actions/runs/1)."
+            "body": "It failed again, in [this run](https://github.com/owner/repo/actions/runs/1).",
+            "user": TRACKING["user"],
         }
-        result = self.track(
-            routes(FAILED[:1], issues=[{"number": 5, "title": TITLE}], comments=[run_link])
-        )
+        result = self.track(routes(FAILED[:1], issues=[TRACKING], comments=[run_link]))
         self.assertFalse(result.called("POST", "issues/5/comments"))
         self.assertTrue(
             result.summary.startswith("### ⚠️ CI failure: 1 failed job on `Development`\n")
@@ -147,10 +149,35 @@ class CIFailureSummary(unittest.TestCase):
         )
 
     def test_a_passing_run_closes_the_issue(self):
-        result = self.track(routes(PASSED, issues=[{"number": 5, "title": TITLE}]))
+        result = self.track(routes(PASSED, issues=[TRACKING]))
         self.assertTrue(result.called("PATCH", "issues/5"))
         self.assertTrue(result.summary.startswith("### ✅ CI failure: `Development` passes\n"))
         self.assertIn(f"Closed {ISSUE_5}, since the branch passes again.", result.summary)
+
+    def test_a_pass_only_on_a_rerun_leaves_the_issue_open_and_says_why(self):
+        failure = {
+            "body": (
+                f"It failed again at {SHA}, in "
+                "[this run](https://github.com/owner/repo/actions/runs/1)."
+            ),
+            "user": TRACKING["user"],
+        }
+        found = [
+            route(r"actions/runs/1/attempts/2/jobs", [{"jobs": [*PASSED, ITSELF]}]),
+            *routes(PASSED, issues=[TRACKING], comments=[failure]),
+        ]
+        result = self.track(found, RUN_ATTEMPT="2")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("PATCH", "issues/5"))
+        self.assertTrue(
+            result.summary.startswith("### 🔁 CI failure: `Development` passes only on a re-run\n")
+        )
+        self.assertIn(
+            f"Left {ISSUE_5} open: `Development` failed at this commit before, and passes only on "
+            "attempt 2 of this run, so a check may be flaky.",
+            result.summary,
+        )
+        self.assertIn("- **Run attempt:** 2", result.summary)
 
     def test_a_passing_run_with_nothing_open_says_so(self):
         result = self.track(routes(PASSED))
@@ -160,8 +187,8 @@ class CIFailureSummary(unittest.TestCase):
         )
 
     def test_an_unfinished_job_leaves_the_issue_and_says_which(self):
-        jobs = [*PASSED, job("content-checks / Merge conflict", "cancelled")]
-        result = self.track(routes(jobs, issues=[{"number": 5, "title": TITLE}]))
+        jobs = [*PASSED, job("content-checks / Merge conflict", None, status="in_progress")]
+        result = self.track(routes(jobs, issues=[TRACKING]))
         self.assertEqual(result.code, 0, result.log)
         self.assertFalse(result.called("POST", "issues/5/comments"))
         self.assertTrue(result.summary.startswith("### ⏸️ CI failure: left as it is\n"))
@@ -170,7 +197,19 @@ class CIFailureSummary(unittest.TestCase):
             "finish, so this run cannot tell whether `Development` passes.",
             result.summary,
         )
-        self.assertIn("| `content-checks / Merge conflict` | `cancelled` |", result.summary)
+        self.assertIn("| `content-checks / Merge conflict` | `in_progress` |", result.summary)
+
+    def test_a_job_past_its_time_limit_counts_as_failed_and_shows_as_cancelled(self):
+        # GitHub ends a job that runs past its time limit as cancelled.
+        jobs = [*PASSED, job("test / Unit tests", "cancelled")]
+        for has_issues in (True, False):
+            with self.subTest(has_issues=has_issues):
+                result = self.track(routes(jobs, has_issues=has_issues))
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith("### ⚠️ CI failure: 1 failed job on `Development`\n")
+                )
+                self.assertIn("| `test / Unit tests` | `cancelled` |", result.summary)
 
     def test_a_failed_job_is_tracked_even_when_another_was_cancelled(self):
         # A fail-fast matrix cancels the rest once one leg fails: the failure still counts.
@@ -231,7 +270,7 @@ class CIFailureSummary(unittest.TestCase):
         self.assertIsNone(re.search(r"^::error", result.log, re.M), result.log)
 
     def test_issues_turned_off_and_an_unfinished_job_cannot_tell_whether_the_branch_passes(self):
-        jobs = [*PASSED, job("content-checks / Merge conflict", "cancelled")]
+        jobs = [*PASSED, job("content-checks / Merge conflict", None, status="in_progress")]
         result = self.track(routes(jobs, has_issues=False))
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(

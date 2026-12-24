@@ -2,8 +2,10 @@
 request, run as the workflow runs it, with a fake gh that serves one open pull request and records
 the description it writes."""
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "daily-upkeep.yml"
+TRIAGE = ROOT / ".github" / "workflows" / "pull-request-triage.yml"
 TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 
 FAKE_GH = textwrap.dedent(
@@ -157,7 +160,12 @@ class Summary(BotRun):
     def test_one_commit_is_counted_listed_and_marked_as_the_place_to_start(self):
         text = self.summary([bump("actions/checkout", "4.1.0", "4.2.0")])
         opening, bullet, left = text.split("\n\n")
-        self.assertTrue(opening.startswith("Dependabot opened it to keep a dependency current"))
+        # Neither a schedule nor an alert is named: the job cannot tell a security update from a
+        # version update, and only the second keeps a schedule.
+        why = (
+            "Dependabot opened it to keep a dependency current, as Dependency Management sets out."
+        )
+        self.assertTrue(flat(opening).startswith(f"{why} Bumps actions/checkout"), opening)
         self.assertTrue(opening.endswith("One commit:"), opening)
         self.assertEqual(
             " ".join(bullet.split()),
@@ -174,7 +182,7 @@ class Summary(BotRun):
             [bump("actions/checkout", "4.1.0", "4.2.0"), bump("actions/stale", "9.0.0", "9.1.0")]
         )
         opening, bullets, _ = text.split("\n\n")
-        self.assertTrue(opening.endswith("Two commits:"), opening)
+        self.assertTrue(flat(opening).endswith("Two commits:"), opening)
         items = [" ".join(b.split()) for b in bullets.split("\n- ")]
         self.assertEqual(len(items), 2)
         self.assertIn("actions/checkout", items[0])
@@ -207,6 +215,36 @@ class Summary(BotRun):
         left = "Left out: whatever some-bot leaves out, which this workflow cannot see."
         self.assertIn(left, text)
 
+    def test_a_group_of_five_updates_reads_as_sentences(self):
+        # From five updates on, Dependabot ends its first line with a colon and puts a table under
+        # it, in the description and in the commit alike.
+        said = (
+            "Bumps the npm group with 5 updates:\n\n"
+            "| Package | From | To |\n| --- | --- | --- |\n| [a](https://a.example) | `1` | `2` |"
+        )
+        title = "build(deps): bump the npm group with 5 updates"
+        text = flat(self.summary([commit(f"{title}\n\n{said}")], title=title, body=said))
+        self.assertIn("sets out. Bumps the npm group with 5 updates. It changes ", text)
+        self.assertIn(
+            "- `build(deps)` bumps the npm group with 5 updates. Start the review here.", text
+        )
+
+    def test_a_title_keeps_the_mark_its_first_word_starts_with(self):
+        # With no description, the opening paragraph takes the title, without the emoji it leads
+        # with.
+        for words, shown in (
+            ("📦 .nvmrc to v22", ".nvmrc to v22."),
+            ("@types/node to 20", "@types/node to 20."),
+            ("[core] bump a", "[core] bump a."),
+            ("📦 bump a", "Bump a."),
+            ("#️⃣ bump a", "Bump a."),
+            ("ℹ️ bump a", "Bump a."),
+        ):
+            with self.subTest(words):
+                title = f"build(deps): {words}"
+                text = flat(self.summary([commit(title)], title=title, body=""))
+                self.assertIn(f"as Dependency Management sets out. {shown} It changes", text)
+
     def test_bullets_wrap_at_72_with_a_hanging_indent(self):
         text = self.summary([bump("actions/" + "long-name-" * 5 + "x", "1.0.0", "2.0.0")])
         bullet = text.split("\n\n")[1]
@@ -226,32 +264,34 @@ class Validation(BotRun):
     def validation(self, **kwargs):
         return self.section("✅ Validation", [bump("actions/checkout", "4.1.0", "4.2.0")], **kwargs)
 
-    def test_it_names_the_checks_in_a_table_and_leaves_their_results_to_the_checks_list(self):
+    def test_it_names_the_checks_in_a_list_and_leaves_their_results_to_the_checks_list(self):
         text = self.validation(checks=("lint", "test"))
         self.assertEqual(
             text,
             "These checks run against it on this pull request, and its checks list\n"
             "shows each result.\n\n"
-            "| Check | Result | Ran on |\n"
-            "| :--- | :--- | :--- |\n"
-            "| `lint` | Pending: its checks list shows the result | ffffffffffff |\n"
-            "| `test` | Pending: its checks list shows the result | ffffffffffff |\n\n"
+            "- Pending on `ffffffffffff`: `lint`, its checks list shows the result\n"
+            "- Pending on `ffffffffffff`: `test`, its checks list shows the result\n\n"
             "Dependabot's notes below hold its release notes.\n\n"
             "Not verified: whatever these checks do not cover. Dependabot reports no test of its "
             "own, so the reviewer judges the rest from the diff.",
         )
 
-    def test_a_pipe_in_a_check_s_name_stays_in_its_cell(self):
-        text = self.validation(checks=("test (a | b)",))
-        self.assertIn("This check runs against it", text)
+    def test_a_check_s_name_is_written_as_it_is(self):
+        # A list item needs no escaping, so a '|' or a backtick in a name stays as written.
+        text = self.validation(checks=("test (a | b)", "a `b` c"))
+        self.assertIn("These checks run against it", text)
         self.assertIn(
-            "| `test (a \\| b)` | Pending: its checks list shows the result | ffffffffffff |", text
+            "- Pending on `ffffffffffff`: `test (a | b)`, its checks list shows the result\n", text
+        )
+        self.assertIn(
+            "- Pending on `ffffffffffff`: ``a `b` c``, its checks list shows the result\n", text
         )
 
     def test_with_no_check_all_of_it_is_unverified(self):
         text = self.validation(checks=())
         self.assertTrue(text.startswith("No check ran on it within an hour"), text)
-        self.assertIn("| Checks | Not run: none started within an hour | ffffffffffff |", text)
+        self.assertIn("\n\n- Not run: its checks, none started within an hour\n\n", text)
         self.assertTrue(
             text.endswith("\n\nNot verified: all of it, since no check ran on it."), text
         )
@@ -264,16 +304,18 @@ class Validation(BotRun):
     def test_what_it_writes_passes_the_validation_check(self):
         # Conventional commits reads the description the job writes, so its layout must pass.
         lint, _ = step(
-            "pull-request-checks.yml", "commit-lint", "Check the title, description and commits"
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
         )
         commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
-        for checks in (("lint", "test (a | b)"), ()):
+        for checks in (("lint", "test (a | b)", "a `b` c: d"), ()):
             with self.subTest(checks=checks):
                 self.validation(checks=checks)
                 result = run(lint, {**LINT, "COMMITS": "1", "BODY": self.written}, commits)
                 self.assertEqual(result.code, 0, result.log)
                 self.assertIn("- **Description:** passes\n", result.summary)
-                self.assertNotIn("Validation", result.log)
+                self.assertNotIn("::", result.log)
 
 
 @needs_yq
@@ -292,6 +334,53 @@ class RiskAndRollback(BotRun):
             "workflows did while it was merged. Dependabot may open the update again",
             text,
         )
+
+    def test_a_dependency_in_a_file_it_does_not_know_is_still_called_out(self):
+        title = "build(deps): bump a from 4.1.0 to 4.2.0"
+        text = self.risk(title, file="gradle/libs.versions.toml")
+        self.assertIn(
+            "- It changes a dependency, in a file this workflow does not know by name.", text
+        )
+        self.assertNotIn("changes no file this workflow knows", text)
+        # A change that is no dependency update keeps the plain sentence.
+        text = self.risk("docs: fix a typo", login="some-bot[bot]", file="README.md")
+        self.assertIn(
+            "- It changes no file this workflow knows as a dependency, workflow, ownership or "
+            "secret file.",
+            text,
+        )
+
+    def test_it_knows_each_lockfile_size_label_leaves_out_and_each_pin(self):
+        known = next(
+            re.compile(ast.literal_eval(node.value.args[0]))
+            for node in ast.walk(ast.parse(script()))
+            if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", "") == "dependency_files"
+        )
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(TRIAGE)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        lockfiles = json.loads(out)["on"]["workflow_call"]["inputs"]["lockfiles"]["default"].split()
+        self.assertIn("package-lock.json", lockfiles)
+        pins = [
+            "Dockerfile",
+            "Containerfile",
+            "app.Containerfile",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".devcontainer/devcontainer-lock.json",
+            ".devcontainer-lock.json",
+        ]
+        for name in lockfiles + pins:
+            with self.subTest(name):
+                self.assertRegex(name, known)
+        # Each also holds settings that are no dependency, and a bot may change those alone.
+        for name in (".devcontainer/devcontainer.json", "deno.json", "flake.nix"):
+            with self.subTest(name):
+                self.assertNotRegex(name, known)
 
     def test_a_minor_update_is_not_called_safe_outright(self):
         text = self.risk("build(deps): bump a from 4.1.0 to 4.2.0", file="package.json")
@@ -330,8 +419,9 @@ class RiskAndRollback(BotRun):
 
 ABOVE = "A note from a person, above the layout."
 BELOW = "A note from a person, below the layout."
-START = "<!-- Laid out by the Bot Pull Requests workflow at "
+START = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
 END = "<!-- End of the Bot Pull Requests layout."
+NOTES = "<!-- The bot's own notes."
 # A refusal from GitHub, on two lines, so the warning that names it has a break to escape.
 REFUSAL = "gh: Validation Failed (HTTP 422)\nbody is too long (maximum is 65536 characters)\n"
 # What gh says when the token may not write pull requests.
@@ -404,13 +494,11 @@ class LaidOutAgain(unittest.TestCase):
         self.assertTrue(result.called("GET", "--paginate"), result.calls)
         text = written(result, 5)
         self.assertIn(
-            "| `check 000` | Pending: its checks list shows the result | aaaaaaaaaaaa |", text
+            "\n- Pending on `aaaaaaaaaaaa`: `check 000`, its checks list shows the result\n", text
         )
-        self.assertIn("| `on the second page` | Pending: ", text)
-        # A row for each: 99 on the first page but its own, and two more. Its own would make 102.
-        self.assertEqual(
-            text.count("| Pending: its checks list shows the result | aaaaaaaaaaaa |"), 101
-        )
+        self.assertIn("\n- Pending on `aaaaaaaaaaaa`: `on the second page`, ", text)
+        # A line for each: 99 on the first page but its own, and two more. Its own would make 102.
+        self.assertEqual(text.count("\n- Pending on `aaaaaaaaaaaa`: "), 101)
         self.assertNotIn("upkeep / Bot pull requests", text)
 
     def test_new_commits_keep_what_a_person_wrote_above_and_below_the_layout(self):
@@ -441,6 +529,116 @@ class LaidOutAgain(unittest.TestCase):
         self.assertNotIn("The old summary.", again)
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
+
+    def test_a_description_that_leaves_out_only_footers_is_the_bot_s_own(self):
+        # The template says to delete Footers when it holds no line, and no other section.
+        sections = ("📝 Summary", "🔗 Linked Work", "✅ Validation", "💥 Risk & Rollback")
+        filled = "\n\n".join(f"## {section}\n\nThe agent's own words." for section in sections)
+        short = filled.split("\n\n## 💥")[0]
+        result = self.lay_out(
+            dependabot_pull(5, filled, "a" * 64), dependabot_pull(6, short, "b" * 64)
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: its bot filled in the template itself, so it stays.", result.log)
+        self.assertIsNotNone(written(result, 6))
+
+    def test_a_layout_at_its_head_commit_stays(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        result = self.lay_out(dependabot_pull(5, first, "a" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: laid out already at aaaaaaaaaaaa, so it stays.", result.log)
+
+    def test_a_layout_from_before_the_validation_list_is_laid_out_again(self):
+        # Laid out at its head commit, but with the checks as bullets, as before the table, or
+        # in a table, as before the list.
+        bullets = (
+            "- This check runs against it on this pull request, and its checks list shows each "
+            "result: `lint`."
+        )
+        table = (
+            "| Check | Result | Ran on |\n| :--- | :--- | :--- |\n"
+            "| `lint` | Pending: its checks list shows the result | aaaaaaaaaaaa |"
+        )
+        lint, _ = step(
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
+        )
+        commits = [route(r"/pulls/7/commits", listed_commits(("e" * 64, "feat(a): ✅ b\n\nWhy.")))]
+        for evidence in (bullets, table):
+            with self.subTest(evidence=evidence):
+                old = (
+                    f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nBumps it.\n\n"
+                    f"## ✅ Validation\n\n{evidence}\n\n"
+                    "Not verified: whatever these checks do not cover.\n\n"
+                    "## 💥 Risk & Rollback\n\n- It takes effect when it merges.\n\n"
+                    f"<details>\n<summary>Dependabot's notes</summary>\n\n{DEPENDABOT_BODY}\n\n"
+                    "</details>\n"
+                )
+                result = self.lay_out(dependabot_pull(5, old, "a" * 64))
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn(
+                    "#5: its Validation section is not a list, so it is laid out again.",
+                    result.log,
+                )
+                again = written(result, 5)
+                self.assertTrue(again.startswith(f"{START}{'a' * 64}. -->"), again[:200])
+                self.assertIn(
+                    "\n- Pending on `aaaaaaaaaaaa`: `lint`, its checks list shows the result\n",
+                    again,
+                )
+                self.assertNotIn("- This check runs", again)
+                self.assertNotIn("| Check |", again)
+                self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+                checked = run(lint, {**LINT, "COMMITS": "1", "BODY": old}, commits)
+                self.assertEqual(checked.code, 1, checked.log)
+                # The new layout passes with no warning.
+                checked = run(lint, {**LINT, "COMMITS": "1", "BODY": again}, commits)
+                self.assertEqual(checked.code, 0, checked.log)
+                self.assertNotIn("::", checked.log)
+
+    def test_the_notes_are_found_by_their_comment_whatever_the_fold_s_summary_says(self):
+        first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)
+        self.assertIn(f"<summary>Dependabot's notes</summary>\n\n{NOTES}", first)
+        # The fold names the bot otherwise, as a person or a later release may write it.
+        edited = first.replace("Dependabot's notes</summary>", "dependabot[bot]'s notes</summary>")
+        result = self.lay_out(dependabot_pull(5, edited, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'b' * 64}. -->"), again[:200])
+        self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
+        self.assertEqual(again.count(NOTES), 1)
+
+    def test_notes_that_cannot_be_found_leave_the_description_as_it_is(self):
+        # A layout from before the comment, whose fold no longer names the bot as the job does.
+        old = (
+            f"{START}{'a' * 64}. -->\n\n## 📝 Summary\n\nThe old summary.\n\n"
+            f"<details>\n<summary>Notes</summary>\n\n{DEPENDABOT_BODY}\n\n</details>\n"
+        )
+        result = self.lay_out(
+            dependabot_pull(5, old, "b" * 64), dependabot_pull(6, DEPENDABOT_BODY, "c" * 64)
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5), "it was laid out again without the bot's notes")
+        self.assertIn(
+            "::warning title=Bot pull requests::#5 was not laid out again: the bot's notes cannot "
+            "be found, since its fold holds neither the comment that opens them nor the summary "
+            "'Dependabot's notes'.",
+            result.log,
+        )
+        self.assertIsNotNone(written(result, 6))
+
+    def test_a_layout_with_no_notes_is_laid_out_again(self):
+        # A bot that writes no description gets no fold, so there are no notes to find.
+        first = written(self.lay_out(dependabot_pull(5, "", "a" * 64)), 5)
+        self.assertNotIn("<details>", first)
+        result = self.lay_out(dependabot_pull(5, first, "b" * 64))
+        self.assertEqual(result.code, 0, result.log)
+        again = written(result, 5)
+        self.assertTrue(again.startswith(f"{START}{'b' * 64}. -->"), again[:200])
+        self.assertNotIn("<details>", again)
 
     def test_notes_too_long_for_github_are_cut_at_a_line_to_fit(self):
         # Notes the bot could write, under GitHub's limit alone but over it with the layout.

@@ -35,15 +35,16 @@ on:
         type: boolean
         required: false
         default: false
-      labels:
+      size-labels:
         description: >-
           The five size labels from smallest to largest, comma-separated. Each must already exist
-          in the repository.
+          in the repository. Any other count, empty included, fails the job.
         type: string
         required: false
         default: 'size: extra small, size: small, size: medium, size: large, size: extra large'
       lockfiles:
-        description: Newline-separated file names left out of the count wherever they sit.
+        description: >-
+          Newline-separated file names left out of the count wherever they sit. Empty for none.
         type: string
         required: false
         default: |-
@@ -73,14 +74,15 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions, which are not sized and take
-          only promotion-label.
+          only promotion-label. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
       type-labels:
         description: >-
           Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
-          none.
+          none, and empty adds none for any title. A Dependabot fix of an alert takes the label
+          security pairs with, or type: security if security is left out.
         type: string
         required: false
         default: |-
@@ -99,12 +101,15 @@ on:
       no-release-types:
         description: >-
           Comma-separated title types that change nothing that ships, so take 'semver: none'.
+          Release preview counts a commit with one, and no 'semver:' label, as no step, as
+          Release's input of this name does. Pass both the same list. Empty for none.
         type: string
         required: false
         default: docs, test, ci
       promotion-label:
         description: >-
-          The one label a promotion takes, which the release notes leave out. Empty for none.
+          The one label a promotion or a back-merge takes, which the release notes leave out.
+          Discussion Posts knows one by 'type: release' alone. Empty for none.
         type: string
         required: false
         default: 'type: release'
@@ -145,7 +150,7 @@ on:
         default: ''
     outputs:
       size-label:
-        description: On a pull request event, the size label its counted lines call for; empty for a promotion and on other events.
+        description: On a pull request event, the size label its counted lines call for; empty for a promotion or a back-merge and on other events.
         value: ${{ jobs.pr-size.outputs.size-label }}
 
 permissions: {}
@@ -187,15 +192,26 @@ jobs:
           LARGE_AT: ${{ inputs.large-at }}
           EXTRA_LARGE_ABOVE: ${{ inputs.extra-large-above }}
           FAIL_ON_EXTRA_LARGE: ${{ inputs.fail-on-extra-large }}
-          LABELS: ${{ inputs.labels }}
+          LABELS: ${{ inputs.size-labels }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, secrets, subprocess, sys, urllib.parse
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
           lockfiles = {l.strip() for l in os.environ["LOCKFILES"].splitlines() if l.strip()}
+          # Each line is one name, so a comma most likely joins two, which as one line match no
+          # file. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for line in os.environ["LOCKFILES"].splitlines():
+              if "," in line:
+                  shown = line.strip().replace("%", "%25")
+                  print(f"::warning title=Pull request size::The lockfiles line '{shown}' holds a comma, but each line is one file name. Write one file name a line.")
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries changes already reviewed, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           labels = [l.strip() for l in os.environ["LABELS"].split(",")]
           rows = []  # each pull request a scheduled run sized, for the summary
           why_left_out = {"lockfile": "lockfile", "generated": "marked `linguist-generated`", "deleted": "deleted whole"}
@@ -242,8 +258,8 @@ jobs:
                   out.write("\n".join(lines) + "\n")
 
           if len(labels) != 5:
-              print("::error title=Pull request size::labels must name exactly five labels.")
-              summary("❌", "could not finish", f"The {code('labels')} input must name exactly five size labels, smallest to largest, "
+              print("::error title=Pull request size::size-labels must name exactly five labels.")
+              summary("❌", "could not finish", f"The {code('size-labels')} input must name exactly five size labels, smallest to largest, "
                       f"but it names {len(labels)}: {', '.join(code(l) for l in labels)}.")
               sys.exit(1)
           bounds = [int(float(os.environ[k])) for k in ("SMALL_AT", "MEDIUM_AT", "LARGE_AT", "EXTRA_LARGE_ABOVE")]
@@ -352,8 +368,20 @@ jobs:
 
           existing = {}
           def exists(label):
+              """Whether the label exists here. Only a 404 says it does not: any other failure, such
+              as a brief outage, stops the job, rather than pass with the size label left off."""
               if label not in existing:
-                  existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", check=False).returncode == 0
+                  path = f"repos/{repo}/labels/{quote(label)}"
+                  r = gh(path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      error = r.stderr.strip() or f"exit code {r.returncode}"
+                      # The annotation names the call on the one line a workflow command takes, with %
+                      # escaped, since the runner turns %25 back into %.
+                      shown = " ".join(f"GET {path} failed: {error}".split()).replace("%", "%25")
+                      print(f"::error title=Pull request size::The call {shown}")
+                      failed(f"GET {path}", error)
+                      sys.exit(1)
+                  existing[label] = r.returncode == 0
               return existing[label]
 
           def apply(number, current, wanted):
@@ -389,13 +417,19 @@ jobs:
               return done + (f"; {', '.join(code(l) for l in gone)} {'was' if len(gone) == 1 else 'were'} already gone" if gone else "")
 
           if os.environ["EVENT"] == "pull_request":
-              number = int(os.environ["NUMBER"])
-              if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
-                  print(f"A promotion from {os.environ['HEAD_REF']} carries changes already reviewed, so it is not sized.")
+              number, head = int(os.environ["NUMBER"]), os.environ["HEAD_REF"]
+              kind = "promotion" if head in long_lived else "back-merge" if back_merge.fullmatch(head) else None
+              if kind and os.environ["HEAD_REPOSITORY"] == repo:
+                  print(f"A {kind} from {head} carries changes already reviewed, so it is not sized.")
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
                       o.write("label=\n")
-                  summary("➖", "promotion, not sized", f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a long-lived branch "
-                          "of this repository, so it is a promotion, which carries changes already reviewed: it is not sized.")
+                  if kind == "promotion":
+                      lead = (f"{link(number)} comes from {code(head)}, a long-lived branch of this repository, so it is a "
+                              "promotion, which carries changes already reviewed: it is not sized.")
+                  else:
+                      lead = (f"{link(number)} comes from {code(head)}, a back-merge branch of this repository, which brings "
+                              "the release branch's changes, already reviewed, back down: it is not sized.")
+                  summary("➖", f"{kind}, not sized", lead)
                   sys.exit(0)
               counted, files, left_out, index, _ = measure(number)
               facts = [("Pull request", link(number)),
@@ -428,11 +462,13 @@ jobs:
               print("This repository has pull requests turned off, so there are none to size.")
               summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to size.")
           else:
-              promotions, unfetched = [], []
+              promotions, back_merges, unfetched = [], [], []
               for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
-                  if pr["head"]["ref"] in long_lived and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
-                      logged(f"#{pr['number']}: a promotion from {pr['head']['ref']}, not sized.")
-                      promotions.append(pr["number"])
+                  ref = pr["head"]["ref"]
+                  kind = "promotion" if ref in long_lived else "back-merge" if back_merge.fullmatch(ref) else None
+                  if kind and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                      logged(f"#{pr['number']}: a {kind} from {ref}, not sized.")
+                      (promotions if kind == "promotion" else back_merges).append(pr["number"])
                       continue
                   counted, _, left_out, index, fell_back = measure(pr["number"], pr["head"]["sha"])
                   if fell_back:
@@ -444,8 +480,9 @@ jobs:
                   logged(f"#{pr['number']}: {counted} counted lines, {left} left out, {labels[index]}"
                          f"{' (missing here)' if missing else ' (added)' if added else ''}; removed {', '.join(removed) or 'none'}"
                          f"{'; already gone: ' + ', '.join(gone) if gone else ''}.")
-              skipped = ("; promotions, not sized: " + ", ".join(link(n) for n in promotions[:50])
-                         + (f" and {len(promotions) - 50} more" if len(promotions) > 50 else "")) if promotions else ""
+              skipped = "".join(f"; {kinds}, not sized: " + ", ".join(link(n) for n in found[:50])
+                                + (f" and {len(found) - 50} more" if len(found) > 50 else "")
+                                for kinds, found in (("promotions", promotions), ("back-merges", back_merges)) if found)
               changed = sum(1 for r in rows if r["changed"])
               missing = any(r["missing"] for r in rows)
               facts = [("Open pull requests", f"{len(rows)} sized, {changed} relabeled{skipped}"), ("Thresholds", thresholds)]
@@ -456,12 +493,13 @@ jobs:
                   facts.append(("Not fetched", f"{shown}: neither {its} merge{plural} nor {its} head{plural} could be fetched, so the "
                                                f"checkout's {code('.gitattributes')} said which of {its} files are generated"))
               if not rows:
-                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not promotions
-                          else "Every open pull request is a promotion, which carries changes already reviewed, so none is sized.", facts)
+                  every = " or ".join(name for name, found in (("a promotion", promotions), ("a back-merge", back_merges)) if found)
+                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not every
+                          else f"Every open pull request is {every}, which carries changes already reviewed, so none is sized.", facts)
               else:
                   summary("⚠️" if missing else "✅", f"sized {len(rows)} open {'pull request' if len(rows) == 1 else 'pull requests'}, "
                           f"{changed} relabeled{', a label missing' if missing else ''}",
-                          f"Sized every open pull request but promotions by the lines a person reads: {counting}.", facts)
+                          f"Sized every open pull request but promotions and back-merges by the lines a person reads: {counting}.", facts)
           PY
 
       - name: Summarize a failed checkout
@@ -498,6 +536,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
           BODY: ${{ github.event.pull_request.body }}
           TYPE_LABELS: ${{ inputs.type-labels }}
           NO_RELEASE: ${{ inputs.no-release-types }}
@@ -507,7 +546,7 @@ jobs:
           SHIPPED: ${{ inputs.shipped-paths }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import datetime, fnmatch, json, os, re, secrets, subprocess, sys, urllib.parse
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -519,6 +558,10 @@ jobs:
                   type_labels[key.strip()] = value.strip()
           no_release = {t.strip() for t in os.environ["NO_RELEASE"].split(",") if t.strip()}
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries pull requests already labeled, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           promotion_label = os.environ["PROMOTION_LABEL"].strip()
           inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
           shipped = [p.strip() for p in os.environ["SHIPPED"].splitlines() if p.strip()]
@@ -530,6 +573,7 @@ jobs:
           rows = {"open": [], "merged": []}  # each pull request a scheduled run labeled, for the summary
           unread_issues = set()  # the pull requests whose closing issues could not be read
           unread_files = set()  # the pull requests whose changed files could not be read
+          unread_commits = set()  # the pull requests whose commits could not be read
 
           def code(value):
               """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
@@ -540,7 +584,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -584,8 +628,13 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
-          def warn(message, shown):
-              """Prints a warning for the log, and keeps it for the summary as shown says it."""
+          def warn(message, shown, call=None):
+              """Prints a warning for the log, and keeps it for the summary as shown says it. The error
+              of the call that failed, if one did, ends both, so a reader sees the cause."""
+              if call:
+                  error = " ".join(call.stderr.split())[:300] or f"exit code {call.returncode}"
+                  message += " The error: " + error.replace("%", "%25")
+                  shown += f" The error: {code(error)}"
               print(f"::warning title=Pull request labels::{message}")
               warnings.append(shown)
 
@@ -608,8 +657,20 @@ jobs:
 
           existing = {}
           def exists(label):
+              """Whether the label exists here. Only a 404 says it does not: any other failure, such
+              as a brief outage, stops the job, rather than pass with the label left off."""
               if label not in existing:
-                  existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", check=False).returncode == 0
+                  path = f"repos/{repo}/labels/{quote(label)}"
+                  r = gh(path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      error = r.stderr.strip() or f"exit code {r.returncode}"
+                      # The annotation names the call on the one line a workflow command takes, with %
+                      # escaped, since the runner turns %25 back into %.
+                      shown = " ".join(f"GET {path} failed: {error}".split()).replace("%", "%25")
+                      print(f"::error title=Pull request labels::The call {shown}")
+                      failed(f"GET {path}", error)
+                      sys.exit(1)
+                  existing[label] = r.returncode == 0
               return existing[label]
 
           def ships(number):
@@ -619,12 +680,82 @@ jobs:
               if r.returncode:
                   # One unreadable list must not end a sweep over every open pull request.
                   warn(f"The files #{number} changes could not be read, so it is taken to ship one.",
-                       f"The files {link(number)} changes could not be read, so it is taken to ship one.")
+                       f"The files {link(number)} changes could not be read, so it is taken to ship one.", r)
                   unread_files.add(str(number))
                   return True
               pages = json.loads(r.stdout)
               paths = {f[key] for page in pages for f in page for key in ("filename", "previous_filename") if f.get(key)}
               return any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in shipped)
+
+          # The description rule: how a pull request's description reads, as GitHub shows it.
+          # pull-request-checks.yml, pull-request-triage.yml and workflow-interface.py each hold this block
+          # word for word, since no step of theirs can import a shared file, and test_workflow_interface.py
+          # fails when a copy differs.
+          FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+          def description_lines(body):
+              """BODY's lines as GitHub shows them, each with whether it sits in a code fence, the fence's
+              own lines included. An HTML comment is taken out. A '<!--' its line does not close hides all
+              up to the next '-->', or all that follows when none comes, where GitHub hides it: when it
+              starts its line, after up to three spaces, or when a later line of its paragraph closes it.
+              Any other is text, and so is a '<!--' in a code fence. No '<!--' reads ahead for its '-->',
+              so a body of many of them stays quick."""
+              raw = body.replace("\r\n", "\n").split("\n")
+              # For each line, the next line from it on that holds '-->', and the next blank one, read once
+              # from the end.
+              closer, blank = [len(raw)] * (len(raw) + 1), [len(raw)] * (len(raw) + 1)
+              for i in range(len(raw) - 1, -1, -1):
+                  closer[i] = i if "-->" in raw[i] else closer[i + 1]
+                  blank[i] = i if not raw[i].strip() else blank[i + 1]
+              lines, fence, hidden = [], "", False
+              for i, line in enumerate(raw):
+                  at = 0
+                  if hidden:
+                      # The comment runs to the first '-->', and the rest of that line shows.
+                      end = line.find("-->")
+                      if end < 0:
+                          continue
+                      at, hidden = end + 3, False
+                  else:
+                      m = FENCE.match(line)
+                      if m and not fence and m.group(1)[0] == "`" and "`" in line[m.end() :]:
+                          # A backtick fence's info string holds no backtick, so this line opens none.
+                          m = None
+                      if fence or m:
+                          # A fence ends at a line of its own mark alone, at least as long as the opening,
+                          # though spaces or tabs may follow it.
+                          if not fence:
+                              fence = m.group(1)
+                          elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                              if not line.strip(" \t`~"):
+                                  fence = ""
+                          lines.append((line, True))
+                          continue
+                  kept = []
+                  while (start := line.find("<!--", at)) >= 0:
+                      kept.append(line[at:start])
+                      end = line.find("-->", start + 4)
+                      if end >= 0:
+                          at = end + 3
+                          continue
+                      # Unclosed on its line, it is a comment where it starts the line or its paragraph
+                      # closes it, and text anywhere else.
+                      at = start
+                      if (start <= 3 and not line[:start].strip(" ")) or closer[i + 1] < blank[i + 1]:
+                          hidden, at = True, len(line)
+                      break
+                  lines.append(("".join(kept) + line[at:], False))
+              return lines
+
+
+          def description_text(body):
+              """BODY's text as description_lines() gives it, less the lines in a code fence: the text a
+              line such as a 'BREAKING CHANGE:' footer is looked for in."""
+              return "\n".join(line for line, fenced in description_lines(body) if not fenced)
+
+
+          # End of the description rule.
 
           def plan(title, body, current, old_title="", extra=frozenset(), number=None):
               """The labels a pull request's title and closed issues call for, the ones to add and
@@ -633,8 +764,8 @@ jobs:
               if not m:
                   return None
               kind = m.group("type")
-              body = (body or "").replace("\r\n", "\n")
-              footer = re.search(r"^(BREAKING[ -]CHANGE): \S", body, re.M)
+              # A footer counts as the description rule reads the body: not in a comment or a fence.
+              footer = re.search(r"^(BREAKING[ -]CHANGE): \S", description_text(body or ""), re.M)
               if m.group("bang") or footer:
                   semver, why = "semver: major", "a breaking change"
               elif kind == "feat" or "type: deprecation" in current | extra:
@@ -680,7 +811,7 @@ jobs:
               r = gh("graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}", check=False)
               if r.returncode:
                   warn(f"The issues #{number} closes could not be read, so it takes no label from them.",
-                       f"The issues {link(number)} closes could not be read, so it takes no label from them.")
+                       f"The issues {link(number)} closes could not be read, so it takes no label from them.", r)
                   unread_issues.add(str(number))
                   return frozenset()
               issues = json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
@@ -698,9 +829,9 @@ jobs:
               if not alerts_cache:
                   r = gh("--paginate", "--slurp", f"repos/{repo}/dependabot/alerts?state=open,fixed&per_page=100", check=False)
                   if r.returncode:
-                      warn("The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. Check that Dependabot alerts are on and the caller grants vulnerability-alerts: read.",
-                           "The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. "
-                           f"Check that Dependabot alerts are on and the caller grants {code('vulnerability-alerts: read')}.")
+                      unread = ("The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. "
+                                "Either they are off here, or GitHub did not answer.")
+                      warn(unread, unread, r)
                       alerts_cache.append(None)  # none to read, and the summary says they could not be read
                   else:
                       alerts_cache.append([a for page in json.loads(r.stdout) for a in page])
@@ -712,7 +843,11 @@ jobs:
               B' title. A version is None where neither gives one."""
               found = {}
               r = gh("--paginate", "--slurp", f"repos/{repo}/pulls/{number}/commits?per_page=100", check=False)
-              if r.returncode == 0:
+              if r.returncode:
+                  warn(f"The commits of #{number} could not be read, so only its title says what it updates.",
+                       f"The commits of {link(number)} could not be read, so only its title says what it updates.", r)
+                  unread_commits.add(str(number))
+              else:
                   for c in (c for page in json.loads(r.stdout) for c in page):
                       for block in re.split(r"\n(?=- dependency-name:)", c["commit"]["message"]):
                           name = re.search(r"^-? *dependency-name: *['\"]?([^'\"\n]+?)['\"]?\s*$", block, re.M)
@@ -758,7 +893,8 @@ jobs:
               return frozenset()
 
           def promotion(current):
-              """A promotion's pull requests are labeled already, so it takes only the promotion label."""
+              """A promotion's pull requests are labeled already, so it takes only the promotion label,
+              and so does a back-merge."""
               wanted = {promotion_label} if promotion_label else set()
               return wanted, sorted(wanted - current), [], []
 
@@ -790,9 +926,19 @@ jobs:
                       + [f"{code(l)} was already gone" for l in gone]
                       + [f"{code(l)} does not exist here, so it was not added" for l in missing])
 
+          # Each line of these is one entry, so a comma most likely joins two: a pair then gives
+          # its type the rest of the line as its label, and a pattern matches no file. A line holds
+          # no line break, and a workflow command's message turns %25 back into %, so only that is
+          # escaped.
+          for option, variable, noun in (("type-labels", "TYPE_LABELS", "pair"), ("shipped-paths", "SHIPPED", "pattern")):
+              for entry in os.environ[variable].splitlines():
+                  if "," in entry:
+                      warn(f"The {option} line '{entry.strip().replace('%', '%25')}' holds a comma, but each line is one {noun}. Write one {noun} a line.",
+                           f"The {code(option)} line {code(entry.strip())} holds a comma, but each line is one {noun}. Write one {noun} a line.")
+
           if os.environ["EVENT"] == "pull_request":
               number, title = os.environ["NUMBER"], os.environ["TITLE"]
-              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
+              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout))
               facts = [("Pull request", link(number)), ("Title", text(title[:200]))]
               if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")
@@ -802,10 +948,17 @@ jobs:
                           "the pull requests it carries are labeled already, so it takes "
                           + (f"only {code(promotion_label)}, which keeps it out of the release notes." if promotion_label
                              else f"no label, since {code('promotion-label')} is empty."))
+              elif back_merge.fullmatch(os.environ["HEAD_REF"]) and os.environ["HEAD_REPOSITORY"] == repo:
+                  print(f"A back-merge from {os.environ['HEAD_REF']} brings back pull requests already labeled, so it takes only the promotion label.")
+                  result = promotion(current)
+                  lead = (f"{link(number)} comes from {code(os.environ['HEAD_REF'])}, a back-merge branch of this repository: "
+                          "the pull requests it brings back from the release branch are labeled already, so it takes "
+                          + (f"only {code(promotion_label)}, which keeps it out of the release notes." if promotion_label
+                             else f"no label, since {code('promotion-label')} is empty."))
               else:
                   author = os.environ.get("AUTHOR", "")
                   issues = from_issues(number)
-                  fix = security(author, number, title)
+                  fix = security(author, number, title, os.environ.get("MERGED_AT"))
                   result = plan(title, os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), issues | fix, number)
                   lead = f"Labeled {link(number)} by its title, the issues it closes and, for Dependabot, the alerts it fixes."
                   if os.environ["HEAD_REF"] in long_lived:
@@ -817,6 +970,7 @@ jobs:
                                 else names(issues) if inherited else f"none read: {code('inherited-labels')} is empty"))
                   if author == dependabot:
                       facts.append(("Security fix", f"{code(security_label)}: it fixes a Dependabot alert" if fix
+                                    else "unknown: its commits could not be read" if number in unread_commits
                                     else "unknown: the Dependabot alerts could not be read" if alerts_cache == [None]
                                     else "none: it fixes no open Dependabot alert"))
                   if os.environ.get("OLD_TITLE"):
@@ -863,7 +1017,7 @@ jobs:
               def label(pr, merged=False):
                   current = {l["name"] for l in pr["labels"]}
                   head = pr["head"]
-                  if head["ref"] in long_lived and head["repo"] and head["repo"]["full_name"] == repo:
+                  if (head["ref"] in long_lived or back_merge.fullmatch(head["ref"])) and head["repo"] and head["repo"]["full_name"] == repo:
                       result = promotion(current)
                   else:
                       # Open pull requests are few, so each is asked; a merged one only if it names an issue.
@@ -892,17 +1046,29 @@ jobs:
               # The next release's notes sort every pull request merged since the latest release, so
               # label those too, catching any merged before a run could write its labels.
               latest = gh(f"repos/{repo}/releases/latest", check=False)
+              unread = "the latest release"  # what could not be read, when since is None
               if latest.returncode == 0:
-                  release = json.loads(latest.stdout)
-                  since = release["published_at"]
-                  counted_from = f"{code(release.get('tag_name') or 'untitled')}, published {code(since)}"
+                  tag = json.loads(latest.stdout)["tag_name"]
+                  # The release holds no pull request merged after its tag's commit was made, so
+                  # the count starts at that commit's date. The release's created_at and
+                  # published_at can be hours later: for an annotated tag, created_at is when the
+                  # tag was made.
+                  commit = gh(f"repos/{repo}/commits/{quote(tag)}", check=False)
+                  if commit.returncode == 0:
+                      since = json.loads(commit.stdout)["commit"]["committer"]["date"]
+                      counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+                  else:
+                      since, unread = None, "the latest release's commit"
+                      warn("The latest release's commit could not be read, so merged pull requests were not labeled.",
+                           "The latest release's commit could not be read, so merged pull requests were not labeled.", commit)
+                      counted_from = f"{code(tag)}, whose commit could not be read, so no merged pull request was labeled"
               elif "404" in latest.stderr:
                   since = ""  # no release yet: every merged pull request goes in the first one
                   counted_from = "none yet, so every merged pull request counts"
               else:
                   since = None
                   warn("The latest release could not be read, so merged pull requests were not labeled.",
-                       "The latest release could not be read, so merged pull requests were not labeled.")
+                       "The latest release could not be read, so merged pull requests were not labeled.", latest)
                   counted_from = "unknown: it could not be read, so no merged pull request was labeled"
               page = 1
               while since is not None:
@@ -923,54 +1089,60 @@ jobs:
               facts = [(f"{kind.capitalize()}", f"{len(rows[key])}, {sum(1 for r in rows[key] if r['changed'])} changed")
                        for key, kind in (("open", "open pull requests"), ("merged", "merged since the latest release"))]
               if since is None:
-                  facts[1] = ("Merged since the latest release", "not checked, since the latest release could not be read")
+                  facts[1] = ("Merged since the latest release", f"not checked, since {unread} could not be read")
               facts.append(("Latest release", counted_from))
               if not checked:
                   summary("⚠️" if warnings else "➖", "no pull request to label",
                           "No pull request is open, and none merged since the latest release, so there is none to label."
-                          if since is not None else "No pull request is open, and the merged ones were not checked, since the "
-                          "latest release could not be read.", facts)
+                          if since is not None else "No pull request is open, and the merged ones were not checked, since "
+                          f"{unread} could not be read.", facts)
               else:
                   summary("⚠️" if missing or warnings else "✅", f"checked {len(checked)} {'pull request' if len(checked) == 1 else 'pull requests'}, "
                           f"{changed} changed{', a label missing' if missing else ''}",
                           "Labeled each open pull request, and each merged since the latest release, by its title, the issues it closes "
                           "and, for Dependabot, the alerts it fixes, so the next release's notes sort them all." if since is not None
                           else "Labeled each open pull request by its title, the issues it closes and, for Dependabot, the alerts it "
-                          "fixes. It labeled no merged pull request, since the latest release could not be read.", facts)
+                          f"fixes. It labeled no merged pull request, since {unread} could not be read.", facts)
           PY
 
   release-preview:
     name: Release preview
+    # After the labels job, so a hotfix's note reads the semver label that job sets in the same
+    # run: a label this run's token changes starts no run of its own. It runs whatever that job
+    # ended in, short of a cancelled run.
+    needs: pr-labels
     if: >-
-      github.event_name == 'pull_request' || github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch'
+      ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read # find the commit of this workflow, to run the release script from it
       contents: read # read the version tags, the releases and the commits each promotion holds
       pull-requests: write # read each change's semver label, and write the version note
     steps:
-      - name: Check out the full history and tags
-        id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - name: Find the commit this workflow runs from
-        id: source
+      - name: End early when the pull request gets no note
+        # A topic pull request, one from a fork and a closed one get no note. The event names the
+        # branches, so the job ends here for them, before the full checkout and the checkout of the
+        # script, with the summary the script would write. One whose base moved off the
+        # pre-release or release branch goes on, so the script can say its note no longer applies.
+        # The schedule passes this step by.
+        if: github.event_name == 'pull_request'
+        id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          STATE: ${{ github.event.pull_request.state }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          RETARGETED_FROM: ${{ github.event.changes.base.ref.from }}
+          DEVELOPMENT_BRANCH: ${{ inputs.development-branch || github.event.repository.default_branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
         run: |
           set -euo pipefail
-          # The script step never runs after this one fails, so a failure writes the job's summary.
-          summarize() {
-            python3 -I - "$1" <<'PY'
-          import os, re, sys
+          python3 -I - <<'PY'
+          import os, re
 
           def code(value):
               """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
@@ -979,62 +1151,78 @@ jobs:
               pad = " " if value[0] == "`" or value[-1] == "`" else ""
               return f"{fence}{pad}{value}{pad}{fence}"
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("### ❌ Release preview: could not finish\n\nIt could not find the release script to work a "
-                        f"version out with, so no version note was written: {code(sys.argv[1][:1000])}\n")
+          repo, number = os.environ["REPOSITORY"], os.environ["NUMBER"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          development = os.environ["DEVELOPMENT_BRANCH"]
+          prerelease, release = os.environ["PRERELEASE_BRANCH"], os.environ["RELEASE_BRANCH"]
+          base, head, state = os.environ["BASE_REF"], os.environ["HEAD_REF"], os.environ["STATE"]
+          ours = os.environ["HEAD_REPOSITORY"] == repo
+          # A promotion or a hotfix, as kind_of() in release-version.py reads a pull request.
+          promotion = (base, head) in ((prerelease, development), (release, prerelease))
+          hotfix = base == release and head not in (development, prerelease, release) and release != prerelease
+          # A base moved off either branch may leave a note that no longer applies.
+          moved = os.environ["RETARGETED_FROM"] in (prerelease, release)
+          if not (prerelease and release):
+              line = "No pre-release or release branch is set, so no pull request gets a version note."
+              summary = ["### ➖ Release preview: version notes off", "", line]
+          elif ours and state == "open" and (promotion or hotfix or moved):
+              summary = None
+          else:
+              line = f"#{number} is no open promotion or hotfix, so it gets no version note."
+              if not ours:
+                  why = "it comes from a fork, so it is a topic pull request"
+              elif state != "open":
+                  why = "it is not open"
+              else:
+                  why = f"it merges {code(head)} into {code(base)}, which is no promotion or hotfix"
+              link = f"[#{number}]({server}/{repo}/pull/{number})"
+              summary = [f"### ➖ Release preview: no note for #{number}", "", f"{link} gets no version note: {why}."]
+          if summary:
+              print(line)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(summary) + "\n")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("note=false\n")
           PY
-          }
-          # The run lists each reusable workflow it calls with the commit it resolved to, so the
-          # script below runs from the same commit as this file, and checks a version the same way
-          # the release workflow of that commit will.
-          status=0
-          sources="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}" --jq '
-            [.referenced_workflows[]
-              | select(.path | test("^[^/]+/[^/]+/\\.github/workflows/pull-request-triage\\.yml@"))
-              | (.path | split("/")[0:2] | join("/")) + " " + .sha]
-            | unique | .[]' 2> "${RUNNER_TEMP}/source.err")" || status=$?
-          cat "${RUNNER_TEMP}/source.err" >&2
-          if [ "$status" -ne 0 ]; then
-            summarize "The run could not be read: $(cat "${RUNNER_TEMP}/source.err")"
-            exit "$status"
-          fi
-          passed=""
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -gt 1 ]; then
-            # A caller that also calls a file of its own by this name lists that one too: take the
-            # one from the other repository.
-            others="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) != tolower(own)')"
-            if [ "$(printf '%s\n' "$others" | grep -c .)" -eq 1 ]; then
-              passed="$(printf '%s\n' "$sources" | awk -v own="${REPOSITORY}" 'NF && tolower($1) == tolower(own)')"
-              sources="$others"
-            fi
-          fi
-          if [ "$(printf '%s\n' "$sources" | grep -c .)" -ne 1 ]; then
-            message="The run does not name one triage workflow to run the release script of"
-            # Every entry, on the one line a workflow command takes.
-            listed="${sources//$'\n'/, }"
-            echo "::error title=Release preview::${message}: ${listed:-none}."
-            summarize "${message}: ${listed:-none}."
+
+      - name: Check out the full history and tags
+        if: steps.gate.outputs.note != 'false'
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        if: steps.gate.outputs.note != 'false'
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release preview::GitHub did not name the repository and commit this workflow runs from."
             exit 1
           fi
-          if [ -n "$passed" ]; then
-            # The script's summary names the entry taken and those passed over, a line each.
-            printf '%s\n' "$sources" "$passed" > "${RUNNER_TEMP}/release-script-source"
-          fi
-          read -r repository sha <<< "$sources"
-          echo "repository=${repository}" >> "$GITHUB_OUTPUT"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the script beside this workflow
+        if: steps.gate.outputs.note != 'false'
         id: script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ steps.source.outputs.repository }}
-          ref: ${{ steps.source.outputs.sha }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .release-workflow
           sparse-checkout: .github/scripts
           persist-credentials: false
 
       - name: Write the version note
+        if: steps.gate.outputs.note != 'false'
         env:
           MODE: preview
           GH_TOKEN: ${{ github.token }}
@@ -1043,18 +1231,25 @@ jobs:
           DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
           RELEASE_BRANCH: ${{ inputs.release-branch }}
+          NO_RELEASE: ${{ inputs.no-release-types }}
           SHIPPED: ${{ inputs.shipped-paths }}
         run: python3 -I .release-workflow/.github/scripts/release-version.py
 
-      - name: Summarize a failed checkout
-        # A failed checkout skips the steps that write the job's summary, so this one writes it.
-        if: ${{ failure() && (steps.checkout.outcome == 'failure' || steps.script.outcome == 'failure') }}
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
         env:
           CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
         run: |
           set -euo pipefail
           if [ "$CHECKOUT" = failure ]; then
             failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
           else
             failed="Checking out the release script"
           fi

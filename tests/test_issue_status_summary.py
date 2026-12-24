@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fake_api import needs_yq
 from fake_gh import HOSTILE, WORKFLOWS, route, run, step
+from test_issue_status import issue_labels
 from test_workflows import Context, runs
 
 REVIEW = "status: needs review"
@@ -34,6 +35,7 @@ ENV = {
     "PREFIX": "status: ",
 }
 CLOSED = {"EVENT": "issues", "ACTION": "closed", "ISSUE_NUMBER": "5", "STATE_REASON": "completed"}
+REOPENED = {**CLOSED, "ACTION": "reopened", "STATE_REASON": "reopened"}
 SWEEP = {"EVENT": "schedule", "ACTION": ""}
 # Every label exists, every label change goes through, and no open issue is in review.
 LABELS = route(r"^repos/owner/repo/labels/", {})
@@ -73,7 +75,7 @@ def answer(closes=(), open_pulls=(), closer=None):
         },
         "issue": {"timelineItems": {"nodes": [{"closer": closer}] if closer else []}},
     }
-    return route(r"^graphql$", {"data": {"repository": repository}})
+    return route(r"^graphql$", {"data": {"repository": repository}}, method="POST")
 
 
 def merged(number, oid, repository="owner/repo"):
@@ -300,6 +302,20 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
+    def test_an_empty_review_label_fails_before_any_call(self):
+        result = self.status([answer([ref(7, "status: ready")])], REVIEW="")
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.calls, [])
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Issue status: no review label\n\nThe `review-label` input is empty, so "
+                "every open issue would count as in review, and the daily catch-up would change "
+                "its status. No label changes until it names a label. Leave the input out for "
+                "`status: needs review`.\n"
+            ),
+            result.summary,
+        )
+
     def test_a_label_already_gone_counts_as_removed(self):
         gone = route(
             r"/issues/6/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"
@@ -346,7 +362,7 @@ class IssueStatus(unittest.TestCase):
                     route(
                         r"/issues/5/labels/status%3A%20in", method="DELETE", status=1, stderr=error
                     ),
-                    route(r"/issues/5/labels$", [REVIEW, PROGRESS]),
+                    issue_labels(5, REVIEW, PROGRESS),
                 ],
                 f"| {link('issues', 5)} | `status: needs review`, `status: in progress` | "
                 "`status: in progress` | closed as not planned; stopped at the failed call |",
@@ -365,10 +381,10 @@ class IssueStatus(unittest.TestCase):
                 self.assertIn(row, result.summary)
                 self.assertIn(line, result.log)
 
-    def test_an_issue_closed_as_not_planned_loses_its_pull_request_status(self):
+    def test_an_issue_closed_as_not_planned_loses_every_status_label(self):
         for reason, how in (("not_planned", "as not planned"), ("duplicate", "as a duplicate")):
             with self.subTest(reason):
-                labels = route(r"/issues/5/labels$", [REVIEW, "type: bug"])
+                labels = issue_labels(5, REVIEW, "type: bug")
                 result = self.status([labels, *WRITES], **{**CLOSED, "STATE_REASON": reason})
                 self.assertEqual(result.code, 0, result.log)
                 self.assertTrue(
@@ -377,8 +393,7 @@ class IssueStatus(unittest.TestCase):
                 )
                 self.assertIn(
                     f"{link('issues', 5)} closed {how}, so no pull request will finish it: it "
-                    "loses `status: needs review` and `status: in progress`, and any other status "
-                    "label stays.",
+                    "loses every status label, `status: blocked` and `status: on hold` included.",
                     result.summary,
                 )
                 self.assertIn(f"- **Issue:** {link('issues', 5)}, closed {how}", result.summary)
@@ -387,24 +402,39 @@ class IssueStatus(unittest.TestCase):
                     result.summary,
                 )
 
-    def test_an_issue_closed_as_not_planned_with_neither_label_or_a_hold_says_so(self):
-        cases = {
-            "no change\n": ["status: needs triage"],
-            "no change, 1 kept by hand\n": ["status: on hold", PROGRESS],
+    def test_an_issue_closed_as_not_planned_with_no_status_label_says_so(self):
+        found = [issue_labels(5, "type: bug"), *WRITES]
+        result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("DELETE", "labels"))
+        self.assertTrue(
+            result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+        )
+        self.assertIn("`status: on hold` included. It carries none.\n", result.summary)
+
+    def test_an_issue_closed_without_a_merge_loses_a_hold_and_any_other_status(self):
+        closes = {
+            "as not planned": ([], {"STATE_REASON": "not_planned"}),
+            "as completed by hand": ([answer(), LABELS], {}),
         }
-        for outcome, labels in cases.items():
-            with self.subTest(outcome):
-                found = [route(r"/issues/5/labels$", labels), *WRITES]
-                result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
-                self.assertEqual(result.code, 0, result.log)
-                self.assertFalse(result.called("DELETE", "labels"))
-                self.assertTrue(
-                    result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
-                )
-                self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
+        for how, (found, env) in closes.items():
+            for labels in (["status: needs triage"], ["status: on hold", PROGRESS]):
+                with self.subTest(how=how, labels=labels):
+                    read = [*found, issue_labels(5, *labels), *WRITES]
+                    result = self.status(read, **{**CLOSED, **env})
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(
+                        result.summary.startswith("### ✅ Issue status: 1 issue updated\n"),
+                        result.summary,
+                    )
+                    self.assertNotIn("Kept by hand", result.summary)
+                    shown = ", ".join(f"`{label}`" for label in labels)
+                    self.assertIn(
+                        f"| {link('issues', 5)} | {shown} | none | closed {how} |", result.summary
+                    )
 
     def issue_closed(self, closer, labels=(REVIEW,)):
-        found = [answer(closer=closer), route(r"/issues/5/labels$", list(labels)), LABELS, *WRITES]
+        found = [answer(closer=closer), issue_labels(5, *labels), LABELS, *WRITES]
         return self.status(found, **CLOSED)
 
     def test_an_issue_closed_by_a_merged_pull_request_awaits_release(self):
@@ -477,7 +507,12 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
-    def test_an_issue_closed_as_completed_by_hand_loses_its_pull_request_status(self):
+    def test_a_web_address_in_a_repository_s_name_comes_out_as_plain_text(self):
+        result = self.issue_closed(merged(3, "b2" * 32, repository="https://evil.example/<b>"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("in https\\://evil\\.example/\\<b\\>, ", result.summary)
+
+    def test_an_issue_closed_as_completed_by_hand_loses_every_status_label(self):
         result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("DELETE", "issues/5/labels/status%3A%20needs%20review"))
@@ -486,9 +521,8 @@ class IssueStatus(unittest.TestCase):
             result.summary.startswith(
                 "### ✅ Issue status: 1 issue updated\n\n"
                 f"{link('issues', 5)} closed as completed by hand, with no commit or pull request "
-                "behind it, so the work is done and no release here ships it: it loses "
-                "`status: needs review` and `status: in progress`, and any other status label "
-                "stays.\n"
+                "behind it, so the work is done and no release here ships it: it loses every "
+                "status label, `status: blocked` and `status: on hold` included.\n"
             ),
             result.summary,
         )
@@ -501,20 +535,55 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
-    def test_an_issue_closed_as_completed_by_hand_keeps_a_hold_and_any_other_status(self):
+    def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
         cases = {
-            "no change\n": ["status: needs triage"],
-            "no change, 1 kept by hand\n": ["status: blocked", PROGRESS],
+            "none": (answer(), "`status: needs triage` | reopened |"),
+            link("pull", 13): (
+                answer(open_pulls=[pull(13, ref(5, RELEASE))]),
+                f"`status: needs review` | reopened; {link('pull', 13)} is open for review |",
+            ),
         }
-        for outcome, labels in cases.items():
-            with self.subTest(outcome):
-                result = self.issue_closed(None, labels=labels)
+        for closing, (found, change) in cases.items():
+            with self.subTest(closing):
+                labels = issue_labels(5, RELEASE, "type: bug")
+                result = self.status([found, labels, LABELS, *WRITES], **REOPENED)
                 self.assertEqual(result.code, 0, result.log)
-                self.assertFalse(result.called("DELETE", "labels"))
                 self.assertTrue(
-                    result.summary.startswith(f"### ➖ Issue status: {outcome}"), result.summary
+                    result.summary.startswith(
+                        "### ✅ Issue status: 1 issue updated\n\n"
+                        f"{link('issues', 5)} reopened, so its work goes on and no release waits "
+                        "to ship it: it loses `status: awaiting release`. While an open pull "
+                        "request closes it, it takes the status those pull requests would set: "
+                        "`status: needs review` while one is open for review, else "
+                        "`status: in progress`. While none does, it keeps any status label it has "
+                        "left, or else takes `status: needs triage`.\n"
+                    ),
+                    result.summary,
                 )
-                self.assertEqual("It carries neither." in result.summary, "kept" not in outcome)
+                self.assertIn(
+                    f"- **Event:** `issues`, `reopened`\n- **Issue:** {link('issues', 5)}, "
+                    f"reopened\n- **Open pull requests closing it:** {closing}\n",
+                    result.summary,
+                )
+                self.assertIn(
+                    f"| {link('issues', 5)} | `status: awaiting release` | {change}", result.summary
+                )
+
+    def test_a_reopened_issue_with_nothing_to_change_says_why(self):
+        cases = {
+            "It has one, so none is added.": [],
+            "It has that status already.": [pull(13, ref(5, REVIEW))],
+        }
+        for quiet, open_pulls in cases.items():
+            with self.subTest(quiet):
+                found = [answer(open_pulls=open_pulls), issue_labels(5, "status: ready")]
+                result = self.status([*found, LABELS, *WRITES], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual([call for call in result.calls if "-X" in call], [])
+                self.assertTrue(
+                    result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+                )
+                self.assertIn(f"else takes `status: needs triage`. {quiet}\n", result.summary)
 
     def tagged(self, shipped):
         """A repository whose tag v1.0.0 holds one fix and not a later one, and one closed issue
@@ -637,6 +706,25 @@ class IssueStatus(unittest.TestCase):
                 )
                 self.assertIn("- **Tag:** `v1.0.0`", result.summary)
 
+    def test_an_empty_release_label_changes_nothing_on_a_release_and_says_so(self):
+        events = {
+            "Release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "Tag": {"EVENT": "push", "ACTION": ""},
+        }
+        for shown, env in events.items():
+            with self.subTest(shown):
+                result = self.status([], RELEASE="", TAG="v1.0.0", **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        "### ➖ Issue status: no release label, labels kept\n\nThe `release-label` "
+                        "input is empty, so no issue waits for a release, and no status label "
+                        "changes.\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn(f"- **{shown}:** `v1.0.0`", result.summary)
+
     def test_a_tag_push_whose_release_cannot_be_read_fails_and_says_so(self):
         failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
         result = self.status([failed], EVENT="push", ACTION="", TAG="v1.0.0")
@@ -700,7 +788,14 @@ class IssueStatus(unittest.TestCase):
         self.assertNotIn(f"| {link('issues', 6)}", result.summary)
 
     def test_a_failed_query_names_the_graphql_call(self):
-        found = [route(r"^graphql$", status=1, stderr="gh: Could not resolve to a PullRequest")]
+        found = [
+            route(
+                r"^graphql$",
+                method="POST",
+                status=1,
+                stderr="gh: Could not resolve to a PullRequest",
+            )
+        ]
         result = self.status(found)
         self.assertEqual(result.code, 1)
         self.assertIn(
@@ -709,7 +804,7 @@ class IssueStatus(unittest.TestCase):
         )
 
     def test_an_unexpected_answer_still_leaves_a_summary(self):
-        found = [route(r"^graphql$", {"data": {"repository": {"issue": None}}})]
+        found = [route(r"^graphql$", {"data": {"repository": {"issue": None}}}, method="POST")]
         result = self.status(found, **CLOSED)
         self.assertEqual(result.code, 1)
         self.assertIn("### ❌ Issue status: could not finish", result.summary)

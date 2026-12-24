@@ -17,48 +17,41 @@ on:
       fail-on-scopes:
         description: >-
           Comma-separated dependency scopes that can fail the review: runtime, development or
-          unknown.
+          unknown. Empty means runtime, the default.
         type: string
         required: false
         default: runtime
       allow-licenses:
         description: >-
           Comma-separated SPDX identifiers a new dependency may carry. The default is the
-          permissive allowlist of Dependency Management.
+          permissive allowlist of Dependency Management. Empty allows any license.
         type: string
         required: false
         default: 0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT, Unlicense, Zlib
       allow-dependencies-licenses:
         description: >-
           Comma-separated package URLs, such as pkg:npm/example, whose license the owner approved
-          even though it is outside the allowlist.
+          even though it is outside the allowlist. A version in the URL is ignored: each covers
+          every version of the package, whatever its license. Empty for none.
         type: string
         required: false
         default: ''
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests, from this repository, are promotions. Their
-          review reports without failing.
+          review reports without failing. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
-      run-on-private:
-        description: >-
-          Run on a private repository. Leave false unless the repository has GitHub Code Security or
-          GitHub Advanced Security, without which dependency review refuses to run. Only a GitHub
-          Team or Enterprise plan can buy them, so no private repository of a personal account can.
-        type: boolean
-        required: false
-        default: false
 
 permissions: {}
 
 jobs:
   review:
     name: Dependency review
-    if: >-
-      github.event_name == 'pull_request' &&
-      (!github.event.repository.private || inputs.run-on-private)
+    # In a private repository, dependency review runs only with GitHub Code Security or GitHub
+    # Advanced Security, which only a Team or Enterprise plan can buy, so the job skips there.
+    if: github.event_name == 'pull_request' && !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -73,9 +66,11 @@ jobs:
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
           set -euo pipefail
-          # Branch names hold no spaces, so the list is matched with its spaces removed. A fork's
-          # branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED// /}," == *",${HEAD_REF},"* ]]; then
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A name that holds a comma could match two entries at once, so it never counts. A
+          # fork's branch of the same name is not a promotion.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" != *,* ]] \
+              && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: findings are reported, not failed."
             echo "warn-only=true" >> "$GITHUB_OUTPUT"
           else

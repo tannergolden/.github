@@ -6,7 +6,7 @@ name: ⏰ Schedule
 # left alone. It also posts last month's summary to Discussions in the first
 # week of the month, and closes the automated discussion posts that are done. The sweeps run on a
 # schedule, since a comment trigger would run with the commenter's input.
-# It runs at 12:41 UTC, the first time each day when midnight has passed in every time zone, so a
+# It runs at 12:41 pm UTC, the first time each day when midnight has passed in every time zone, so a
 # month is over everywhere before its summary posts. The odd minute keeps clear of the top of the
 # hour, when GitHub delays scheduled runs most. Run Workflow on the Actions tab runs the same
 # sweeps by hand, after a run that failed or that GitHub dropped.
@@ -56,7 +56,6 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      actions: read # find the commit of the triage workflow, to run its release script
       contents: read # read .gitattributes, the version tags, the releases and their commits
       issues: read # read the labels of the issues a pull request closes
       pull-requests: write # set the size, type and semver labels, and the version note
@@ -73,7 +72,6 @@ jobs:
   discussion-posts:
     name: discussion-posts
     permissions:
-      actions: read # find the commit of the discussion posts workflow, to run its script
       contents: read # read the forms and the releases
       discussions: write # post the monthly summary, and close the automated posts that are done
       issues: write # read the issues the monthly summary counts; the workflow's job asks for write

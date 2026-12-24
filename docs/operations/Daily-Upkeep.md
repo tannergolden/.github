@@ -24,9 +24,11 @@ _The daily sweep for what waits on an author, and for what a bot opens._
 ## 💡 What It Does
 
 Daily Upkeep, [`daily-upkeep.yml`](../../.github/workflows/daily-upkeep.yml), holds the jobs a
-caller runs on its daily schedule. They run on the same events, so they share one file and keep the
-Actions list short, as [Grouping Shared Jobs By Event][grouping] sets out. Each job keeps its own
-permissions and inputs, and none lists as skipped on a scheduled or manual run.
+caller runs on its schedule, daily unless a private repository
+[chooses once a week](../distribution/Calling-The-Workflows.md#-adding-the-callers). They run on the same
+events, so they share one file and keep the Actions list short, as
+[Grouping Shared Jobs By Event][grouping] sets out. Each job keeps its own permissions and inputs,
+and none lists as skipped on a scheduled or manual run.
 
 - **Author answered** hands an item that waits on its author back to triage once its author
   comments, as [Repository Labels][who-applies] sets.
@@ -57,24 +59,27 @@ cannot add a link, tag or mention. A list stops at 50 entries, then says
 
 ### Author Answered
 
-Author answered is the job [Repository Labels][who-applies] calls the Needs Info workflow. It lists
-every open issue and pull request that carries `waiting-label`, and reads each one's label events
-for the last time that label went on. Then it reads the item's comments for one its author wrote
-after that.
+Author answered lists every open issue and pull request that carries `waiting-label`, and reads
+each one's label events for the last time that label went on. Then it reads the comments in the
+item's conversation for one its author wrote after that.
 
 - **An answer hands the item back.** The job takes off the labels `waiting-label` and `stale-label`
   name, where the item carries them. An issue also takes `triage-label`, unless it has that label
   already or the input is empty. A pull request takes no triage label, since its review state shows
-  where it stands.
-- **Only its author's comment is an answer.** A comment from anyone else, or one its author wrote
-  before the label went on, leaves the item waiting. The job reads only labels, label events and
-  comments, so a pushed commit is no answer.
+  where it stands. The job compares label names in any letter case, as GitHub does.
+- **A half-done item is found again.** The triage label goes on first and `waiting-label` comes off
+  last. The job lists items by `waiting-label`, so after a failed call the next run finishes them.
+- **Only its author's comment in the conversation is an answer.** A comment from anyone else, or
+  one its author wrote before the label went on, leaves the item waiting. The job reads only labels,
+  label events and the conversation's comments. So a pushed commit is no answer, and on a pull
+  request, neither is a review or a reply in a review thread.
 - **A missing triage label warns.** Where the repository lacks the label `triage-label` names, the
   answered issue takes none. The job warns, with the title `Author answered`, and passes. A lookup
   that fails any other way fails the job.
 - **An item it cannot date keeps waiting.** Where no label event records `waiting-label` going on
   under that name, as after the label is renamed, no answer can be dated. The job leaves the item
-  as it is, and its summary warns.
+  as it is, and its summary warns. [Stale](#stale) can still close it, even where its author has
+  answered.
 
 It runs on the schedule, not on each comment. A comment event hands a write token to a run anyone
 can start, as [Pull Requests From Forks][forks] warns. So an answer waits for the next run. On any
@@ -82,9 +87,15 @@ event but `schedule` or `workflow_dispatch`, the job is skipped. In a repository
 off, it stops with a note and passes. It finds waiting items through issues, so a waiting pull
 request there stays as it is too.
 
-A call that GitHub answers with an error stops the job, and fails it. The one exception is a 404
-from the lookup of the triage label, which means the label is missing. Each change is noted as its
-call goes through, so the summary still shows what the run changed before it stopped.
+An empty `waiting-label`, or one of only spaces, fails the job before any call, with an error titled
+`Author answered`. With no label to go by, no item can be told apart as waiting on its author, and
+[Stale](#stale) would act on every quiet item, so Stale fails on it too.
+
+A call that GitHub answers with an error stops the job, and fails it. The exceptions are these 404s.
+One from the lookup of the triage label means the label is missing. One from taking a label off
+means it is gone already, as when a person took it off after the run listed the item: the job goes
+on, and the **Handed back** table says `<label> was gone already`. Each change is noted as its call
+goes through, so the summary still shows what the run changed before it stopped.
 
 Its summary's heading gives the outcome, such as how many items went back to triage. The summary
 names the waiting and triage labels it used, and counts the items it checked, answered and left
@@ -100,35 +111,51 @@ workflow's inputs, and the action touches only issues and pull requests:
   item that carries a label from `exempt-labels`, whose default follows
   [When An Item Goes Stale][stale-labels].
 - **It marks an item stale** after `days-before-stale` days without activity, with `stale-label`
-  and a comment that says when it closes.
+  and a comment. The comment says when the item closes and asks for a comment in reply.
 - **It closes the item** after `days-before-close` more days without activity, with a comment that
   says why. An issue closes as not planned, and a pull request's comment says its branch is kept.
-- **Any activity starts the count again.** An update takes `stale-label` off the item, which keeps
-  `waiting-label`.
+  Each one says to comment again to have the item reopened.
+- **Before the warning, any activity starts the count again.**
+- **After the warning, a pushed commit does not save an item.** A person's comment does. So does an
+  event GitHub records on the item, such as a force push, a changed title or a label that is not in
+  `exempt-labels`. Each takes `stale-label` off the item, which keeps `waiting-label` until its
+  author answers. A push, a review, an edited description or a bot's comment only puts the close
+  off.
+- **Exempting an item already marked stops the close but leaves `stale-label` on.** So does taking
+  `waiting-label` off it. Take `stale-label` off by hand too.
 - **`-1` means never.** With `days-before-stale` at `-1`, it marks no item stale, and with
-  `days-before-close` at `-1`, it closes none. The summary then says `never`.
+  `days-before-close` at `-1`, it closes none. The summary then says `never`, and the comment on an
+  item marked stale does not say when it closes.
 
-It runs after Author answered, whatever its result, so an item its author has answered goes back
-to triage before Stale looks at it. Unlike the other jobs, it checks no event. So call the workflow
+An empty `waiting-label`, or one of only spaces, fails the job before the action runs, with an error
+titled `Stale`. The action trims its inputs and reads an empty `only-labels` as no filter at all, so
+it would otherwise warn about and close every quiet item, not only those waiting on their author.
+
+It runs after Author answered, whatever its result, so an item that job handed back is with triage
+before Stale looks at it. Unlike the other jobs, it checks no event. So call the workflow
 only from a schedule, or a manual run of one, as the workflow's header asks.
 
-It asks for no `actions` permission, which `actions/stale` needs to keep its place between runs in
-the Actions cache. So a run that `operations-per-run` cuts short starts again from the newest item
-the next day. That matters only for a backlog larger than one run's operations.
+The job sets `cache-mode: none`, so `actions/stale` saves no place in the Actions cache between
+runs. Deleting a saved place takes an `actions` permission, which the job does not ask for. In a
+public repository it could still find one, and every later run would then skip the items that place
+covers. So a run that `operations-per-run` cuts short starts again from the newest item the next
+day. That matters only for a backlog larger than one run's operations.
 
 Its summary's heading gives the outcome, such as how many items it marked stale and closed. The
 summary lists the waiting label, the thresholds, the exempt labels and the operations limit it ran
 with. Then it lists each item the action reports it marked stale or closed, by number and title. A
 comment, label or close the action could not make shows as an error in its step's log, as the
-summary says. If the action fails, the job fails, and the summary says it could not finish.
+summary says. If the action fails, the job fails, and the summary says it could not finish. With an
+empty `waiting-label`, it says `no waiting label`, and that the action did not run.
 
 ### Bot Pull Requests
 
 Bot pull requests lays out the description of each open pull request a bot opened, in the pull
 request template's sections. Every pull request follows its template, a bot's included, as
-[The Title & Body][title-body] sets out, but a bot has no setting for its description. With `bots`
-empty, the job takes every account GitHub marks as a bot; otherwise, only the logins `bots` names.
-It reads only pull requests, their checks and the template, and writes only the description.
+[The Title & Body][title-body] sets out, but a bot has no setting for its description. With
+`bot-authors` empty, the job takes every account GitHub marks as a bot; otherwise, only the logins
+`bot-authors` names. It reads only pull requests, their checks and the template, and writes only the
+description.
 
 It reads `pull_request_template.md`, in lowercase or capitals, from the repository's `.github/`
 folder, its root, then `docs/`. Failing those, it reads the same places in the owner's `.github`
@@ -145,17 +172,20 @@ section by its heading's words:
   otherwise says `None:` and why.
 - **Validation** takes the shape [Validation][validation] sets, which Conventional commits checks
   in [Pull Request Checks](../distribution/Pull-Request-Checks.md). A sentence says the checks run
-  on the pull request and its checks list shows each result. A table then gives a row to each check
-  on the head commit, all but its own: its name as code, with any `|` written `\|`, the result
-  `Pending: its checks list shows the result`, since results change after it writes, and Ran on the
-  head commit's first 12 characters. A sentence names the bot's release notes, changelog or commits
+  on the pull request and its checks list shows each result. A list then gives a line to each check
+  on the head commit, all but its own, such as
+  ``- Pending on `1a2b3c4d5e6f`: `lint`, its checks list shows the result``: `Pending`, since
+  results change after it writes, on the head commit's first 12 characters, then the check's name
+  as code. It writes each line in the form Conventional commits reads, and its tests run what it
+  writes through that check. A sentence names the bot's release notes, changelog or commits
   where its notes hold them, and a `Not verified:` line, kept on one line, ends it with what those
   checks leave to the reviewer.
 - **Risk & Rollback** takes the shape [Risk & Rollback][risk] sets. It names the branch the change
-  takes effect on, and whether it changes a dependency, workflow, ownership or secret file. It names
-  each major version jump, or else each minor or patch one, that the title or the bot's first
-  paragraph gives, and any breaking change, and says how to undo it. Where the job cannot see
-  something, such as a step after the merge, it says so.
+  takes effect on, and whether it changes a dependency, workflow, ownership or secret file. Where it
+  knows none of the files of a dependency update, it says so. It names each major version jump, or
+  else each minor or patch one, that the title or the bot's first paragraph gives, and any breaking
+  change, and says how to undo it. Where the job cannot see something, such as a step after the
+  merge, it says so.
 - **Footers** holds the `BREAKING CHANGE:`, `Refs:`, `Closes:`, `Co-Authored-By:` and
   `Signed-off-by:` lines the commits carry, each once, in that order. With none, it is left out, as
   the template asks.
@@ -169,34 +199,52 @@ description follows the sections, folded under `<bot>'s notes`, and Footers come
 A pull request counts as a dependency update when its title starts `<type>(deps)` or
 `<type>(deps-dev)`, or when Dependabot or Renovate opened it. So does one that changes dependency
 files alone. Its Summary then says the bot keeps a dependency current, as
-[Version Updates][updates] sets out. Risk & Rollback says how to stop the bot opening it again.
+[Keeping Dependencies Current][updates] sets out. Risk & Rollback says how to stop the bot opening
+it again.
 
 The layout opens with a comment that names the head commit it was laid out from:
-`<!-- Laid out by the Bot Pull Requests workflow at <commit>. -->`. A comment that starts
+`<!-- Laid out by Daily Upkeep's Bot pull requests job at <commit>. -->`. A comment that starts
 `<!-- End of the Bot Pull Requests layout.` closes it. What a person writes above the first comment
-or below the second stays each time the job lays it out again.
+or below the second stays each time the job lays it out again. Add it once the job has laid the
+description out: before that, the job cannot tell it from the bot's own text.
+
+In the fold, a comment that starts `<!-- The bot's own notes.` opens the bot's notes, which run to
+the end of the fold. The job finds the notes by that comment, whatever the fold's summary says, and
+in a layout from before it, by the summary `<bot>'s notes`.
 
 > [!IMPORTANT]
 > Anything written between the two comments is written over when the job lays the description out
 > again, except the bot's notes in their fold. Without the closing comment, the layout runs to the
-> end of the description.
+> end of the description. Where the fold holds neither the comment that opens the notes nor that
+> summary, the job cannot find the notes, so it leaves the description as it is, and warns.
 
 For each bot's pull request, the first row below that holds decides what the job does:
 
-| When                                                                                        | The job                                               |
-| :------------------------------------------------------------------------------------------ | :---------------------------------------------------- |
-| Its opening comment names its head commit                                                   | Leaves it alone, laid out already                     |
-| It has no opening comment, and its description holds every `##` heading of the template     | Leaves it alone, since the bot filled in the template |
-| No check has started on its head commit, and it opened or got that commit under an hour ago | Waits for a later run                                 |
-| Its opening comment names another commit                                                    | Lays it out again, from the bot's notes in the fold   |
-| Anything else                                                                               | Lays it out                                           |
+| When                                                                                                                         | The job                                                    |
+| :--------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------- |
+| Its opening comment names its head commit, and its layout holds a Validation list or no Validation section                   | Leaves it alone, laid out already                          |
+| It has an opening comment, and its fold holds neither the comment that opens the bot's notes nor the summary `<bot>'s notes` | Leaves it alone, and warns, since it cannot find the notes |
+| It has no opening comment, and its description holds every `##` heading of the template but Footers                          | Leaves it alone, since the bot filled in the template      |
+| No check has started on its head commit, and it opened or got that commit under an hour ago                                  | Waits for a later run                                      |
+| Its opening comment names another commit, or its layout holds a Validation section but no Validation list                    | Lays it out again, from the bot's notes in the fold        |
+| Anything else                                                                                                                | Lays it out                                                |
 
-A template with no `##` heading leaves alone every pull request not laid out before. The hour counts
-from the later of its opening and its head commit's committer date, so a new commit on an older pull
-request waits for its checks too. After that hour, a pull request with no check is laid out all the
-same. Validation then says that no check ran on it. Its one row, `Checks`, reads
-`Not run: none started within an hour`, and the section ends
+The template says to delete Footers when it holds no line, so a description without it still counts
+as filled in. A template with no `##` heading but Footers leaves alone every pull request not laid
+out before. The hour counts from the later of its opening and its head commit's committer date, so a
+commit pushed to an older pull request waits for its checks too. After that hour, a pull request
+with no check is laid out all the same. Validation then says that no check ran on it. Its one line
+reads `- Not run: its checks, none started within an hour`, and the section ends
 `Not verified: all of it, since no check ran on it.`
+
+A Validation list holds a line that starts with a hyphen, a space and one of the result words,
+then any `on` and the commits, then a colon, as the job writes it. A layout from before Validation
+took its list holds a table of Check, Result and Ran on, or, from before that, the checks as
+bullets. Conventional commits fails both, so the job lays it out again, even at the same head
+commit. The job edits a description with the run's own token, and an edit made with that token
+starts no run, so Conventional commits keeps the result it gave the description before. A re-run
+judges the description as it was, so it gives the same result. Once the job has laid the description
+out, edit the pull request's title or description instead, which starts another run.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
@@ -220,7 +268,8 @@ files or checks stops the job at once, and fails it.
 Its summary's heading gives the outcome, such as how many it laid out. The summary names the bots
 it looked for and the template it used. It counts the open pull requests, and the bots' among them
 by result. A table gives each bot's pull request, who opened it, and what the run did: laid out,
-left alone and why, waiting, or refused.
+laid out again and why, left alone and why, waiting, or refused. The heading is marked ⚠️ when the
+run left a description as it was because it could not find the bot's notes.
 
 ---
 
@@ -234,16 +283,16 @@ sets out.
 
 <!-- generated by tests/doc_blocks.py from daily-upkeep.yml: inputs -->
 
-| Input                | Type   | Default                                                                    | Description                                                                                                                                 |
-| :------------------- | :----- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
-| `waiting-label`      | string | `status: needs info`                                                       | The label an item waiting on its author carries. Only items carrying it can go stale.                                                       |
-| `stale-label`        | string | `status: stale`                                                            | The label Stale sets on an item gone quiet, and takes off once its author answers.                                                          |
-| `triage-label`       | string | `status: needs triage`                                                     | The label an issue takes once its author answers. Empty sets none. A pull request takes none, since its review state shows where it stands. |
-| `days-before-stale`  | number | `30`                                                                       | Quiet days before an item waiting on its author is marked stale.                                                                            |
-| `days-before-close`  | number | `14`                                                                       | Days after the stale warning before the item closes.                                                                                        |
-| `exempt-labels`      | string | `pinned,status: blocked,status: on hold,priority: critical,priority: high` | Comma-separated labels that keep an item from going stale.                                                                                  |
-| `operations-per-run` | number | `100`                                                                      | The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.                                                |
-| `bots`               | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                   |
+| Input                | Type   | Default                                                                    | Description                                                                                                                                                                     |
+| :------------------- | :----- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `waiting-label`      | string | `status: needs info`                                                       | The label an item waiting on its author carries. Only items carrying it can go stale. Empty fails Author answered and Stale, since Stale would otherwise act on any quiet item. |
+| `stale-label`        | string | `status: stale`                                                            | The label Stale sets on an item gone quiet, and takes off once its author answers. Empty is not supported.                                                                      |
+| `triage-label`       | string | `status: needs triage`                                                     | The label an issue takes once its author answers. Empty sets none. A pull request takes none, since its review state shows where it stands.                                     |
+| `days-before-stale`  | number | `30`                                                                       | Quiet days before an item waiting on its author is marked stale.                                                                                                                |
+| `days-before-close`  | number | `14`                                                                       | Days after the stale warning before the item closes.                                                                                                                            |
+| `exempt-labels`      | string | `pinned,status: blocked,status: on hold,priority: critical,priority: high` | Comma-separated labels that keep an item from going stale. Empty for none.                                                                                                      |
+| `operations-per-run` | number | `100`                                                                      | The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.                                                                                    |
+| `bot-authors`        | string | Empty                                                                      | Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.                                                                                       |
 
 <!-- end of generated block -->
 
@@ -278,7 +327,7 @@ sets out.
 
 ## 📞 Calling It
 
-A repository calls it from its ⏰ Schedule caller, at a release's commit, as
+A repository calls it from its ⏰ Schedule caller, at a release's version tag, as
 [Pinning A Release][pinning] sets out. It needs no input. This is the calling job, and its name is
 the first half of each job's name in a run, such as `daily-upkeep / Stale`. The caller runs on its
 schedule and by `workflow_dispatch`, as [What A Caller Holds][caller-holds] allows. Author answered
@@ -295,7 +344,7 @@ jobs:
       contents: read # read the pull request template
       issues: write # swap an issue's labels; label, comment on and close stale issues
       pull-requests: write # swap a pull request's labels; label, comment on and close stale pull requests; rewrite a bot's pull request description
-    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<release-commit> # <version>
+    uses: tannergolden/.github/.github/workflows/daily-upkeep.yml@<version>
 ```
 
 <!-- end of generated block -->
@@ -304,25 +353,27 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                                                                                              | Because                                                                                                                                                         | Do this                                                                                                                                                                                               |
-| :-------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `The label '<label>' does not exist here, so none was added.`, and `<label> does not exist here, so no answered issue got it: …`                          | The repository lacks the label `triage-label` names, so an answered issue took none. Author answered still passes                                               | Create the label if it is missing, then put it on each issue the summary's table names. Where it is a shared label, the [settings workflow](Repository-Settings-Workflow.md) creates it               |
-| `No record shows when <label> went on <items> under that name, as after the label is renamed, …`                                                          | No label event records `waiting-label` going on under that name, so Author answered cannot tell an answer from an earlier comment. Each item keeps waiting      | Read each item it names. Where its author has answered, change its labels as the job would. Otherwise take `waiting-label` off and put it on again, so a later run can date it                        |
-| `This repository has issues turned off, so nothing is handed back to triage.`                                                                             | Author answered finds waiting items through issues, so it checks nothing, and passes                                                                            | Take the waiting and stale labels off a waiting pull request yourself, once its author answers                                                                                                        |
-| `This issue waits on its author and has had no activity for <n> days. It closes in <m> days unless someone answers the question above.`                   | The issue carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                       | Answer the question in a comment. Once its author has commented, the next run hands it back to triage                                                                                                 |
-| `This pull request waits on its author and has had no activity for <n> days. It closes in <m> days unless someone makes the change asked for or replies.` | The pull request carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                | Make the change, and say so in a comment, since a pushed commit alone hands nothing back. Once its author has commented, the next run takes both labels off                                           |
-| `Closed as not planned: it waited on its author with no answer. Reply with the details asked for and it can be reopened.`                                 | The issue saw no activity for `days-before-close` days after the warning                                                                                        | Reply with the details asked for, so it can be reopened                                                                                                                                               |
-| `Closed: it waited on its author with no change or reply. Its branch is kept, so it can be reopened when the work returns.`                               | The pull request saw no activity for `days-before-close` days after the warning                                                                                 | Reopen it when the work returns: its branch is kept                                                                                                                                                   |
-| `actions/stale stopped on an error before it reported what it marked or closed.`                                                                          | The action failed, which failed Stale                                                                                                                           | Read the log of the step Warn about and close stale items, which holds the error and each item the action reached first. Fix the cause, then run the caller again by hand                             |
-| `actions/stale did not run, so nothing was marked stale or closed.`                                                                                       | The step Warn about and close stale items did not run                                                                                                           | Read the job's log for why, then run the caller again by hand                                                                                                                                         |
-| `No more operations left`                                                                                                                                 | The action spent `operations-per-run` and stopped, and the next run starts again from the newest item                                                           | Wait for the next run. If it recurs each day, pass a larger `operations-per-run`, so a run reaches the oldest items                                                                                   |
-| `#<n> was not laid out: <error>`, and `GitHub refused the description the run wrote for <items>, so …`                                                    | GitHub refused the description Bot pull requests wrote, so that pull request keeps the one it had. The run goes on to the rest                                  | Read GitHub's error, which says why. A `403` means GitHub would not let the token edit that pull request. Where it says `body is too long`, shorten the text a person wrote above or below the layout |
-| `Not laid out, as GitHub refused the update: <numbers>. The warnings above say why.`                                                                      | GitHub refused at least one description, so the job failed once it had tried every pull request                                                                 | Fix the cause each warning gives. The next run tries again, or run the caller again by hand                                                                                                           |
-| `Neither this repository nor its owner has a pull request template, so nothing is laid out.`                                                              | Bot pull requests found no template in the repository or in the owner's `.github` repository, and passes                                                        | Add a pull request template, as [The Title & Body][title-body] sets out                                                                                                                               |
-| ``the template has no `## ` sections to lay out``                                                                                                         | The template holds no `##` heading, so the job has no section to fill, and leaves each pull request alone                                                       | Give the template a `##` heading for each section                                                                                                                                                     |
-| `Waiting: no check has started, and it opened or got its head commit under an hour ago, so it waits for a later run`                                      | It opened or got its head commit under an hour ago, and no check has started on that commit yet                                                                 | Wait for a later run, which lays it out with or without checks                                                                                                                                        |
-| `could not finish`, with `The call <call> failed: <error>`                                                                                                | GitHub answered one of the job's calls with an error, so Author answered or Bot pull requests stopped, and failed. The log ends `gh api <call> failed: <error>` | Read the error, and run the caller again by hand once its cause is gone. The summary lists what the run did before it stopped                                                                         |
-| `The step stopped on an error: <error>`                                                                                                                   | The step met a fault of its own, and the log holds the traceback                                                                                                | Read the traceback in the step's log                                                                                                                                                                  |
+| The run says                                                                                                                                              | Because                                                                                                                                                                                                                                                | Do this                                                                                                                                                                                                                    |
+| :-------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waiting-label must not be empty: with no label to go by, Stale would warn about and close every quiet item.`                                             | The caller passed an empty `waiting-label`, or one of only spaces. Author answered stopped before any call, and Stale before `actions/stale` ran. Both failed, and each summary says `no waiting label`                                                | Leave `waiting-label` out, or pass the label an item waiting on its author carries, `status: needs info` by default                                                                                                        |
+| `The label '<label>' does not exist here, so none was added.`, and `<label> does not exist here, so no answered issue got it: …`                          | The repository lacks the label `triage-label` names, so an answered issue took none. Author answered still passes                                                                                                                                      | Create the label if it is missing, then put it on each issue the summary's table names. Where it is a shared label, the [settings workflow](Repository-Settings-Workflow.md) creates it                                    |
+| `No record shows when <label> went on <items> under that name, as after the label is renamed, …`                                                          | No label event records `waiting-label` going on under that name, so Author answered cannot tell an answer from an earlier comment. Each item keeps waiting, and Stale can still close it                                                               | Read each item it names before Stale closes it. Where its author has answered, change its labels as the job would. Otherwise take `waiting-label` off and put it on again, so a later run can date it                      |
+| `This repository has issues turned off, so nothing is handed back to triage.`                                                                             | Author answered finds waiting items through issues, so it checks nothing, and passes                                                                                                                                                                   | Take the waiting and stale labels off a waiting pull request yourself, once its author answers                                                                                                                             |
+| `This issue waits on its author and has had no activity for <n> days. …`                                                                                  | The issue carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                                                                                                              | Answer the question in a comment. Once its author has commented, the next run hands it back to triage                                                                                                                      |
+| `This pull request waits on its author and has had no activity for <n> days. …`                                                                           | The pull request carries `waiting-label` and saw no activity for `days-before-stale` days, so Stale marked it with `stale-label`                                                                                                                       | Make the change, and say so in a comment in its conversation, since a pushed commit, a review or a reply in a review thread hands nothing back. Once its author has commented there, the next run takes both labels off    |
+| `Closed as not planned: it waited on its author with no answer. Reply with the details asked for and it can be reopened.`                                 | The issue saw no activity for `days-before-close` days after the warning                                                                                                                                                                               | Reply with the details asked for, so it can be reopened                                                                                                                                                                    |
+| `Closed: it waited on its author with no reply here. Its branch is kept. Say so in a comment here when the work returns, and it can be reopened.`         | The pull request saw no activity for `days-before-close` days after the warning                                                                                                                                                                        | Say in a comment that the work returns, so it can be reopened. Reopening it yourself takes triage or write access                                                                                                          |
+| `actions/stale stopped on an error before it reported what it marked or closed.`                                                                          | The action failed, which failed Stale                                                                                                                                                                                                                  | Read the log of the step Warn about and close stale items, which holds the error and each item the action reached first. Fix the cause, then run the caller again by hand                                                  |
+| `actions/stale did not run, so nothing was marked stale or closed.`                                                                                       | The step Warn about and close stale items did not run                                                                                                                                                                                                  | Read the job's log for why, then run the caller again by hand                                                                                                                                                              |
+| `No more operations left`                                                                                                                                 | The action spent `operations-per-run` and stopped, and the next run starts again from the newest item                                                                                                                                                  | Wait for the next run. If it recurs each day, pass a larger `operations-per-run`, so a run reaches the oldest items                                                                                                        |
+| `#<n> was not laid out: <error>`, and `GitHub refused the description the run wrote for <items>, so …`                                                    | GitHub refused the description Bot pull requests wrote, so that pull request keeps the one it had. The run goes on to the rest                                                                                                                         | Read GitHub's error, which says why. A `403` means GitHub would not let the token edit that pull request. Where it says `body is too long`, shorten the text a person wrote above or below the layout                      |
+| `Not laid out, as GitHub refused the update: <numbers>. The warnings above say why.`                                                                      | GitHub refused at least one description, so the job failed once it had tried every pull request                                                                                                                                                        | Fix the cause each warning gives. The next run tries again, or run the caller again by hand                                                                                                                                |
+| `#<n> was not laid out again: the bot's notes cannot be found, since its fold holds neither the comment that opens them nor the summary '<bot>'s notes'.` | The fold of the bot's notes holds neither the comment that opens them nor the summary `<bot>'s notes`, as after a person edits it. Bot pull requests cannot tell the notes from the rest, so it leaves the description as it is, and passes, marked ⚠️ | Put the comment that starts `<!-- The bot's own notes.` back at the start of the notes, in the fold. Or replace the layout, from its first comment to its last, with the bot's notes alone. The next run lays it out again |
+| `Neither this repository nor its owner has a pull request template, so nothing is laid out.`                                                              | Bot pull requests found no template in the repository or in the owner's `.github` repository, and passes                                                                                                                                               | Add a pull request template, as [The Title & Body][title-body] sets out                                                                                                                                                    |
+| ``the template has no `## ` sections to lay out``                                                                                                         | The template holds no `##` heading, so the job has no section to fill, and leaves each pull request alone                                                                                                                                              | Give the template a `##` heading for each section                                                                                                                                                                          |
+| `Waiting: no check has started, and it opened or got its head commit under an hour ago, so it waits for a later run`                                      | It opened or got its head commit under an hour ago, and no check has started on that commit yet                                                                                                                                                        | Wait for a later run, which lays it out with or without checks                                                                                                                                                             |
+| `could not finish`, with `The call <call> failed: <error>`                                                                                                | GitHub answered one of the job's calls with an error, so Author answered or Bot pull requests stopped, and failed. The log ends `gh api <call> failed: <error>`                                                                                        | Read the error, and run the caller again by hand once its cause is gone. The summary lists what the run did before it stopped                                                                                              |
+| `The step stopped on an error: <error>`                                                                                                                   | The step met a fault of its own, and the log holds the traceback                                                                                                                                                                                       | Read the traceback in the step's log                                                                                                                                                                                       |
 
 ---
 
@@ -358,7 +409,7 @@ jobs:
 [summary]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#the-summary
 [validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 [risk]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#risk--rollback
-[updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
+[updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#-keeping-dependencies-current
 [ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
 [forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
 
@@ -366,7 +417,7 @@ jobs:
 
 <div align="center">
 
-**Each day, what waits on an author moves on, and what a bot opens reads like the rest.**
+**On schedule, what waits on an author moves on, and what a bot opens reads like the rest.**
 
 [↑ Back to Top](#top)
 

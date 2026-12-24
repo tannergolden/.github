@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from unittest import mock
 import fake_gh
 from fake_api import needs_yq
 from fake_gh import HOSTILE
+from test_bot_pull_requests import DEPENDABOT_BODY, BotRun, bump
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "discussion-posts.py"
@@ -146,17 +148,23 @@ class FakeGitHub:
             return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         if "discussion(number" in query:
             found = next((d for d in self.discussions if d["number"] == variables["number"]), None)
+            # Each comments field the query asks for, under its alias, as GitHub gives it: so
+            # many first or last.
+            asked = re.findall(r"(?:(\w+): )?comments\((first|last): (\d+)\)", query)
+            if found and asked and "comments" in found:
+                nodes = found["comments"]["nodes"]
+                found = {key: value for key, value in found.items() if key != "comments"}
+                for alias, end, count in asked:
+                    some = nodes[: int(count)] if end == "first" else nodes[-int(count) :]
+                    found[alias or "comments"] = {"nodes": some}
             return {"repository": {"discussion": found}}
         if "states: [OPEN]" in query:
+            # In the order the test gives them, 100 to a page, as GitHub answers.
             nodes = [d for d in self.discussions if not d.get("closed")]
-            return {
-                "repository": {
-                    "discussions": {
-                        "pageInfo": {"hasNextPage": False, "endCursor": None},
-                        "nodes": nodes,
-                    }
-                }
-            }
+            start = int(variables.get("after") or 0)
+            more = start + 100 < len(nodes)
+            page = {"hasNextPage": more, "endCursor": str(start + 100) if more else None}
+            return {"repository": {"discussions": {"pageInfo": page, "nodes": nodes[start:][:100]}}}
         raise AssertionError(f"unexpected query: {query}")
 
     def made(self, name):
@@ -356,6 +364,8 @@ class RenderForms(unittest.TestCase):
         made = posts.Form("x", data)
         self.assertEqual(made.render("Hello", {"a": "1"}), ("[News] Hello", "### A\n\n1"))
         self.assertEqual(made.labels, ["news"])
+        # GitHub reads one string of names with commas between them as a list too.
+        self.assertEqual(posts.Form("x", {"labels": "bug, triage,"}).labels, ["bug", "triage"])
 
     def test_a_multiple_choice_dropdown_joins_its_options(self):
         data = {
@@ -490,29 +500,320 @@ class ReleasePost(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         self.assertTrue(
             announcement.startswith(
-                "**v2.0.0** of `x` is out, published on December 1, 2026. It holds 2 changes "
-                "since v1.4.0: 1 feature and 1 security fix."
+                "**v2.0.0** of `x` is out, published on 1 December 2026. It holds 2 changes "
+                "since v1.4.0: 1 security fix and 1 feature."
             )
         )
         self.assertIn("**It breaks compatibility.** Rename the token input (#12)", announcement)
-        self.assertIn("**It fixes a vulnerability** in #13.", announcement)
+        self.assertIn(
+            "**It holds a security change** in #13. Read there what it closes or hardens, and "
+            "update soon if it affects you.",
+            announcement,
+        )
         # The release page holds the notes; the post points there rather than copying them.
         self.assertNotIn("What's Changed", announcement)
         self.assertNotIn("What changed", announcement)
         self.assertEqual(
-            section(body, "📅 When It Takes Effect"), "Now: it was published on December 1, 2026."
+            section(body, "📅 When It Takes Effect"), "Now: it was published on 1 December 2026."
         )
         action = section(body, "✅ Action Needed")
         self.assertIn("- The `token` input is now `app-token`; rename it in each caller.", action)
-        self.assertIn("- Update to v2.0.0 soon: it fixes a vulnerability (#13).", action)
+        # What breaks comes before the update, and the rest stands on its own after it.
+        self.assertIn(
+            "if a step doesn't fit how you use it.\n\n"
+            "- Read what #13 closes or hardens, and update to v2.0.0 soon if it affects you.",
+            action,
+        )
         self.assertTrue(action.startswith("Before you update to v2.0.0:"))
         links = section(body, "🔗 Links")
         self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
-        self.assertIn(f"- Release and its notes: {SERVER}/{REPO}/releases/tag/v2.0.0", links)
+        self.assertIn(f"- [Release and its notes]({SERVER}/{REPO}/releases/tag/v2.0.0)", links)
         self.assertNotIn("#12", links)
         self.assertNotIn("#20", links)
         self.assertIn("<!-- discussion-posts: release v2.0.0 -->", body)
         self.assertEqual(fake.made("createDiscussion"), [])
+
+    def post(self, *held, notes="## What's Changed", loose=(), carriers=(), first=False):
+        """The title and body of the post for a release that holds the pull requests HELD, each
+        with a commit of its own, and a commit for each of the messages LOOSE that no pull request
+        merged, though the promotions CARRIERS brought it along. NOTES are its release notes, and
+        the FIRST release has none before it."""
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": p["title"]}} for p in held]
+        commits += [{"sha": f"loose{i}", "commit": {"message": m}} for i, m in enumerate(loose)]
+        fake = self.fake(
+            extra_routes={
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
+                f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1": commits,
+                **{
+                    f"repos/{REPO}/commits/loose{i}/pulls": list(carriers)
+                    for i, _ in enumerate(loose)
+                },
+                **{f"repos/{REPO}/commits/{p['merge_commit_sha']}/pulls": [p] for p in held},
+            }
+        )
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = notes
+        if first:
+            del fake.routes[f"repos/{REPO}/releases"][1:]
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        return update["title"], update["body"]
+
+    def test_an_advisory_s_fix_is_said_as_one_whatever_carries_the_security_label(self):
+        advisory = "**`v2.0.0` fixes GHSA-abcd-1234-wxyz.** Update now."
+        # A hotfix whose pull request says only what changes, and a hardening beside a fix merged in
+        # private: both carry the label.
+        fixed = pull(12, "fix(api): 🩹 read a title as text", ["type: bug", "type: security"])
+        hardened = pull(12, "security(ci): 🔒 pin every action", ["type: security"])
+        # A fix merged in private counts beside those labeled; one only the notes name does not.
+        for held, loose, counted, holds in (
+            (fixed, [], "1 security fix", "1 change since v1.4.0: 1 security fix."),
+            (
+                hardened,
+                ["Merge commit from fork"],
+                "2 security fixes",
+                "2 changes since v1.4.0: 1 security fix and 1 change no pull request here shows.",
+            ),
+        ):
+            with self.subTest(title=held["title"]):
+                title, body = self.post(held, notes=advisory, loose=loose)
+                self.assertEqual(title, f"🔒 v2.0.0 released: {counted}")
+                announcement = section(body, "📢 Announcement")
+                self.assertIn(f"It holds {holds}", announcement)
+                self.assertIn(
+                    "**It fixes a vulnerability.** Update soon, even if nothing else here matters "
+                    "to you. Its notes, under Links, say more.",
+                    announcement,
+                )
+                self.assertIn("#### 🔒 Security fixes", announcement)
+                self.assertNotIn("closes or hardens", body)
+                self.assertIn("is exposed to the vulnerability", section(body, "👥 Who It Affects"))
+                self.assertEqual(
+                    section(body, "✅ Action Needed"),
+                    "- Update to v2.0.0 soon: it fixes a vulnerability.",
+                )
+        # With notes that name no advisory, the post points nobody to them.
+        title, body = self.post(loose=["Merge commit from fork"])
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is recommended")
+        announcement = section(body, "📢 Announcement")
+        self.assertIn(
+            "It holds 1 change since v1.4.0, which no pull request here shows.", announcement
+        )
+        self.assertNotIn("Its notes", announcement)
+        # The opening counts it beside a change with no part in it.
+        title, body = self.post(
+            pull(12, "docs(api): 📝 explain it"), loose=["Merge commit from fork"]
+        )
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertIn(
+            "2 changes since v1.4.0: 1 docs change and 1 change no pull request here shows.",
+            section(body, "📢 Announcement"),
+        )
+        # One that breaks something too is one change, and counts as a breaking one.
+        title, body = self.post(
+            loose=["Merge commit from fork\n\nBREAKING CHANGE: pass y.", "feat!: ✨ drop v1"]
+        )
+        self.assertEqual(title, "💥 v2.0.0 released: 2 breaking changes and a security fix")
+        self.assertIn("It holds 2 changes since", section(body, "📢 Announcement"))
+
+    def test_a_commit_only_promotions_carried_counts_as_one_no_pull_request_merged(self):
+        carriers = [
+            pull(20, "chore(promotion): 🚀 promote to Preview", ["type: release"]),
+            pull(21, "chore(promotion): 🚀 promote to Release", ["type: release"]),
+        ]
+        docs = pull(12, "docs(api): 📝 explain it")
+        for message, title in (
+            ("Merge commit from fork", "🔒 v2.0.0 released: 1 security fix"),
+            ("feat(api)!: ✨ drop v1", "💥 v2.0.0 released: 1 breaking change"),
+        ):
+            with self.subTest(message=message):
+                shown, body = self.post(docs, loose=[message], carriers=carriers)
+                self.assertEqual(shown, title)
+                self.assertIn(
+                    "2 changes since v1.4.0: 1 docs change and 1 change no pull request here "
+                    "shows.",
+                    section(body, "📢 Announcement"),
+                )
+        # A promotion's own commit is no change, whatever its title holds.
+        carriers[0]["merge_commit_sha"] = "loose0"
+        shown, _ = self.post(docs, loose=["chore(promotion)!: 🚀 promote"], carriers=carriers)
+        self.assertEqual(shown, "🚀 v2.0.0 released: upkeep only")
+
+    def test_an_advisory_a_generated_note_names_is_no_fix(self):
+        chore = "chore(ci): 🧰 ignore GHSA-abcd-1234-wxyz in the scan"
+        for who, end in (("sam", "\n"), ("dependabot[bot]", "\r\n")):
+            with self.subTest(who=who):
+                line = f"* {chore} by @{who} in {SERVER}/{REPO}/pull/12"
+                notes = end.join(["## What's Changed", line, line, "", "**Full Changelog**: x"])
+                title, body = self.post(pull(12, chore, ["type: chore"]), notes=notes)
+                self.assertEqual(title, "🚀 v2.0.0 released: upkeep only")
+                self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+                self.assertNotIn("fixes a vulnerability", body)
+                # A person's own words above that line still name one.
+                title, _ = self.post(
+                    pull(12, chore, ["type: chore"]),
+                    notes=f"It fixes GHSA-abcd-1234-wxyz.{end}{notes}",
+                )
+                self.assertEqual(title, "🔒 v2.0.0 released: a security fix")
+
+    def test_a_security_change_says_no_reader_is_exposed(self):
+        title, body = self.post(pull(12, "security(ci): 🔒 pin every action", ["type: security"]))
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertNotIn("fixes a vulnerability", body)
+        self.assertNotIn("is exposed", body)
+        self.assertIn(
+            "Anyone affected by what the security changes above close should update soon.",
+            section(body, "👥 Who It Affects"),
+        )
+        # Nothing breaks, so there is nothing to change before the update.
+        self.assertEqual(
+            section(body, "✅ Action Needed"),
+            "- Read what #12 closes or hardens, and update to v2.0.0 soon if it affects you.",
+        )
+
+    def test_the_title_counts_each_group_readers_notice(self):
+        for title, labels, counted in (
+            ("feat(api): ✨ mark v1 as going", ["type: deprecation"], "1 deprecation"),
+            ("perf(api): ⚡ read it once", [], "1 performance change"),
+            ("fix(ui): 🐛 name the field", ["type: accessibility"], "1 accessibility change"),
+            ("Tidy things", [], "1 other change"),
+            ("docs(api): 📝 explain it", [], "upkeep only"),
+        ):
+            with self.subTest(title=title):
+                shown, _ = self.post(pull(12, title, labels))
+                self.assertEqual(shown, f"🚀 v2.0.0 released: {counted}")
+
+    def test_a_release_with_a_revert_makes_no_promise(self):
+        revert = pull(12, "revert(api): ⏪ drop the flag", ["type: revert"], f"Refs: {'a' * 40}")
+        fix = pull(13, "fix(api): 🐛 fix it")
+        for held, words in (([revert], "1 revert"), ([revert, fix], "1 fix and 1 revert")):
+            with self.subTest(held=len(held)):
+                title, body = self.post(*held)
+                self.assertEqual(title, f"🚀 v2.0.0 released: {words}")
+                self.assertNotIn("Nothing in it changes", body)
+        _, body = self.post(fix)
+        self.assertIn("Nothing in it changes", section(body, "👥 Who It Affects"))
+
+    def test_a_first_release_asks_nobody_to_act(self):
+        title, body = self.post(
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY),
+            pull(13, "revert(api): ⏪ drop the flag", ["type: revert"], f"Refs: {'a' * 40}"),
+            pull(14, "security(ci): 🔒 pin every action", ["type: security"]),
+            notes="It fixes GHSA-abcd-1234-wxyz.",
+            loose=["Merge commit from fork", "feat(api)!: ✨ drop v1"],
+            first=True,
+        )
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix and 1 feature")
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+        self.assertEqual(
+            section(body, "👥 Who It Affects"), "Everyone who uses `x`, once they update to v2.0.0."
+        )
+        for words in ("fixes a vuln", "is exposed", "It holds a security", "It breaks compat"):
+            self.assertNotIn(words, body)
+
+    def test_a_break_no_pull_request_merged_counts_as_the_release_check_counts_it(self):
+        title, body = self.post(
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY),
+            loose=["feat(api)!: ✨ drop v1\n\nCall v2.", "fix: 🐛 x\n\nBREAKING CHANGE: pass y."],
+        )
+        self.assertEqual(title, "💥 v2.0.0 released: 3 breaking changes")
+        self.assertIn(
+            "**It breaks compatibility.** Rename the token input (#12), Drop v1 (loose0) and X "
+            "(loose1) change how it works",
+            section(body, "📢 Announcement"),
+        )
+        self.assertIn(
+            "It holds 3 changes since v1.4.0: 1 feature and 2 changes no pull request here shows.",
+            section(body, "📢 Announcement"),
+        )
+        action = section(body, "✅ Action Needed")
+        self.assertIn("- Drop v1 (loose0) breaks compatibility: read its message, and ask", action)
+        self.assertIn("- Pass y.", action)
+        self.assertNotIn("X (loose1)", action)
+        # One a pull request brought in a merge commit of its own counts once, by that title.
+        merged = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        fake = self.fake(extra_routes={f"repos/{REPO}/commits/inner/pulls": [merged]})
+        fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"]["commits"].append(
+            {"sha": "inner", "commit": {"message": "feat(api)!: ✨ rename the token input"}}
+        )
+        run(fake, "release", self.event())
+        self.assertIn("released: 1 breaking change and", fake.made("updateDiscussion")[0]["title"])
+
+    def test_the_glance_counts_people_only_where_one_took_part(self):
+        for kind, line in (
+            ("Bot", "- 1 pull request\n"),
+            ("User", "- 1 pull request from 1 person\n"),
+        ):
+            with self.subTest(kind=kind):
+                change = pull(12, "build(deps): 📦 bump x")
+                change["user"] = {"login": "x[bot]" if kind == "Bot" else "x", "type": kind}
+                _, body = self.post(change)
+                self.assertIn(line, section(body, "📢 Announcement") + "\n")
+
+    def test_a_footer_a_description_only_shows_breaks_nothing(self):
+        footer = "BREAKING CHANGE: the v1 endpoints are gone; call v2 instead."
+        for shown in (
+            f"## Summary\n\nMark a break so:\n\n```text\n{footer}\n```",
+            f"## Summary\n\nExplains it.\n\n<!-- An example:\n\n{footer}",
+        ):
+            with self.subTest(shown=shown):
+                title, body = self.post(pull(12, "docs(guide): 📚 show a footer", body=shown))
+                self.assertEqual(title, "🚀 v2.0.0 released: upkeep only")
+                self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+        # A real one still counts, after a comment's opener in a code span too.
+        real = f"## Summary\n\nWhy `<!--` matters.\n\n{footer}\n\n<!-- a note -->"
+        title, body = self.post(pull(12, "docs(guide): 📚 show a footer", body=real))
+        self.assertEqual(title, "💥 v2.0.0 released: 1 breaking change")
+        self.assertIn(
+            "- The v1 endpoints are gone; call v2 instead.", section(body, "✅ Action Needed")
+        )
+
+    def test_a_code_block_in_a_breaking_change_s_points_keeps_the_post_whole(self):
+        fields = [f["attributes"]["label"] for f in form("announcements").fields]
+        for risk, kept in (
+            (
+                "- Callers of v1 fail.\n- To roll back, pin the last release:\n\n"
+                "```yaml\nsteps:\n  - uses: owner/action@v1.4.0\n```",
+                "- Callers of v1 fail.",
+            ),
+            (
+                "- Move the old file first:\n\n```bash\n## Move the old file\nmv a b\n```",
+                "- Move the old file first:\n\n```bash\n## Move the old file\nmv a b\n```",
+            ),
+        ):
+            with self.subTest(risk=risk):
+                body = f"## Summary\n\nDrops v1.\n\n## Risk & Rollback\n\n{risk}\n"
+                _, posted = self.post(pull(12, "feat(api)!: ✨ drop v1", body=body))
+                who = section(posted, "👥 Who It Affects")
+                self.assertEqual(who.split("From #12:\n\n")[1], kept)
+                # Every heading of the form is one to GitHub too: no code block swallows it.
+                shown = posts.description_text(posted).split("\n")
+                self.assertEqual([s[4:] for s in shown if s.startswith("### ")], fields)
+
+    def test_a_bot_s_description_gives_its_gist_and_no_points(self):
+        # As the real layout step writes it, and as Dependabot left it when it merged first.
+        layout = BotRun("section")
+        layout.setUp()
+        self.addCleanup(layout.doCleanups)
+        layout.section("📝 Summary", [bump("actions/checkout", "4.1.0", "4.2.0")])
+        self.assertIn("<!-- Laid out by ", layout.written)
+        gist = "Bumps [actions/checkout](https://github.com/actions/checkout) from 4.1.0 to 4.2.0."
+        title = "build(deps)!: 📦 bump actions/checkout from 4.1.0 to 4.2.0"
+        for body, lead in (
+            (layout.written, "Bumps actions/checkout from 4.1.0 to 4.2.0. It changes "),
+            (DEPENDABOT_BODY, gist),
+        ):
+            with self.subTest(body=body[:40]):
+                bumped = pull(12, title, body=body)
+                bumped["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+                _, posted = self.post(bumped)
+                announcement = section(posted, "📢 Announcement")
+                entry = announcement.split("#### 💥 Breaking changes\n\n")[1].split("\n\n")[1]
+                self.assertTrue(entry.startswith(lead), entry)
+                self.assertNotIn("\n", entry)
+                for words in ("opened it", "notes are below", "&lt;", "Release notes"):
+                    self.assertNotIn(words, entry)
+                self.assertNotIn("From #12", section(posted, "👥 Who It Affects"))
 
     def test_a_release_with_no_linked_discussion_starts_one(self):
         fake = self.fake(discussion_url=None)
@@ -573,6 +874,21 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("v2.0.0 has no published release yet", out)
 
+    def test_a_pre_release_tag_push_says_it_gets_no_announcement(self):
+        # A pre-release gets no post once published either, so the run says so rather than wait
+        # for its release. A hyphen before any build metadata marks one, as the release workflow
+        # reads a tag; a hyphen in build metadata alone does not.
+        for tag in ("v2.0.0-rc.1", "v2.0.0-rc.1+build.5"):
+            with self.subTest(tag=tag):
+                fake = self.fake(discussion_url=None)
+                _, out = run(fake, "push", {"ref": f"refs/tags/{tag}"})
+                self.assertIn("A pre-release gets no announcement.", out)
+                self.assertNotIn("has no published release yet", out)
+                self.assertEqual([p for p in fake.reads if "/releases/tags/" in p], [])
+                self.assertEqual(fake.mutations, [])
+        _, out = run(self.fake(discussion_url=None), "push", {"ref": "refs/tags/v2.0.0+build-5"})
+        self.assertIn("v2.0.0+build-5 has no published release yet", out)
+
     def test_a_tag_push_fails_when_github_will_not_say_whether_its_release_is_out(self):
         # Only a 404 means the tag has no release yet. A refused or failed read fails the run,
         # rather than passing for a release still to come and leaving a published one
@@ -613,9 +929,30 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(
             [line for line in done.log.split("\n") if line.startswith("::error")],
             [
-                "::error title=Discussion posts::gh api repos/tannergolden/x/releases/tags/v2.0.0 "
-                "failed: gh: 50%25 of requests failed (HTTP 502)%0Aretry later"
+                "::error title=Discussion posts::gh api GET "
+                "repos/tannergolden/x/releases/tags/v2.0.0 failed: gh: 50%25 of requests failed "
+                "(HTTP 502)%0Aretry later"
             ],
+        )
+
+    def test_a_failed_read_of_every_page_is_named_by_its_method_and_path(self):
+        # A read of every page runs gh api --paginate --slurp <path>: the log names the call by
+        # its method and path, as the summary does, not by its first three words.
+        path = r"^repos/tannergolden/x/releases/9$"
+        routes = [fake_gh.route(path, status=1, stderr="gh: Server Error (HTTP 502)\n")]
+        done = run_step("release", self.event(), routes, POSTS="release")
+        self.assertEqual(done.code, 1, done.log)
+        self.assertEqual(
+            [line for line in done.log.split("\n") if line.startswith("::error")],
+            [
+                "::error title=Discussion posts::gh api GET repos/tannergolden/x/releases/9 "
+                "failed: gh: Server Error (HTTP 502)"
+            ],
+        )
+        self.assertIn(
+            "The call `gh api GET repos/tannergolden/x/releases/9` failed: "
+            "`gh: Server Error (HTTP 502)`.",
+            done.summary,
         )
 
     def test_a_tag_push_and_its_published_release_post_once(self):
@@ -677,6 +1014,30 @@ class ReleasePost(unittest.TestCase):
         fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": [posted]})
         run(fake, "release", self.event())
         self.assertEqual(fake.mutations, [])
+
+    def test_a_release_reply_after_100_comments_is_not_made_twice(self):
+        # A re-run after a failed run can reply after people have commented: a run that repeats
+        # finds the reply among the 100 newest comments.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [someone] * 120 + [posted] + [someone] * 30
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
+
+    def test_a_release_reply_before_100_comments_is_not_made_twice(self):
+        # The job runs as the release is published, so its reply mostly comes before anyone
+        # comments: a run that repeats finds it among the 100 oldest, however many follow it.
+        fake = self.fake()
+        someone = {"body": "Thanks!", "author": {"login": "someone"}}
+        posted = {"body": "...\n\n<!-- discussion-posts: release v2.0.0 -->", "author": BOT}
+        comments = [posted] + [someone] * 150
+        fake.discussions[0].update(viewerCanUpdate=False, comments={"nodes": comments})
+        _, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertIn(f"The release post v2.0.0 is a reply on {SERVER}/{REPO}/discussions/5", out)
 
     def test_a_marker_counts_only_in_the_workflow_s_own_reply(self):
         # Someone's comment that copies the marker doesn't stand in for the release post.
@@ -765,6 +1126,218 @@ class ReleasePost(unittest.TestCase):
         self.assertEqual(fake.mutations, [])
         self.assertIn("no discussion category 'announcements'", out)
 
+    def promoted(self, first=False):
+        """A fake release of three changes, #31 to #33, that two promotions brought, as Development
+        reaches Release through Preview. Each promotion's commits hold the changes, the second's
+        the first's merge too, and GitHub lists both promotions among each change's pull
+        requests. The release compares with v1.4.0, or as the FIRST release reads its history."""
+        fake = self.fake(discussion_url=None)
+        changes = [pull(n, f"fix(api): 🐛 change {n}") for n in (31, 32, 33)]
+        to_preview = pull(40, "chore(promotion): 🚀 promote to Preview", ["type: release"])
+        to_release = pull(41, "chore(promotion): 🚀 promote to Release", ["type: release"])
+        shas = ["sha31", "sha32", "sha33"]
+        commits = [{"sha": sha, "commit": {"message": "x"}} for sha in [*shas, "sha40", "sha41"]]
+        fake.routes.update(
+            {
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
+                f"repos/{REPO}/pulls/40/commits": [{"sha": sha} for sha in shas],
+                f"repos/{REPO}/pulls/41/commits": [{"sha": sha} for sha in [*shas, "sha40"]],
+                f"repos/{REPO}/commits/sha40/pulls": [to_preview, to_release],
+                f"repos/{REPO}/commits/sha41/pulls": [to_release],
+            }
+        )
+        for change in changes:
+            fake.routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [
+                change,
+                to_preview,
+                to_release,
+            ]
+        if first:
+            fake.routes[f"repos/{REPO}/releases"] = [
+                {"tag_name": "v2.0.0", "published_at": "2026-12-01T09:00:00Z"}
+            ]
+            fake.routes[f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1"] = commits[::-1]
+        return fake
+
+    def test_each_commit_s_pull_requests_are_looked_up_once(self):
+        # A release that two promotions brought reaches each change's commit three times: in the
+        # release's own commits and in each promotion's. Each commit is looked up once, and each
+        # promotion's commits read once, whether the release compares with the one before or, as
+        # the first, reads its history.
+        for first in (False, True):
+            with self.subTest(first_release=first):
+                fake = self.promoted(first)
+                run(fake, "release", self.event())
+                looked_up = [
+                    p for p in fake.reads if re.fullmatch(r"repos/.+/commits/\w+/pulls", p)
+                ]
+                self.assertEqual(
+                    sorted(looked_up),
+                    [f"repos/{REPO}/commits/sha{n}/pulls" for n in (31, 32, 33, 40, 41)],
+                )
+                self.assertEqual(len(fake.reads), len(set(fake.reads)), fake.reads)
+                (made,) = fake.made("createDiscussion")
+                self.assertIn("It holds 3 changes", section(made["body"], "📢 Announcement"))
+
+    def test_a_back_merge_brings_no_change_an_earlier_release_shipped(self):
+        # v1.4.0 was a hotfix, #30, that a back-merge, #40, brought to Development after an older
+        # promotion, #20. The release holds one feature of its own, #31, and the promotion, #41.
+        # Each merge commit lists what it brought, the older releases' changes included.
+        merges = {n: pull(n, f"chore: 🔀 merge {n}", ["type: release"]) for n in (20, 40, 41)}
+        hotfix = pull(30, "security(api): 🔒 check the token", ["type: security"])
+        old = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        feature = pull(31, "feat(api): ✨ add a flag", ["type: feature"])
+        fake = self.fake(
+            discussion_url=None,
+            extra_routes={
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {
+                    "commits": [
+                        {"sha": f"sha{n}", "commit": {"message": "x"}, "parents": [{}] * parents}
+                        for n, parents in ((40, 2), (31, 1), (41, 2))
+                    ]
+                },
+                f"repos/{REPO}/pulls/40/commits": [
+                    {"sha": "sha20", "parents": [{}, {}]},
+                    {"sha": "sha30", "parents": [{}]},
+                ],
+                f"repos/{REPO}/pulls/41/commits": [
+                    {"sha": f"sha{n}", "parents": [{}]} for n in (12, 30, 31)
+                ],
+                **{
+                    f"repos/{REPO}/commits/{p['merge_commit_sha']}/pulls": [p]
+                    for p in (*merges.values(), hotfix, old, feature)
+                },
+            },
+        )
+        run(fake, "release", self.event())
+        (made,) = fake.made("createDiscussion")
+        self.assertEqual(made["title"], "🚀 v2.0.0 released: 1 feature")
+        self.assertIn(
+            "It holds 1 change since v1.4.0: 1 feature.", section(made["body"], "📢 Announcement")
+        )
+        self.assertEqual(section(made["body"], "🚦 Do Readers Need To Act?"), "No action is needed")
+        # Read by the page, a comparison gives every commit, not the newest 250.
+        self.assertIn(f"repos/{REPO}/compare/v1.4.0...v2.0.0?per_page=100", fake.reads)
+
+    def test_a_pull_request_with_no_merge_commit_stops_the_run(self):
+        # A later REST API version leaves the field out, so the script names the one it reads.
+        bare = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        del bare["merge_commit_sha"]
+        fake = self.fake(extra_routes={f"repos/{REPO}/commits/sha13/pulls": [bare]})
+        with self.assertRaisesRegex(RuntimeError, "#12 of sha13 with no merge_commit_sha"):
+            run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        api = posts.GitHub()
+        with mock.patch.object(api, "_gh", return_value="[[]]") as call:
+            api.get("repos/o/r/releases")
+        self.assertIn("X-GitHub-Api-Version: 2022-11-28", call.call_args.args)
+
+    def test_the_post_compares_with_the_newest_of_the_earlier_releases(self):
+        # Two stable releases came before, listed oldest first: the post compares with the newer.
+        fake = self.fake()
+        older = {"tag_name": "v1.3.0", "published_at": "2026-10-01T09:00:00Z"}
+        fake.routes[f"repos/{REPO}/releases"].insert(1, older)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        announcement = section(update["body"], "📢 Announcement")
+        self.assertIn("It holds 2 changes since v1.4.0:", announcement)
+        self.assertIn(
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)", announcement
+        )
+        links = section(update["body"], "🔗 Links")
+        self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
+        self.assertNotIn("v1.3.0", update["body"])
+
+    def test_a_commit_counts_only_the_pull_request_whose_merge_made_it(self):
+        # A commit's pull requests can hold one whose merge made another commit: that one is not a
+        # change of this release.
+        fake = self.fake()
+        merged_elsewhere = pull(14, "feat(api): ✨ add a flag", sha="sha99")
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"].append(merged_elsewhere)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(
+            update["title"], "💥 v2.0.0 released: 1 breaking change and 1 security fix"
+        )
+        self.assertIn(
+            "It holds 2 changes since v1.4.0: 1 security fix and 1 feature.",
+            section(update["body"], "📢 Announcement"),
+        )
+        self.assertNotIn("#14", update["body"])
+
+    def test_each_sign_of_a_break_marks_a_breaking_change_on_its_own(self):
+        # The label, a ! after the type and a BREAKING CHANGE footer each mark one. #12 in the
+        # fake above carries all three.
+        footer = "## 🧾 Footers\n\nBREAKING CHANGE: the `c` input is gone."
+        changes = [
+            pull(51, "feat(api): ✨ drop the a input", ["semver: major"]),
+            pull(52, "feat(api)!: ✨ drop the b input"),
+            pull(53, "feat(api): ✨ drop the c input", body=footer),
+        ]
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": "x"}} for p in changes]
+        routes = {f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits}}
+        for change in changes:
+            routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [change]
+        fake = self.fake(extra_routes=routes)
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        self.assertEqual(update["title"], "💥 v2.0.0 released: 3 breaking changes")
+        self.assertIn(
+            "**It breaks compatibility.** Drop the a input (#51), Drop the b input (#52) and Drop "
+            "the c input (#53) change how it works",
+            section(update["body"], "📢 Announcement"),
+        )
+
+    def test_the_break_and_deprecation_labels_go_by_their_fixed_names(self):
+        # Pull Request Triage gives semver: major and type: deprecation by those names, and the
+        # release notes group by them, so the post reads them by those names too. The variables
+        # the breaking-label and deprecation-label inputs set, empty or naming other labels,
+        # change nothing.
+        changes = [
+            pull(61, "fix(api): 🐛 drop the a flag", ["semver: major"]),
+            pull(62, "fix(api): 🐛 retire the b flag", ["type: deprecation"]),
+            pull(63, "fix(api): 🐛 tidy the c flag", ["breaking", "deprecated"]),
+        ]
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": "x"}} for p in changes]
+        routes = {f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits}}
+        for change in changes:
+            routes[f"repos/{REPO}/commits/{change['merge_commit_sha']}/pulls"] = [change]
+        renamed = {"BREAKING_LABEL": "breaking", "DEPRECATION_LABEL": "deprecated"}
+        for env in ({}, {"BREAKING_LABEL": "", "DEPRECATION_LABEL": ""}, renamed):
+            with self.subTest(env=env):
+                fake = self.fake(extra_routes=routes)
+                run(fake, "release", self.event(), **env)
+                (update,) = fake.made("updateDiscussion")
+                self.assertEqual(update["title"], "💥 v2.0.0 released: 1 breaking change and 1 fix")
+                announcement = section(update["body"], "📢 Announcement")
+                self.assertIn(
+                    "**It breaks compatibility.** Drop the a flag (#61) changes how it works",
+                    announcement,
+                )
+                self.assertIn(
+                    "**It deprecates something.** What it deprecates still works, and goes in the "
+                    "next major release: Retire the b flag (#62).",
+                    announcement,
+                )
+                self.assertEqual(
+                    section(update["body"], "🚦 Do Readers Need To Act?"), "Action is required"
+                )
+
+    def test_a_release_post_a_run_started_is_filled_in_again_on_a_rerun(self):
+        # With no discussion linked to the release, a run that repeats finds the post an earlier
+        # run started and fills it in with what the release holds now, rather than only noting
+        # that it exists.
+        fake = self.fake(discussion_url=None)
+        run(fake, "release", self.event())
+        started = fake.discussions[-1]
+        retitled = "fix(api): 🔒 check the token's scopes"
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"][0]["title"] = retitled
+        run(fake, "release", self.event())
+        self.assertEqual(len(fake.made("createDiscussion")), 1)
+        updates = fake.made("updateDiscussion")
+        self.assertEqual([u["id"] for u in updates], [started["id"]])
+        self.assertIn("**Check the token's scopes** (", updates[0]["body"])
+
 
 @needs_yq
 class PostsInput(unittest.TestCase):
@@ -772,6 +1345,14 @@ class PostsInput(unittest.TestCase):
         fake = ReleasePost("run").fake()
         run(fake, "release", ReleasePost("run").event(), POSTS="summary,close")
         self.assertEqual(fake.mutations, [])
+
+    def test_the_posts_input_leaves_a_question_s_issue_as_it_is(self):
+        item = issue(5, "Why?", ["question"], "x")
+        fake = IssuePosts("run").fake(item)
+        labeled = IssuePosts("run").labeled(item, "question")
+        summary, _ = RunSummary("run").summary(fake, "issues", labeled, POSTS="release,summary")
+        self.assertEqual((fake.mutations, fake.writes), ([], []))
+        self.assertIn("The posts input leaves out questions, so the issue stays as it is.", summary)
 
     def test_an_unknown_post_fails_the_run(self):
         for gone in ("polls", "breaking", "policy", "help", "idea"):
@@ -808,6 +1389,13 @@ class IssuePosts(unittest.TestCase):
             ("PATCH", f"repos/{REPO}/issues/5", {"state": "closed", "state_reason": "not_planned"}),
         )
         self.assertIn(f"Pointed #5 to Q&A and closed it: {where}", out)
+
+    def test_the_question_label_matches_in_any_letter_case(self):
+        # GitHub finds a label whatever the case, so the input's need not be the repository's.
+        item = issue(5, "Why?", ["Question"], "x")
+        fake = self.fake(item)
+        run(fake, "issues", self.labeled(item, "Question"), QUESTION_LABEL="question")
+        self.assertEqual([w[0] for w in fake.writes], ["POST", "PATCH"])
 
     def test_the_questions_category_input_picks_the_category(self):
         item = issue(5, "Why?", ["question"], "x")
@@ -915,7 +1503,7 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("#### 🔀 Changes merged (2)", message)
         self.assertIn("- Add a flag (#12)", message)
         self.assertIn(
-            "in November 2026 (November 1 to 30): 1 release and 2 changes merged, with 4 issues "
+            "in November 2026 (1 to 30 November): 1 release and 2 changes merged, with 4 issues "
             "opened and 2 closed",
             message,
         )
@@ -931,7 +1519,7 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("[person12](https://github.com/person12)", message)
         # Only the General form's fields that fit a report: not an event's date and place, and
         # not the promises the form asks of a person posting.
-        self.assertIn("### 🔗 Links\n\n- Changes merged: ", made["body"])
+        self.assertIn("### 🔗 Links\n\n- [Changes merged](", made["body"])
         self.assertNotIn("📍 When & Where", made["body"])
         self.assertNotIn("☑️ Before You Post", made["body"])
         self.assertNotIn("_No response_", made["body"])
@@ -1029,6 +1617,25 @@ class MonthlySummary(unittest.TestCase):
         run(fake, "schedule", {})
         self.assertEqual(fake.made("createDiscussion"), [])
 
+    def test_a_bot_shows_by_name_without_a_link_to_a_profile_it_lacks(self):
+        bot = self.bot(15, "chore(deps): 📦 bump x", ["type: chore"])
+        cases = [
+            ([pull(12, "feat: ✨ add a flag"), bot], "- Bump x (#15) by dependabot\\[bot\\], "),
+            ([bot], "These reached `Development`, all by dependabot\\[bot\\]. "),
+        ]
+        for merged, shown in cases:
+            with self.subTest(shown=shown):
+                fake = self.fake(merged)
+                fake.routes[f"repos/{REPO}/pulls"] = [dict(bot, created_at="2026-11-28T10:00:00Z")]
+                run(fake, "schedule", {}, POSTS="summary")
+                message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+                self.assertIn(shown, message)
+                self.assertIn(
+                    f"- [#15: Bump x]({SERVER}/{REPO}/pull/15) by dependabot\\[bot\\], open since",
+                    message,
+                )
+                self.assertNotIn(f"({SERVER}/dependabot", message)
+
     def test_a_new_summary_closes_the_one_before_it(self):
         fake = self.fake([pull(12, "feat: ✨ x")])
         marker = "<!-- discussion-posts: {} -->"
@@ -1047,7 +1654,9 @@ class MonthlySummary(unittest.TestCase):
         self.assertIn("The summary for November 2026 is up, so this one is closing:", note)
         self.assertIn(f"{SERVER}/{REPO}/discussions/", note)
 
-    def test_a_summary_that_exists_closes_nothing(self):
+    def test_a_summary_that_exists_takes_over_from_one_still_open(self):
+        # A run that repeats, such as a re-run after the close of October's summary failed, posts
+        # no second November summary, and closes October's as the run that posted it would have.
         fake = self.fake([pull(12, "feat: ✨ x")])
         marker = "<!-- discussion-posts: {} -->"
         fake.discussions = [
@@ -1062,8 +1671,20 @@ class MonthlySummary(unittest.TestCase):
         ]
         for discussion in fake.discussions:
             discussion["author"] = BOT
-        run(fake, "schedule", {}, POSTS="summary")
-        self.assertEqual(fake.mutations, [])
+        _, out = run(fake, "schedule", {}, POSTS="summary")
+        self.assertEqual(fake.made("createDiscussion"), [])
+        self.assertEqual(fake.made("closeDiscussion"), [{"id": "D_1", "reason": "OUTDATED"}])
+        (note,) = fake.made("addDiscussionComment")
+        self.assertEqual(
+            note,
+            {
+                "id": "D_1",
+                "body": "The summary for November 2026 is up, so this one is closing: u2. "
+                "Everything in it still stands.",
+            },
+        )
+        self.assertIn("The November 2026 summary is posted already: u2", out)
+        self.assertFalse(any("search/issues" in path for path in fake.reads))
 
     def test_a_summary_past_the_100_newest_discussions_is_still_found(self):
         # A busy category: 150 newer discussions stand before this month's summary.
@@ -1163,6 +1784,38 @@ class MonthlySummary(unittest.TestCase):
         self.on_day(8, fake)
         self.assertEqual(fake.mutations, [])
 
+    def test_the_help_list_holds_the_five_lowest_numbered_issues(self):
+        # The two labels' lists hold six issues between them, #5 under both, and a pull request,
+        # which is no issue to pick up.
+        fake = self.fake([pull(12, "feat: ✨ x")])
+        lists = {
+            "help%20wanted": [
+                issue(9, "Issue 9"),
+                issue(2, "A pull request", pull_request={}),
+                issue(5, "Issue 5"),
+            ],
+            "good%20first%20issue": [issue(n, f"Issue {n}") for n in (5, 7, 3, 4, 8)],
+        }
+        for label, items in lists.items():
+            fake.routes[f"repos/{REPO}/issues?labels={label}&state=open&per_page=10"] = items
+        run(fake, "schedule", {}, POSTS="summary")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertIn(
+            "These issues would welcome a hand:\n\n"
+            + "\n".join(f"- [#{n}: Issue {n}]({SERVER}/{REPO}/issues/{n})" for n in (3, 4, 5, 7, 8))
+            + "\n\nEvery issue labeled",
+            message,
+        )
+
+    def test_an_empty_help_list_names_no_label_and_leaves_out_how_to_take_part(self):
+        # Empty means none, as with question-label, not the default list: no issue is read for
+        # it, and the summary has no section on taking part.
+        fake = rich(self.fake([pull(12, "feat: ✨ x")]))
+        run(fake, "schedule", {}, POSTS="summary", HELP_LABELS="")
+        message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
+        self.assertNotIn("How to take part", message)
+        self.assertEqual([path for path in fake.reads if "/issues?labels=" in path], [])
+
 
 class Sweep(unittest.TestCase):
     def node(self, number, kind, key, created, comments=(), **extra):
@@ -1240,18 +1893,94 @@ class Sweep(unittest.TestCase):
         run(fake, "schedule", {}, now=SWEEP_DAY, CLOSE_AFTER_DAYS="7")
         self.assertEqual(self.closed(fake), [("D_1", "OUTDATED")])
 
+    def test_zero_days_closes_each_post_and_a_number_below_zero_none(self):
+        for days, closed in (("0", [("D_1", "OUTDATED")]), ("-1", [])):
+            with self.subTest(days=days):
+                quiet = self.node(1, "release", "v1.0.0", "2026-01-01T00:00:00Z")
+                fake = FakeGitHub(discussions=[quiet])
+                job, _ = run(fake, "schedule", {}, now=SWEEP_DAY, CLOSE_AFTER_DAYS=days)
+                self.assertEqual(self.closed(fake), closed)
+                said = "close-after-days is below 0, so no post closes for being quiet."
+                self.assertEqual(said in job.notes, not closed)
+
     def test_a_note_says_why_before_each_close(self):
         fake = FakeGitHub(discussions=[self.node(1, "release", "v1", "2026-01-01T00:00:00Z")])
         run(fake, "schedule", {}, now=SWEEP_DAY)
         self.assertEqual(
             [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
         )
+        # A release can be withdrawn after its post, so the note doesn't vouch for it.
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("no new comments or replies for 30 days", note)
+        self.assertNotIn("still stands", note)
+
+    def test_past_ten_pages_of_open_discussions_the_run_warns_once_that_it_read_only_some(self):
+        # GitHub gives 100 open discussions to a page, and the run reads ten. A post on the fifth
+        # closes, and one past the tenth stays open, so the run warns, once, though the month's
+        # takeover and the sweep each read the pages.
+        old = "2026-10-01T00:00:00Z"
+        posted = self.node(1, "summary", "2026-11", "2026-12-01T00:00:00Z", category="C_gen")
+        chatter = [
+            {"id": f"D_{n}", "number": n, "url": f"u{n}", "body": "Hi", "author": {"login": "a"}}
+            for n in range(1000, 1998)
+        ]
+        fake = FakeGitHub(
+            discussions=[
+                posted,
+                *chatter[:498],
+                self.node(2, "release", "v1.0.0", old),
+                *chatter[498:],
+                self.node(3, "release", "v0.9.0", old),
+            ]
+        )
+        job, out = run(fake, "schedule", {}, now=NOW.replace(day=3))
+        self.assertEqual(self.closed(fake), [("D_2", "OUTDATED")])
+        self.assertEqual(
+            [line for line in out.split("\n") if line.startswith("::warning")],
+            [
+                "::warning title=Discussion posts::More than 1,000 discussions are open, and the "
+                "run reads only 1,000, so any of its posts among the rest stays open."
+            ],
+        )
+        self.assertEqual(
+            job.warnings,
+            [
+                "More than 1,000 discussions are open, and the run read only 1,000, so any of its "
+                "posts among the rest stayed open."
+            ],
+        )
+
+
+@contextlib.contextmanager
+def within(seconds):
+    """Fails the block if it runs longer than SECONDS. Python checks for signals while a regular
+    expression runs, so the alarm stops one that would run for hours."""
+
+    def late(signum, frame):
+        raise AssertionError(f"took longer than {seconds} seconds")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 class Helpers(unittest.TestCase):
     def test_subject_drops_the_type_scope_emoji_and_number(self):
         self.assertEqual(posts.subject("feat(api)!: ✨ rename it (#12)"), "Rename it")
         self.assertEqual(posts.subject("fix: `x` breaks"), "`x` breaks")
+        # Only an emoji goes: a mark a keyboard types is part of the title.
+        for title, shown in (
+            ("[core] Fix it", "[core] Fix it"),
+            ("#123 Fix it", "#123 Fix it"),
+            ("fix(env): 🐛 .env is read twice", ".env is read twice"),
+            ("fix(env): 1️⃣ read it once", "Read it once"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(posts.subject(title), shown)
 
     def test_footers_keep_their_continuation_lines_and_stop_at_the_next_trailer(self):
         text = (
@@ -1264,6 +1993,103 @@ class Helpers(unittest.TestCase):
         found = posts.sections(PULL_BODY)
         self.assertIn("risk & rollback", found)
         self.assertTrue(found["summary"].startswith("Renames"))
+
+    def test_a_date_reads_day_month_year_as_document_styling_sets(self):
+        self.assertEqual(posts.human_date("2026-12-06T09:00:00Z"), "6 December 2026")
+        self.assertEqual(posts.day_of("2026-12-13"), "13 December")
+
+    def test_a_title_shows_as_words_and_each_mention_in_it_is_broken(self):
+        # The title that showed a post adding what a title wrote: a mention and an image, and a
+        # bracket that closed the link the title stood in.
+        self.assertEqual(
+            posts.plain("fix] @alice ![x](https://t.example/p.png) [see"),
+            "fix\\] \\@\u200balice \\!\\[x\\]\\(https\\://t\\.example/p\\.png\\) \\[see",
+        )
+        # An @ after a letter or a digit starts no mention, so an email address stays whole.
+        self.assertEqual(posts.plain("from a@b.example"), "from a\\@b\\.example")
+
+    def test_copied_text_keeps_its_markdown_but_no_mention_or_tag(self):
+        self.assertEqual(
+            posts.prose(
+                "Thanks @alice, &#64;bob and @&#97;l: <img src=x> but **bold**, [a link](u), "
+                "`<code>`, \\<b> and <https://x.example>, from a@b.example.\n"
+                "```html\n<kept>\n```"
+            ),
+            "Thanks @\u200balice, @\u200bbob and @\u200b&#97;l: &lt;img src=x> but **bold**, "
+            "[a link](u), `<code>`, &lt;b> and <https://x.example>, from a@b.example.\n"
+            "```html\n<kept>\n```",
+        )
+
+    def test_copied_code_and_addresses_stay_as_written(self):
+        # GitHub finds no mention in code or in an address, and a hidden character there would
+        # break a command or a link someone copies out of the post.
+        for written in (
+            "Run `npm install @scope/pkg`, not `&#64;scope`, first.",
+            "- Pin it:\n\n  ```sh\n  npm install @scope/pkg\n  ```",
+            "See [`@scope/pkg`](https://www.npmjs.com/package/@scope/pkg 'npm').",
+            "See <https://example.com/@name>.",
+            "See https://example.com/@name and www.example.com/@name.",
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(posts.prose(written), written)
+        # A mention in plain text, or in a link's text, is still broken.
+        self.assertEqual(
+            posts.prose("Thanks @alice for [@alice's fix](https://example.com/@alice)."),
+            "Thanks @\u200balice for [@\u200balice's fix](https://example.com/@alice).",
+        )
+
+    def test_code_or_an_address_github_may_read_as_text_gets_its_mentions_broken(self):
+        for written in (
+            # A code span can run on to the next line, so these backticks pair differently.
+            "`a\nb` @alice `c`",
+            # A | splits a table's cell, even in code or a link.
+            "| a | b |\n| - | - |\n| `x|@alice` | [y](z|@alice) |",
+            # A fenced code block ends with the list item it is in.
+            "- a\n  ```\n  b\n- @alice\n  ```",
+            # Four spaces make indented code, not a fence.
+            "    ```\n@alice",
+            # A link can't hold a link, and a bracket that opens none starts none.
+            "[<https://example.com>](@alice) and x](@alice)",
+            # Emphasis splits a web address before GitHub links it.
+            "https://example.com/_a_/@alice",
+        ):
+            with self.subTest(written=written):
+                self.assertNotIn("@alice", posts.prose(written))
+
+    def test_a_description_reads_by_the_rule_the_checks_use(self):
+        def rule(path):
+            start, end = "# The description rule: how", "# End of the description rule.\n"
+            words = path.read_text("utf-8")
+            self.assertEqual((words.count(start), words.count(end)), (1, 1))
+            return words[words.index(start) : words.index(end)]
+
+        self.assertEqual(rule(SCRIPT), rule(SCRIPT.with_name("workflow-interface.py")))
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs an alarm to stop a slow run")
+    def test_a_long_or_crafted_line_is_read_in_seconds(self):
+        # A pull request's description can hold any of these. A pattern that could split a line
+        # more than one way, or read a run of backticks again for each backtick in it, took from
+        # 7 seconds to hours on one of them, and the post waited for it.
+        for written in (
+            "-  " * 40 + "x",
+            "1.   " * 30 + "x",
+            "`" * 30000 + "a" * 30000 + "`",
+            "x" + "`" * 30000 + "a" * 30000,
+            "-" * 60000 + "x",
+        ):
+            with self.subTest(written=written[:10]), within(seconds=2):
+                self.assertEqual(posts.prose(written), written)
+        # A whole description of line breaks, comments never closed, a heading's spaces or a
+        # link's took from 3 seconds to more than a minute.
+        for written in (
+            "x" + "\n" * 65000 + "y",
+            "<!--" * 16000,
+            "## a" + " " * 65000 + "b",
+            "[a](" + " " * 65000 + "x",
+        ):
+            with self.subTest(written=written[:10]), within(seconds=2):
+                posts.sections(written)
+                posts.prose(posts.strip_comments(written))
 
 
 class TrialFindings(unittest.TestCase):
@@ -1298,8 +2124,26 @@ class TrialFindings(unittest.TestCase):
         ]
         self.assertEqual(
             [(name, [p["number"] for p in group]) for name, group in posts.grouped(pulls)],
-            [("Features", [2]), ("Security", [3]), ("Docs", [4]), ("Other changes", [1])],
+            [("Security", [3]), ("Features", [2]), ("Docs", [4]), ("Other changes", [1])],
         )
+
+    @needs_yq
+    def test_changes_group_in_the_order_the_release_notes_check_labels(self):
+        # The notes put a change in the first group whose label it carries, so a change with two
+        # "type:" labels lands in the same group in a post as in the notes.
+        notes = posts.parse_yaml((ROOT / ".github" / "release.yml").read_text("utf-8"))
+        categories = [c["labels"] for c in notes["changelog"]["categories"]]
+
+        def first(labels):
+            # The first group of the notes that names one of LABELS, or after them all for a
+            # group the notes leave out.
+            named = (i for i, c in enumerate(categories) for k in labels if f"type: {k}" in c)
+            return min(named, default=len(categories))
+
+        order = [(first(labels), name) for name, labels, _ in posts.GROUPS]
+        self.assertEqual(order, sorted(order, key=lambda o: o[0]))
+        both = pull(1, "fix(form): 🐛 name the field", ["type: bug", "type: accessibility"])
+        self.assertEqual(posts.group_of(both), "Accessibility")
 
 
 @needs_yq
@@ -1346,8 +2190,9 @@ class Entry(unittest.TestCase):
                     if args[-1] == "repos/{REPO}":
                         print(json.dumps([{{"default_branch": "Development"}}]))
                     elif args[1] == "graphql":
-                        print(json.dumps({{"data": {{"repository": {{"discussions": {{
-                            "pageInfo": {{"hasNextPage": False}}, "nodes": []}}}}}}}}))
+                        print(json.dumps({{"data": {{"repository": {{
+                            "id": "R_1", "discussionCategories": {{"nodes": []}}, "discussions": {{
+                                "pageInfo": {{"hasNextPage": False}}, "nodes": []}}}}}}}}))
                     """
                 )
             )
@@ -1371,10 +2216,11 @@ class Entry(unittest.TestCase):
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
-            args, data = calls[0]
+            # The run reads the real clock: on days 1 to 7 the monthly summary calls GitHub first.
+            args, data = calls[-1]
             self.assertEqual(args[:3], ["api", "graphql", "--input"])
             self.assertIn("states: [OPEN]", json.loads(data)["query"])
-            self.assertIn("### ➖ Discussion posts: nothing to post or close", summary.read_text())
+            self.assertIn("so there is nothing to close.", summary.read_text())
 
     def test_a_failed_gh_call_fails_the_run_with_its_error(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1489,6 +2335,27 @@ class FollowsTheForms(unittest.TestCase):
         for kind, (slug, body) in zip(kinds, bodies, strict=True):
             follows(self, body, slug, self.LEFT_OUT[kind])
 
+    def test_each_group_has_a_heading_and_each_link_a_name(self):
+        _, listing = ReleasePost("run").post(
+            pull(12, "feat: ✨ x"), pull(13, "fix: 🐛 y"), notes=""
+        )
+        fake = rich(MonthlySummary("run").fake([pull(12, "feat: ✨ x")], opened=2, closed=1))
+        milestone = {"title": "v2", "html_url": f"{SERVER}/{REPO}/milestone/1", "open_issues": 1}
+        coming = dict(pull(50, "feat: ✨ z"), created_at="2026-11-28T10:00:00Z")
+        fake.routes[f"repos/{REPO}/pulls"] = [coming]
+        fake.routes[f"repos/{REPO}/milestones"] = [milestone]
+        run(fake, "schedule", {}, POSTS="summary")
+        summary = fake.made("createDiscussion")[0]["body"]
+        for body, headings in (
+            (listing, ("✨ Features", "🐛 Fixes")),
+            (summary, ("✨ Features", "🔃 Pull requests open (1)", "🎯 Milestones")),
+        ):
+            with self.subTest(headings=headings):
+                for heading in headings:
+                    self.assertIn(f"\n##### {heading}\n", body)
+                self.assertNotRegex(body, r"(?m)^\*\*[^*]+\*\*$")
+                self.assertNotRegex(body, r"(?<!\()https://")
+
     def test_a_form_s_prefilled_text_default_option_and_one_line_input_are_kept(self):
         data = {
             "body": [
@@ -1519,15 +2386,12 @@ class PostDetails(unittest.TestCase):
             total_commits=14,
             files=[{"additions": 100, "deletions": 20}, {"additions": 5, "deletions": 0}],
         )
-        security = pull(13, "fix(api): 🔒 check the token's scope", ["type: security"])
-        security["author_association"] = "FIRST_TIME_CONTRIBUTOR"
-        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [security]
         run(fake, "release", release.event())
         body = fake.made("updateDiscussion")[0]["body"]
         announcement = section(body, "📢 Announcement")
         self.assertIn(
             "#### 📊 At a glance\n\n"
-            "- Published December 1, 2026, 30 days after v1.4.0 (November 1, 2026)\n"
+            "- Published 1 December 2026, 30 days after v1.4.0 (1 November 2026)\n"
             "- 2 pull requests from 2 people\n"
             "- 14 commits, 2 files changed: 105 lines added and 20 removed\n"
             "- 1 file to download, listed under Links",
@@ -1542,8 +2406,7 @@ class PostDetails(unittest.TestCase):
         self.assertIn("#### 🔒 Security fixes\n\n**Check the token's scope**", announcement)
         self.assertIn(
             "#### 🙌 Contributors\n\nThanks to [person12](https://github.com/person12) and "
-            "[person13](https://github.com/person13) for the changes in it. "
-            "[person13](https://github.com/person13) made their first contribution in #13.",
+            "[person13](https://github.com/person13) for the changes in it.",
             announcement,
         )
         self.assertIn(
@@ -1553,10 +2416,28 @@ class PostDetails(unittest.TestCase):
             f"- Downloads:\n  - [x.zip]({SERVER}/x.zip) (2.4 MB)", section(body, "🔗 Links")
         )
 
+    def test_a_release_with_as_many_files_as_github_lists_says_at_least_that_many(self):
+        # GitHub lists at most 300 of a comparison's changed files, so at 300 there may be more:
+        # the post says at least 300, and leaves out the lines, which it can't count for the rest.
+        for count, said in (
+            (299, "- 400 commits, 299 files changed: 299 lines added and 598 removed\n"),
+            (1, "- 400 commits, 1 file changed: 1 line added and 2 removed\n"),
+            (300, "- 400 commits, at least 300 files changed\n"),
+        ):
+            with self.subTest(files=count):
+                release = ReleasePost("run")
+                fake = release.fake()
+                fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"].update(
+                    total_commits=400, files=[{"additions": 1, "deletions": 2}] * count
+                )
+                run(fake, "release", release.event())
+                announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+                self.assertIn(said, announcement)
+                self.assertEqual(announcement.count("lines added"), int(count == 299))
+
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
         newcomer = pull(13, "fix(api): 🐛 fix it", ["type: bug"])
-        newcomer["author_association"] = "FIRST_TIME_CONTRIBUTOR"
         fake = rich(summary.fake([pull(12, "feat: ✨ add a flag"), newcomer], opened=1))
         q = f"search/issues?q=repo:{REPO}"
         october = "2026-10-01..2026-10-31"
@@ -1593,14 +2474,14 @@ class PostDetails(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            "#### 📊 In numbers\n\n| | November | October |\n| --- | ---: | ---: |\n"
+            "#### 📊 In numbers\n\n| Count | November | October |\n| --- | ---: | ---: |\n"
             "| Releases | 1 | 0 |\n| Changes merged | 2 | 5 |\n| Issues opened | 1 | 3 |\n"
             "| Issues closed | 0 | 0 |\n| Commits to `Development` | 9 | 4 |\n"
             "| Discussions started | 2 | 0 |",
             message,
         )
         self.assertIn(
-            "- Add a flag (#12) by [person12](https://github.com/person12), November 20", message
+            "- Add a flag (#12) by [person12](https://github.com/person12), 20 November", message
         )
         self.assertIn(
             "#### 💬 Most discussed\n\nOf the issues and pull requests updated in November, these "
@@ -1612,18 +2493,16 @@ class PostDetails(unittest.TestCase):
         self.assertIn(
             "#### 🙌 People\n\nThanks to [asker](https://github.com/asker) (1 issue), "
             "[person12](https://github.com/person12) (1 change) and "
-            "[person13](https://github.com/person13) (1 change) for taking part. A warm welcome "
-            "to [person13](https://github.com/person13), whose first change here merged this "
-            "month.",
+            "[person13](https://github.com/person13) (1 change) for taking part.",
             message,
         )
         self.assertIn(
-            f"**🔃 Pull requests open (1)**\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
-            "[person50](https://github.com/person50), open since November 28, 2026",
+            f"##### 🔃 Pull requests open (1)\n\n- [#50: Next thing]({SERVER}/{REPO}/pull/50) by "
+            "[person50](https://github.com/person50), open since 28 November 2026",
             message,
         )
         self.assertIn(
-            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due December 20, 2026",
+            f"- [v2]({SERVER}/{REPO}/milestone/1): 1 of 4 issues closed, due 20 December 2026",
             message,
         )
         self.assertNotIn("Saves and shares search filters", message)
@@ -1657,7 +2536,7 @@ class PostDetails(unittest.TestCase):
             "have the most comments in all:\n\n- [#30: Busy]",
             message,
         )
-        self.assertIn("**🔃 Pull requests open (150)**", message)
+        self.assertIn("##### 🔃 Pull requests open (150)\n", message)
         self.assertIn("And 145 more pull requests.", message)
 
     def test_a_month_without_a_release_says_its_changes_ship_in_a_later_one(self):
@@ -1703,6 +2582,46 @@ class AddsValue(unittest.TestCase):
             "Tags can't be taken back. This change adds the script that checks them.",
         )
 
+    def test_a_sentence_stays_or_goes_whole_and_stays_when_it_says_what_changes(self):
+        for text, shown in (
+            (
+                "In this PR, the `token` input becomes `app-token`.",
+                "In this change, the `token` input becomes `app-token`.",
+            ),
+            (
+                "The pull request run had gaps of its own. This Pull Request closes them.",
+                "The pull request run had gaps of its own. This change closes them.",
+            ),
+            ("Every commit now needs a body.",) * 2,
+            (
+                "It moves the tools: The next pull request moves Node.js. Nothing else changes.",
+                "Nothing else changes.",
+            ),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(posts.for_readers_summary(text), shown)
+
+    def test_a_lead_starts_with_any_word_or_mark_that_opens_a_sentence(self):
+        for first in (
+            "**Breaking**: the input is renamed.",
+            "*Every* caller has to rename the input.",
+            "1.5 is the new default.",
+            "#12 asked for a flag.",
+            "-1 now means no limit.",
+        ):
+            with self.subTest(first=first):
+                body = f"## Summary\n\n---\n\n{first}\n\nThe old name was unclear."
+                self.assertEqual(posts.lead_of(pull(1, "feat: ✨ x", body=body)), first)
+        for heading in ("### Description", "# Rename\n\n## What"):
+            with self.subTest(heading=heading):
+                body = f"{heading}\n\nRenames the input.\n\nThe old name was unclear."
+                self.assertEqual(
+                    posts.lead_of(pull(1, "feat: ✨ x", body=body)), "Renames the input."
+                )
+        # An empty Summary gives no lead, rather than the text of the section after it.
+        body = "## Summary\n\n## Linked Work\n\nCloses #7."
+        self.assertEqual(posts.lead_of(pull(1, "feat: ✨ x", body=body)), "")
+
     def test_a_lead_is_the_first_paragraph_a_reader_needs(self):
         pull_ = pull(1, "feat: ✨ x", body="## Summary\n\n" + self.PROCESS_SUMMARY)
         self.assertEqual(
@@ -1724,6 +2643,7 @@ class AddsValue(unittest.TestCase):
             posts.for_readers(risk), "- What could break: a caller that passes `token`."
         )
 
+    @needs_yq
     def test_the_first_release_holds_every_change_up_to_its_tag(self):
         release = ReleasePost("run")
         fake = release.fake()
@@ -1739,7 +2659,7 @@ class AddsValue(unittest.TestCase):
         body = fake.made("updateDiscussion")[0]["body"]
         announcement = section(body, "📢 Announcement")
         self.assertIn(
-            "It is the first release. It holds 2 changes: 1 feature and 1 security fix.",
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
             announcement,
         )
         self.assertIn(
@@ -1747,13 +2667,40 @@ class AddsValue(unittest.TestCase):
         )
         self.assertIn(f"- Check the token's scope ([#13]({SERVER}/{REPO}/pull/13))", announcement)
         links = section(body, "🔗 Links")
-        self.assertIn(f"- Every commit in it: {SERVER}/{REPO}/commits/v2.0.0", links)
+        self.assertIn(f"- [Every commit in it]({SERVER}/{REPO}/commits/v2.0.0)", links)
         self.assertNotIn("compare", links)
         follows(self, body, "announcements")
 
+    @needs_yq
+    def test_a_first_release_tagged_with_build_metadata_reads_its_history(self):
+        # A query reads a + as a space, so the tag goes into the history read encoded. Read as
+        # "v2.0.0 build.5", the tag named no commit, and the post listed no change.
+        release = ReleasePost("run")
+        fake = release.fake()
+        tag = "v2.0.0+build.5"
+        fake.routes[f"repos/{REPO}/releases/9"]["tag_name"] = tag
+        fake.routes[f"repos/{REPO}/releases"] = [
+            {"tag_name": tag, "published_at": "2026-12-01T09:00:00Z"}
+        ]
+        fake.routes[f"repos/{REPO}/commits?sha=v2.0.0%2Bbuild.5&per_page=100&page=1"] = [
+            {"sha": "sha20", "commit": {"message": "chore(promotion): 🚀 promote"}},
+            {"sha": "sha13", "commit": {"message": "fix(api): 🐛 x\n\nWhy."}},
+        ]
+        run(fake, "release", release.event())
+        announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
+        self.assertIn(
+            "It is the first release. It holds 2 changes: 1 security fix and 1 feature.",
+            announcement,
+        )
+        self.assertIn(
+            "#### 📊 At a glance\n\n- 2 pull requests from 2 people\n- 2 commits", announcement
+        )
+
+    @needs_yq
     def test_a_first_release_read_in_part_says_it_holds_at_least_what_was_read(self):
         # The first release's history is read up to five pages of 100 commits. When it goes on
-        # past them, or a page fails to read, the counts are of the commits read, not the total.
+        # past them, or a later page fails to read, the counts are of the commits read, not the
+        # total.
         history = f"repos/{REPO}/commits?sha=v2.0.0&per_page=100"
         for failed, read in ((None, 500), (2, 100)):
             with self.subTest(failed_page=failed):
@@ -1784,7 +2731,15 @@ class AddsValue(unittest.TestCase):
                     announcement,
                 )
                 self.assertNotIn(f"{history}&page=6", fake.reads)
+        # Without the first page, the post would hold no change, so the run stops instead.
+        release = ReleasePost("run")
+        fake = release.fake()
+        del fake.routes[f"repos/{REPO}/releases"][1:]
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(fake, "release", release.event())
+        self.assertEqual(fake.mutations, [])
 
+    @needs_yq
     def test_the_summary_names_the_author_once_when_one_person_wrote_every_change(self):
         summary = MonthlySummary("run")
         fake = summary.fake([pull(12, "feat: ✨ add a flag"), pull(14, "fix: 🐛 fix it")])
@@ -1800,11 +2755,12 @@ class AddsValue(unittest.TestCase):
             "v1.4.0; the rest ship in a later release.",
             message,
         )
-        self.assertIn("- Add a flag (#12), November 20", message)
+        self.assertIn("- Add a flag (#12), 20 November", message)
         self.assertNotIn(") by [solo]", message)
         links = section(fake.made("createDiscussion")[0]["body"], "🔗 Links")
         self.assertIn("is%3Amerged+base%3ADevelopment+merged%3A", links)
 
+    @needs_yq
     def test_a_month_without_a_release_says_which_is_the_latest(self):
         summary = MonthlySummary("run")
         fake = summary.fake([pull(12, "feat: ✨ add a flag")])
@@ -1812,8 +2768,8 @@ class AddsValue(unittest.TestCase):
         run(fake, "schedule", {}, POSTS="summary")
         message = section(fake.made("createDiscussion")[0]["body"], "💬 Message")
         self.assertIn(
-            f"No release this month: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
-            "published October 3, 2026.",
+            f"No release in November: the latest is [v1.4.0]({SERVER}/{REPO}/releases/tag/v1.4.0), "
+            "published 3 October 2026.",
             message,
         )
 
@@ -1825,6 +2781,154 @@ class Wording(unittest.TestCase):
         self.assertEqual(posts.more(5, 5, "file"), "")
 
 
+@needs_yq
+class OutsideText(unittest.TestCase):
+    """Anyone can title an issue or a pull request, and write its description: a post shows a title
+    as words, and keeps the Markdown of text it copies, but neither can add a tag or a mention."""
+
+    # HOSTILE as a post shows it in a title, after its first letter: every mark escaped, and a
+    # zero-width space after the @, so the mention links and notifies nobody.
+    SHOWN = "\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@\u200bsomeone\\`"
+
+    def check(self, body):
+        """BODY holds no link to HOSTILE's address, no tag and no mention from it."""
+        self.assertNotIn("evil.example", body)
+        self.assertNotIn("@someone", body)
+        self.assertIsNone(re.search(r"(?<!\\)<img", body), body)
+
+    def test_every_title_in_a_release_post_shows_as_words(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        # A release with no notes, so the post lists every change too.
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = ""
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, f"feat(api)!: ✨ {HOSTILE}", ["semver: major"])
+        ]
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"] = [
+            pull(13, f"feat(api): ✨ {HOSTILE}", ["type: deprecation"])
+        ]
+        run(fake, "release", release.event())
+        body = fake.made("updateDiscussion")[0]["body"]
+        self.check(body)
+        announcement = section(body, "📢 Announcement")
+        for shown in (
+            f"**It breaks compatibility.** X{self.SHOWN} (#12) changes how it works",
+            f"still works, and goes in the next major release: X{self.SHOWN} (#13).",
+            f"#### 💥 Breaking changes\n\n**X{self.SHOWN}** ([#12]({SERVER}/{REPO}/pull/12))",
+            f"#### ⚠️ Deprecations\n\n**X{self.SHOWN}** ([#13]({SERVER}/{REPO}/pull/13))",
+            f"- X{self.SHOWN} ([#12]({SERVER}/{REPO}/pull/12))",
+            f"- X{self.SHOWN} ([#13]({SERVER}/{REPO}/pull/13))",
+        ):
+            self.assertIn(shown, announcement)
+        action = section(body, "✅ Action Needed")
+        self.assertIn(f"- X{self.SHOWN} (#12) breaks compatibility: its description", action)
+        self.assertIn(f"deprecates before the next major release: X{self.SHOWN}.", action)
+
+    def test_text_a_release_post_copies_keeps_its_markdown_but_no_mention_or_tag(self):
+        release = ReleasePost("run")
+        fake = release.fake()
+        body = (
+            "## 📝 Summary\n\n"
+            "Renames `token` for @someone, as &#64;someone asked, <img src=x> and `<kept>`.\n\n"
+            "## 💥 Risk & Rollback\n\n"
+            "- Every caller <b>breaks</b> until @someone renames `<input>`.\n\n"
+            "## 🧾 Footers\n\n"
+            "BREAKING CHANGE: ask @someone, not <img src=x>, about `token`.\n"
+        )
+        fake.routes[f"repos/{REPO}/commits/sha12/pulls"] = [
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], body)
+        ]
+        run(fake, "release", release.event())
+        posted = fake.made("updateDiscussion")[0]["body"]
+        self.assertIn(
+            "Renames `token` for @\u200bsomeone, as @\u200bsomeone asked, &lt;img src=x> and "
+            "`<kept>`.",
+            section(posted, "📢 Announcement"),
+        )
+        self.assertIn(
+            "From #12:\n\n- Every caller &lt;b>breaks&lt;/b> until @\u200bsomeone renames "
+            "`<input>`.",
+            section(posted, "👥 Who It Affects"),
+        )
+        self.assertIn(
+            "- Ask @\u200bsomeone, not &lt;img src=x>, about `token`.",
+            section(posted, "✅ Action Needed"),
+        )
+        self.check(posted)
+        self.assertNotIn("<b>", posted)
+
+    def test_no_address_or_tag_in_outside_text_comes_through(self):
+        # GitHub takes the backslash after an address into it, so a < that one escapes is live.
+        title = "stop it, see https://a<a href=https://evil%2Eexample>the report"
+        body = (
+            "## Summary\n\nSee https://a.example/x\\<details open> here.\n\n"
+            "BREAKING CHANGE: see https://a.example/x\\<img src=x>.\n"
+        )
+        release = ReleasePost("run")
+        _, posted = release.post(pull(12, f"fix(api): 🐛 {title}", body=body), notes="")
+        summary = MonthlySummary("run")
+        fake = rich(summary.fake([pull(12, f"fix(api): 🐛 {title}")]))
+        run(fake, "schedule", {}, POSTS="summary")
+        for post in (posted, fake.made("createDiscussion")[0]["body"]):
+            self.assertIn("see https\\://a\\<a href=https\\://evil%2Eexample\\>the report", post)
+            self.assertNotIn("https://evil", post)
+        # Copied text keeps its web address, and the tag after it shows as text.
+        self.assertIn("See https://a.example/x&lt;details open> here.", posted)
+        self.assertIn("- See https://a.example/x&lt;img src=x>.", posted)
+
+    def test_a_marker_in_a_description_stands_in_for_no_post(self):
+        # Once the comment inside it is out, the broken one around it is whole.
+        planted = "`<!-<!-- x -->- discussion-posts: release v2.1.0 -->`"
+        for body in (
+            f"## Summary\n\nIt keeps {planted} here.",
+            f"## Risk & Rollback\n\n- Callers of {planted} fail.",
+            f"BREAKING CHANGE: it drops {planted}.",
+        ):
+            with self.subTest(body=body):
+                _, posted = ReleasePost("run").post(pull(12, "feat(api)!: ✨ x", body=body))
+                self.assertEqual(
+                    [m["key"] for m in posts.MARKER_RE.finditer(posted)], ["v2.0.0"], posted
+                )
+
+    def test_every_title_and_milestone_in_a_summary_shows_as_words(self):
+        summary = MonthlySummary("run")
+        fake = rich(summary.fake([pull(12, f"feat: ✨ {HOSTILE}")]))
+        q = f"search/issues?q=repo:{REPO}"
+        fake.routes.update(
+            {
+                f"{q}+updated:{summary.SPAN}&sort=comments&order=desc&per_page=3": {
+                    "items": [issue(30, HOSTILE, comments=8)]
+                },
+                f"repos/{REPO}/pulls": [
+                    dict(pull(50, f"feat: ✨ {HOSTILE}"), created_at="2026-11-28T10:00:00Z")
+                ],
+                f"repos/{REPO}/milestones": [
+                    {
+                        "title": HOSTILE,
+                        "html_url": f"{SERVER}/{REPO}/milestone/1",
+                        "open_issues": 1,
+                        "closed_issues": 0,
+                    }
+                ],
+                f"repos/{REPO}/issues?labels=help%20wanted&state=open&per_page=10": [
+                    issue(3, HOSTILE)
+                ],
+            }
+        )
+        run(fake, "schedule", {}, POSTS="summary")
+        body = fake.made("createDiscussion")[0]["body"]
+        self.check(body)
+        message = section(body, "💬 Message")
+        for shown in (
+            f"- X{self.SHOWN} (#12), ",
+            f"- [#30: x{self.SHOWN}]({SERVER}/{REPO}/issues/30): 8 comments",
+            f"- [#50: X{self.SHOWN}]({SERVER}/{REPO}/pull/50) by ",
+            f"- [x{self.SHOWN}]({SERVER}/{REPO}/milestone/1): 0 of 1 issues closed",
+            f"- [#3: x{self.SHOWN}]({SERVER}/{REPO}/issues/3)",
+        ):
+            self.assertIn(shown, message)
+
+
 # An issue or a post's discussion, linked as the run's summary links it.
 def linked(number, kind="discussions"):
     return f"[#{number}]({SERVER}/{REPO}/{kind}/{number})"
@@ -1832,7 +2936,7 @@ def linked(number, kind="discussions"):
 
 # HOSTILE as the summary shows it: inside a code span, or with every mark escaped.
 AS_CODE = "`` x](https://evil.example)|<img src=x>@someone` ``"
-AS_TEXT = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+AS_TEXT = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
 OLD = "2026-10-01T00:00:00Z"
 Q_A = f"[Q\\&A]({SERVER}/{REPO}/discussions/categories/q-a)"
 
@@ -1966,6 +3070,14 @@ class RunSummary(unittest.TestCase):
                 {},
                 "Ran for the push of the tag `v2.0.0`. No published release was found for it, so "
                 "its post waits for one.",
+            ),
+            (
+                FakeGitHub(),
+                "push",
+                {"ref": "refs/tags/v2.0.0-rc.1"},
+                {},
+                "Ran for the push of the tag `v2.0.0-rc.1`. It is a pre-release, which gets no "
+                "announcement.",
             ),
             (
                 FakeGitHub(),
@@ -2281,6 +3393,34 @@ class RunSummary(unittest.TestCase):
             f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
             f"2026 summary, {linked(101)}, takes over from.\n",
             summary,
+        )
+
+    def test_a_summary_posted_already_and_the_one_it_takes_over_from_are_linked(self):
+        # A later run finds the month's summary, and closes the one before it that the run which
+        # posted it left open.
+        fake = MonthlySummary("run").fake([pull(12, "feat: ✨ x")])
+        fake.discussions = [
+            {
+                "id": f"D_{number}",
+                "number": number,
+                "url": f"{SERVER}/{REPO}/discussions/{number}",
+                "body": f"<!-- discussion-posts: summary {key} -->",
+                "category": "C_gen",
+                "author": BOT,
+            }
+            for number, key in ((1, "2026-10"), (2, "2026-11"))
+        ]
+        summary, _ = self.summary(fake, "schedule", {}, now=NOW.replace(day=3), POSTS="summary")
+        self.assertEqual(
+            summary,
+            "### ✅ Discussion posts: closed 1 post\n\n"
+            f"Ran on the daily schedule. The November 2026 summary is posted already: {linked(2)}. "
+            "The posts input leaves out closing the posts that are done.\n\n"
+            "- **Event:** `schedule`\n"
+            "- **Posts:** summary\n\n"
+            "#### Changes (1)\n\n"
+            f"- Closed {linked(1)} as outdated: the summary post `2026-10`, which the November "
+            f"2026 summary, {linked(2)}, takes over from.\n",
         )
 
     def test_a_month_with_no_summary_says_why(self):
@@ -2765,11 +3905,14 @@ class RunStart(unittest.TestCase):
         )
 
     def test_a_failed_call_is_named_in_the_log_and_the_summary(self):
-        found = fake_gh.route(r"^graphql$", status=1, stderr="gh: Bad credentials (HTTP 401)")
+        found = fake_gh.route(
+            r"^graphql$", method="POST", status=1, stderr="gh: Bad credentials (HTTP 401)"
+        )
         result = self.script([found], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "::error title=Discussion posts::gh api graphql failed: gh: Bad credentials (HTTP 401)",
+            "::error title=Discussion posts::gh api POST graphql failed: gh: Bad credentials "
+            "(HTTP 401)",
             result.log,
         )
         self.assertIn(
@@ -2780,7 +3923,7 @@ class RunStart(unittest.TestCase):
 
     def test_a_graphql_error_is_annotated_in_the_log_and_named_in_the_summary(self):
         said = {"errors": [{"message": "Something went wrong\n::warning::injected 100%"}]}
-        result = self.script([fake_gh.route(r"^graphql$", said)], POSTS="close")
+        result = self.script([fake_gh.route(r"^graphql$", said, method="POST")], POSTS="close")
         self.assertEqual(result.code, 1)
         self.assertIn(
             "::error title=Discussion posts::A GraphQL call failed: Something went wrong%0A"
@@ -2795,7 +3938,9 @@ class RunStart(unittest.TestCase):
         )
 
     def test_an_unexpected_error_is_annotated_and_keeps_its_traceback(self):
-        result = self.script([fake_gh.route(r"^graphql$", "not JSON")], POSTS="close")
+        result = self.script(
+            [fake_gh.route(r"^graphql$", "not JSON", method="POST")], POSTS="close"
+        )
         self.assertEqual(result.code, 1)
         self.assertIn("::error title=Discussion posts::It stopped on JSONDecodeError: ", result.log)
         self.assertIn("Traceback", result.log)
@@ -2834,7 +3979,7 @@ class StepRuns(unittest.TestCase):
         found = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(nodes)}
         repository = {"id": "R_1", "discussionCategories": {"nodes": []}, "discussions": found}
         answer = {"data": {"viewer": {"login": VIEWER}, "repository": repository}}
-        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer)])
+        return run_step("schedule", {}, [fake_gh.route(r"^graphql$", answer, method="POST")])
 
     def test_the_sweep_counts_a_reply_as_activity(self):
         # A reply two days old, under a comment from 60 days ago, keeps its post open.
@@ -2869,7 +4014,7 @@ class StepRuns(unittest.TestCase):
             }
         }
         routes = [
-            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^graphql$", answer, method="POST"),
             fake_gh.route(r"^repos/tannergolden/x/issues/5$", [now]),
             fake_gh.route(r"^repos/tannergolden/x/issues/5/comments\?", [list(comments)]),
             fake_gh.route(r"^repos/tannergolden/x/issues/5/comments$", {}, method="POST"),
@@ -2900,8 +4045,8 @@ class StepRuns(unittest.TestCase):
         _, env = fake_gh.step(
             "discussion-posts.yml", "discussion-posts", "Post and close discussions"
         )
-        self.assertEqual(env["SCRIPT_REPOSITORY"], "${{ steps.source.outputs.repository }}")
-        self.assertEqual(env["SCRIPT_SHA"], "${{ steps.source.outputs.sha }}")
+        self.assertEqual(env["SCRIPT_REPOSITORY"], "${{ job.workflow_repository }}")
+        self.assertEqual(env["SCRIPT_SHA"], "${{ steps.checkout.outputs.commit }}")
 
     def test_a_form_from_the_script_s_repository_is_read_at_the_script_s_commit(self):
         # The owner's .github repository holds the script and the default forms. Called at a tag,
@@ -2942,7 +4087,7 @@ class StepRuns(unittest.TestCase):
         forms = r"^repos/tannergolden/\.github/contents/\.github/DISCUSSION_TEMPLATE/"
         commit = {"sha": "s1", "commit": {"message": "fix: 🐛 x"}}
         routes = [
-            fake_gh.route(r"^graphql$", answer),
+            fake_gh.route(r"^graphql$", answer, method="POST"),
             fake_gh.route(rf"{x}/releases/tags/v2\.0\.0$", release),
             fake_gh.route(rf"{x}/releases/9$", [release]),
             fake_gh.route(rf"{x}/releases$", [[release]]),
@@ -2963,45 +4108,6 @@ class StepRuns(unittest.TestCase):
         self.assertEqual(done.code, 0, done.log)
         self.assertTrue(done.called("GET", f"announcements.yml?ref={sha}"))
         self.assertIn(f"Posted release v2.0.0: {SERVER}/{REPO}/discussions/101", done.log)
-
-
-@needs_yq
-class ScriptSource(unittest.TestCase):
-    """The job runs discussion-posts.py from the commit the run resolved this workflow to, as the
-    run's referenced workflows list it."""
-
-    OWN = "someone/app " + "a" * 64
-    SHARED = "tannergolden/.github " + "b" * 64
-    REFUSED = (
-        "::error title=Discussion posts::The run does not name one discussion posts workflow to "
-        "run the script of"
-    )
-
-    def setUp(self):
-        self.script, _ = fake_gh.step(
-            "discussion-posts.yml", "discussion-posts", "Find the commit this workflow runs from"
-        )
-
-    def source(self, *entries):
-        """The step, for a run whose referenced workflows of this name give these entries."""
-        routes = [fake_gh.route(r"/actions/runs/5$", "".join(f"{entry}\n" for entry in entries))]
-        return fake_gh.run(self.script, {"REPOSITORY": "someone/app", "RUN_ID": "5"}, routes)
-
-    def test_the_caller_s_own_file_of_the_same_name_is_passed_over(self):
-        result = self.source(self.OWN, self.SHARED)
-        self.assertEqual(result.code, 0, result.log)
-        self.assertEqual(result.outputs, f"repository=tannergolden/.github\nsha={'b' * 64}\n")
-
-    def test_one_entry_is_taken_and_any_other_choice_is_refused(self):
-        self.assertEqual(self.source(self.OWN).outputs, f"repository=someone/app\nsha={'a' * 64}\n")
-        other, own_again = "other/tools " + "c" * 64, "someone/app " + "d" * 64
-        for entries in ((), (self.SHARED, other), (self.OWN, own_again)):
-            with self.subTest(entries=entries):
-                result = self.source(*entries)
-                self.assertEqual(result.code, 1)
-                # Every entry, on the one line an annotation shows.
-                listed = ", ".join(entries) or "none"
-                self.assertIn(f"{self.REFUSED}: {listed}.\n", result.log)
 
 
 if __name__ == "__main__":

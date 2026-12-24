@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for anything you can't use, read or reach the way you work, even if you're not sure it counts. You don't need technical details: your own words are enough, and only the first section is required. A barrier is treated as a bug, as the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md) explains, which also lists private ways to report one.
+        Use this form for anything you can't use, read or reach the way you work, even if you're not sure it counts. You don't need technical details: your own words are enough, and only the first four questions are required, with one box before them and one at the end. A barrier is treated as a bug, as the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md) explains, which also lists private ways to report one.
 
         **Something else? Another form fits better:**
 
         - Broken for everyone, such as an error or a crash: **🐛 Bug Report**
         - Slow, or heavy on memory, processor or battery: **⚡ Performance Report**
         - Docs that are wrong, unclear or missing: **📚 Documentation Report**
-        - Works, but is confusing or tiring to use: **💡 Feedback Report**
+        - Works, but is confusing or tiring for everyone: **💡 Feedback Report**
         - A new capability, or a change to how something works: **✨ Feature Request**
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.

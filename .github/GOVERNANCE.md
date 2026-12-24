@@ -24,7 +24,7 @@ _One maintainer. Every decision in the open._
 > [!NOTE]
 > This is the **governance** of repositories owned by
 > [@tannergolden](https://github.com/tannergolden). GitHub serves no default `GOVERNANCE.md`, so
-> the other health files link here. Where a repository publishes its own, that one wins.
+> the contributing guide links here. Where a repository publishes its own, that one wins.
 
 ---
 
@@ -42,9 +42,8 @@ _One maintainer. Every decision in the open._
 
 - **The maintainer decides**, after hearing from anyone taking part, and says why where the
   decision is made: in the issue, discussion or pull request.
-- **A proposal starts in the open**, in the **Ideas** category of this repository's discussions, or in a
-  feature request. The
-  maintainer answers there, with a yes, a no or a question.
+- **A proposal starts in the open**, in the **Ideas** category of this repository's discussions, or
+  in a feature request. The maintainer answers there, with a yes, a no or a question.
 - **A rule changes by pull request** to the [standards](https://github.com/tannergolden/standards),
   so every rule keeps a record of why it changed.
 - **A decision can be revisited.** New facts reopen it: open an issue or a discussion that says what
@@ -73,7 +72,7 @@ _One maintainer. Every decision in the open._
 
 ---
 
-## 🛡️ Security And Conduct
+## 🛡️ Security & Conduct
 
 - **A vulnerability is reported privately** to the maintainer, as the
   [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) sets out.
@@ -85,8 +84,9 @@ _One maintainer. Every decision in the open._
 
 ## ✏️ Changing This Document
 
-Propose a change by pull request to [.github](https://github.com/tannergolden/.github), the
-repository that holds this file. It is decided like any other change.
+Propose a change in the **Ideas** category of the
+[discussions of `.github`](https://github.com/tannergolden/.github/discussions), the repository that
+holds this file. It is decided like any other change, and lands there by pull request.
 
 ---
 
