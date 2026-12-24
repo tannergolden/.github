@@ -672,9 +672,15 @@ jobs:
               else:
                   # A description is free-form until the squash merge, so its footer is matched loosely.
                   marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
-              if m.group("bang") and not marked:
+              # Git reads no trailer in 'BREAKING CHANGE', whose key holds a space, so its -s and --signoff
+              # put a blank line between that footer and the sign-off they add.
+              misplaced = strict and not marked and re.search(r"^BREAKING CHANGE: \S", body, re.M)
+              if misplaced:
+                  found.append("the 'BREAKING CHANGE:' footer is not in the last paragraph; put it right above the "
+                               "other trailers, with no blank line between them")
+              elif m.group("bang") and not marked:
                   found.append("marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer")
-              if marked and not m.group("bang"):
+              if (marked or misplaced) and not m.group("bang"):
                   found.append("has a 'BREAKING CHANGE:' footer but no '!' before the colon")
               if strict and marked and marked[0] != 0:
                   found.append("the 'BREAKING CHANGE:' footer is not the first footer")

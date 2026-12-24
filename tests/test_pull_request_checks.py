@@ -604,6 +604,44 @@ class BreakingChange(unittest.TestCase):
             ["Commit eeeeeeeeeeee: the 'BREAKING CHANGE:' footer is not the first footer"],
         )
 
+    def test_a_footer_outside_the_last_paragraph_is_told_where_to_go(self):
+        # git commit --amend --signoff leaves a blank line below a 'BREAKING CHANGE:' footer, so
+        # adding a missing sign-off took the footer out of the last paragraph.
+        title = "feat(checks)!: ✅ try a spike\n\nTo see if it holds."
+        footer = "BREAKING CHANGE: the foo input is renamed to bar"
+        misplaced = [
+            "Commit eeeeeeeeeeee: the 'BREAKING CHANGE:' footer is not in the last paragraph; put "
+            "it right above the other trailers, with no blank line between them"
+        ]
+        for case, message, problems in (
+            ("a blank line", f"{title}\n\n{footer}\n\n{TRAILERS}", misplaced),
+            ("prose after it", f"{title}\n\n{footer}\n\nMore of why.\n\n{TRAILERS}", misplaced),
+            ("in its place", f"{title}\n\n{footer}\n{TRAILERS}", []),
+            (
+                "none at all",
+                f"{title}\n\n{TRAILERS}",
+                [
+                    "Commit eeeeeeeeeeee: marks a breaking change with '!' but has no 'BREAKING "
+                    "CHANGE:' footer"
+                ],
+            ),
+        ):
+            with self.subTest(case):
+                self.assertEqual(
+                    self.errors("feat(checks)!: ✅ try a spike", f"Why.\n\n{footer}", message),
+                    problems,
+                )
+        # With no '!' either, both are named, or the break would pass unseen.
+        title = "feat(checks): ✅ try a spike"
+        message = f"{title}\n\nTo see if it holds.\n\n{footer}\n\n{TRAILERS}"
+        self.assertEqual(
+            self.errors(title, message=message),
+            [
+                *misplaced,
+                "Commit eeeeeeeeeeee: has a 'BREAKING CHANGE:' footer but no '!' before the colon",
+            ],
+        )
+
     def test_a_key_with_a_hyphen_is_named_as_such(self):
         footer = "BREAKING-CHANGE: the foo input is renamed to bar"
         self.assertEqual(
