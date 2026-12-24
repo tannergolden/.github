@@ -89,7 +89,8 @@ PULL_REFUSED = (
 
 FAKE_DOCKER = """
 import os, sys
-# Each call's command, pull or run, goes to DOCKER_LOG when the test names one.
+# Each call's command, pull or run, goes to DOCKER_LOG when the test names one, and a run's
+# arguments to a file beside it.
 log = os.environ.get("DOCKER_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as out:
@@ -101,15 +102,21 @@ if sys.argv[1] == "pull":
         sys.stderr.write(os.environ.get("DOCKER_PULL_ERR", ""))
         sys.exit(1)
     sys.exit(0)
+if log:
+    with open(log + ".args", "w", encoding="utf-8") as out:
+        out.write("\\n".join(sys.argv[1:]))
 sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
 sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
 sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
 """
 
 # The spelling step's tools: a python3 whose venv module does nothing, and the venv's pip and
-# typos, which print what the test gives and exit as it says.
+# typos, which print what the test gives and exit as it says. typos keeps the arguments it got.
 FAKE_PYTHON = f'[ "$1 $2 $3" = "-I -m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
-FAKE_TYPOS = 'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
+FAKE_TYPOS = (
+    'printf "%s\\n" "$@" > "$FAKE_TYPOS/args"\n'
+    'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
+)
 
 # The links step's downloads, stood in for: curl and tar do nothing, sha256sum reads the sum it is
 # given and passes, and the lychee already in place copies the report the test gives to where
@@ -431,6 +438,16 @@ class ProseLint(unittest.TestCase):
         self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
         self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
         self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+
+    def test_each_tool_runs_with_the_options_that_hold_it(self):
+        # markdownlint's container sees the checkout read-only and has no network, and typos
+        # leaves out what its configuration excludes, though the job names each file.
+        job = self.job()
+        job.run()
+        docker = Path(f"{job.docker}.args").read_text().split("\n")
+        self.assertEqual(docker[docker.index("--network") + 1], "none")
+        self.assertIn(f"{job.repo.resolve()}:/workdir:ro", docker)
+        self.assertIn("--force-exclude", (job.typos / "args").read_text().split("\n"))
 
     def test_a_refused_image_pull_is_tried_again(self):
         # Docker Hub refuses the first two pulls and lets the third through.
@@ -1014,6 +1031,18 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn("- **README:** `.github/README.md`", result.summary)
         result = self.check(EXPECTED="none")
         self.assertIn("but there is none in .github, the root or docs.", result.summary)
+
+    def test_the_readme_in_the_github_folder_comes_first(self):
+        # GitHub shows the README in .github before the one at the root, and that before docs.
+        says, silent = "All rights reserved.\n", "# Repo\n"
+        for order in ((".github", ""), ("", "docs")):
+            first, then = (str(Path(folder, "README.md")) for folder in order)
+            with self.subTest(first):
+                result = self.check(files=[(first, says), (then, silent)], EXPECTED="none")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn(f"- **README:** `{first}`\n", result.summary)
+                result = self.check(files=[(first, silent), (then, says)], EXPECTED="none")
+                self.assertEqual(result.code, 1, result.log)
 
     def test_a_step_that_stops_early_still_writes_its_summary(self):
         result = self.check(RUNNER_TEMP="/nonexistent/runner-temp")

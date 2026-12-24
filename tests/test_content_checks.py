@@ -208,6 +208,28 @@ class RefuseConfigurationThatRunsCode(unittest.TestCase):
                 self.assertEqual(refused, {config: why})
                 self.assertEqual(result.log.count("::error "), 1, result.log)
 
+    def test_a_configuration_may_extend_only_a_json_or_yaml_file(self):
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": '{"extends": "../rules.json", "MD013": false}\n',
+                "b/.markdownlint.yaml": "extends: ../rules.yaml\nMD013: false\n",
+                "c/.markdownlint.jsonc": '{"extends": "../rules.cjs"}\n',
+                "d/.markdownlint.yaml": "extends: '@acme/markdownlint-config'\n",
+                "e/.markdownlint.jsonc": '{\n  "extends":\n    "../rules.mjs"\n}\n',
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {
+                "c/.markdownlint.jsonc": "extends ../rules.cjs, which is not a JSON or YAML file",
+                "d/.markdownlint.yaml": (
+                    "extends @acme/markdownlint-config, which is not a JSON or YAML file"
+                ),
+                "e/.markdownlint.jsonc": "extends ../rules.mjs, which is not a JSON or YAML file",
+            },
+        )
+
     def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
         # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
         # package after comments that hold quotes, and is refused.
@@ -398,10 +420,50 @@ class CheckLinks(unittest.TestCase):
         # offline. GitHub writes a boolean input into the step's env as true or false.
         self.assertEqual(self.env["EXTERNAL"], "${{ inputs.check-external-links }}")
         default = {True: "true", False: "false"}[inputs()["check-external-links"]["default"]]
-        self.assertIn("--offline", self.lychee_args(default))
+        args = self.lychee_args(default)
+        self.assertIn("--offline", args)
+        # A link that starts with / leads from the repository's root, and an anchor is checked too.
+        self.assertTrue(args[args.index("--root-dir") + 1].startswith("/"), args)
+        self.assertIn("--include-fragments", args)
 
     def test_a_caller_that_passes_true_also_fetches_links_to_other_sites(self):
         self.assertNotIn("--offline", self.lychee_args("true"))
+
+
+@needs_yq
+class CheckCharactersAndPhrases(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step("content-checks.yml", "prose-lint", "Check characters and phrases")
+
+    def found(self, document, banned="delve\nmaster"):
+        """Runs the step over one document, and returns the line and the phrase of each finding."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "guide.md").write_text(document, encoding="utf-8")
+            Path(folder, "files.bin").write_bytes(b"guide.md\0")
+            env = {"FORBIDDEN": "", "BANNED": banned, "RUNNER_TEMP": folder}
+            result = run(self.script, env, cwd=folder)
+            problems = json.loads(Path(folder, "prose-lint", "phrases.json").read_text())
+        self.assertEqual(result.code, 1 if problems else 0, result.log)
+        return [(line, phrase) for _, line, phrase, _ in problems]
+
+    def test_a_phrase_counts_in_prose_and_not_in_code_a_link_target_or_a_tag(self):
+        cases = {
+            "prose": ("Push to master.\n", [(1, "master")]),
+            "any letter case": ("Delve into MASTER.\n", [(1, "delve"), (1, "master")]),
+            "inside a longer word": ("A mastery of remaster and master-key.\n", []),
+            "inline code": ("Push to `master`.\n", []),
+            "prose beside inline code": ("Push `it` to master.\n", [(1, "master")]),
+            "a fence": ("```bash\ngit push origin master\n```\n\nDelve.\n", [(5, "delve")]),
+            "a tilde fence": ("~~~text\nmaster\n~~~\n\nDelve.\n", [(5, "delve")]),
+            "a shorter fence inside": ("````text\n```\nmaster\n````\nDelve.\n", [(5, "delve")]),
+            "a link target": ("See [the guide](docs/master.md).\n", []),
+            "a link's text": ("See [master](docs/guide.md).\n", [(1, "master")]),
+            "an HTML tag": ('<a name="master"></a>\n', []),
+            "a bare address": ("See https://example.com/tree/master today.\n", []),
+        }
+        for case, (document, expected) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(self.found(document), expected)
 
 
 # A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step
