@@ -205,10 +205,12 @@ it again.
 The layout opens with a comment that names the head commit it was laid out from:
 `<!-- Laid out by Daily Upkeep's Bot pull requests job at <commit>. -->`. A comment that starts
 `<!-- End of the Bot Pull Requests layout.` closes it. What a person writes above the first comment
-or below the second stays each time the job lays it out again. In the fold, a comment that starts
-`<!-- The bot's own notes.` opens the bot's notes, which run to the end of the fold. The job finds
-the notes by that comment, whatever the fold's summary says, and in a layout from before it, by the
-summary `<bot>'s notes`.
+or below the second stays each time the job lays it out again. Add it once the job has laid the
+description out: before that, the job cannot tell it from the bot's own text.
+
+In the fold, a comment that starts `<!-- The bot's own notes.` opens the bot's notes, which run to
+the end of the fold. The job finds the notes by that comment, whatever the fold's summary says, and
+in a layout from before it, by the summary `<bot>'s notes`.
 
 > [!IMPORTANT]
 > Anything written between the two comments is written over when the job lays the description out
@@ -240,8 +242,9 @@ then any `on` and the commits, then a colon, as the job writes it. A layout from
 took its list holds a table of Check, Result and Ran on, or, from before that, the checks as
 bullets. Conventional commits fails both, so the job lays it out again, even at the same head
 commit. The job edits a description with the run's own token, and an edit made with that token
-starts no run, so Conventional commits keeps the result it gave the description before. Re-run it
-after the job lays the description out.
+starts no run, so Conventional commits keeps the result it gave the description before. A re-run
+judges the description as it was, so it gives the same result. Once the job has laid the description
+out, edit the pull request's title or description instead, which starts another run.
 
 It runs on the schedule, so its run holds what the calling job grants, whoever opened the pull
 request, and it can write the description. On any event but `schedule` or `workflow_dispatch`, the
