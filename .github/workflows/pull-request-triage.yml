@@ -938,7 +938,7 @@ jobs:
 
           if os.environ["EVENT"] == "pull_request":
               number, title = os.environ["NUMBER"], os.environ["TITLE"]
-              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout))
+              current = set(json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout))
               facts = [("Pull request", link(number)), ("Title", text(title[:200]))]
               if os.environ["HEAD_REF"] in long_lived and os.environ["HEAD_REPOSITORY"] == repo:
                   print(f"A promotion from {os.environ['HEAD_REF']} carries pull requests already labeled, so it takes only the promotion label.")

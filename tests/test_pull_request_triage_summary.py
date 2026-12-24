@@ -627,7 +627,9 @@ class TypeAndSemverLabels(unittest.TestCase):
         repository unless missing. Earlier routes win."""
         routes = [
             *routes,
-            route(r"/issues/7/labels$", [{"name": name} for name in current]),
+            route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in current]),
+            # GitHub gives 30 labels to a call that asks for no number of them.
+            route(r"/issues/7/labels$", [{"name": name} for name in current[:30]], method="GET"),
             route(r"^graphql$", ISSUES, method="POST"),
             route(r"/issues/7/labels/", method="DELETE"),
             route(r"/issues/7/labels$", method="POST"),
@@ -834,6 +836,16 @@ class TypeAndSemverLabels(unittest.TestCase):
                 )
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual("- Added `type: security`" in result.summary, takes)
+
+    def test_a_label_past_the_30th_is_seen(self):
+        # An issue holds up to 100 labels, and GitHub gives 30 a page by default.
+        current = [f"area: {n}" for n in range(30)] + ["semver: patch", "type: bug"]
+        result = self.label(current, TITLE="fix: 🐛 a", INHERITED="")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Type and semver labels: labels already right\n"),
+            result.summary,
+        )
 
     def test_unreadable_alerts_are_a_warning_in_the_summary(self):
         # The annotation takes GitHub's error on one line, with % escaped, and 300 characters of it.

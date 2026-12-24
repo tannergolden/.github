@@ -32,7 +32,7 @@ FAKE_GH = textwrap.dedent(
     if args[0] == "api":
         args = args[1:]
     path = next(a for a in args if a.startswith("repos/"))
-    if path.endswith("/labels") and "--jq" in args:
+    if path.endswith("/labels?per_page=100") and "--jq" in args:
         print("[]")
     elif "/files" in path:
         files = json.loads(os.environ["FAKE_FILES"])
@@ -161,7 +161,7 @@ FAKE_DEPENDABOT_GH = textwrap.dedent(
         log.write(json.dumps(args) + "\\n")
     state = json.loads(os.environ["FAKE_STATE"])
     path = next(a for a in args[1:] if a.startswith("repos/"))
-    if path.endswith("/labels") and "--jq" in args:
+    if path.endswith("/labels?per_page=100") and "--jq" in args:
         print("[]")
     elif "/commits" in path:
         print(json.dumps([[{"commit": {"message": m}} for m in state["commits"]]]))
@@ -393,7 +393,7 @@ def label_routes(current=(), pulls=(), issue_labels=(), remove=None):
     a label's removal, which succeeds by default."""
     return [
         route(r"^repos/owner/repo$", {"has_pull_requests": True}),
-        route(r"/issues/7/labels$", [{"name": name} for name in current]),
+        route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in current]),
         route(r"/pulls\?state=open", [list(pulls)]),
         route(r"/pulls\?state=closed", []),
         route(r"^repos/owner/repo/labels/", {}),
