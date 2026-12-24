@@ -80,6 +80,14 @@ class BranchCleanupSummary(unittest.TestCase):
                     result.summary.startswith(f"### ➖ Branch cleanup: {outcome}\n"), result.summary
                 )
 
+    def test_a_merged_branch_is_left_to_a_setting_that_may_be_off(self):
+        result = self.cleanup(MERGED="true")
+        self.assertIn(
+            "`feat/x` merged, so it is left to the repository's Automatically delete head "
+            "branches setting, which may be off.",
+            result.summary,
+        )
+
     def test_a_merged_fork_branch_is_left_alone_not_to_github(self):
         result = self.cleanup(MERGED="true", HEAD_REPOSITORY="someone/repo")
         self.assertEqual(result.code, 0, result.log)

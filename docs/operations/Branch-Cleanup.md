@@ -71,7 +71,8 @@ the branch where it is, and names its outcome in the summary's heading:
 2. **A long-lived branch stays**, merged or not, as `long-lived branch, kept`, when
    `long-lived-branches` names it.
 3. **The default branch stays**, merged or not, as `default branch, kept`, whatever its name.
-4. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`.
+4. **A merged branch is left to the repository's setting**, as `merged, left to GitHub`. Where
+   **Automatically delete head branches** is off, the branch stays.
 5. **A Dependabot-closed pull request's branch is left to Dependabot**, as `left to Dependabot`,
    since Dependabot deletes the branches of the pull requests it closes itself. The job goes by who
    closed the pull request, so a Dependabot pull request that a person closes is judged like any
