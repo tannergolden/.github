@@ -223,7 +223,7 @@ jobs:
           for item in items:
               number, author = item["number"], item["user"]["login"]
               labeled = [e["created_at"] for e in pages(f"repos/{repo}/issues/{number}/events?per_page=100")
-                         if e["event"] == "labeled" and (e.get("label") or {}).get("name") == waiting]
+                         if e["event"] == "labeled" and ((e.get("label") or {}).get("name") or "").casefold() == waiting.casefold()]
               if not labeled:
                   undated.append(item)
                   print(f"#{number}: no record of when '{waiting}' went on, so it stays.")
@@ -235,11 +235,14 @@ jobs:
                   quiet.append((item, since))
                   print(f"#{number}: no comment from its author since {since}, so it keeps waiting.")
                   continue
-              names = {l["name"] for l in item["labels"]}
+              # GitHub finds a label in any letter case, so names compare that way here too, and each
+              # label comes off under the spelling the item carries.
+              names = {l["name"].casefold(): l["name"] for l in item["labels"]}
               # Each change is noted as its call goes through, here and in the log, so a run that stops on a
               # failed call still shows what it changed.
-              for label in (waiting, stale):
-                  if label and label in names:
+              for wanted in (waiting, stale):
+                  label = names.get(wanted.casefold())
+                  if label:
                       # GitHub answers 404 for a label gone already, as when a person took it off after the
                       # list was read, and that is no failure.
                       if gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", missing_ok=True).returncode:
@@ -249,7 +252,7 @@ jobs:
                       print(f"#{number}: took off '{label}'.")
                       handing_back(item, since, answers[0])["removed"].append(label)
               row = handing_back(item, since, answers[0])
-              if "pull_request" not in item and triage and triage not in names:
+              if "pull_request" not in item and triage and triage.casefold() not in names:
                   if triage_exists:
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
                       print(f"#{number}: put on '{triage}'.")

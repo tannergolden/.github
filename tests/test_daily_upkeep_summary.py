@@ -130,6 +130,24 @@ class AuthorAnswered(unittest.TestCase):
             "Took off `status: needs info`; had `status: needs triage` already |", result.summary
         )
 
+    def test_a_label_in_another_letter_case_is_the_same_label(self):
+        # GitHub finds a label in any letter case, so the caller's spelling may differ from the
+        # repository's. Each label comes off under its own name.
+        labels = ("status: needs info", "status: stale", "status: needs triage")
+        named = {"WAITING": "Status: Needs Info", "STALE": "Status: Stale"}
+        result = self.answered(
+            answered_routes([item(12, labels=labels)]), **named, TRIAGE="Status: Needs Triage"
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "labels/status%3A%20needs%20info"), result.calls)
+        self.assertTrue(result.called("DELETE", "labels/status%3A%20stale"), result.calls)
+        self.assertFalse(result.called("POST", "issues/12/labels"), result.calls)
+        self.assertIn(
+            "| Took off `status: needs info` and `status: stale`; had `Status: Needs Triage` "
+            "already |",
+            result.summary,
+        )
+
     def waiting(self, *items):
         """Runs the step on #12, which someone else answered and whose author wrote before the
         label went on, and on any other item given, whose label went on under another name."""
