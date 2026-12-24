@@ -126,6 +126,18 @@ class Summary(unittest.TestCase):
         self.assertIn("'Dismiss package malware alerts'", by_hand)
         self.assertIn("kept off in every repository (Dependency Management)", by_hand)
 
+    def test_the_set_by_hand_list_names_github_s_pages_and_the_sponsor_button(self):
+        # GitHub's docs call a repository's page Advanced Security, and Code security the account's.
+        _, summary, _ = run_main(load(), Account(names=("a",), private=()))
+        by_hand = summary.split("### Set by hand\n\n", 1)[1].splitlines()
+        for line in (
+            "- Dependabot malware alerts: Settings > Advanced Security > Dependabot malware "
+            "alerts, in every repository.",
+            "- Each public repository's Sponsorships switch: Settings > General > Features > "
+            "Sponsorships, on where it should show the Sponsor button (Community Health Files).",
+        ):
+            self.assertIn(line, by_hand)
+
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
         code, summary, _ = run_main(m, Account(names=("a",), private=()))

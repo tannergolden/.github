@@ -386,10 +386,10 @@ LABELS = [
     ("pinned", "1d76db", "📌 Never marked stale or closed for inactivity."),
 ]
 
-# What the settings workflow cannot set: GitHub offers no API for it.
+# What the settings workflow leaves to the owner: GitHub offers no API for most of it.
 BY_HAND = [
-    "Dependabot malware alerts: Settings > Code security > Dependabot > Malware alerts, in every "
-    "repository.",
+    "Dependabot malware alerts: Settings > Advanced Security > Dependabot malware alerts, in "
+    "every repository.",
     "GitHub's preset Dependabot rule 'Dismiss package malware alerts': "
     "Settings > Advanced Security > Dependabot > Dependabot rules, kept off in every repository "
     "(Dependency Management).",
@@ -397,6 +397,8 @@ BY_HAND = [
     "updates for new repositories.",
     "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
     "Each repository's About box: description, website, topics and social preview.",
+    "Each public repository's Sponsorships switch: Settings > General > Features > Sponsorships, "
+    "on where it should show the Sponsor button (Community Health Files).",
     "Each repository's Discussions category Show and tell, deleted: no form serves it.",
     "Push protection for your own account: Settings > Code security > Push protection, kept on "
     "(Security & Secrets).",
