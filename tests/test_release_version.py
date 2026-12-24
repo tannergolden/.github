@@ -2362,7 +2362,7 @@ class DraftNotes(unittest.TestCase):
         routes = [
             route(r"/releases\?per_page=100", list(existing)),
             route(r"/releases/generate-notes$", {"name": "v1.0.0", "body": "notes"}, method="POST"),
-            route(r"/releases/\d+$", method="PATCH"),
+            route(r"/releases/\d+$", {"tag_name": "v1.0.0"}, method="PATCH"),
             route(r"^$", self.URL + "\n"),  # gh release create names no API path
         ]
         env = {
@@ -2395,7 +2395,7 @@ class DraftNotes(unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn(f"::warning title=Release::{UNGROUPED}", result.log)
         self.assertIn(
-            f"[`v1.0.0`]({draft}), a draft made before the tag existed, which had no notes\n"
+            f"[`v1.0.0`]({draft}), a draft the caller's build made, which had no notes\n"
             "- **Notes:** generated with no start tag, since the version check named no previous "
             f"release, so GitHub chose where they start\n- **Groups:** none. {UNGROUPED}",
             self.summarize(),

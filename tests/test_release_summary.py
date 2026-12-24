@@ -173,7 +173,7 @@ class Summarize(unittest.TestCase):
         self.assertTrue(summary.startswith("### ✅ Release: filled in the notes of `v1.2.0`\n"))
         self.assertIn(
             "#### ✅ GitHub release: notes filled in\n\n"
-            f"- **Release:** [`v1.2.0`]({URL}), a draft made before the tag existed, which had "
+            f"- **Release:** [`v1.2.0`]({URL}), a draft the caller's build made, which had "
             "no notes\n",
             summary,
         )
@@ -369,11 +369,12 @@ class StepsLeaveTheirParts(unittest.TestCase):
             ["release", "create", "v1.2.0", "--repo", "owner/repo", "--verify-tag"]
             + ["--title", "v1.2.0", "--generate-notes", "--notes-start-tag", "v1.1.0", "--draft"],
         )
-        # A build's draft gets notes from the same start, then the notes written into it.
+        # A build's draft gets notes from the same start, then the notes written into it. The tag
+        # goes with them, since GitHub takes a draft off its tag when an update leaves it out.
         result = self.draft(
             route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.2.0")]),
             route(r"/releases/generate-notes$", {"name": "v1.2.0", "body": "notes"}, method="POST"),
-            route(r"/releases/5$", "{}", method="PATCH"),
+            route(r"/releases/5$", {"tag_name": "v1.2.0"}, method="PATCH"),
         )
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(
@@ -382,9 +383,103 @@ class StepsLeaveTheirParts(unittest.TestCase):
                 ["api", "-X", "POST", "repos/owner/repo/releases/generate-notes"]
                 + ["-f", "tag_name=v1.2.0", "-f", "previous_tag_name=v1.1.0", "--jq", ".body"],
                 ["api", "-X", "PATCH", "repos/owner/repo/releases/5"]
-                + ["-F", f"body=@{self.runner}/notes.md"],
+                + ["-f", "tag_name=v1.2.0", "-F", f"body=@{self.runner}/notes.md"]
+                + ["--jq", ".tag_name"],
             ],
         )
+
+    def fill(self, existing, answer, **env):
+        """Runs the step with these releases listed, and this answer to the notes it writes."""
+        return self.draft(
+            route(r"/releases\?per_page=100", existing),
+            route(r"/releases/generate-notes$", {"body": "notes"}, method="POST"),
+            route(r"/releases/\d+$", answer, method="PATCH"),
+            **env,
+        )
+
+    def test_a_draft_github_takes_off_its_tag_stops_the_job(self):
+        # Published off its tag, the release would make a tag named untagged-…, and v1.2.0 would
+        # have none.
+        url = "https://github.com/owner/repo/releases/tag/untagged-5"
+        for answer, named in (({"tag_name": "untagged-5"}, "untagged-5"), ({}, "")):
+            with self.subTest(named=named):
+                result = self.fill([listed_release(5, url, "v1.2.0")], answer)
+                self.assertEqual(result.code, 1, result.log)
+                message = (
+                    "GitHub saved the notes of the draft for v1.2.0, but now names its tag "
+                    f"'{named}'. Set the draft's tag to v1.2.0 before you publish it, then run the "
+                    "job again:"
+                )
+                self.assertIn(f"::error title=Release::{message} {url}\n", result.log)
+                self.assertFalse(Path(self.runner, "release-draft").exists())
+                summary = self.summarize(PUBLISH="failure")
+                self.assertTrue(summary.startswith("### ❌ Release: could not finish\n"))
+                self.assertIn(f"The step stopped: `{message}`\n\n- [`{url}`]({url})\n", summary)
+                self.assertNotIn("A call failed", summary)
+
+    def test_two_drafts_on_one_tag_stop_the_job(self):
+        # Only one can be published, and GitHub documents no order for its list, so the job must
+        # not fill in whichever comes first.
+        urls = [f"https://github.com/owner/repo/releases/tag/untagged-{n}" for n in (5, 6)]
+        noted = listed_release(5, urls[0], "v1.2.0", body="notes")
+        drafts = [noted, listed_release(6, urls[1], "v1.2.0")]
+        for listed in (drafts, drafts[::-1]):
+            with self.subTest(first=listed[0]["id"]):
+                result = self.fill(listed, {"tag_name": "v1.2.0"})
+                self.assertEqual(result.code, 1, result.log)
+                message = (
+                    "2 drafts name v1.2.0, and only one can be published. Keep the one that holds "
+                    "the right files, delete the others, then run the job again:"
+                )
+                shown = [release["html_url"] for release in listed]
+                self.assertIn(
+                    f"::error title=Release::{message} {shown[0]} {shown[1]}\n", result.log
+                )
+                self.assertEqual(len(result.calls), 1)
+                self.assertEqual(result.outputs, "")
+                summary = self.summarize(PUBLISH="failure")
+                self.assertIn(
+                    f"The step stopped: `{message}`\n\n"
+                    f"- [`{shown[0]}`]({shown[0]})\n- [`{shown[1]}`]({shown[1]})\n",
+                    summary,
+                )
+
+    def test_a_published_release_counts_before_a_stray_draft(self):
+        stray = listed_release(5, "https://github.com/owner/repo/releases/tag/untagged-5", "v1.2.0")
+        published = listed_release(6, URL, "v1.2.0", draft=False, body="notes")
+        other = listed_release(7, "https://github.com/owner/repo/releases/tag/v1.1.0", "v1.1.0")
+        for listed in ([stray, stray, published, other], [other, published, stray]):
+            with self.subTest(first=listed[0]["id"]):
+                result = self.fill(listed, {"tag_name": "v1.2.0"})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(len(result.calls), 1)
+                self.assertIn(f"release-url={URL}\n", result.outputs)
+                recorded = Path(self.runner, "release-draft").read_text(encoding="utf-8")
+                self.assertEqual(recorded, record("kept", draft="false"))
+
+    def test_a_candidate_s_draft_is_marked_as_a_pre_release_and_stays_a_draft(self):
+        # With draft off too, a person publishes a build's draft, once its files are on it.
+        url = "https://github.com/owner/repo/releases/tag/untagged-5"
+        for draft in ("true", "false"):
+            with self.subTest(draft=draft):
+                result = self.fill(
+                    [listed_release(5, url, "v1.2.0-rc.1")],
+                    {"tag_name": "v1.2.0-rc.1"},
+                    TAG="v1.2.0-rc.1",
+                    DRAFT=draft,
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(
+                    result.calls[-1],
+                    ["api", "-X", "PATCH", "repos/owner/repo/releases/5"]
+                    + ["-f", "tag_name=v1.2.0-rc.1", "-F", f"body=@{self.runner}/notes.md"]
+                    + ["-F", "prerelease=true", "--jq", ".tag_name"],
+                )
+                self.assertIn(
+                    f"[`v1.2.0-rc.1`]({url}), a draft the caller's build made, which had no "
+                    "notes, marked as a pre-release\n",
+                    self.summarize(TAG="v1.2.0-rc.1"),
+                )
 
     def test_a_published_release_with_no_notes_is_left_alone(self):
         # Only a draft with no notes is the build's to fill in.
@@ -423,7 +518,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
         result = self.draft(
             route(r"/releases\?per_page=100", [listed_release(5, URL, "v1.0.0")]),
             route(r"/releases/generate-notes$", {"name": "v1.0.0", "body": "notes"}, method="POST"),
-            route(r"/releases/5$", "{}", method="PATCH"),
+            route(r"/releases/5$", {"tag_name": "v1.0.0"}, method="PATCH"),
             TAG="v1.0.0",
             NOTES_START="v1.0.0-rc.1",
         )
@@ -439,7 +534,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
                 {"name": "v1.2.0", "body": "## What's Changed\n"},
                 method="POST",
             ),
-            route(r"/releases/5$", "{}", method="PATCH"),
+            route(r"/releases/5$", {"tag_name": "v1.2.0"}, method="PATCH"),
         )
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("PATCH", "releases/5"))
@@ -453,7 +548,7 @@ class StepsLeaveTheirParts(unittest.TestCase):
         result = self.draft(
             route(r"/releases\?per_page=100", [listed_release(6, other, "v1.3.0"), titled]),
             route(r"/releases/generate-notes$", {"name": "v1.2.0", "body": notes}, method="POST"),
-            route(r"/releases/\d+$", "{}", method="PATCH"),
+            route(r"/releases/\d+$", {"tag_name": "v1.2.0"}, method="PATCH"),
         )
         self.assertEqual(result.code, 0, result.log)
         self.assertTrue(result.called("PATCH", "releases/5"))
