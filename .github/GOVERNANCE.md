@@ -72,7 +72,7 @@ _One maintainer. Every decision in the open._
 
 ---
 
-## 🛡️ Security And Conduct
+## 🛡️ Security & Conduct
 
 - **A vulnerability is reported privately** to the maintainer, as the
   [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) sets out.
@@ -84,8 +84,9 @@ _One maintainer. Every decision in the open._
 
 ## ✏️ Changing This Document
 
-Propose a change by pull request to [.github](https://github.com/tannergolden/.github), the
-repository that holds this file. It is decided like any other change.
+Propose a change in the **Ideas** category of the
+[discussions of `.github`](https://github.com/tannergolden/.github/discussions), the repository that
+holds this file. It is decided like any other change, and lands there by pull request.
 
 ---
 
