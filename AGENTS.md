@@ -97,9 +97,10 @@ A change is done when:
 - **Every command exits 0, with mikefarah's `yq` on your `PATH`.** Without it, each test that
   parses a workflow file skips, and the run passes without checking them.
 - **The interface check prints `No reusable workflow changed in a way that could break a caller.`**
-  A change it lists passes only once the pull request marks it, as
+  A run that finds only changed defaults passes with a list of them for you to judge. Any other
+  change it lists passes only once the pull request marks it. For both, follow
   [Checking The Interface](docs/distribution/Changing-A-Universal-Workflow.md#-checking-the-interface)
-  sets out, and [Ask First](#-ask-first) applies.
+  and [Ask First](#-ask-first).
 - **Prose lint's scan for forbidden characters and banned phrases passes on the pull request.** No
   tool runs it locally, so report it as not run until the pull request's run summary shows it.
 

@@ -602,6 +602,47 @@ class Repository(unittest.TestCase):
             "Passed as not breaking (\\#\\#\\[warning\\]spoof \\<b\\>x\\</b\\>):", self.summary
         )
 
+    def test_a_run_that_finds_only_changed_defaults_lists_them_to_be_judged(self):
+        # Whether a passing repository now fails is for the author to judge, so the run gives no
+        # all-clear, in its log or its summary.
+        self.write("shared.yml", self.reusable(extra_input="a", default="65"))
+        base = self.commit()
+        self.write("shared.yml", self.reusable(extra_input="a", default="50"))
+        item = "input 'a' changed its default from 65 to 50"
+        judge = "No change fails this check, but each changed default needs judging:"
+        body = "## Validation\n\nNot breaking: every caller sets it."
+        for given, heading, lead in (
+            ({}, judge, judge),
+            (
+                {"title": "ci(x)!: 👷 change"},
+                "The pull request says it is breaking, so these changes are expected:",
+                "Breaking, as the pull request says:",
+            ),
+            (
+                {"body": body},
+                "Passed as not breaking: every caller sets it.",
+                "Passed as not breaking (every caller sets it\\.):",
+            ),
+            (
+                {"promotion": "true"},
+                "A promotion: each change was judged on the topic pull request that brought it:",
+                "A promotion, each change judged on the topic pull request that brought it:",
+            ),
+        ):
+            with self.subTest(heading=heading):
+                code, log = self.run_main(base, **given)
+                self.assertEqual(code, 0, log)
+                inside, outside = stopped(log)
+                self.assertEqual(inside[0], heading)
+                self.assertIn(item, inside[1])
+                self.assertEqual(len(outside), 1, outside)
+                self.assertIn(
+                    f"::warning file=.github/workflows/shared.yml,title=Workflow interface::{item}",
+                    outside[0],
+                )
+                self.assertNotIn("could break a caller", log + self.summary)
+                self.assertIn(f"\n{lead}\n- `.github/workflows/shared.yml`: {item}", self.summary)
+
     def test_a_promotion_lists_what_it_carries_and_passes(self):
         # Each change was judged on the topic pull request that brought it, and a promotion has
         # no branch of its own to take a fix, so it is not judged again.

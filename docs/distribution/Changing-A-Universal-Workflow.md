@@ -269,7 +269,10 @@ call that passes the old form, and the check cannot see it: mark it breaking you
 below sets.
 
 A run that finds nothing prints
-`No reusable workflow changed in a way that could break a caller.` When the check flags a change:
+`No reusable workflow changed in a way that could break a caller.` A run that finds only changed
+defaults passes too, but prints
+`No change fails this check, but each changed default needs judging:` and lists them. Take step 1
+below for each. When the check flags a change:
 
 1. **Decide whether the change breaks a caller**, by the standard's
    [Changing A Universal Workflow][changing].

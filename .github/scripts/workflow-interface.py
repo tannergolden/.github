@@ -465,13 +465,15 @@ def main():
     promotion = os.environ.get("PROMOTION") == "true"
     found = changes(base, folder)
     breaking = [(path, b) for path, (items, _) in found.items() for b in items]
-    for path, (_, notes) in found.items():
-        for note in notes:
-            where = command_property(path)
-            print(f"::warning file={where},title=Workflow interface::{command_text(note)}")
+    defaults = [(path, note) for path, (_, notes) in found.items() for note in notes]
+    # A changed default fails nothing, so the run lists the defaults only where nothing else does.
+    listed = breaking or defaults
+    for path, note in defaults:
+        where = command_property(path)
+        print(f"::warning file={where},title=Workflow interface::{command_text(note)}")
     summary = ["### Workflow interface", ""]
     heading = None
-    if not breaking:
+    if not listed:
         print("No reusable workflow changed in a way that could break a caller.")
         summary.append("No change could break a caller.")
     elif promotion:
@@ -485,12 +487,15 @@ def main():
         if reason:
             heading = f"Passed as not breaking: {reason}"
             summary.append(f"Passed as not breaking ({plain(reason)}):")
-        else:
+        elif breaking:
             summary.append("Breaking, but the pull request does not say so:")
-    for path, item in breaking:
+        else:
+            heading = "No change fails this check, but each changed default needs judging:"
+            summary.append(heading)
+    for path, item in listed:
         summary.append(f"- {code(path)}: {plain(item)}")
-    if breaking:
-        logged(([heading] if heading else []) + [f"- {path}: {item}" for path, item in breaking])
+    if listed:
+        logged(([heading] if heading else []) + [f"- {path}: {item}" for path, item in listed])
     with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as out:
         out.write("\n".join(summary) + "\n")
     passed = promotion or declared(title, body) or not_breaking(body)
