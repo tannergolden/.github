@@ -536,6 +536,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
           BODY: ${{ github.event.pull_request.body }}
           TYPE_LABELS: ${{ inputs.type-labels }}
           NO_RELEASE: ${{ inputs.no-release-types }}
@@ -957,7 +958,7 @@ jobs:
               else:
                   author = os.environ.get("AUTHOR", "")
                   issues = from_issues(number)
-                  fix = security(author, number, title)
+                  fix = security(author, number, title, os.environ.get("MERGED_AT"))
                   result = plan(title, os.environ.get("BODY"), current, os.environ.get("OLD_TITLE"), issues | fix, number)
                   lead = f"Labeled {link(number)} by its title, the issues it closes and, for Dependabot, the alerts it fixes."
                   if os.environ["HEAD_REF"] in long_lived:

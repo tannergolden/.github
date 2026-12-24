@@ -815,6 +815,26 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn("- Added `type: security`", result.summary)
 
+    def test_a_merged_pull_request_fixes_an_alert_only_by_the_merged_rule(self):
+        # The step's own expression gives the merge time: empty while the pull request is open.
+        _, env = step(WORKFLOW, "pr-labels", "Label by the title")
+        self.assertEqual(env["MERGED_AT"], "${{ github.event.pull_request.merged_at }}")
+        # GitHub opens the alert again after a revert, so a label taken off by hand stays off.
+        fixed = {**ALERT, "state": "fixed", "fixed_at": "2026-11-20T10:05:00Z"}
+        for alert, takes in ((ALERT, False), (fixed, True)):
+            with self.subTest(state=alert["state"]):
+                result = self.label(
+                    ["semver: patch", "type: chore"],
+                    route(r"/pulls/7/commits", [[{"commit": {"message": COMMIT}}]]),
+                    route(r"/dependabot/alerts", [[alert]]),
+                    AUTHOR="dependabot[bot]",
+                    TITLE=BUMP,
+                    MERGED_AT="2026-11-20T10:00:00Z",
+                    INHERITED="",
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual("- Added `type: security`" in result.summary, takes)
+
     def test_unreadable_alerts_are_a_warning_in_the_summary(self):
         # The annotation takes GitHub's error on one line, with % escaped, and 300 characters of it.
         error = "gh: Dependabot alerts are\n100% off (HTTP 403)" + "." * 300
