@@ -1,0 +1,1082 @@
+name: Daily Upkeep
+
+# The shared jobs a caller runs on every daily schedule: Author answered hands an item back to
+# triage once its author answers, Stale warns about and then closes items left waiting on their
+# author, and Bot pull requests lays out each bot's pull request description in the template's
+# sections. They share one file so the Actions list stays short, and each keeps its own
+# permissions and inputs. docs/operations/Daily-Upkeep.md sets out how each one works.
+
+on:
+  workflow_call:
+    inputs:
+      waiting-label:
+        description: >-
+          The label an item waiting on its author carries. Only items carrying it can go stale.
+          Empty fails Author answered and Stale, since Stale would otherwise act on any quiet item.
+        type: string
+        required: false
+        default: 'status: needs info'
+      stale-label:
+        description: >-
+          The label Stale sets on an item gone quiet, and takes off once its author answers. Empty
+          is not supported.
+        type: string
+        required: false
+        default: 'status: stale'
+      triage-label:
+        description: >-
+          The label an issue takes once its author answers. Empty sets none. A pull request takes
+          none, since its review state shows where it stands.
+        type: string
+        required: false
+        default: 'status: needs triage'
+      days-before-stale:
+        description: Quiet days before an item waiting on its author is marked stale.
+        type: number
+        required: false
+        default: 30
+      days-before-close:
+        description: Days after the stale warning before the item closes.
+        type: number
+        required: false
+        default: 14
+      exempt-labels:
+        description: Comma-separated labels that keep an item from going stale. Empty for none.
+        type: string
+        required: false
+        default: 'pinned,status: blocked,status: on hold,priority: critical,priority: high'
+      operations-per-run:
+        description: The most API operations one run may spend, so a large backlog cannot exhaust the rate limit.
+        type: number
+        required: false
+        default: 100
+      bot-authors:
+        description: Comma-separated logins of the bots whose pull requests are laid out; empty for every bot.
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+jobs:
+  needs-info:
+    name: Author answered
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write # swap an issue's labels
+      pull-requests: write # swap a pull request's labels
+    steps:
+      - name: Hand answered items back to triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          WAITING: ${{ inputs.waiting-label }}
+          STALE: ${{ inputs.stale-label }}
+          TRIAGE: ${{ inputs.triage-label }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys, urllib.parse
+
+          repo, waiting = os.environ["REPOSITORY"], os.environ["WAITING"]
+          stale, triage = os.environ["STALE"], os.environ["TRIAGE"]
+          server = os.environ["SERVER"]
+          # What the run found, for the summary: the items carrying the waiting label, each one handed
+          # back with what changed, each one left waiting, and the answered issues no triage label reached.
+          items, triage_exists, handed_back, quiet, undated, unlabeled = None, None, [], [], [], []
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def person(login):
+              """A link to an account, built only from a name GitHub could have given it."""
+              m = re.fullmatch(r"([A-Za-z0-9-]+)(\[bot\])?", login)
+              if not m:
+                  return code(login)
+              if m[2]:
+                  return f"[{m[1]}\\[bot\\]]({server}/apps/{m[1]})"
+              return f"[@{m[1]}]({server}/{m[1]})"
+
+          def url(item):
+              return f"{server}/{repo}/{'pull' if 'pull_request' in item else 'issues'}/{item['number']}"
+
+          def named(item):
+              return f"[#{item['number']}]({url(item)}) {text(item.get('title', '')[:200])}"
+
+          def summary(icon, outcome, lead):
+              # Every outcome names the labels and what the run found, so a reader sees why each item
+              # went back to triage or stayed.
+              also = f", with {code(stale)}" if stale else ""
+              lines = [f"### {icon} Author answered: {outcome}", "", lead, "",
+                       f"- **Waiting label:** {code(waiting)}, taken off an item once its author answers{also}"
+                       if waiting.strip() else "- **Waiting label:** none set"]
+              if not triage:
+                  lines.append("- **Triage label:** none set, so an answered issue takes none")
+              elif triage_exists is False:
+                  lines.append(f"- **Triage label:** {code(triage)}, which does not exist here, so an answered issue takes none")
+              else:
+                  lines.append(f"- **Triage label:** {code(triage)}, put on an answered issue; a pull request takes none")
+              if items is not None:
+                  checked = len(handed_back) + len(quiet)
+                  scope = f"{checked} of {len(items)}" if checked < len(items) else str(len(items))
+                  lines.append(f"- **Checked:** {scope} open {'item' if len(items) == 1 else 'items'} carrying "
+                               f"{code(waiting)}: {len(handed_back)} answered, {len(quiet)} still waiting")
+                  if undated:
+                      lines.append(f"- **Not checked:** {len(undated)}, with no record of when {code(waiting)} went on")
+              if handed_back:
+                  lines += ["", f"#### Handed back ({len(handed_back)})", "",
+                            "| Item | Waiting since | Answered | Changes |", "| --- | --- | --- | --- |"]
+                  for row in handed_back[:50]:
+                      item, answer = row["item"], row["answer"]
+                      when = answer["created_at"][:10]
+                      if answer.get("id"):
+                          when = f"[{when}]({url(item)}#issuecomment-{int(answer['id'])})"
+                      who = cell(person(item["user"]["login"]))
+                      took = " and ".join(cell(code(label)) for label in row["removed"])
+                      changes = ([f"took off {took}"] if took else []) + row["notes"]
+                      if not row["done"]:
+                          changes.append("stopped at the failed call")
+                      changes = "; ".join(changes) or "no label to take off"
+                      lines.append(f"| {named(item)} | {row['since'][:10]} | {who} on {when} | "
+                                   f"{changes[:1].upper() + changes[1:]} |")
+                  if len(handed_back) > 50:
+                      lines += ["", f"…and {len(handed_back) - 50} more, listed in the log."]
+              left = [f"- {named(item)}: waiting since {since[:10]}, with no comment from its author since" for item, since in quiet]
+              left += [f"- {named(item)}: no record of when {code(waiting)} went on, so an answer cannot be dated" for item in undated]
+              if left:
+                  lines += ["", f"<details><summary>{len(left)} left waiting</summary>", "", *left[:50]]
+                  if len(left) > 50:
+                      lines += ["", f"…and {len(left) - 50} more, listed in the log."]
+                  lines += ["", "</details>"]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def gh(*args, missing_ok=False):
+              # With missing_ok, a 404 comes back for the caller to read as "not there". Any other
+              # failure, such as a brief GitHub outage, ends the step.
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if r.returncode and not (missing_ok and "(HTTP 404)" in r.stderr):
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
+                  sys.exit(f"gh api {call} failed: {error}")
+              return r
+
+          def crashed(kind, error, trace):
+              # An error the step did not expect still leaves a summary, then the usual traceback.
+              summary("❌", "could not finish", f"The step stopped on an error: {code(f'{kind.__name__}: {error}')}")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
+
+          def pages(path):
+              return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
+
+          def handing_back(item, since, answer):
+              """The summary's row for the item being handed back, put in with its first note or change, so a
+              call that fails after that still leaves what changed in the summary."""
+              if not handed_back or handed_back[-1]["item"] is not item:
+                  handed_back.append({"item": item, "since": since, "answer": answer, "removed": [], "notes": [],
+                                      "done": False})
+              return handed_back[-1]
+
+          def quote(label):
+              return urllib.parse.quote(label, safe="")
+
+          # With no waiting label, no item can be told apart as waiting on its author, and Stale, which reads
+          # the same input, would act on every quiet item. So the job fails before any call, as Stale does.
+          if not waiting.strip():
+              print("::error title=Author answered::waiting-label must not be empty: with no label to go by, Stale would "
+                    "warn about and close every quiet item.")
+              summary("❌", "no waiting label",
+                      "The `waiting-label` input is empty, so no item can be told apart as waiting on its author, and "
+                      "nothing was checked or changed. Leave the input out, or pass the label an item waiting on its "
+                      "author carries, `status: needs info` by default.")
+              sys.exit(1)
+
+          # The items waiting on their author are listed through the issues API, and GitHub does not
+          # document what it answers with issues turned off, so the job stops before it asks.
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
+              print("This repository has issues turned off, so nothing is handed back to triage.")
+              summary("➖", "issues turned off",
+                      "This repository has issues turned off, so nothing is handed back to triage. The job finds "
+                      "what waits on its author through issues, so a pull request waiting here stays as it is too.")
+              sys.exit(0)
+          # Only a 404 means the triage label is missing.
+          triage_exists = bool(triage) and gh(f"repos/{repo}/labels/{quote(triage)}", missing_ok=True).returncode == 0
+          items = pages(f"repos/{repo}/issues?state=open&labels={quote(waiting)}&per_page=100")
+          for item in items:
+              number, author = item["number"], item["user"]["login"]
+              labeled = [e["created_at"] for e in pages(f"repos/{repo}/issues/{number}/events?per_page=100")
+                         if e["event"] == "labeled" and ((e.get("label") or {}).get("name") or "").casefold() == waiting.casefold()]
+              if not labeled:
+                  undated.append(item)
+                  print(f"#{number}: no record of when '{waiting}' went on, so it stays.")
+                  continue
+              since = max(labeled)
+              answers = [c for c in pages(f"repos/{repo}/issues/{number}/comments?since={since}&per_page=100")
+                         if c["user"]["login"] == author and c["created_at"] > since]
+              if not answers:
+                  quiet.append((item, since))
+                  print(f"#{number}: no comment from its author since {since}, so it keeps waiting.")
+                  continue
+              # GitHub finds a label in any letter case, so names compare that way here too, and each
+              # label comes off under the spelling the item carries.
+              names = {l["name"].casefold(): l["name"] for l in item["labels"]}
+              # Each change is noted as its call goes through, here and in the log, so a run that stops on a
+              # failed call still shows what it changed. The waiting label comes off last, since the next run
+              # lists items by it: one a failed call left half done is found again, and finished.
+              if "pull_request" not in item and triage:
+                  if triage.casefold() in names:
+                      note = f"had {cell(code(triage))} already"
+                  elif triage_exists:
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
+                      print(f"#{number}: put on '{triage}'.")
+                      note = f"put on {cell(code(triage))}"
+                  else:
+                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
+                      note = f"{cell(code(triage))} does not exist here, so none was put on"
+                      unlabeled.append(number)
+                  handing_back(item, since, answers[0])["notes"].append(note)
+              for wanted in (stale, waiting):
+                  label = names.get(wanted.casefold())
+                  if label:
+                      # GitHub answers 404 for a label gone already, as when a person took it off after the
+                      # list was read, and that is no failure.
+                      if gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", missing_ok=True).returncode:
+                          print(f"#{number}: '{label}' was gone already.")
+                          handing_back(item, since, answers[0])["notes"].append(f"{cell(code(label))} was gone already")
+                          continue
+                      print(f"#{number}: took off '{label}'.")
+                      handing_back(item, since, answers[0])["removed"].append(label)
+              row = handing_back(item, since, answers[0])
+              row["done"] = True
+              print(f"#{number}: its author answered, so it is back with triage.")
+          count = f"{len(handed_back)} {'item' if len(handed_back) == 1 else 'items'} handed back"
+          rule = (f"Checked each open issue and pull request carrying {code(waiting)} for a comment from its "
+                  "author since the label went on")
+          missing = (f"{code(triage)} does not exist here, so no answered issue got it: create the label, then add it "
+                     "to those issues.")
+          if not items:
+              summary("➖", "nothing waiting", f"No open issue or pull request carries {code(waiting)}, so none waits on its author.")
+          elif undated:
+              # With no record of when the label went on under its name, as after the label is renamed, an
+              # answer cannot be told from an earlier comment, so these were not checked.
+              shown = ", ".join(f"[#{i['number']}]({url(i)})" for i in undated[:50])
+              shown += f" and {len(undated) - 50} more, listed in the log" if len(undated) > 50 else ""
+              one = len(undated) == 1
+              lead = [f"No record shows when {code(waiting)} went on {shown} under that name, as after the label is "
+                      f"renamed, so no answer could be dated and {'it was not' if one else 'none of them was'} checked "
+                      f"for one: {'it keeps' if one else 'each keeps'} waiting, and Stale can still close it."]
+              if len(undated) < len(items):
+                  lead.append("Checked each other one for a comment from its author since the label went on, and "
+                              + ("handed back each one with an answer." if handed_back else "found none."))
+              if unlabeled:
+                  lead.append(missing)
+              outcome = ", ".join([f"{len(undated)} could not be dated"] + ([count] if handed_back else [])
+                                  + ([f"{code(triage)} missing"] if unlabeled else []))
+              summary("⚠️", outcome, " ".join(lead))
+          elif not handed_back:
+              summary("➖", "no answers yet", f"{rule}. None has one, so each keeps waiting.")
+          elif unlabeled:
+              summary("⚠️", f"{count}, {code(triage)} missing", f"{rule}, and handed back each one with an answer. {missing}")
+          else:
+              summary("✅", f"{count} to triage", f"{rule}, and handed back each one with an answer.")
+          PY
+
+  stale:
+    name: Stale
+    # After Author answered, so an item whose author has just answered is not marked stale.
+    needs: needs-info
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # A run that operations-per-run cuts short saves its place in the Actions cache, and the next
+    # run skips every item before it, then deletes it. Deleting takes actions: write, which no
+    # caller grants. In a public repository the job can still find the place, so each later run
+    # would skip the same items for good. With no cache access it saves none, and starts again
+    # from the newest item the next day. That matters only for a backlog larger than one run's
+    # operations.
+    cache-mode: none
+    permissions:
+      issues: write # label, comment on and close stale issues
+      pull-requests: write # label, comment on and close stale pull requests
+    steps:
+      - name: Check the waiting label
+        env:
+          WAITING: ${{ inputs.waiting-label }}
+        run: |
+          # actions/stale trims its inputs, and reads an empty only-labels as no filter at all, so
+          # with no waiting label it would warn about and close every quiet item, not only those
+          # waiting on their author. Failing here skips the action.
+          if [ -z "${WAITING//[[:space:]]/}" ]; then
+            echo "::error title=Stale::waiting-label must not be empty: with no label to go by, Stale would warn about and close every quiet item."
+            exit 1
+          fi
+
+      - name: Warn about and close stale items
+        id: stale
+        uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-stale: ${{ inputs.days-before-stale }}
+          days-before-close: ${{ inputs.days-before-close }}
+          only-labels: ${{ inputs.waiting-label }}
+          stale-issue-label: ${{ inputs.stale-label }}
+          stale-pr-label: ${{ inputs.stale-label }}
+          exempt-issue-labels: ${{ inputs.exempt-labels }}
+          exempt-pr-labels: ${{ inputs.exempt-labels }}
+          remove-stale-when-updated: true
+          close-issue-reason: not_planned
+          operations-per-run: ${{ inputs.operations-per-run }}
+          # Below 0, days-before-close closes nothing, so neither message then says when it closes.
+          # After the warning, actions/stale counts no push as activity, so the second one asks for
+          # a comment.
+          stale-issue-message: >-
+            This issue waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone answers the question above in a comment.', inputs.days-before-close) || 'Answer the question above in a comment.' }}
+          stale-pr-message: >-
+            This pull request waits on its author and has had no activity for
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone replies here.', inputs.days-before-close) || '' }}
+            Once the change asked for is pushed, say so in a comment, since a push alone does not
+            count.
+          close-issue-message: >-
+            Closed as not planned: it waited on its author with no answer. Reply with the details
+            asked for and it can be reopened.
+          close-pr-message: >-
+            Closed: it waited on its author with no reply here. Its branch is kept. Say so in a
+            comment here when the work returns, and it can be reopened.
+
+      - name: Summarize what went stale and closed
+        if: ${{ !cancelled() }}
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          OUTCOME: ${{ steps.stale.outcome }}
+          # Only the numbers and titles of what actions/stale lists: each item it lists carries its
+          # whole record, which holds the options the action ran with, the job's token among them,
+          # and which could outgrow what one environment variable holds.
+          STALED_NUMBERS: ${{ toJSON(fromJSON(steps.stale.outputs.staled-issues-prs || '[]').*.number) }}
+          STALED_TITLES: ${{ toJSON(fromJSON(steps.stale.outputs.staled-issues-prs || '[]').*.title) }}
+          CLOSED_NUMBERS: ${{ toJSON(fromJSON(steps.stale.outputs.closed-issues-prs || '[]').*.number) }}
+          CLOSED_TITLES: ${{ toJSON(fromJSON(steps.stale.outputs.closed-issues-prs || '[]').*.title) }}
+          WAITING: ${{ inputs.waiting-label }}
+          STALE: ${{ inputs.stale-label }}
+          EXEMPT: ${{ inputs.exempt-labels }}
+          DAYS_BEFORE_STALE: ${{ inputs.days-before-stale }}
+          DAYS_BEFORE_CLOSE: ${{ inputs.days-before-close }}
+          OPERATIONS: ${{ inputs.operations-per-run }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re
+
+          repo, server = os.environ["REPOSITORY"], os.environ["SERVER"]
+          waiting, stale = os.environ["WAITING"], os.environ["STALE"]
+          exempt = [label.strip() for label in os.environ["EXEMPT"].split(",") if label.strip()]
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def number(name):
+              # The inputs are numbers; written plainly, 30 rather than 30.0.
+              return f"{float(os.environ[name]):g}"
+
+          def never(name):
+              # -1 tells actions/stale never to mark an item stale, or never to close one.
+              return float(os.environ[name]) == -1
+
+          def listed(kind):
+              # The numbers and titles come from the same list of the action's, in the same order. Each
+              # number counts, even if its title went missing.
+              numbers, titles = json.loads(os.environ[f"{kind}_NUMBERS"]), json.loads(os.environ[f"{kind}_TITLES"])
+              return [(int(n), titles[i] if i < len(titles) else "") for i, n in enumerate(numbers)]
+
+          def section(heading, found):
+              if not found:
+                  return []
+              # A link to the issue serves a pull request too: GitHub sends it on to the pull request.
+              lines = ["", f"#### {heading} ({len(found)})", ""]
+              lines += [f"- [#{n}]({server}/{repo}/issues/{n}) {text(title[:200])}" for n, title in found[:50]]
+              if len(found) > 50:
+                  lines += ["", f"…and {len(found) - 50} more, listed in the log."]
+                  print(f"{heading}: " + ", ".join(f"#{n}" for n, _ in found))
+              return lines
+
+          staled, closed = listed("STALED"), listed("CLOSED")
+          if not waiting.strip():
+              # The step before the action failed, so the action was skipped.
+              icon, outcome = "❌", "no waiting label"
+              lead = ("The `waiting-label` input is empty, and actions/stale reads an empty `only-labels` as no "
+                      "filter, so it would warn about and close every quiet item. The job stopped before the action "
+                      "ran, so nothing was marked stale or closed.")
+          elif os.environ["OUTCOME"] == "failure":
+              icon, outcome = "❌", "could not finish"
+              lead = ("actions/stale stopped on an error before it reported what it marked or closed. The log of its "
+                      "step, Warn about and close stale items, holds the error and each item it reached first.")
+          elif os.environ["OUTCOME"] != "success":
+              icon, outcome = "➖", "not run"
+              lead = "actions/stale did not run, so nothing was marked stale or closed."
+          elif staled or closed:
+              icon, outcome = "✅", f"{len(staled)} marked stale, {len(closed)} closed"
+              lead = (f"actions/stale warned the quiet items carrying {code(waiting)} and closed those still quiet "
+                      "after the warning. It lists each one below; a comment, label or close it could not make "
+                      "shows as an error in its step's log.")
+          else:
+              icon, outcome = "➖", "nothing stale"
+              lead = (f"actions/stale found no item carrying {code(waiting)} quiet long enough to mark stale or "
+                      "close, among those it checked.")
+          lines = [f"### {icon} Stale: {outcome}", "", lead, "",
+                   f"- **Waiting label:** {code(waiting)}: only an item carrying it can go stale" if waiting.strip()
+                   else "- **Waiting label:** none set",
+                   "- **Stale after:** never: actions/stale marks no item stale itself" if never("DAYS_BEFORE_STALE") else
+                   f"- **Stale after:** {number('DAYS_BEFORE_STALE')} days without activity, marked {code(stale)} with a comment",
+                   "- **Closed after:** never: a stale item stays open" if never("DAYS_BEFORE_CLOSE") else
+                   f"- **Closed after:** {number('DAYS_BEFORE_CLOSE')} more days without activity; an issue closes as not planned",
+                   "- **Exempt labels:** " + (", ".join(code(label) for label in exempt) or "none"),
+                   f"- **Operations per run:** at most {number('OPERATIONS')} API operations; on reaching that, actions/stale "
+                   "stops and warns `No more operations left`, and the next run starts again from the newest item"]
+          lines += section("Marked stale", staled) + section("Closed", closed)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
+
+  bot-pull-requests:
+    name: Bot pull requests
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: read # name the checks that run on each pull request
+      contents: read # read the pull request template
+      pull-requests: write # rewrite a bot's pull request description
+    steps:
+      - name: Lay out bot pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+          BOTS: ${{ inputs.bot-authors }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys, textwrap
+          from datetime import datetime, timedelta, timezone
+
+          repo, owner, server = os.environ["REPOSITORY"], os.environ["OWNER"], os.environ["SERVER"]
+          bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
+          marker = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
+          # Ends what the workflow writes, so a person's text above the first marker or below this
+          # one stays when new commits lay the description out again.
+          end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
+                        "again from its first comment to this one, and what you write above or below stays. -->")
+          # Opens the bot's own notes in their fold, so a new layout finds them by it, whatever the
+          # fold's summary says.
+          notes_marker = ("<!-- The bot's own notes. When new commits arrive, the layout keeps them, from this "
+                          "comment to the end of the fold. -->")
+
+          # What the run found, for the summary: the template it used, how many pull requests are
+          # open, how many it read and how many of those a bot opened, and what it did with each.
+          template_source, template_path, total, seen, by_bots, rows = None, None, None, 0, 0, []
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def person(login):
+              """A link to an account, built only from a name GitHub could have given it."""
+              m = re.fullmatch(r"([A-Za-z0-9-]+)(\[bot\])?", login)
+              if not m:
+                  return code(login)
+              if m[2]:
+                  return f"[{m[1]}\\[bot\\]]({server}/apps/{m[1]})"
+              return f"[@{m[1]}]({server}/{m[1]})"
+
+          def summary(icon, outcome, lead):
+              # Every outcome names the bots and the template, then each bot's pull request and what
+              # the run did with it, so a reader sees why a description changed or stayed.
+              lines = [f"### {icon} Bot pull requests: {outcome}", "", lead, "",
+                       "- **Bots:** " + (", ".join(code(b) for b in sorted(bots)) if bots else "every account GitHub marks as a bot")]
+              if template_source:
+                  where = "this repository's own" if template_source == repo else f"the owner's default, from {code(template_source)}"
+                  lines.append(f"- **Template:** {code(template_path)}, {where}")
+              if total is not None:
+                  kinds = {}
+                  for _, kind, _ in rows:
+                      kinds[kind] = kinds.get(kind, 0) + 1
+                  split = ": " + ", ".join(f"{n} {kind}" for kind, n in kinds.items()) if rows else ""
+                  scope = str(total) if seen == total else f"{total}, {seen} read before it stopped"
+                  lines.append(f"- **Open pull requests:** {scope}, {by_bots} of them by {'the listed bots' if bots else 'bots'}{split}")
+              if rows:
+                  lines += ["", f"#### Pull requests ({len(rows)})", "",
+                            "| Pull request | Opened by | Result |", "| --- | --- | --- |"]
+                  for pr, _, result in rows[:50]:
+                      link = f"[#{pr['number']}]({server}/{repo}/pull/{pr['number']})"
+                      lines.append(f"| {link} {text(pr['title'][:200])} | {cell(person(pr['user']['login']))} | {result} |")
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def gh(*args, check=True, stdin=None, missing_ok=False):
+              # With missing_ok, a 404 comes back for the caller to read as "not there". Without
+              # check, any failure does. Otherwise a failure, such as a brief outage, ends the step.
+              r = subprocess.run(["gh", "api", *args], input=stdin, capture_output=True, text=True)
+              if check and r.returncode and not (missing_ok and "(HTTP 404)" in r.stderr):
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
+                  sys.exit(f"gh api {call} failed: {error}")
+              return r
+
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so text from elsewhere goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def crashed(kind, error, trace):
+              # An error the step did not expect still leaves a summary, then the usual traceback.
+              summary("❌", "could not finish", f"The step stopped on an error: {code(f'{kind.__name__}: {error}')}")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
+
+          def pages(path):
+              return [x for page in json.loads(gh("--paginate", "--slurp", path).stdout) for x in page]
+
+          def template():
+              # GitHub reads .github/, then the root, then docs/, then the owner's .github repository.
+              # Only a 404 means no template in that place; any other failed read ends the step.
+              for source in (repo, f"{owner}/.github"):
+                  for path in (".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md",
+                               "pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
+                               "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md"):
+                      r = gh(f"repos/{source}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json", missing_ok=True)
+                      if r.returncode == 0:
+                          print(f"Template: {source}/{path}")
+                          return source, path, r.stdout.replace("\r\n", "\n")
+              return None, None, None
+
+          def unlink(text):
+              # A link keeps its words: its address would run past the 72-character lines.
+              return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+
+          def first_paragraph(body):
+              # The first paragraph of prose, up to the first line of HTML, a heading or a rule.
+              for block in re.split(r"\n\s*\n", body.strip()):
+                  lines = []
+                  for line in block.strip().splitlines():
+                      if line.lstrip().startswith(("<", "#", "---", "|", "```")):
+                          break
+                      lines.append(line)
+                  if lines:
+                      return unlink("\n".join(lines).strip())
+              return ""
+
+          def listed(items, most=5, code=True):
+              items = [f"`{i}`" if code else i for i in items]
+              if len(items) > most:
+                  items = items[:most] + [f"{len(items) - most} more"]
+              return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+          # The footers and trailers Conventional Commits sets, in its order. The squash commit is
+          # the title alone, so these stay in the description and land nowhere twice.
+          footer_keys = ["breaking change", "refs", "closes", "co-authored-by", "signed-off-by"]
+          def trailers(commits):
+              # The footer lines the pull request's commits carry, each once, in the order above.
+              found = []
+              for c in commits:
+                  last = c["commit"]["message"].replace("\r\n", "\n").strip().split("\n\n")[-1]
+                  for line in last.splitlines():
+                      key = line.split(":", 1)[0].strip().lower()
+                      if ":" in line and key in footer_keys and line.strip() not in found:
+                          found.append(line.strip())
+              return sorted(found, key=lambda l: footer_keys.index(l.split(":", 1)[0].strip().lower()))
+
+          # The files a change to dependencies touches, by name, and the areas the template asks to call
+          # out. A pull request that changes these files alone counts as a dependency update, so a name
+          # that mostly holds other settings, such as devcontainer.json or deno.json, is left out.
+          dependency_files = re.compile(
+              r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
+              r"requirements[\w.-]*\.(txt|in)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
+              r"Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|"
+              r"build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|mix\.(exs|lock)|"
+              r"pubspec\.(yaml|lock)|packages\.lock\.json|Directory\.Packages\.props|[^/]+\.csproj|"
+              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?(Docker|Container)file(\.\w+)?|"
+              r"deno\.lock|pdm\.lock|Podfile\.lock|flake\.lock|rust-toolchain(\.toml)?|\.?devcontainer-lock\.json|"
+              r"(docker-)?compose\.ya?ml)$")
+          def areas(files):
+              found = []
+              def add(area):
+                  if area not in found:
+                      found.append(area)
+              for f in files:
+                  if f.startswith(".github/workflows/") or re.search(r"(^|/)action\.ya?ml$", f):
+                      add("workflows that run with this repository's token and secrets")
+                  if dependency_files.search(f):
+                      add("dependencies that run as part of the project")
+                  if re.search(r"(^|/)CODEOWNERS$", f):
+                      add("who reviews which files")
+                  if re.search(r"(^|/)(\.env[\w.-]*|[\w.-]*secrets?[\w.-]*)$", f, re.I):
+                      add("a file that may hold settings or secrets")
+              return found
+
+          # "from 1.2.3 to 2.0.0", as dependency bots write it. Both sides must read as version
+          # numbers, so a bump between commit hashes, such as from 11bd719 to 08c6903, is no jump.
+          version_pair = re.compile(
+              r"\bfrom `?v?(\d+(?:\.\d+)*)([-+][\w.]+)?`? to `?v?(\d+(?:\.\d+)*)([-+][\w.]+)?`?"
+              r"(?=[\s,;:)]|\.(?:\s|$)|$)")
+          def version_jump(title, summary):
+              # Every jump the title or the bot's first paragraph names, each once, so a major one
+              # is never hidden behind a minor one named first.
+              found = []
+              for m in version_pair.finditer(f"{title}\n{summary}"):
+                  old = m.group(1) + (m.group(2) or "").rstrip(".")
+                  new = m.group(3) + (m.group(4) or "").rstrip(".")
+                  a, b = ([int(x) for x in m.group(i).split(".")] + [0] for i in (1, 3))
+                  # Semantic Versioning lets a major version, or a minor one before 1.0, break.
+                  breaks = a[0] != b[0] or (a[0] == 0 and a[1] != b[1])
+                  if (old, new, breaks) not in found:
+                      found.append((old, new, breaks))
+              if not found:
+                  return None
+              major = [f"from {o} to {n}" for o, n, x in found if x]
+              if major:
+                  kind = "a major update" if len(major) == 1 else "major updates"
+                  return (f"It holds {kind}, {listed(major, code=False)}, which Semantic Versioning "
+                          "allows to break: read what changed before it merges.")
+              rest = [f"from {o} to {n}" for o, n, x in found]
+              kind = "a minor or patch update" if len(rest) == 1 else "minor or patch updates"
+              return (f"It holds {kind}, {listed(rest, code=False)}, which Semantic Versioning does not "
+                      "allow to break, if the project follows it.")
+
+          def checks(sha):
+              # Every check run on the commit, page by page, but this job's own, which job.check_run_id
+              # names: it runs on a schedule, not against the pull request.
+              found = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/commits/{sha}/check-runs?per_page=100").stdout)
+              runs = [r for page in found for r in page.get("check_runs", [])]
+              return sorted({r["name"] for r in runs if str(r.get("id")) != os.environ["CHECK_RUN_ID"]})
+
+          numbers = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+          def counted(n):
+              # "One commit:", as Pull Requests & Code Reviews ends a Summary's opening paragraph.
+              word = numbers[n] if n < len(numbers) else str(n)
+              return f"{word} commit{'' if n == 1 else 's'}:"
+
+          def bullet(text):
+              # A list item wrapped at 72 with a hanging indent, as wrap() leaves lists alone.
+              return textwrap.fill(f"- {text}", 72, subsequent_indent="  ", break_long_words=False, break_on_hyphens=False)
+
+          def commit_bullet(c, first):
+              # One commit as the Summary lists it: its emoji, if it has one, and its type(scope),
+              # then what it does, from the prose that opens its body, or else its subject.
+              title, _, rest = c["commit"]["message"].replace("\r\n", "\n").strip().partition("\n")
+              m = re.match(r"^(\w+(?:\([^)]*\))?!?):\s*(.*)$", title.strip())
+              lead, subject = ("", title.strip()) if not m else (f"`{m.group(1)}`", m.group(2))
+              # A keycap starts with a digit and the information sign is a letter, so both are
+              # named; any other emoji starts with a code point that is neither.
+              e = re.match(r"^((?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\s`'\"(\[])+)\s+(.*)$", subject) if m else None
+              if e:  # a bot that writes an emoji keeps it; none is made up for one that does not
+                  lead, subject = f"{e.group(1)} {lead}", e.group(2)
+              what = subject
+              blocks = re.split(r"\n\s*\n", rest.strip())
+              lines = []
+              for line in blocks[0].strip().splitlines() if blocks else []:
+                  if line.lstrip().startswith(("<", "#", "---", "|", "```", "-", "*", "+")):
+                      break  # prose ends where a list, such as a bot's links, or a rule begins
+                  lines.append(line)
+              if lines and not all(re.match(r"^[\w-]+(?: [\w-]+)?: ", l) for l in lines):
+                  # A body of trailers alone says nothing. Dependabot ends a grouped update's line with
+                  # a colon, for the table under it, which is not kept here.
+                  what = unlink(" ".join(" ".join(lines).split())).rstrip(":")
+              what = what.rstrip(".") + "."
+              if lead and re.match(r"^[A-Z][a-z]", what):
+                  what = what[0].lower() + what[1:]
+              elif not lead:
+                  what = what[:1].upper() + what[1:]
+              start = " Start the review here." if first else ""
+              return bullet(f"{lead} {what}{start}" if lead else f"{what}{start}")
+
+          def is_validation(heading):
+              # Whether fill() lays a section out as Validation, with its list of checks: one whose
+              # heading holds "valid" or "test", once Footers, Summary and Linked Work take theirs.
+              h = heading.lower()
+              return not re.search(r"footer|summary|link", h) and bool(re.search(r"valid|test", h))
+
+          def fill(heading, content, f):
+              h, bot = heading.lower(), f["bot"]
+              if "summary" in h:
+                  # Laid out as Pull Requests & Code Reviews sets every Summary: a paragraph on why
+                  # that ends by counting the commits, a bullet per commit, and what it leaves out.
+                  # An emoji that leads the title goes, a keycap or the information sign too, and any other
+                  # mark stays, such as the one that opens ".nvmrc" or "@types/node".
+                  subject = re.sub(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\x21-\x7e])+", "", f["subject"]).rstrip(".")
+                  what = re.sub(r":$", ".", f["summary"]) or (subject[:1].upper() + subject[1:] + ".")
+                  files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
+                  if f["dependency"]:
+                      # True of a version update and of a security update, which keeps no schedule.
+                      why = f"{bot} opened it to keep a dependency current, as Dependency Management sets out."
+                      left = (f"Left out: whatever {bot}'s configuration skips, such as a version it is "
+                              "set to ignore.")
+                  else:
+                      why = f"{bot}, a bot, opened it, not a person."
+                      left = f"Left out: whatever {bot} leaves out, which this workflow cannot see."
+                  notes = " Its own notes are below." if f["body"] else ""
+                  bullets = "\n".join(commit_bullet(c, i == 0) for i, c in enumerate(f["commits"]))
+                  opening = f"{why} {what} {files}{notes} {counted(len(f['commits']))}"
+                  return "\n\n".join(x for x in (opening, bullets, left) if x)
+              if "link" in h:
+                  kinds = [k for k, w in (("refs", "relates to"), ("closes", "closes")) if any(l.lower().startswith(k + ":") for l in f["footers"])]
+                  if kinds:
+                      verbs = " and ".join(w for k, w in (("refs", "relates to"), ("closes", "closes")) if k in kinds)
+                      return f"Footers names the issues it {verbs}."
+                  return f"None: {bot} opened it from its configuration, not from an issue or discussion."
+              if is_validation(heading):
+                  # Laid out as Pull Requests & Code Reviews sets Validation, which Conventional
+                  # commits checks, with only what this workflow knows: which checks run on the head
+                  # commit, not their results, which change after it writes. So each is Pending, a
+                  # line of the list a script can read back, and 'Not verified:' comes last.
+                  checks, ran_on = f["checks"], f["sha"][:12]
+                  if checks:
+                      runs = "These checks run" if len(checks) > 1 else "This check runs"
+                      verdict = f"{runs} against it on this pull request, and its checks list shows each result."
+                      items = [f"- Pending on `{ran_on}`: {code(c)}, its checks list shows the result" for c in checks]
+                      unverified = (f"Not verified: whatever these checks do not cover. {bot} reports no "
+                                    "test of its own, so the reviewer judges the rest from the diff.")
+                  else:
+                      verdict = "No check ran on it within an hour, so the evidence is the diff: read all of it."
+                      items = ["- Not run: its checks, none started within an hour"]
+                      unverified = "Not verified: all of it, since no check ran on it."
+                  parts = [verdict, "\n".join(items)]
+                  links = [k for k in ("release notes", "changelog", "commits")
+                           if re.search(rf"(?i)<summary>\s*{k}\s*</summary>|\[{k}\]\(", f["body"])]
+                  if links:
+                      parts.append(f"{bot}'s notes below hold its {listed(links, code=False)}.")
+                  return "\n\n".join(parts + [unverified])
+              if "risk" in h or "rollback" in h:
+                  # Laid out as Pull Requests & Code Reviews sets Risk & Rollback, with only what this
+                  # workflow knows from the files, the title and the commits.
+                  items = [bullet(f"It takes effect when it merges into `{f['base']}`.")]
+                  if f["areas"]:
+                      items.append(bullet(f"It changes {listed(f['areas'], code=False)}."))
+                  elif f["dependency"] and f["files"]:
+                      # No list of names can hold every dependency file, so say when none matched.
+                      items.append(bullet("It changes a dependency, in a file this workflow does not know by name."))
+                  else:
+                      items.append(bullet("It changes no file this workflow knows as a dependency, "
+                                          "workflow, ownership or secret file."))
+                  if f["jump"]:
+                      items.append(bullet(f["jump"]))
+                  if f["breaking"]:
+                      if any(l.lower().startswith("breaking change") for l in f["footers"]):
+                          items.append(bullet("It is marked as a breaking change, and Footers says what breaks."))
+                      else:
+                          items.append(bullet("Its title marks it as a breaking change, but no commit "
+                                              "carries a `BREAKING CHANGE:` footer saying what breaks."))
+                  if f["checks"]:
+                      items.append(bullet("A break the checks catch fails one of them here; one they "
+                                          "miss shows only once the change is in use."))
+                  else:
+                      items.append(bullet("No check ran on it, so a break shows only once the change "
+                                          "is in use."))
+                  notes = f"; any {bot} gives are in its notes below" if f["body"] else ""
+                  items.append(bullet(f"Steps after it merges: none that this workflow can see{notes}."))
+                  undo = "To undo it, revert the commit it lands as."
+                  if any(a.startswith("workflows") for a in f["areas"]):
+                      undo += " A revert does not undo what its workflows did while it was merged."
+                  if f["dependency"]:
+                      undo += f" {bot} may open the update again; to stop it, ignore that version in its configuration."
+                  items.append(bullet(undo))
+                  return "\n".join(items)
+              if re.search(r"\bai\b", h):
+                  return f"None: {bot}, a bot, opened it, and its notes below say how it made the change."
+              # A checklist stays for the reviewer. Any other section, such as one the template adds later,
+              # says why it is empty rather than keeping the template's prompts.
+              if re.search(r"(?m)^\s*- \[ \]", content):
+                  return content
+              return f"None: {bot}, a bot, opened it, and this workflow has nothing to put here. A reviewer can add it."
+
+          def wrap(text):
+              # Prose lines stop at 72 characters, as a commit body's do. Lists, HTML and
+              # other structured lines are left as they are, and a 'Not verified:' or 'Not
+              # breaking:' line stays one line, as the checks that read it need.
+              out = []
+              for para in text.split("\n\n"):
+                  if para.startswith(("Not verified:", "Not breaking:")):
+                      out.append(" ".join(para.split()))
+                  elif any(l.lstrip().startswith(("-", "*", "<", "#", "|", "```", ">")) for l in para.splitlines()):
+                      out.append(para)
+                  else:
+                      out.append(textwrap.fill(" ".join(para.split()), 72, break_long_words=False, break_on_hyphens=False))
+              return "\n\n".join(out)
+
+          def uncomment(text):
+              # The guidance comments are for a person writing the description, not for the commit.
+              return re.sub(r"\n{3,}", "\n\n", re.sub(r"<!--.*?-->", "", text, flags=re.S))
+
+          def bot_notes(layout, bot):
+              # A layout keeps the bot's own notes in its last folded block, from the comment that opens
+              # them, or in a layout from before that comment, from the fold's summary. A layout with no
+              # fold holds no notes. None when the fold holds neither opening, as after a person edits
+              # it, since the notes cannot then be told from the rest.
+              end = layout.rfind("\n\n</details>")
+              if end < 0:
+                  return ""
+              for opening in (notes_marker, f"<summary>{bot}'s notes</summary>\n\n"):
+                  start = layout.find(opening)
+                  if 0 <= start < end:
+                      return layout[start + len(opening):end].strip()
+              return None
+
+          def left_open(text):
+              # Closes what a cut at the end of this text leaves open: a code fence, then the bot's
+              # block HTML, innermost first, so the layout's own </details> still ends the notes.
+              fence, tags = "", []
+              for line in text.split("\n"):
+                  m = re.match(r" {0,3}(`{3,}|~{3,})", line)
+                  if m and not fence:
+                      fence = m.group(1)
+                  elif m and m.group(1).startswith(fence) and not line.strip(" `~"):
+                      fence = ""
+                  elif not fence:
+                      for slash, tag, empty in re.findall(r"<(/?)(details|blockquote|ul|ol|li|table|div|pre)\b[^>]*?(/?)>", line, re.I):
+                          if not slash and not empty:
+                              tags.append(tag.lower())
+                          elif slash and tag.lower() in tags:
+                              del tags[len(tags) - 1 - tags[::-1].index(tag.lower()):]
+              return (f"\n{fence}" if fence else "") + "".join(f"\n</{t}>" for t in reversed(tags))
+
+          def cut_to_fit(notes, over, bot):
+              # The notes, at least `over` characters shorter, cut at a line, closed and saying so.
+              # A note from an earlier cut ends them, so it goes first.
+              note = (f"_Cut here to fit GitHub's limit on a description's length. This description's "
+                      f"edit history keeps all of {bot}'s notes._")
+              room, end = len(notes) - over, len(notes)
+              while True:
+                  kept = notes[:max(min(end, room - len(note) - 2), 0)]
+                  if kept.rfind("\n") > 0:
+                      kept = kept[:kept.rfind("\n")]
+                  kept = kept.rstrip()
+                  cut = f"{kept}{left_open(kept)}\n\n{note}".lstrip()
+                  if len(cut) <= room or not kept:
+                      return cut
+                  end = len(kept) - (len(cut) - room)  # the closing took room, so cut further back
+
+          names = {"dependabot": "Dependabot", "renovate": "Renovate", "github-actions": "GitHub Actions"}
+
+          if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+              print("This repository has pull requests turned off, so there are none to lay out.")
+              summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to lay out.")
+              sys.exit(0)
+          template_source, template_path, template_text = template()
+          if template_text is None:
+              print("::notice title=Bot pull requests::Neither this repository nor its owner has a pull request template, so nothing is laid out.")
+              summary("➖", "no template",
+                      f"Neither this repository nor {code(owner + '/.github')} has a pull request template in "
+                      ".github/, the root or docs/, so nothing is laid out.")
+              sys.exit(0)
+          parts = re.split(r"(?m)^(## .*)$", template_text)
+          # Every heading a filled-in description holds. Footers is not one, since the template says to
+          # delete it when it holds no line.
+          headings = [h.strip() for h in parts[1::2] if "footer" not in h.lower()]
+          validations = [h for h in headings if is_validation(h)]  # each laid out with a list of checks
+          # An item of that list, as fill() writes it and Conventional commits reads it.
+          validation_item = re.compile(r"(?m)^- (?:Pass|Fail|Fixed|Pending|Skipped|Not run)(?: on [^:\n]+)?: ")
+          now = datetime.now(timezone.utc)
+          failed = []  # the pull requests whose description GitHub refused
+          lost = []  # the pull requests whose bot's notes the run could not find, so their layout stays
+          done = []
+          pulls = pages(f"repos/{repo}/pulls?state=open&per_page=100")
+          total = len(pulls)
+          for pr in pulls:
+              seen += 1
+              login, sha = pr["user"]["login"], pr["head"]["sha"]
+              if not (login in bots if bots else pr["user"].get("type") == "Bot"):
+                  continue
+              by_bots += 1
+              body = (pr.get("body") or "").replace("\r\n", "\n")
+              bot = names.get(login.removesuffix("[bot]"), login.removesuffix("[bot]"))
+              above = below = ""  # what a person wrote outside the layout, kept as it is
+              again = None  # for the summary: why a layout from before is laid out again
+              if marker in body:
+                  # Laid out again from the bot's own notes, between the markers. A layout from
+                  # before the end marker runs to the end of the description.
+                  start = body.find(marker)
+                  end = body.find(end_marker, start)
+                  end = len(body) if end < 0 else end
+                  layout = body[start:end]
+                  if f"{marker}{sha}. -->" not in body:
+                      again = "its head commit changed"
+                  elif any(h in layout for h in validations) and not validation_item.search(layout):
+                      # A layout from before Validation took its list holds a table, or, from before
+                      # that, the checks as bullets. Conventional commits fails both, so it is laid
+                      # out again at the same commit.
+                      print(f"#{pr['number']}: its Validation section is not a list, so it is laid out again.")
+                      again = "its Validation section was not a list"
+                  else:
+                      print(f"#{pr['number']}: laid out already at {sha[:12]}, so it stays.")
+                      rows.append((pr, "left alone", f"Left alone: laid out already at its latest commit, `{sha[:12]}`"))
+                      continue  # laid out, and nothing has been pushed since
+                  notes = bot_notes(layout, bot)
+                  if notes is None:
+                      # Laid out again, the description would lose the notes, so it stays for a person.
+                      lost.append(pr["number"])
+                      fold = f"{bot}'s notes"
+                      print(f"::warning title=Bot pull requests::#{pr['number']} was not laid out again: the bot's notes "
+                            "cannot be found, since its fold holds neither the comment that opens them nor the summary "
+                            f"'{escaped(fold)}'.")
+                      rows.append((pr, "left alone", "Left alone: the bot's notes cannot be found, since its fold holds "
+                                   f"neither the comment that opens them nor the summary {cell(code(fold))}"))
+                      continue
+                  above, below = body[:start], body[end + len(end_marker):]
+                  body = notes
+              elif all(h in body for h in headings):
+                  print(f"#{pr['number']}: its bot filled in the template itself, so it stays.")
+                  # With no "## " section in the template, every description holds them all.
+                  why = "its bot filled in the template itself" if headings else "the template has no `## ` sections to lay out"
+                  rows.append((pr, "left alone", f"Left alone: {why}"))
+                  continue  # the bot filled in the template itself
+              ran = checks(sha)
+              commits = pages(f"repos/{repo}/pulls/{pr['number']}/commits?per_page=100")
+              if not ran:
+                  # The hour counts from the later of its opening and its head commit, so checks a
+                  # new commit starts on an old pull request get their hour too. The list holds at
+                  # most 250 commits, so a head past those is read on its own.
+                  head = next((c for c in commits if c.get("sha") == sha), None)
+                  head = head or json.loads(gh(f"repos/{repo}/commits/{sha}").stdout)
+                  since = max(datetime.fromisoformat(d.replace("Z", "+00:00"))
+                              for d in (pr["created_at"], head["commit"]["committer"]["date"]))
+                  if now - since < timedelta(hours=1):
+                      print(f"#{pr['number']}: no check has started yet, so it waits for the next run.")
+                      rows.append((pr, "waiting for checks", "Waiting: no check has started, and it opened or got its "
+                                   "head commit under an hour ago, so it waits for a later run"))
+                      continue
+              files = [x["filename"] for x in pages(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100")]
+              title = pr["title"]
+              subject = re.sub(r"^\w+(\([^)]*\))?!?:\s*", "", title)
+              paragraph = first_paragraph(body)
+              footers = trailers(commits)
+              facts = {
+                  "bot": bot, "body": body, "subject": subject, "summary": paragraph, "files": files,
+                  "commits": commits, "base": pr["base"]["ref"], "footers": footers, "checks": ran, "areas": areas(files),
+                  "sha": sha,
+                  "dependency": bool(re.match(r"^\w+\(deps(-dev)?\)", title)
+                                     or login in ("dependabot[bot]", "renovate[bot]")
+                                     or (files and all(dependency_files.search(x) for x in files))),
+                  "jump": version_jump(title, paragraph),
+                  "breaking": bool(re.match(r"^\w+(\([^)]*\))?!:", title)
+                                   or any(l.lower().startswith("breaking change") for l in footers)),
+              }
+              preamble = uncomment(parts[0]).strip()
+              out = [f"{marker}{sha}. -->\n\n"] + ([preamble + "\n\n"] if preamble.strip("-\n ") else [])
+              last = []  # Footers, which end the description, as the template has them
+              for i in range(1, len(parts), 2):
+                  heading, content = parts[i], parts[i + 1]
+                  if "footer" in heading.lower():
+                      if footers:  # as the template asks, Footers is left out when it holds no line
+                          last = [heading, "\n\n", "\n".join(footers), "\n"]
+                      continue
+                  # Keep a section's trailing rule, and the blank lines around what fills it.
+                  rule = "\n---\n\n" if re.search(r"\n---\s*$", content) else "\n"
+                  inner = uncomment(re.sub(r"\n---\s*$", "", content)).strip("\n")
+                  out += [heading, "\n\n", wrap(fill(heading, inner, facts)), "\n", rule]
+              if body.strip():
+                  out += [f"<details>\n<summary>{bot}'s notes</summary>\n\n{notes_marker}\n\n", body.strip(), "\n\n</details>\n"]
+              out += (["\n"] if body.strip() else []) + last
+              description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
+              cut = len(description) > 65536 and bool(body.strip())  # for the summary
+              if len(description) > 65536 and body.strip():
+                  # GitHub refuses a description over 65,536 characters, and a bot may write notes
+                  # near that, so they are cut to leave room for the layout around them.
+                  at = out.index(body.strip())
+                  out[at] = cut_to_fit(out[at], len(description) - 65536, bot)
+                  description = above + "".join(out).rstrip("\n") + f"\n\n{end_marker}" + below
+              # The description goes on standard input: Linux holds one argument to 128 KiB, which
+              # one within GitHub's limit can pass when its characters take several bytes.
+              r = gh("-X", "PATCH", f"repos/{repo}/pulls/{pr['number']}", "--input", "-",
+                     check=False, stdin=json.dumps({"body": description}))
+              if r.returncode:
+                  # A refusal holds back this pull request alone, so the rest are still laid out,
+                  # and the job fails once every one is tried.
+                  failed.append(pr["number"])
+                  print(f"::warning title=Bot pull requests::#{pr['number']} was not laid out: {escaped(r.stderr.strip())}")
+                  refusal = r.stderr.strip() or f"exit code {r.returncode}"
+                  rows.append((pr, "refused", f"Not laid out: GitHub refused the description: {cell(code(refusal))}"))
+                  continue
+              done.append(pr["number"])
+              print(f"#{pr['number']}: laid out in the template.")
+              result = [f"Laid out again, since {again}" if again else "Laid out in the template"]
+              if above.strip() or below.strip():
+                  result.append("keeping the text a person wrote above or below it")
+              if cut:
+                  result.append("with its bot's notes cut at a line to fit GitHub's limit on a description")
+              rows.append((pr, "laid out", ", ".join(result)))
+          if failed:
+              shown = ", ".join(f"[#{n}]({server}/{repo}/pull/{n})" for n in failed[:50])
+              more = f" and {len(failed) - 50} more, listed in the log" if len(failed) > 50 else ""
+              summary("❌", f"failed, {len(failed)} refused" + (f", {len(done)} laid out" if done else ""),
+                      f"GitHub refused the description the run wrote for {shown}{more}, so "
+                      f"{'it keeps' if len(failed) == 1 else 'each keeps'} the one it had. The run went on to the rest, "
+                      "then failed, and the next run tries again. Each row says why GitHub refused it, or what the run "
+                      "did with it.")
+          elif lost:
+              shown = ", ".join(f"[#{n}]({server}/{repo}/pull/{n})" for n in lost[:50])
+              more = f" and {len(lost) - 50} more, listed in the log" if len(lost) > 50 else ""
+              summary("⚠️", f"notes not found in {len(lost)}" + (f", {len(done)} laid out" if done else ""),
+                      f"The run could not find the bot's notes in {shown}{more}, since the fold that holds them has "
+                      "neither the comment that opens them nor the summary the layout gave it. "
+                      f"{'It keeps' if len(lost) == 1 else 'Each keeps'} the description it had, rather than lose the "
+                      "notes. Each row says what the run did.")
+          elif done:
+              summary("✅", f"{len(done)} laid out in the template",
+                      "Laid out each bot pull request below that needed it in the pull request template's "
+                      "sections, filled from facts about its change, so a person can review it like any other.")
+          elif rows:
+              summary("➖", "nothing to lay out", "No pull request a bot opened needs laying out now. Each one below says why.")
+          else:
+              summary("➖", "no bot pull requests",
+                      f"No open pull request was opened by {'a listed bot' if bots else 'a bot'}, so there is nothing to lay out."
+                      if total else "No pull request is open, so there is nothing to lay out.")
+          if failed:
+              numbers = ", ".join(f"#{n}" for n in failed)
+              message = f"Not laid out, as GitHub refused the update: {numbers}. The warnings above say why."
+              print(f"::error title=Bot pull requests::{escaped(message)}")
+              sys.exit(1)
+          PY

@@ -1,0 +1,77 @@
+name: ⚙️ Settings
+
+# Brings every repository the account owns in line with the settings standards: Repository
+# Settings, Branch Protection and Repository Labels. A person starts it, as Every Run Has A Cause
+# allows, and nothing calls it. It reports what differs, and changes it only when the run is told
+# to apply. Its mode can instead list or delete the rulesets it creates, all but Release tags, and
+# a run can be limited to the repositories it names. Changing settings takes an administrator
+# token, which GITHUB_TOKEN can never be, so it reads one fine-grained token from the
+# repository-settings environment, which only the default branch may use. This repository's logs
+# are public, so the run names a private repository only by a number, masks its owner/name, and
+# counts the workflows, branches, checks and outside actions its lines would name. The repositories
+# input names one the same way: the script reads it from the event, which the runner does not
+# print, stops on a private repository's own name, and gives an entry that matches no repository by
+# its place in the list, never its text.
+# docs/operations/Repository-Settings-Workflow.md sets out how it works.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Mode
+        type: choice
+        required: true
+        default: Report what differs
+        options:
+          - Report what differs
+          - Apply the settings
+          - List the rulesets to remove
+          - Remove the rulesets
+      repositories:
+        description: >-
+          Repositories, comma-separated. Empty covers all. The public log can show this value, so
+          name a private one only as "private repository 2".
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  # One run at a time, and none cancels another midway through a repository.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  settings:
+    name: Repository settings
+    # The token is used only by the reviewed workflow on the default branch. The full ref keeps out
+    # a tag that shares the branch's name.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: repository-settings
+    permissions:
+      contents: read # check out the script
+    steps:
+      - name: Check out the script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Apply the settings
+        env:
+          GH_TOKEN: ${{ secrets.REPOSITORY_SETTINGS_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          DOT_GITHUB_REPOSITORY: ${{ github.repository }}
+          # Only the apply and remove modes change anything; the other two only report.
+          APPLY: >-
+            ${{ inputs.mode == 'Apply the settings'
+            || inputs.mode == 'Remove the rulesets' }}
+          REMOVE_RULESETS: >-
+            ${{ inputs.mode == 'List the rulesets to remove'
+            || inputs.mode == 'Remove the rulesets' }}
+        # The script reads the repositories input from the event. Set in env:, it would be printed
+        # in the public log before the script masks anything.
+        run: python3 -I .github/scripts/repository-settings.py

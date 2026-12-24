@@ -1,0 +1,7 @@
+# zizmor's settings for this repository's own workflows.
+rules:
+  # self-repository asks for '$/' in place of './'. For a reusable workflow GitHub resolves both
+  # to the caller's own commit, so the change adds no protection here. This repository keeps './',
+  # since repository-settings.py, doc_blocks.py and several tests find its own callers by it.
+  self-repository:
+    disable: true

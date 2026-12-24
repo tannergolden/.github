@@ -1,0 +1,375 @@
+name: Release
+
+# Checks a pushed version tag against Semantic Versioning 2.0.0 and the changes it releases, then
+# drafts the GitHub release with notes drawn from the merged pull requests, as Releases & Versioning
+# sets. The checks are in .github/scripts/release-version.py. Builds nothing, uploads no assets and
+# posts nothing to Discussions. docs/distribution/Release.md sets out how it works.
+
+on:
+  workflow_call:
+    inputs:
+      release-branch:
+        description: >-
+          The branch releases are tagged on: a release tag elsewhere is refused. Empty uses the
+          repository's default branch.
+        type: string
+        required: false
+        default: Release
+      prerelease-branch:
+        description: >-
+          The branch release candidates, such as v1.5.0-rc.1, are tagged on: a candidate elsewhere
+          is refused. Empty uses the release branch.
+        type: string
+        required: false
+        default: Preview
+      require-signed-tag:
+        description: Refuse a tag that is lightweight, unsigned or not Verified by GitHub.
+        type: boolean
+        required: false
+        default: true
+      allow-prerelease:
+        description: Accept a pre-release version, such as v1.5.0-rc.1, and mark its release as one.
+        type: boolean
+        required: false
+        default: true
+      draft:
+        description: >-
+          Leave the release as a draft for a person to read and publish. False publishes it at once
+          with the run's own token, so GitHub starts no workflow that runs on a published release,
+          such as a deploy. A draft the repository's build made stays a draft either way.
+        type: boolean
+        required: false
+        default: true
+      no-release-types:
+        description: >-
+          Comma-separated title types that change nothing that ships, as Pull Request Triage's
+          input of this name sets: a commit with one, and no 'semver:' label, counts as no step.
+          Pass both the same list. Empty for none.
+        type: string
+        required: false
+        default: docs, test, ci
+      shipped-paths:
+        description: >-
+          Newline-separated file patterns for what the repository ships, such as src/**. A commit
+          no pull request merged that changes a matching file counts as at least a patch, whatever
+          its title type, as Pull Request Triage labels a pull request that does. Empty for none.
+        type: string
+        required: false
+        default: ''
+    outputs:
+      version:
+        description: The version the tag names, without its leading v. Empty on a release event.
+        value: ${{ jobs.release.outputs.version }}
+      previous-tag:
+        description: >-
+          The previous stable release tag, empty when the tag follows no stable release, and on a
+          release event.
+        value: ${{ jobs.release.outputs.previous-tag }}
+      bump:
+        description: >-
+          How the version moved from the previous tag: major, minor or patch, or first when the tag
+          follows no stable release. Empty on a release event.
+        value: ${{ jobs.release.outputs.bump }}
+      release-url:
+        description: >-
+          The address of the release. A draft's address is temporary: only people with push access can
+          open it, and it stops working once the release is published, at releases/tag/<tag>. Empty
+          on a release event.
+        value: ${{ jobs.release.outputs.release-url }}
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    # A published release needs nothing here, but its caller's later jobs need this one to run: on
+    # that event every step skips but the summary, which says so.
+    if: github.ref_type == 'tag' || github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release, as a draft or published, or fill in a draft's notes
+      pull-requests: read # read each pull request the release holds, for its semver label, and the one that left a single-parent release commit
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      previous-tag: ${{ steps.verify.outputs.previous-tag }}
+      bump: ${{ steps.verify.outputs.bump }}
+      release-url: ${{ steps.publish.outputs.release-url }}
+    steps:
+      - name: Check out the full history and tags
+        if: github.event_name != 'release'
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        if: github.event_name != 'release'
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        if: github.event_name != 'release'
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Verify the tag
+        if: github.event_name != 'release'
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_BRANCH: ${{ inputs.release-branch || github.event.repository.default_branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch || inputs.release-branch || github.event.repository.default_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REQUIRE_SIGNED: ${{ inputs.require-signed-tag }}
+          ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+          NO_RELEASE: ${{ inputs.no-release-types }}
+          SHIPPED: ${{ inputs.shipped-paths }}
+        run: python3 -I .release-workflow/.github/scripts/release-version.py
+
+      - name: Draft the release
+        if: github.event_name != 'release'
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          NOTES_START: ${{ steps.verify.outputs.notes-start }}
+          DRAFT: ${{ inputs.draft }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # Each gh call's error stays in the log and is kept for the summary step, which writes the
+          # job's one heading, as is what this step did: record ACTION URL DRAFT PRERELEASE.
+          gh() {
+            local status=0
+            command gh "$@" 2> "${RUNNER_TEMP}/release-draft.err" || status=$?
+            cat "${RUNNER_TEMP}/release-draft.err" >&2
+            return "$status"
+          }
+          record() {
+            printf 'action=%s\nurl=%s\ndraft=%s\nprerelease=%s\n' "$@" > "${RUNNER_TEMP}/release-draft"
+          }
+          # A stop of this step's own, where no call failed: MESSAGE, then the drafts' addresses.
+          stop() {
+            echo "::error title=Release::$*"
+            printf '%s\n' "$@" > "${RUNNER_TEMP}/release-draft.stop"
+            exit 1
+          }
+          # GitHub sorts the generated notes by the repository's own .github/release.yml. Warn when
+          # neither the tag nor the default branch holds one, whichever of them GitHub reads.
+          warn_if_ungrouped() {
+            local rev name message
+            for rev in "refs/tags/${TAG}" "refs/remotes/origin/${DEFAULT_BRANCH}"; do
+              for name in release.yml release.yaml; do
+                if git cat-file -e "${rev}:.github/${name}" 2> /dev/null; then
+                  return 0
+                fi
+              done
+            done
+            message="The notes are not sorted into groups and list the promotions too, since this repository has no .github/release.yml. Copy the one beside this workflow to sort them by label."
+            echo "::warning title=Release::${message}"
+            echo "ungrouped=${message}" >> "${RUNNER_TEMP}/release-draft"
+          }
+          # A hyphen before any build metadata marks a pre-release.
+          prerelease=false
+          if [[ "${TAG%%+*}" == *-* ]]; then
+            prerelease=true
+          fi
+          # Several drafts can name one tag, but only one release of it can be published. A published
+          # one settles it. Among drafts alone, this step cannot tell which holds the right files.
+          found="$(gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | [.id, .draft, (.body // "" | length), .html_url] | @tsv')"
+          existing="$(awk -F '\t' '$2 == "false" { print; exit }' <<< "$found")"
+          if [ -z "$existing" ]; then
+            existing="$found"
+            count="$(wc -l <<< "$found")"
+            if [ "$count" -gt 1 ]; then
+              mapfile -t urls < <(cut -f 4 <<< "$found")
+              stop "${count} drafts name ${TAG}, and only one can be published. Keep the one that holds the right files, delete the others, then run the job again:" "${urls[@]}"
+            fi
+          fi
+          if [ -n "$existing" ]; then
+            IFS=$'\t' read -r id draft body_length url <<< "$existing"
+            echo "release-url=${url}" >> "$GITHUB_OUTPUT"
+            if [ "$draft" = true ] && [ "$body_length" -eq 0 ]; then
+              # The caller's build drafted this release: fill in its notes.
+              notes_args=(-f "tag_name=${TAG}")
+              if [ -n "$NOTES_START" ]; then
+                notes_args+=(-f "previous_tag_name=${NOTES_START}")
+              fi
+              gh api -X POST "repos/${REPOSITORY}/releases/generate-notes" "${notes_args[@]}" --jq .body \
+                > "${RUNNER_TEMP}/notes.md"
+              # GitHub takes a draft off its tag when an update leaves tag_name out, so send it, and
+              # stop unless the answer still names it: published off its tag, the release would make
+              # a tag of its own.
+              fields=(-f "tag_name=${TAG}" -F "body=@${RUNNER_TEMP}/notes.md")
+              if [ "$prerelease" = true ]; then
+                fields+=(-F prerelease=true)
+              fi
+              named="$(gh api -X PATCH "repos/${REPOSITORY}/releases/${id}" "${fields[@]}" --jq .tag_name)"
+              if [ "$named" != "$TAG" ]; then
+                stop "GitHub saved the notes of the draft for ${TAG}, but now names its tag '${named}'. Set the draft's tag to ${TAG} before you publish it, then run the job again:" "$url"
+              fi
+              record filled "$url" true "$prerelease"
+              warn_if_ungrouped
+            else
+              echo "The release for ${TAG} already has notes or is published, so it is left as it is: ${url}"
+              record kept "$url" "$draft" ''
+            fi
+            exit 0
+          fi
+          args=(release create "$TAG" --repo "$REPOSITORY" --verify-tag --title "$TAG" --generate-notes)
+          if [ -n "$NOTES_START" ]; then
+            args+=(--notes-start-tag "$NOTES_START")
+          fi
+          if [ "$DRAFT" = true ]; then
+            args+=(--draft)
+          fi
+          if [ "$prerelease" = true ]; then
+            args+=(--prerelease)
+          fi
+          url="$(gh "${args[@]}")"
+          echo "release-url=${url}" >> "$GITHUB_OUTPUT"
+          record created "$url" "$DRAFT" "$prerelease"
+          warn_if_ungrouped
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        env:
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PREVIOUS: ${{ steps.verify.outputs.previous-tag }}
+          NOTES_START: ${{ steps.verify.outputs.notes-start }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+          SCRIPT: ${{ steps.script.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, sys
+
+          tag, repo = os.environ["TAG"], os.environ["REPOSITORY"]
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def read(name):
+              """What an earlier step left under RUNNER_TEMP for this summary, or None."""
+              try:
+                  with open(os.path.join(os.environ["RUNNER_TEMP"], name), encoding="utf-8") as found:
+                      return found.read()
+              except FileNotFoundError:
+                  return None
+
+          def summary(icon, outcome, lead, parts=()):
+              # One heading for the job: the outcome, a lead, then each step's part with its own icon.
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n\n".join([f"### {icon} Release: {outcome}", lead, *parts]) + "\n")
+
+          def linked(url, words):
+              # The address comes from GitHub, but only one on this repository's releases becomes a link.
+              ours = re.fullmatch(re.escape(f"{server}/{repo}/releases/") + r"[A-Za-z0-9._~/%+-]+", url)
+              return f"[{code(words)}]({url})" if ours else code(url or words)
+
+          def not_run(part, why):
+              return f"#### ➖ {part}: not run\n\n{why}"
+
+          if os.environ["EVENT"] == "release":
+              summary("➖", "nothing to check", "This job checks a version tag and drafts its release when the tag is pushed. "
+                      "On a release event it checks nothing, and runs only so the caller's later jobs can follow it.")
+              sys.exit(0)
+
+          # The steps before the check only set it up: the first that failed is why nothing was checked.
+          setup = (("CHECKOUT", "Checking out the repository"), ("SOURCE", "Finding the commit this workflow runs from"),
+                   ("SCRIPT", "Checking out the release script"))
+          failed = next((words for step, words in setup if os.environ[step] == "failure"), None)
+          check = json.loads(read("release-check.json") or "null")
+          if failed:
+              summary("❌", "could not finish",
+                      f"{failed} failed, so {code(tag)} was not checked; the step's log says why.",
+                      [not_run("Version check", "Its script was not ready."), not_run("GitHub release", "No tag was checked.")])
+          elif os.environ["VERIFY"] != "success":
+              refused = bool(check) and check["outcome"] == "refused"
+              summary("❌", f"{code(tag)} refused" if refused else "could not finish",
+                      check["lead"] if check else "The version check stopped without a result; the step's log says why.",
+                      ([check["markdown"]] if check else [])
+                      + [not_run("GitHub release", "The tag was refused, so no release was drafted." if refused
+                                 else "The tag was not checked through, so no release was drafted.")])
+          else:
+              parts = [check["markdown"]] if check else []
+              if os.environ["PUBLISH"] != "success":
+                  error = (read("release-draft.err") or "").strip()
+                  stopped = (read("release-draft.stop") or "").splitlines()
+                  parts.append("#### ❌ GitHub release: could not finish\n\n"
+                               + ("\n".join([f"The step stopped: {code(stopped[0])}", ""] + [f"- {linked(u, u)}" for u in stopped[1:]])
+                                  if stopped else f"A call failed: {code(error[:1000])}" if error else "The step's log says why."))
+                  summary("❌", "could not finish", f"{code(tag)} passed its check, but its release could not be drafted.", parts)
+                  sys.exit(0)
+              done = dict(line.split("=", 1) for line in (read("release-draft") or "").splitlines() if "=" in line)
+              url = done.get("url", "")
+              shown = linked(url, tag)
+              previous, start = os.environ["PREVIOUS"], os.environ["NOTES_START"]
+              if previous:
+                  since = f"generated from the pull requests merged since {code(previous)}"
+              elif start:
+                  # A release that follows no stable release starts its notes at its first released candidate.
+                  since = (f"generated from the pull requests merged since {code(start)}, the version's first released "
+                           "candidate, as no stable release comes before it")
+              else:
+                  since = ("generated with no start tag, since the version check named no previous release, so GitHub "
+                           "chose where they start")
+              action, draft = done.get("action"), done.get("draft") == "true"
+              # Notes with no release.yml to sort them by have no groups: the step warned, and so does this.
+              ungrouped = done.get("ungrouped", "")
+              marked = ", marked as a pre-release" if done.get("prerelease") == "true" else ""
+              mark = "⚠️" if ungrouped else "✅"
+              groups = f"\n- **Groups:** none. {ungrouped}" if ungrouped else ""
+              if action == "created":
+                  outcome = f"{'drafted' if draft else 'published'} {code(tag)}" + (", its notes ungrouped" if ungrouped else "")
+                  what = ("a draft for a person to read and publish" if draft else "published") + marked
+                  parts.append(f"#### {mark} GitHub release: {'drafted' if draft else 'published'}\n\n- **Release:** {shown}, {what}\n"
+                               f"- **Notes:** {since}{groups}")
+              elif action == "filled":
+                  outcome = f"filled in the notes of {code(tag)}" + (", ungrouped" if ungrouped else "")
+                  parts.append(f"#### {mark} GitHub release: notes filled in\n\n- **Release:** {shown}, a draft the caller's build "
+                               f"made, which had no notes{marked}\n- **Notes:** {since}{groups}")
+              elif action == "kept":
+                  outcome = f"{code(tag)} checked, its release already there"
+                  parts.append(f"#### ➖ GitHub release: already there\n\n- **Release:** {shown}, "
+                               f"{'a draft with notes already' if draft else 'published already'}, so this run left it as it is")
+              else:
+                  outcome = f"{code(tag)} checked"
+                  parts.append("#### ✅ GitHub release: done\n\nThe step left no record of what it did; its log says.")
+              summary("⚠️" if ungrouped and action in ("created", "filled") else "✅", outcome,
+                      check["lead"] if check else f"{code(tag)} passed its check.", parts)
+          PY

@@ -1,0 +1,128 @@
+name: Discussion Posts
+
+# Posts to the repository's discussions what its own activity calls for, a published release in
+# Announcements and a monthly summary in General, and closes each automated post once it has
+# served its purpose. An issue labeled as a question is pointed to Q&A and closed. The logic is in
+# .github/scripts/discussion-posts.py. docs/operations/Discussion-Posts.md sets out how it works.
+
+on:
+  workflow_call:
+    inputs:
+      posts:
+        description: >-
+          Comma-separated posts to make: release, question and close. Empty makes all of them. The
+          monthly summary is always made, whatever this lists; naming summary is allowed.
+        type: string
+        required: false
+        default: ''
+      announcements-category:
+        description: The slug of the category for release posts.
+        type: string
+        required: false
+        default: announcements
+      general-category:
+        description: The slug of the category for the monthly summary.
+        type: string
+        required: false
+        default: general
+      questions-category:
+        description: The slug of the category a question asked as an issue is pointed to.
+        type: string
+        required: false
+        default: q-a
+      help-labels:
+        description: >-
+          Comma-separated labels of the issues the monthly summary lists as wanting a hand. Empty
+          for none.
+        type: string
+        required: false
+        default: 'help wanted,good first issue'
+      question-label:
+        description: >-
+          The label that points an issue's author to Q&A and closes the issue. Empty for none.
+        type: string
+        required: false
+        default: question
+      close-after-days:
+        description: >-
+          Days with no new comment or reply before a release post or a monthly summary closes. 0
+          closes each at the next daily run, and a number below 0 closes none.
+        type: number
+        required: false
+        default: 30
+
+permissions: {}
+
+jobs:
+  discussion-posts:
+    name: Discussion posts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # start, fill in, comment on and close the posts
+      issues: write # point a question's author to Q&A, and close the issue
+      pull-requests: read # read the labels and description of each pull request a release holds
+    steps:
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Discussion posts::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .discussion-posts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Post and close discussions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          # The commit checked out: for a call at an annotated tag, job.workflow_sha can hold the
+          # tag's own ID.
+          SCRIPT_SHA: ${{ steps.checkout.outputs.commit }}
+          POSTS: ${{ inputs.posts }}
+          ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
+          GENERAL_CATEGORY: ${{ inputs.general-category }}
+          QUESTIONS_CATEGORY: ${{ inputs.questions-category }}
+          HELP_LABELS: ${{ inputs.help-labels }}
+          QUESTION_LABEL: ${{ inputs.question-label }}
+          CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
+        run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py
+
+      - name: Say why the script did not run
+        if: ${{ !cancelled() && (steps.source.outcome == 'failure' || steps.checkout.outcome == 'failure') }}
+        env:
+          FOUND: ${{ steps.source.outcome }}
+          SOURCE: ${{ job.workflow_repository }}
+          SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # The script writes the job's summary, and it never ran, so this is the job's one heading.
+          # GitHub gives the repository and commit: names and hex, nothing to escape.
+          {
+            echo "### ❌ Discussion posts: could not finish"
+            echo
+            if [ "$FOUND" = "failure" ]; then
+              echo "Finding the commit this workflow runs from failed, so the script did not run, and nothing was posted or closed. That step's log says why."
+            else
+              echo "Checking out the script from \`${SOURCE}\` at \`${SHA:0:12}\` failed, so nothing was posted or closed. The checkout step's log says why."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
