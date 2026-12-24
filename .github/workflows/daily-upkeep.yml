@@ -97,7 +97,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -188,8 +188,8 @@ jobs:
               return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
 
           def handing_back(item, since, answer):
-              """The summary's row for the item being handed back, put in at its first change, so a call that
-              fails after that still leaves what changed in the summary."""
+              """The summary's row for the item being handed back, put in with its first note or change, so a
+              call that fails after that still leaves what changed in the summary."""
               if not handed_back or handed_back[-1]["item"] is not item:
                   handed_back.append({"item": item, "since": since, "answer": answer, "removed": [], "notes": [],
                                       "done": False})
@@ -223,7 +223,7 @@ jobs:
           for item in items:
               number, author = item["number"], item["user"]["login"]
               labeled = [e["created_at"] for e in pages(f"repos/{repo}/issues/{number}/events?per_page=100")
-                         if e["event"] == "labeled" and (e.get("label") or {}).get("name") == waiting]
+                         if e["event"] == "labeled" and ((e.get("label") or {}).get("name") or "").casefold() == waiting.casefold()]
               if not labeled:
                   undated.append(item)
                   print(f"#{number}: no record of when '{waiting}' went on, so it stays.")
@@ -235,11 +235,27 @@ jobs:
                   quiet.append((item, since))
                   print(f"#{number}: no comment from its author since {since}, so it keeps waiting.")
                   continue
-              names = {l["name"] for l in item["labels"]}
+              # GitHub finds a label in any letter case, so names compare that way here too, and each
+              # label comes off under the spelling the item carries.
+              names = {l["name"].casefold(): l["name"] for l in item["labels"]}
               # Each change is noted as its call goes through, here and in the log, so a run that stops on a
-              # failed call still shows what it changed.
-              for label in (waiting, stale):
-                  if label and label in names:
+              # failed call still shows what it changed. The waiting label comes off last, since the next run
+              # lists items by it: one a failed call left half done is found again, and finished.
+              if "pull_request" not in item and triage:
+                  if triage.casefold() in names:
+                      note = f"had {cell(code(triage))} already"
+                  elif triage_exists:
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
+                      print(f"#{number}: put on '{triage}'.")
+                      note = f"put on {cell(code(triage))}"
+                  else:
+                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
+                      note = f"{cell(code(triage))} does not exist here, so none was put on"
+                      unlabeled.append(number)
+                  handing_back(item, since, answers[0])["notes"].append(note)
+              for wanted in (stale, waiting):
+                  label = names.get(wanted.casefold())
+                  if label:
                       # GitHub answers 404 for a label gone already, as when a person took it off after the
                       # list was read, and that is no failure.
                       if gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", missing_ok=True).returncode:
@@ -249,17 +265,6 @@ jobs:
                       print(f"#{number}: took off '{label}'.")
                       handing_back(item, since, answers[0])["removed"].append(label)
               row = handing_back(item, since, answers[0])
-              if "pull_request" not in item and triage and triage not in names:
-                  if triage_exists:
-                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
-                      print(f"#{number}: put on '{triage}'.")
-                      row["notes"].append(f"put on {cell(code(triage))}")
-                  else:
-                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
-                      row["notes"].append(f"{cell(code(triage))} does not exist here, so none was put on")
-                      unlabeled.append(number)
-              elif "pull_request" not in item and triage:
-                  row["notes"].append(f"had {cell(code(triage))} already")
               row["done"] = True
               print(f"#{number}: its author answered, so it is back with triage.")
           count = f"{len(handed_back)} {'item' if len(handed_back) == 1 else 'items'} handed back"
@@ -277,7 +282,7 @@ jobs:
               one = len(undated) == 1
               lead = [f"No record shows when {code(waiting)} went on {shown} under that name, as after the label is "
                       f"renamed, so no answer could be dated and {'it was not' if one else 'none of them was'} checked "
-                      f"for one: {'it keeps' if one else 'each keeps'} waiting."]
+                      f"for one: {'it keeps' if one else 'each keeps'} waiting, and Stale can still close it."]
               if len(undated) < len(items):
                   lead.append("Checked each other one for a comment from its author since the label went on, and "
                               + ("handed back each one with an answer." if handed_back else "found none."))
@@ -301,10 +306,13 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Stale keeps its place between runs in the Actions cache, which takes actions: write to find
-    # and replace. No actions permission is granted, so a run that operations-per-run cuts short
-    # starts again from the newest item the next day. That matters only for a backlog larger than
-    # one run's operations.
+    # A run that operations-per-run cuts short saves its place in the Actions cache, and the next
+    # run skips every item before it, then deletes it. Deleting takes actions: write, which no
+    # caller grants. In a public repository the job can still find the place, so each later run
+    # would skip the same items for good. With no cache access it saves none, and starts again
+    # from the newest item the next day. That matters only for a backlog larger than one run's
+    # operations.
+    cache-mode: none
     permissions:
       issues: write # label, comment on and close stale issues
       pull-requests: write # label, comment on and close stale pull requests
@@ -335,20 +343,25 @@ jobs:
           remove-stale-when-updated: true
           close-issue-reason: not_planned
           operations-per-run: ${{ inputs.operations-per-run }}
+          # Below 0, days-before-close closes nothing, so neither message then says when it closes.
+          # After the warning, actions/stale counts no push as activity, so the second one asks for
+          # a comment.
           stale-issue-message: >-
             This issue waits on its author and has had no activity for
-            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
-            unless someone answers the question above.
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone answers the question above in a comment.', inputs.days-before-close) || 'Answer the question above in a comment.' }}
           stale-pr-message: >-
             This pull request waits on its author and has had no activity for
-            ${{ inputs.days-before-stale }} days. It closes in ${{ inputs.days-before-close }} days
-            unless someone makes the change asked for or replies.
+            ${{ inputs.days-before-stale }} days.
+            ${{ inputs.days-before-close >= 0 && format('It closes in {0} days unless someone replies here.', inputs.days-before-close) || '' }}
+            Once the change asked for is pushed, say so in a comment, since a push alone does not
+            count.
           close-issue-message: >-
             Closed as not planned: it waited on its author with no answer. Reply with the details
             asked for and it can be reopened.
           close-pr-message: >-
-            Closed: it waited on its author with no change or reply. Its branch is kept, so it can
-            be reopened when the work returns.
+            Closed: it waited on its author with no reply here. Its branch is kept. Say so in a
+            comment here when the work returns, and it can be reopened.
 
       - name: Summarize what went stale and closed
         if: ${{ !cancelled() }}
@@ -387,7 +400,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def number(name):
               # The inputs are numbers; written plainly, 30 rather than 30.0.
@@ -478,7 +491,7 @@ jobs:
 
           repo, owner, server = os.environ["REPOSITORY"], os.environ["OWNER"], os.environ["SERVER"]
           bots = {b.strip() for b in os.environ["BOTS"].split(",") if b.strip()}
-          marker = "<!-- Laid out by the Bot Pull Requests workflow at "
+          marker = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
           # Ends what the workflow writes, so a person's text above the first marker or below this
           # one stays when new commits lay the description out again.
           end_marker = ("<!-- End of the Bot Pull Requests layout. When new commits arrive, it is laid out "
@@ -501,7 +514,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -617,14 +630,17 @@ jobs:
                           found.append(line.strip())
               return sorted(found, key=lambda l: footer_keys.index(l.split(":", 1)[0].strip().lower()))
 
-          # The files a change to dependencies touches, by name, and the areas the template asks to call out.
+          # The files a change to dependencies touches, by name, and the areas the template asks to call
+          # out. A pull request that changes these files alone counts as a dependency update, so a name
+          # that mostly holds other settings, such as devcontainer.json or deno.json, is left out.
           dependency_files = re.compile(
               r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|"
               r"requirements[\w.-]*\.(txt|in)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|"
               r"Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|"
               r"build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|mix\.(exs|lock)|"
               r"pubspec\.(yaml|lock)|packages\.lock\.json|Directory\.Packages\.props|[^/]+\.csproj|"
-              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?Dockerfile(\.\w+)?|"
+              r"\.pre-commit-config\.yaml|\.terraform\.lock\.hcl|(\w+\.)?(Docker|Container)file(\.\w+)?|"
+              r"deno\.lock|pdm\.lock|Podfile\.lock|flake\.lock|rust-toolchain(\.toml)?|\.?devcontainer-lock\.json|"
               r"(docker-)?compose\.ya?ml)$")
           def areas(files):
               found = []
@@ -707,7 +723,9 @@ jobs:
                       break  # prose ends where a list, such as a bot's links, or a rule begins
                   lines.append(line)
               if lines and not all(re.match(r"^[\w-]+(?: [\w-]+)?: ", l) for l in lines):
-                  what = unlink(" ".join(" ".join(lines).split()))  # a body of trailers alone says nothing
+                  # A body of trailers alone says nothing. Dependabot ends a grouped update's line with
+                  # a colon, for the table under it, which is not kept here.
+                  what = unlink(" ".join(" ".join(lines).split())).rstrip(":")
               what = what.rstrip(".") + "."
               if lead and re.match(r"^[A-Z][a-z]", what):
                   what = what[0].lower() + what[1:]
@@ -727,12 +745,14 @@ jobs:
               if "summary" in h:
                   # Laid out as Pull Requests & Code Reviews sets every Summary: a paragraph on why
                   # that ends by counting the commits, a bullet per commit, and what it leaves out.
-                  subject = re.sub(r"^[^\w`]+", "", f["subject"]).rstrip(".")
-                  what = f["summary"] or (subject[:1].upper() + subject[1:] + ".")
+                  # An emoji that leads the title goes, a keycap or the information sign too, and any other
+                  # mark stays, such as the one that opens ".nvmrc" or "@types/node".
+                  subject = re.sub(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\x21-\x7e])+", "", f["subject"]).rstrip(".")
+                  what = re.sub(r":$", ".", f["summary"]) or (subject[:1].upper() + subject[1:] + ".")
                   files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
                   if f["dependency"]:
-                      why = (f"{bot} opened it to keep a dependency current, on the schedule its configuration "
-                             "sets, as Dependency Management sets out.")
+                      # True of a version update and of a security update, which keeps no schedule.
+                      why = f"{bot} opened it to keep a dependency current, as Dependency Management sets out."
                       left = (f"Left out: whatever {bot}'s configuration skips, such as a version it is "
                               "set to ignore.")
                   else:
@@ -776,6 +796,9 @@ jobs:
                   items = [bullet(f"It takes effect when it merges into `{f['base']}`.")]
                   if f["areas"]:
                       items.append(bullet(f"It changes {listed(f['areas'], code=False)}."))
+                  elif f["dependency"] and f["files"]:
+                      # No list of names can hold every dependency file, so say when none matched.
+                      items.append(bullet("It changes a dependency, in a file this workflow does not know by name."))
                   else:
                       items.append(bullet("It changes no file this workflow knows as a dependency, "
                                           "workflow, ownership or secret file."))
@@ -890,7 +913,9 @@ jobs:
                       ".github/, the root or docs/, so nothing is laid out.")
               sys.exit(0)
           parts = re.split(r"(?m)^(## .*)$", template_text)
-          headings = [parts[i].strip() for i in range(1, len(parts), 2)]
+          # Every heading a filled-in description holds. Footers is not one, since the template says to
+          # delete it when it holds no line.
+          headings = [h.strip() for h in parts[1::2] if "footer" not in h.lower()]
           validations = [h for h in headings if is_validation(h)]  # each laid out with a list of checks
           # An item of that list, as fill() writes it and Conventional commits reads it.
           validation_item = re.compile(r"(?m)^- (?:Pass|Fail|Fixed|Pending|Skipped|Not run)(?: on [^:\n]+)?: ")

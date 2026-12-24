@@ -2,8 +2,10 @@
 request, run as the workflow runs it, with a fake gh that serves one open pull request and records
 the description it writes."""
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from test_pull_request_checks import listed as listed_commits
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "daily-upkeep.yml"
+TRIAGE = ROOT / ".github" / "workflows" / "pull-request-triage.yml"
 TEMPLATE = ROOT / ".github" / "pull_request_template.md"
 
 FAKE_GH = textwrap.dedent(
@@ -157,7 +160,12 @@ class Summary(BotRun):
     def test_one_commit_is_counted_listed_and_marked_as_the_place_to_start(self):
         text = self.summary([bump("actions/checkout", "4.1.0", "4.2.0")])
         opening, bullet, left = text.split("\n\n")
-        self.assertTrue(opening.startswith("Dependabot opened it to keep a dependency current"))
+        # Neither a schedule nor an alert is named: the job cannot tell a security update from a
+        # version update, and only the second keeps a schedule.
+        why = (
+            "Dependabot opened it to keep a dependency current, as Dependency Management sets out."
+        )
+        self.assertTrue(flat(opening).startswith(f"{why} Bumps actions/checkout"), opening)
         self.assertTrue(opening.endswith("One commit:"), opening)
         self.assertEqual(
             " ".join(bullet.split()),
@@ -174,7 +182,7 @@ class Summary(BotRun):
             [bump("actions/checkout", "4.1.0", "4.2.0"), bump("actions/stale", "9.0.0", "9.1.0")]
         )
         opening, bullets, _ = text.split("\n\n")
-        self.assertTrue(opening.endswith("Two commits:"), opening)
+        self.assertTrue(flat(opening).endswith("Two commits:"), opening)
         items = [" ".join(b.split()) for b in bullets.split("\n- ")]
         self.assertEqual(len(items), 2)
         self.assertIn("actions/checkout", items[0])
@@ -206,6 +214,36 @@ class Summary(BotRun):
         self.assertIn("some-bot, a bot, opened it, not a person.", text)
         left = "Left out: whatever some-bot leaves out, which this workflow cannot see."
         self.assertIn(left, text)
+
+    def test_a_group_of_five_updates_reads_as_sentences(self):
+        # From five updates on, Dependabot ends its first line with a colon and puts a table under
+        # it, in the description and in the commit alike.
+        said = (
+            "Bumps the npm group with 5 updates:\n\n"
+            "| Package | From | To |\n| --- | --- | --- |\n| [a](https://a.example) | `1` | `2` |"
+        )
+        title = "build(deps): bump the npm group with 5 updates"
+        text = flat(self.summary([commit(f"{title}\n\n{said}")], title=title, body=said))
+        self.assertIn("sets out. Bumps the npm group with 5 updates. It changes ", text)
+        self.assertIn(
+            "- `build(deps)` bumps the npm group with 5 updates. Start the review here.", text
+        )
+
+    def test_a_title_keeps_the_mark_its_first_word_starts_with(self):
+        # With no description, the opening paragraph takes the title, without the emoji it leads
+        # with.
+        for words, shown in (
+            ("📦 .nvmrc to v22", ".nvmrc to v22."),
+            ("@types/node to 20", "@types/node to 20."),
+            ("[core] bump a", "[core] bump a."),
+            ("📦 bump a", "Bump a."),
+            ("#️⃣ bump a", "Bump a."),
+            ("ℹ️ bump a", "Bump a."),
+        ):
+            with self.subTest(words):
+                title = f"build(deps): {words}"
+                text = flat(self.summary([commit(title)], title=title, body=""))
+                self.assertIn(f"as Dependency Management sets out. {shown} It changes", text)
 
     def test_bullets_wrap_at_72_with_a_hanging_indent(self):
         text = self.summary([bump("actions/" + "long-name-" * 5 + "x", "1.0.0", "2.0.0")])
@@ -297,6 +335,53 @@ class RiskAndRollback(BotRun):
             text,
         )
 
+    def test_a_dependency_in_a_file_it_does_not_know_is_still_called_out(self):
+        title = "build(deps): bump a from 4.1.0 to 4.2.0"
+        text = self.risk(title, file="gradle/libs.versions.toml")
+        self.assertIn(
+            "- It changes a dependency, in a file this workflow does not know by name.", text
+        )
+        self.assertNotIn("changes no file this workflow knows", text)
+        # A change that is no dependency update keeps the plain sentence.
+        text = self.risk("docs: fix a typo", login="some-bot[bot]", file="README.md")
+        self.assertIn(
+            "- It changes no file this workflow knows as a dependency, workflow, ownership or "
+            "secret file.",
+            text,
+        )
+
+    def test_it_knows_each_lockfile_size_label_leaves_out_and_each_pin(self):
+        known = next(
+            re.compile(ast.literal_eval(node.value.args[0]))
+            for node in ast.walk(ast.parse(script()))
+            if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", "") == "dependency_files"
+        )
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(TRIAGE)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        lockfiles = json.loads(out)["on"]["workflow_call"]["inputs"]["lockfiles"]["default"].split()
+        self.assertIn("package-lock.json", lockfiles)
+        pins = [
+            "Dockerfile",
+            "Containerfile",
+            "app.Containerfile",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".devcontainer/devcontainer-lock.json",
+            ".devcontainer-lock.json",
+        ]
+        for name in lockfiles + pins:
+            with self.subTest(name):
+                self.assertRegex(name, known)
+        # Each also holds settings that are no dependency, and a bot may change those alone.
+        for name in (".devcontainer/devcontainer.json", "deno.json", "flake.nix"):
+            with self.subTest(name):
+                self.assertNotRegex(name, known)
+
     def test_a_minor_update_is_not_called_safe_outright(self):
         text = self.risk("build(deps): bump a from 4.1.0 to 4.2.0", file="package.json")
         self.assertIn(
@@ -334,7 +419,7 @@ class RiskAndRollback(BotRun):
 
 ABOVE = "A note from a person, above the layout."
 BELOW = "A note from a person, below the layout."
-START = "<!-- Laid out by the Bot Pull Requests workflow at "
+START = "<!-- Laid out by Daily Upkeep's Bot pull requests job at "
 END = "<!-- End of the Bot Pull Requests layout."
 NOTES = "<!-- The bot's own notes."
 # A refusal from GitHub, on two lines, so the warning that names it has a break to escape.
@@ -444,6 +529,19 @@ class LaidOutAgain(unittest.TestCase):
         self.assertNotIn("The old summary.", again)
         self.assertEqual(again.count("Bumps [actions/checkout](https://github.com/"), 1)
         self.assertTrue(again.endswith("stays. -->"), again[-200:])
+
+    def test_a_description_that_leaves_out_only_footers_is_the_bot_s_own(self):
+        # The template says to delete Footers when it holds no line, and no other section.
+        sections = ("📝 Summary", "🔗 Linked Work", "✅ Validation", "💥 Risk & Rollback")
+        filled = "\n\n".join(f"## {section}\n\nThe agent's own words." for section in sections)
+        short = filled.split("\n\n## 💥")[0]
+        result = self.lay_out(
+            dependabot_pull(5, filled, "a" * 64), dependabot_pull(6, short, "b" * 64)
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIsNone(written(result, 5))
+        self.assertIn("#5: its bot filled in the template itself, so it stays.", result.log)
+        self.assertIsNotNone(written(result, 6))
 
     def test_a_layout_at_its_head_commit_stays(self):
         first = written(self.lay_out(dependabot_pull(5, DEPENDABOT_BODY, "a" * 64)), 5)

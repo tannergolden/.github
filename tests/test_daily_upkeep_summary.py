@@ -3,6 +3,7 @@ each outcome: Author answered, Stale and Bot pull requests."""
 
 import json
 import unittest
+import urllib.parse
 from datetime import datetime, timezone
 
 from fake_api import needs_yq
@@ -13,7 +14,7 @@ WORKFLOW = "daily-upkeep.yml"
 SHOWN = "`` x](https://evil.example)|<img src=x>@someone` ``"
 IN_CELL = "`` x](https://evil.example)\\|<img src=x>@someone` ``"
 # HOSTILE as text() writes it: every character that could open a link, tag or mention escaped.
-WORDS = "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
+WORDS = "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"
 
 
 def only_as_code(summary):
@@ -107,7 +108,7 @@ class AuthorAnswered(unittest.TestCase):
             "| [#12](https://github.com/owner/repo/issues/12) It crashes on start | 2026-11-20 | "
             "[@ada](https://github.com/ada) on "
             "[2026-12-01](https://github.com/owner/repo/issues/12#issuecomment-7) | "
-            "Took off `status: needs info` and `status: stale`; put on `status: needs triage` |",
+            "Took off `status: stale` and `status: needs info`; put on `status: needs triage` |",
             result.summary,
         )
 
@@ -128,6 +129,24 @@ class AuthorAnswered(unittest.TestCase):
         self.assertFalse(result.called("POST", "issues/12/labels"))
         self.assertIn(
             "Took off `status: needs info`; had `status: needs triage` already |", result.summary
+        )
+
+    def test_a_label_in_another_letter_case_is_the_same_label(self):
+        # GitHub finds a label in any letter case, so the caller's spelling may differ from the
+        # repository's. Each label comes off under its own name.
+        labels = ("status: needs info", "status: stale", "status: needs triage")
+        named = {"WAITING": "Status: Needs Info", "STALE": "Status: Stale"}
+        result = self.answered(
+            answered_routes([item(12, labels=labels)]), **named, TRIAGE="Status: Needs Triage"
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "labels/status%3A%20needs%20info"), result.calls)
+        self.assertTrue(result.called("DELETE", "labels/status%3A%20stale"), result.calls)
+        self.assertFalse(result.called("POST", "issues/12/labels"), result.calls)
+        self.assertIn(
+            "| Took off `status: stale` and `status: needs info`; had `Status: Needs Triage` "
+            "already |",
+            result.summary,
         )
 
     def waiting(self, *items):
@@ -175,8 +194,8 @@ class AuthorAnswered(unittest.TestCase):
             "No record shows when `status: needs info` went on "
             "[#13](https://github.com/owner/repo/issues/13) under that name, as after the label is "
             "renamed, so no answer could be dated and it was not checked for one: it keeps "
-            "waiting. Checked each other one for a comment from its author since the label went "
-            "on, and found none.",
+            "waiting, and Stale can still close it. Checked each other one for a comment from its "
+            "author since the label went on, and found none.",
             result.summary,
         )
         self.assertIn(
@@ -212,7 +231,7 @@ class AuthorAnswered(unittest.TestCase):
             "[#12](https://github.com/owner/repo/issues/12), "
             "[#13](https://github.com/owner/repo/issues/13) under that name, as after the label is "
             "renamed, so no answer could be dated and none of them was checked for one: each "
-            "keeps waiting.\n",
+            "keeps waiting, and Stale can still close it.\n",
             result.summary,
         )
         self.assertIn(
@@ -360,7 +379,7 @@ class AuthorAnswered(unittest.TestCase):
 
     def test_a_call_that_fails_after_a_change_still_lists_it(self):
         failed = route(
-            r"/issues/13/labels/status%3A%20stale$",
+            r"/issues/13/labels/status%3A%20needs%20info$",
             method="DELETE",
             status=1,
             stderr="gh: Server Error (HTTP 500)",
@@ -368,12 +387,12 @@ class AuthorAnswered(unittest.TestCase):
         found = item(13, labels=("status: needs info", "status: stale"))
         result = self.answered([failed, *answered_routes([found])])
         self.assertEqual(result.code, 1)
-        self.assertTrue(result.called("DELETE", "issues/13/labels/status%3A%20needs%20info"))
+        self.assertTrue(result.called("DELETE", "issues/13/labels/status%3A%20stale"))
         self.assertTrue(
             result.summary.startswith("### ❌ Author answered: could not finish\n"), result.summary
         )
         self.assertIn(
-            "The call `DELETE repos/owner/repo/issues/13/labels/status%3A%20stale` failed: "
+            "The call `DELETE repos/owner/repo/issues/13/labels/status%3A%20needs%20info` failed: "
             "`gh: Server Error (HTTP 500)`",
             result.summary,
         )
@@ -385,10 +404,41 @@ class AuthorAnswered(unittest.TestCase):
             "| [#13](https://github.com/owner/repo/issues/13) It crashes on start | 2026-11-20 | "
             "[@ada](https://github.com/ada) on "
             "[2026-12-01](https://github.com/owner/repo/issues/13#issuecomment-7) | "
-            "Took off `status: needs info`; stopped at the failed call |",
+            "Took off `status: stale`; put on `status: needs triage`; stopped at the failed call |",
             result.summary,
         )
-        self.assertIn("#13: took off 'status: needs info'.\n", result.log)
+        self.assertIn("#13: took off 'status: stale'.\n", result.log)
+
+    def test_a_second_run_finishes_what_a_failed_call_left_half_done(self):
+        # The labels the issue holds carry over from the first run to the second, and the list
+        # gives it only while it carries the waiting label, as GitHub's does.
+        waiting, stale, triage = "status: needs info", "status: stale", "status: needs triage"
+
+        def once(labels, *failed):
+            held = [item(12, labels=labels)] if waiting in labels else []
+            result = self.answered([*failed, *answered_routes(held)])
+            labels = list(labels)
+            # The step stops at a failed call, so every change before the last call went through.
+            for args in result.calls[:-1] if failed else result.calls:
+                if "POST" in args:
+                    labels.append(args[-1].removeprefix("labels[]="))
+                elif "DELETE" in args:
+                    labels.remove(urllib.parse.unquote(args[-1].rsplit("/", 1)[1]))
+            return result, labels
+
+        for method, path in (
+            ("POST", r"/issues/12/labels$"),
+            ("DELETE", r"/labels/status%3A%20stale$"),
+            ("DELETE", r"/labels/status%3A%20needs%20info$"),
+        ):
+            with self.subTest(method=method, path=path):
+                outage = route(path, method=method, status=1, stderr="gh: Bad Gateway (HTTP 502)")
+                first, labels = once(["bug", waiting, stale], outage)
+                self.assertEqual(first.code, 1, first.log)
+                self.assertIn("(HTTP 502)", first.summary)
+                second, labels = once(labels)
+                self.assertEqual(second.code, 0, second.log)
+                self.assertEqual(sorted(labels), ["bug", triage])
 
     def test_a_label_gone_already_is_no_failure_and_is_said(self):
         # A person took the label off #12 after the run listed it, so GitHub answers 404.
@@ -409,8 +459,8 @@ class AuthorAnswered(unittest.TestCase):
             result.summary,
         )
         self.assertIn(
-            "| Took off `status: stale`; `status: needs info` was gone already; put on "
-            "`status: needs triage` |",
+            "| Took off `status: stale`; put on `status: needs triage`; `status: needs info` was "
+            "gone already |",
             result.summary,
         )
         self.assertIn("#12: 'status: needs info' was gone already.\n", result.log)
@@ -546,6 +596,20 @@ class Stale(unittest.TestCase):
             result.summary,
         )
 
+    def test_a_run_that_only_marks_or_only_closes_lists_what_it_did(self):
+        for lists, outcome, heading, absent in (
+            ({"staled": [(12, "A")]}, "1 marked stale, 0 closed", "Marked stale (1)", "Closed ("),
+            ({"closed": [(9, "B")]}, "0 marked stale, 1 closed", "Closed (1)", "Marked stale ("),
+        ):
+            with self.subTest(outcome):
+                result = self.stale(**lists)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(f"### ✅ Stale: {outcome}\n"), result.summary
+                )
+                self.assertIn(f"#### {heading}\n", result.summary)
+                self.assertNotIn(f"#### {absent}", result.summary)
+
     def test_minus_one_days_reads_as_never(self):
         result = self.stale(DAYS_BEFORE_STALE="-1", DAYS_BEFORE_CLOSE="-1")
         self.assertIn(
@@ -619,7 +683,7 @@ class Stale(unittest.TestCase):
 
 TEMPLATE = "## 📝 Summary\n\n<!-- What and why. -->\n\n## ✅ Validation\n\n<!-- How. -->\n"
 LONG_AGO = "2026-01-01T00:00:00Z"
-MARKER = "<!-- Laid out by the Bot Pull Requests workflow at {}. -->"
+MARKER = "<!-- Laid out by Daily Upkeep's Bot pull requests job at {}. -->"
 
 
 def sha(number):
