@@ -68,6 +68,22 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
         created = [body for method, _, body in fake.calls if method == "POST"]
         self.assertEqual(in_any_order(created), in_any_order(branch_protection()))
 
+    def test_a_ruleset_saved_by_an_earlier_run_lets_its_branch_be_created(self):
+        # An earlier run refused the first push to a branch whose required checks report only on
+        # pull requests. An apply changes that alone, once in each ruleset that requires checks.
+        saved = in_line_rulesets(("lint",))
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["do_not_enforce_on_create"] = False
+        workflow = {"on": {"pull_request": None}, "jobs": {"lint": {"runs-on": "x", "steps": []}}}
+        files = {f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}": workflow}
+        fake = Fake(routes_with(saved), files=files)
+        area(load(apply=True), fake, repo(), "rulesets")
+        put = [body for method, _, body in fake.calls if method == "PUT"]
+        wanted = branch_protection(("lint",))[:3]
+        self.assertEqual(in_any_order(put), in_any_order(wanted))
+
     def test_a_ruleset_edited_by_hand_in_any_part_the_run_sets_is_put_back(self):
         # A repository whose lint job reports a check on pull requests, with Integration as the run
         # saved it, then edited by hand in one part the run compares.

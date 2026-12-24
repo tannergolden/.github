@@ -1671,7 +1671,8 @@ def checks_rule(checks):
             # No ruleset requires a branch to be up to date: the required checks judge only what a
             # pull request brings, and each push to a long-lived branch checks the merged result.
             "strict_required_status_checks_policy": False,
-            "do_not_enforce_on_create": False,
+            # A branch can be created: its first push has no pull request whose checks could pass.
+            "do_not_enforce_on_create": True,
             "required_status_checks": [
                 {"context": c, "integration_id": ACTIONS_APP} for c in checks
             ],

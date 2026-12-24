@@ -334,8 +334,8 @@ def branch_protection(checks=(), maintainers=1, codeql=True):
         }
 
     def status_checks():
-        # Each check from GitHub Actions, and no branch required to be up to date. A repository
-        # whose workflows report no check gets no such rule.
+        # Each check from GitHub Actions, and no branch required to be up to date. A branch can be
+        # created without them. A repository whose workflows report no check gets no such rule.
         if not checks:
             return []
         return [
@@ -343,7 +343,7 @@ def branch_protection(checks=(), maintainers=1, codeql=True):
                 "type": "required_status_checks",
                 "parameters": {
                     "strict_required_status_checks_policy": False,
-                    "do_not_enforce_on_create": False,
+                    "do_not_enforce_on_create": True,
                     "required_status_checks": [
                         {"context": check, "integration_id": 15368} for check in checks
                     ],
