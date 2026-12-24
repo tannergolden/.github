@@ -723,7 +723,9 @@ jobs:
                       break  # prose ends where a list, such as a bot's links, or a rule begins
                   lines.append(line)
               if lines and not all(re.match(r"^[\w-]+(?: [\w-]+)?: ", l) for l in lines):
-                  what = unlink(" ".join(" ".join(lines).split()))  # a body of trailers alone says nothing
+                  # A body of trailers alone says nothing. Dependabot ends a grouped update's line with
+                  # a colon, for the table under it, which is not kept here.
+                  what = unlink(" ".join(" ".join(lines).split())).rstrip(":")
               what = what.rstrip(".") + "."
               if lead and re.match(r"^[A-Z][a-z]", what):
                   what = what[0].lower() + what[1:]
@@ -743,8 +745,10 @@ jobs:
               if "summary" in h:
                   # Laid out as Pull Requests & Code Reviews sets every Summary: a paragraph on why
                   # that ends by counting the commits, a bullet per commit, and what it leaves out.
-                  subject = re.sub(r"^[^\w`]+", "", f["subject"]).rstrip(".")
-                  what = f["summary"] or (subject[:1].upper() + subject[1:] + ".")
+                  # An emoji that leads the title goes, a keycap or the information sign too, and any other
+                  # mark stays, such as the one that opens ".nvmrc" or "@types/node".
+                  subject = re.sub(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\x21-\x7e])+", "", f["subject"]).rstrip(".")
+                  what = re.sub(r":$", ".", f["summary"]) or (subject[:1].upper() + subject[1:] + ".")
                   files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
                   if f["dependency"]:
                       # True of a version update and of a security update, which keeps no schedule.

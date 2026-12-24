@@ -215,6 +215,36 @@ class Summary(BotRun):
         left = "Left out: whatever some-bot leaves out, which this workflow cannot see."
         self.assertIn(left, text)
 
+    def test_a_group_of_five_updates_reads_as_sentences(self):
+        # From five updates on, Dependabot ends its first line with a colon and puts a table under
+        # it, in the description and in the commit alike.
+        said = (
+            "Bumps the npm group with 5 updates:\n\n"
+            "| Package | From | To |\n| --- | --- | --- |\n| [a](https://a.example) | `1` | `2` |"
+        )
+        title = "build(deps): bump the npm group with 5 updates"
+        text = flat(self.summary([commit(f"{title}\n\n{said}")], title=title, body=said))
+        self.assertIn("sets out. Bumps the npm group with 5 updates. It changes ", text)
+        self.assertIn(
+            "- `build(deps)` bumps the npm group with 5 updates. Start the review here.", text
+        )
+
+    def test_a_title_keeps_the_mark_its_first_word_starts_with(self):
+        # With no description, the opening paragraph takes the title, without the emoji it leads
+        # with.
+        for words, shown in (
+            ("📦 .nvmrc to v22", ".nvmrc to v22."),
+            ("@types/node to 20", "@types/node to 20."),
+            ("[core] bump a", "[core] bump a."),
+            ("📦 bump a", "Bump a."),
+            ("#️⃣ bump a", "Bump a."),
+            ("ℹ️ bump a", "Bump a."),
+        ):
+            with self.subTest(words):
+                title = f"build(deps): {words}"
+                text = flat(self.summary([commit(title)], title=title, body=""))
+                self.assertIn(f"as Dependency Management sets out. {shown} It changes", text)
+
     def test_bullets_wrap_at_72_with_a_hanging_indent(self):
         text = self.summary([bump("actions/" + "long-name-" * 5 + "x", "1.0.0", "2.0.0")])
         bullet = text.split("\n\n")[1]
