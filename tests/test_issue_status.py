@@ -15,6 +15,7 @@ from test_workflows import Context, events, read, runs
 REVIEW = "status: needs review"
 PROGRESS = "status: in progress"
 RELEASE = "status: awaiting release"
+TRIAGE = "status: needs triage"
 SHA = "a" * 64
 ENV = {
     "REPOSITORY": "owner/repo",
@@ -350,7 +351,7 @@ class IssueStatus(unittest.TestCase):
 
     def test_a_reopened_issue_loses_awaiting_release_and_takes_its_pull_requests_status(self):
         cases = {
-            "no open pull request": ([], None),
+            "no open pull request": ([], TRIAGE),
             "one open for review": ([pull(13, issue(7, RELEASE))], REVIEW),
             "only a draft": ([pull(13, issue(7, RELEASE), draft=True)], PROGRESS),
         }
@@ -361,7 +362,7 @@ class IssueStatus(unittest.TestCase):
                 self.assertEqual(result.code, 0, result.log)
                 self.assertTrue(removed(result, 7, RELEASE))
                 self.assertFalse(removed(result, 7, "type: bug"))
-                for label in (REVIEW, PROGRESS):
+                for label in (REVIEW, PROGRESS, TRIAGE):
                     self.assertEqual(added(result, 7, label), label == status)
                 # With no open pull request listing them, the step reads the labels, 100 a page.
                 read = "repos/owner/repo/issues/7/labels?per_page=100"
@@ -382,6 +383,30 @@ class IssueStatus(unittest.TestCase):
                     # The hold keeps off only the status an open pull request would set.
                     held = f"#7 is marked '{marked}' by hand" in result.log
                     self.assertEqual(held, bool(open_pulls))
+
+    def test_a_reopened_issue_with_no_status_left_goes_back_to_triage(self):
+        # A close by hand takes every status label off, so a reopen finds none to go by.
+        cases = {
+            "no label at all": ([], True),
+            "only its type": (["type: bug"], True),
+            "a status a workflow's close left on": (["status: needs info", "status: stale"], False),
+            "a hold": (["status: on hold"], False),
+        }
+        for case, (labels, triaged) in cases.items():
+            with self.subTest(case):
+                answers = [graphql(), issue_labels(7, *labels)]
+                result = self.status(answers, **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(added(result, 7, TRIAGE), triaged)
+                self.assertFalse(any("DELETE" in args for args in result.calls))
+
+    def test_a_reopened_issue_takes_triage_beside_a_release_label_of_another_prefix(self):
+        answers = [graphql(), issue_labels(7, "unreleased")]
+        result = self.status(answers, **REOPENED, RELEASE="unreleased")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(removed(result, 7, "unreleased"))
+        self.assertTrue(added(result, 7, TRIAGE))
+        self.assertIn("| `unreleased` | `status: needs triage` | reopened |", result.summary)
 
     def test_graphql_takes_names_as_strings_and_numbers_as_numbers(self):
         events = {"pull request": {}, "issue closed": {"EVENT": "issues", "ACTION": "closed"}}

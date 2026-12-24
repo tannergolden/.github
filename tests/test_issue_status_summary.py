@@ -532,7 +532,7 @@ class IssueStatus(unittest.TestCase):
 
     def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
         cases = {
-            "none": (answer(), "none | reopened |"),
+            "none": (answer(), "`status: needs triage` | reopened |"),
             link("pull", 13): (
                 answer(open_pulls=[pull(13, ref(5, RELEASE))]),
                 f"`status: needs review` | reopened; {link('pull', 13)} is open for review |",
@@ -550,7 +550,8 @@ class IssueStatus(unittest.TestCase):
                         "to ship it: it loses `status: awaiting release`. While an open pull "
                         "request closes it, it takes the status those pull requests would set: "
                         "`status: needs review` while one is open for review, else "
-                        "`status: in progress`.\n"
+                        "`status: in progress`. While none does, it keeps any status label it has "
+                        "left, or else takes `status: needs triage`.\n"
                     ),
                     result.summary,
                 )
@@ -565,19 +566,19 @@ class IssueStatus(unittest.TestCase):
 
     def test_a_reopened_issue_with_nothing_to_change_says_why(self):
         cases = {
-            "No open pull request closes it, and it does not carry `status: awaiting release`.": [],
+            "It has one, so none is added.": [],
             "It has that status already.": [pull(13, ref(5, REVIEW))],
         }
         for quiet, open_pulls in cases.items():
             with self.subTest(quiet):
-                found = [answer(open_pulls=open_pulls), issue_labels(5, "type: bug")]
+                found = [answer(open_pulls=open_pulls), issue_labels(5, "status: ready")]
                 result = self.status([*found, LABELS, *WRITES], **REOPENED)
                 self.assertEqual(result.code, 0, result.log)
                 self.assertEqual([call for call in result.calls if "-X" in call], [])
                 self.assertTrue(
                     result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
                 )
-                self.assertIn(f"else `status: in progress`. {quiet}\n", result.summary)
+                self.assertIn(f"else takes `status: needs triage`. {quiet}\n", result.summary)
 
     def tagged(self, shipped):
         """A repository whose tag v1.0.0 holds one fix and not a later one, and one closed issue

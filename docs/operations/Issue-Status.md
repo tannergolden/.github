@@ -31,6 +31,8 @@ keeps a file of its own, as [Grouping Shared Jobs By Event][grouping] sets out. 
 - `status: needs review`, while a pull request that closes it is open for review.
 - `status: in progress`, while those pull requests are drafts, or after they close unmerged.
 - `status: awaiting release`, once a change merged here closes it.
+- `status: needs triage`, once it reopens with no status label left and no open pull request that
+  closes it.
 - No status label, once a published release holds that change, or once it closes as not planned,
   as a duplicate or by hand, unless a workflow closes it with its own token, which starts no run.
 
@@ -55,21 +57,21 @@ Each status it sets takes the place of every other label that starts with `statu
 the one triage set. So an issue carries one at a time. This page names each label by its default,
 which a caller can change through the inputs below.
 
-| Event                                                                                 | What the job does                                                                                                                                |
-| :------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------- |
-| A pull request opened, reopened or marked ready, while open for review                | Gives each open issue here that it closes `status: needs review`                                                                                 |
-| A pull request opened or reopened as a draft, made a draft, or closed without merging | Gives each open issue here that it closes `status: in progress`, unless another pull request open for review closes it too                       |
-| A pull request merged                                                                 | Changes nothing: the issues it closes close too, and each one's own closed event sets its label                                                  |
-| An issue closed as completed by a change merged here                                  | Gives it `status: awaiting release` in place of every other status label, a hold included                                                        |
-| An issue closed as completed by hand, with no commit or pull request                  | Takes off every status label, a hold included, since the work is done and no release here ships it                                               |
-| An issue closed as completed any other way                                            | Changes nothing, since no release here ships the change: a project's workflow, or a change from another repository, closed it                    |
-| An issue closed for any other reason, such as not planned or a duplicate              | Takes off every status label, a hold included, since no pull request will finish it                                                              |
-| A close a workflow makes with its own token, such as Stale's or a question's          | Nothing: that close starts no run, so the issue keeps its status labels                                                                          |
-| An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would |
-| A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                            |
-| A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                 |
-| A release published or a tag pushed, with `release-label` empty                       | Changes nothing: no issue waits for a release                                                                                                    |
-| The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                          |
+| Event                                                                                 | What the job does                                                                                                                                                                                                  |
+| :------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A pull request opened, reopened or marked ready, while open for review                | Gives each open issue here that it closes `status: needs review`                                                                                                                                                   |
+| A pull request opened or reopened as a draft, made a draft, or closed without merging | Gives each open issue here that it closes `status: in progress`, unless another pull request open for review closes it too                                                                                         |
+| A pull request merged                                                                 | Changes nothing: the issues it closes close too, and each one's own closed event sets its label                                                                                                                    |
+| An issue closed as completed by a change merged here                                  | Gives it `status: awaiting release` in place of every other status label, a hold included                                                                                                                          |
+| An issue closed as completed by hand, with no commit or pull request                  | Takes off every status label, a hold included, since the work is done and no release here ships it                                                                                                                 |
+| An issue closed as completed any other way                                            | Changes nothing, since no release here ships the change: a project's workflow, or a change from another repository, closed it                                                                                      |
+| An issue closed for any other reason, such as not planned or a duplicate              | Takes off every status label, a hold included, since no pull request will finish it                                                                                                                                |
+| A close a workflow makes with its own token, such as Stale's or a question's          | Nothing: that close starts no run, so the issue keeps its status labels                                                                                                                                            |
+| An issue reopened                                                                     | Takes off `status: awaiting release`, since its work goes on. Where an open pull request closes it, gives it the status the catch-up below would. Else, with no status label left, gives it `status: needs triage` |
+| A full release published, or a tag pushed whose release is published                  | Takes every status label off each closed issue carrying `status: awaiting release` whose closing commit the tag holds                                                                                              |
+| A prerelease, or a tag whose release is a draft or missing                            | Changes nothing: a prerelease ships nothing, and a draft or missing release is not published yet                                                                                                                   |
+| A release published or a tag pushed, with `release-label` empty                       | Changes nothing: no issue waits for a release                                                                                                                                                                      |
+| The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                                                                                                            |
 
 On any other event or action, such as a push to a branch, the job is skipped. Where it acts but
 has nothing to change, it passes, marked ➖, and its summary says why. It works by these rules:
@@ -169,9 +171,9 @@ last step writes one that says so.
 ## 🎛️ Inputs & Outputs
 
 Every input is optional, and a caller passes one under `with:`. Each names a label, or the start
-every status label shares, which also names the holds: `status-prefix` followed by `blocked` or
-`on hold`. A label the job adds must already exist, since it creates none. It reads no
-configuration file.
+every status label shares. `status-prefix` also names three labels no input holds: followed by
+`blocked` or `on hold`, the two holds, and by `needs triage`, the one a reopened issue may take. A
+label the job adds must already exist, since it creates none. It reads no configuration file.
 
 <!-- generated by tests/doc_blocks.py from issue-status.yml: inputs -->
 

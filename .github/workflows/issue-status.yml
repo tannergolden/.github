@@ -250,7 +250,7 @@ jobs:
               after = [label for label in before if label not in removed] + ([added] if added else [])
               shown = [", ".join(cell(code(label)) for label in found) or "none" for found in (before, after)]
               if changed and changed[-1][0] == int(number):
-                  changed[-1] = (int(number), *shown, why)  # the same issue's next call
+                  changed[-1] = (int(number), changed[-1][1], shown[1], why)  # the same issue's next call
               else:
                   changed.append((int(number), *shown, why))
 
@@ -398,7 +398,9 @@ jobs:
           elif event == "issues" and action == "reopened":
               # A reopened issue's work goes on, so no release waits to ship it, and the open pull requests
               # that close it, if any, give it the status they would in the catch-up. The release label
-              # cannot hold on an open issue, so it goes under a hold too, and the hold keeps the rest.
+              # cannot hold on an open issue, so it goes under a hold too, and the hold keeps the rest. An
+              # issue left with no status, as a close by hand leaves it, goes back to triage, which would
+              # not find it otherwise.
               number, release = int(os.environ["ISSUE_NUMBER"]), os.environ["RELEASE"]
               wanted_for, labels_of = open_closers()
               closing = ", ".join(pull_link(p["number"]) for p in pulls_of.get(number, [])) or "none"
@@ -416,12 +418,14 @@ jobs:
               if number in wanted_for:
                   # Without a hold, this takes the release label off with every other status label.
                   set_status(number, labels, wanted_for[number], f"reopened; {because(number)}")
+              elif not any(label.startswith(prefix) for label in labels):
+                  set_status(number, labels, f"{prefix}needs triage", "reopened")
               finish(f"{issue_link(number)} reopened, so its work goes on and no release waits to ship it: it loses "
                      f"{code(release)}. While an open pull request closes it, it takes the status those pull requests "
                      f"would set: {code(os.environ['REVIEW'])} while one is open for review, else "
-                     f"{code(os.environ['PROGRESS'])}.",
-                     "It has that status already." if number in wanted_for
-                     else f"No open pull request closes it, and it does not carry {code(release)}.")
+                     f"{code(os.environ['PROGRESS'])}. While none does, it keeps any status label it has left, or "
+                     f"else takes {code(prefix + 'needs triage')}.",
+                     "It has that status already." if number in wanted_for else "It has one, so none is added.")
 
           elif event == "issues":
               number, reason = os.environ["ISSUE_NUMBER"], os.environ["STATE_REASON"]
