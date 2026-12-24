@@ -137,26 +137,35 @@ repository, they run as follows:
 
 1. **Promote** `Development` into `Preview` by pull request, with a merge commit. Its version note
    proposes the candidate, such as `v1.2.0-rc.1`.
-2. **Tag** that merge commit with the version, as a signed, annotated tag, and push it.
+2. **Tag** that merge commit with the version, as a signed, annotated tag, and push it. Where a pull
+   request from a fork or Dependabot merged since the last ⏰ Schedule run, first start that caller
+   by hand and let it finish. Each change then has its labels.
    [🏷️ Release Tag](../../.github/workflows/.github-release-tag.yml) checks the tag and drafts a
    pre-release with its notes.
-3. **Publish** the draft once its notes read right. A candidate starts no post in Discussions.
+3. **Publish** the draft once you have written the summary that opens its notes, as
+   [Release Notes & Changelog][notes] sets, and the rest reads right. A candidate starts no post in
+   Discussions.
 4. **Soak** the candidate of each MINOR or MAJOR release after `v1.0.0` in a repository that pins
    it, for the time the [README](../../README.md#-releases) states. A fix means another candidate
    from step 1, which soaks again from its own publication.
-5. **Promote** `Preview` into `Release` by pull request, and copy the checklist from
-   [Cutting A Release][cutting] into its description. Merge it with a merge commit: choose Create a
-   merge commit from the merge button's menu. Then tag that merge commit with the release version,
-   such as `v1.2.0`. 🏷️ Release Tag checks it and drafts the release. It refuses a release whose
-   commit does not hold the last candidate's, as after a squash or a rebase.
-6. **Publish** the release once its notes read right. The first stable release follows no stable
+5. **Promote** `Preview` into `Release` by pull request. Copy the checklist from
+   [Cutting A Release][cutting] to the end of its description's Risk & Rollback section, since
+   Validation takes only its own list. Merge it with a merge commit: choose
+   **Create a merge commit** from the merge button's menu. Then tag that merge commit as in step 2,
+   with the release version, such as `v1.2.0`. 🏷️ Release Tag checks it and drafts the release. It
+   refuses a release whose commit does not hold the last candidate's, as after a squash or a rebase.
+6. **Publish** the release as in step 3. Where its notes list a change that was taken back, first
+   edit that change's pull request, as [Choosing The Version](#-choosing-the-version) says. The
+   announcement reads the pull requests, not the notes. The first stable release follows no stable
    release, so its notes start at its first released candidate, such as `v1.0.0-rc.1`. The
-   discussion posts workflow then announces it in Announcements, and the issue status workflow
-   takes `status: awaiting release` off each issue it ships.
+   discussion posts workflow then announces it in Announcements, and the issue status workflow takes
+   `status: awaiting release` off each issue it ships.
 
 The release notes group each pull request by its labels, as
 [`.github/release.yml`](../../.github/release.yml) sets, and leave out the promotions and the
-back-merges, which carry `type: release`.
+back-merges, which carry `type: release`. They also leave out a change labeled `type: refactor`,
+`type: tests`, `type: ci` or `type: style` that no other label puts in a group. So the summary names
+each input, job or required check such a change renames or removes, with its name before and after.
 
 A [hotfix][hotfixes] repairs `Release` when the fix cannot wait for the next promotion. It comes
 back to `Development` at once, before anything else is promoted, by the back-merge, which follows a
@@ -238,6 +247,7 @@ as [Pinning A Release][pinning] sets out:
 [tags]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-tags
 [cutting]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-cutting-a-release
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#hotfixes
+[notes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-release-notes--changelog
 [merging-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#merging-a-hotfix-back
 [rolling-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-rolling-back
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
