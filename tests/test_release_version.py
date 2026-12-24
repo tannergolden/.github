@@ -753,7 +753,14 @@ class Note(unittest.TestCase):
             propose("candidate", ["v1.0.0"], missing_hotfixes=["fix: a", "fix: b"]), BRANCHES
         )
         self.assertIn("### ⏸️ Hold: merge the hotfix back first", held)
-        self.assertIn("`Release` has 2 commit(s) this pull request lacks, such as `fix: a`", held)
+        self.assertIn(
+            "`Release` has 2 commit(s) this pull request lacks, such as `fix: a`. Merge `Release` "
+            "back into `Development` by pull request, from a branch cut from `Development`, and "
+            "land it with a merge commit: choose Create a merge commit from the merge button's "
+            "menu. A squash leaves this hold in place. Then promote it, so no release loses the "
+            "fix.\n",
+            held,
+        )
         self.assertNotIn("git tag", held)
         problem = rv.note(
             propose("hotfix", ["v1.0.0"], changes=[rv.Change("feat(x): ✨ a")]), BRANCHES
@@ -1132,8 +1139,17 @@ class Repository(unittest.TestCase):
         code, log, _ = self.run_main("v0.1.2-rc.1")
         self.assertEqual(code, 1)
         self.assertIn(
-            "lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'", log
+            "lacks 1 hotfix commit(s) on the release branch, such as 'fix(a): 🐛 urgent'. Merge "
+            "the release branch back into the development branch with a merge commit, not a "
+            "squash, and promote it, then tag a new candidate.",
+            log,
         )
+        # A squash brings the hotfix's code back without its commit, so the check still refuses.
+        self.squash("Release", "Development")
+        self.promote("Development", "Preview")
+        self.git("tag", "-d", "v0.1.2-rc.1")
+        self.tag("v0.1.2-rc.1", "Preview")
+        self.assertEqual(self.run_main("v0.1.2-rc.1")[0], 1)
         self.promote("Release", "Development")
         self.promote("Development", "Preview")
         self.tag("v0.1.2-rc.2", "Preview")
@@ -2754,7 +2770,7 @@ class PreviewSummary(unittest.TestCase):
                 "### ⚠️ Release preview: on hold for #4\n",
                 "- **Proposes:** nothing yet, on hold: `Release` has 1 commit this pull request "
                 "lacks, such as fix\\(a\\): 🐛 urgent. Merge `Release` back into `Development` "
-                "first\n",
+                "first, with a merge commit\n",
             ),
             (
                 entry(

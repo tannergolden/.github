@@ -233,7 +233,8 @@ def verify(
             raise Refused(
                 f"{tag} lacks {len(missing_hotfixes)} hotfix commit(s) on the release branch, "
                 f"such as '{missing_hotfixes[0]}'. Merge the release branch back into the "
-                "development branch and promote it, then tag a new candidate."
+                "development branch with a merge commit, not a squash, and promote it, then tag a "
+                "new candidate."
             )
 
     others = {name: version for name, version in tags.items() if name != tag}
@@ -625,13 +626,16 @@ def note(proposal, branches):
         # A commit's subject is outside text: as inline code, it adds no link, image, mention or
         # HTML comment.
         first = proposal["hold"][0]
+        # A squash brings the hotfix's code back without its commit, so the hold would stay.
         lines += [
             "### ⏸️ Hold: merge the hotfix back first",
             "",
             f"`{branches['release']}` has {len(proposal['hold'])} commit(s) this pull request "
             f"lacks, such as {code(first)}. Merge `{branches['release']}` back into "
-            f"`{branches['development']}` by pull request, then promote it, so no release "
-            "loses the fix.",
+            f"`{branches['development']}` by pull request, from a branch cut from "
+            f"`{branches['development']}`, and land it with a merge commit: choose Create a merge "
+            "commit from the merge button's menu. A squash leaves this hold in place. Then "
+            "promote it, so no release loses the fix.",
         ]
         return "\n".join(lines) + "\n"
     if proposal["tag"]:
@@ -1492,7 +1496,7 @@ def entry_facts(entry, repo, branches):
             proposes = (
                 f"nothing yet, on hold: {release} has {count(len(hold), 'commit')} this pull "
                 f"request lacks, such as {plain(hold[0][:200])}. Merge {release} back into "
-                f"{code(branches['development'])} first"
+                f"{code(branches['development'])} first, with a merge commit"
             )
         elif proposal["required"] == "none":
             proposes = "nothing: no change in it changes what ships"
