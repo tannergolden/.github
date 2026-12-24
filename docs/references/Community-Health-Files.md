@@ -113,7 +113,8 @@ Before you give a repository its own copy:
   requires, since GitHub then serves none of the forms here.
 - **Replace the defaults that link the one you replace.** A default the repository still takes
   links the account's copy by full address, and that copy's note tells the reader to follow the
-  repository's own. So a repository with its own `SECURITY.md`, `SUPPORT.md` or `ACCESSIBILITY.md`
+  repository's own. To find each one, search `.github/` here for the name of the file you replace.
+  So a repository with its own `SECURITY.md`, `SUPPORT.md`, `ACCESSIBILITY.md` or `CONTRIBUTING.md`
   keeps its own `ISSUE_TEMPLATE/` too, whose links point at its own copies. One with its own
   `SECURITY.md` keeps its own copy of each of these it takes from here, since each links the
   account's:
