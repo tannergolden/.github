@@ -135,6 +135,10 @@ MAINTAINERS = re.compile(
 )
 # The posts a run may make, as the workflow's posts input names them. The summary is always made.
 POSTS = ("release", "question", "summary", "close")
+# What GitHub says when it lets a token read a discussion but not edit it.
+EDIT_REFUSED = "Resource not accessible by"
+# A checkbox at the start of a line, ticked or not. Ticking one on the web writes a small x.
+TICK = re.compile(r"^- \[[ xX]\]", re.MULTILINE)
 # How the run's summary counts each kind of change it made, in the order it lists them.
 DONE = (
     ("posted", "posted", ("post", "posts")),
@@ -384,6 +388,16 @@ def stopped_by(error):
         return f"A GraphQL call failed: {code(detail[:200])}."
     shown = f": {code(detail[:200])}" if detail else ""
     return f"It stopped on {code(type(error).__name__)}{shown}. The log has the traceback."
+
+
+def same_post(discussion, title, body):
+    """Whether DISCUSSION already has this TITLE and BODY, whatever ends its lines and whichever
+    boxes someone has ticked in it since, which say nothing about the release."""
+
+    def read(text):
+        return TICK.sub("- [ ]", "\n".join((text or "").splitlines()).strip())
+
+    return discussion.get("title") == title and read(discussion.get("body")) == read(body)
 
 
 def summarize(markdown):
@@ -1053,7 +1067,7 @@ class Run:
                     discussions(first: 100, after: $after, categoryId: $category,
                                 orderBy: {field: CREATED_AT, direction: DESC}) {
                       pageInfo { hasNextPage endCursor }
-                      nodes { id number url body author { login } }
+                      nodes { id number url title body author { login } }
                     }
                   }
                 }""",
@@ -1335,9 +1349,45 @@ class Run:
         if reply:
             self.reply_to_release(discussion, body, key)
             return
+        linked = bool(discussion)
         if not discussion:
             discussion = self.find(category, "release", key)
         if discussion:
+            # Publishing a release sends two events, so the second run finds the post the first
+            # one made, saying all it would. GitHub can refuse the workflow's token an edit, even
+            # of its own post, so one that would change nothing is not tried.
+            if not linked and same_post(discussion, title, body):
+                print(f"The release post {key} is up to date: {discussion['url']}")
+                self.notes.append(
+                    f"The release post {code(key)} is up to date: {self.link(discussion)}."
+                )
+                return
+            if not self.edit(discussion, title, body):
+                if linked:
+                    # The reply leaves out the checkboxes, so it is composed anew.
+                    replied = self.compose("release", key, title, values, promises=False)
+                    self.reply_to_release(discussion, replied[3], key)
+                    return
+                warn(f"GitHub refused to edit the release post {key}, so it stays as it was.")
+                self.warnings.append(
+                    f"GitHub refused to edit the release post {code(key)}, so it stays as it "
+                    f"was: {self.link(discussion)}."
+                )
+                return
+            self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
+            print(self.made[-1])
+            self.changes.append(
+                ("edited", f"Filled in the release post {code(tag)}: {self.link(discussion)}.")
+            )
+        else:
+            # The post as composed above, which the form's title prefix and warnings went into
+            # once already.
+            self.start("release", key, category, form, title, body)
+
+    def edit(self, discussion, title, body):
+        """Give DISCUSSION this TITLE and BODY. Returns False when GitHub refuses the edit, as it
+        can even where it says the token may update the discussion. Any other error is raised."""
+        try:
             self.api.graphql(
                 """mutation($id: ID!, $title: String!, $body: String!) {
                   updateDiscussion(input: {discussionId: $id, title: $title, body: $body}) {
@@ -1348,15 +1398,11 @@ class Run:
                 title=title,
                 body=body,
             )
-            self.made.append(f"Filled in the release post {tag}: {discussion['url']}")
-            print(self.made[-1])
-            self.changes.append(
-                ("edited", f"Filled in the release post {code(tag)}: {self.link(discussion)}.")
-            )
-        else:
-            # The post as composed above, which the form's title prefix and warnings went into
-            # once already.
-            self.start("release", key, category, form, title, body)
+        except subprocess.CalledProcessError as error:
+            if EDIT_REFUSED not in (error.stderr or ""):
+                raise
+            return False
+        return True
 
     def fixed_in_private(self, release, messages):
         """Whether a release fixes a vulnerability no pull request shows: a commit that merged an

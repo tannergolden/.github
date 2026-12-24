@@ -83,6 +83,8 @@ class FakeGitHub:
         self.writes = []
         self.mutations = []
         self.reads = []
+        # Whether GitHub refuses to edit a discussion, as it does with the workflow's token.
+        self.edits_refused = False
 
     def get(self, path):
         self.reads.append(path)
@@ -104,6 +106,12 @@ class FakeGitHub:
     def graphql(self, query, **variables):
         if "mutation" in query:
             name = query.split("{", 2)[1].split("(")[0].strip()
+            if name == "updateDiscussion" and self.edits_refused:
+                raise subprocess.CalledProcessError(
+                    1,
+                    ["gh", "api", "graphql", "--input", "-"],
+                    stderr="gh: Resource not accessible by integration\n",
+                )
             self.mutations.append((name, variables))
             if name == "createDiscussion":
                 number = 100 + len(self.mutations)
@@ -115,6 +123,7 @@ class FakeGitHub:
                 self.discussions.append(
                     {
                         **made,
+                        "title": variables["title"],
                         "body": variables["body"],
                         "category": variables["category"],
                         "createdAt": NOW.isoformat(),
@@ -1337,6 +1346,72 @@ class ReleasePost(unittest.TestCase):
         updates = fake.made("updateDiscussion")
         self.assertEqual([u["id"] for u in updates], [started["id"]])
         self.assertIn("**Check the token's scopes** (", updates[0]["body"])
+
+    def test_a_release_s_two_events_post_once_and_edit_nothing(self):
+        # Publishing a full release sends published, then released. The second run finds the post
+        # the first one made, which says all it would, so it leaves it alone. A post edited on
+        # the web can have other line endings, and a box ticked there says nothing new.
+        for ending in ("\n", "\r\n"):
+            with self.subTest(ending=ending):
+                fake = self.fake(discussion_url=None)
+                fake.edits_refused = True
+                run(fake, "release", self.event())
+                post = fake.discussions[-1]
+                self.assertIn("\n- [ ] ", post["body"])
+                post["body"] = post["body"].replace("- [ ] ", "- [x] ").replace("\n", ending)
+                fake.mutations.clear()
+                job, out = run(fake, "release", self.event())
+                self.assertEqual(fake.mutations, [])
+                self.assertEqual((job.changes, job.skipped, job.warnings), ([], [], []))
+                self.assertIn(f"The release post v2.0.0 is up to date: {post['url']}", out)
+
+    def test_a_release_post_github_will_not_edit_warns_and_stays(self):
+        # The post differs from what the release holds now, and GitHub refuses the edit: the run
+        # warns, and starts no second post.
+        fake = self.fake(discussion_url=None)
+        fake.edits_refused = True
+        run(fake, "release", self.event())
+        post = fake.discussions[-1]
+        retitled = "fix(api): 🔒 check the token's scopes"
+        fake.routes[f"repos/{REPO}/commits/sha13/pulls"][0]["title"] = retitled
+        fake.mutations.clear()
+        job, out = run(fake, "release", self.event())
+        self.assertEqual(fake.mutations, [])
+        self.assertEqual(job.changes, [])
+        self.assertIn("::warning title=Discussion posts::GitHub refused to edit the release", out)
+        (warning,) = job.warnings
+        self.assertIn(f"/discussions/{post['number']}", warning)
+
+    def test_a_linked_discussion_github_will_not_edit_gets_the_post_as_a_reply(self):
+        # GitHub can say the token may edit the discussion a person linked, and still refuse.
+        for can in (True, None):
+            with self.subTest(can=can):
+                fake = self.fake()
+                fake.edits_refused = True
+                fake.discussions[0].update(viewerCanUpdate=can, comments={"nodes": []})
+                run(fake, "release", self.event())
+                (reply,) = fake.made("addDiscussionComment")
+                self.assertEqual(reply["id"], "D_5")
+                self.assertNotIn("- [X]", reply["body"])
+                fake.discussions[0]["comments"]["nodes"].append(
+                    {"body": reply["body"], "author": BOT}
+                )
+                run(fake, "release", self.event())
+                self.assertEqual(len(fake.mutations), 1)
+
+    def test_an_edit_that_fails_for_another_reason_fails_the_run(self):
+        fake = self.fake()
+        failed = subprocess.CalledProcessError(1, ["gh", "api", "graphql"], stderr="gh: HTTP 502")
+        answer = fake.graphql
+
+        def graphql(query, **variables):
+            if "updateDiscussion" in query:
+                raise failed
+            return answer(query, **variables)
+
+        fake.graphql = graphql
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(fake, "release", self.event())
 
 
 @needs_yq
