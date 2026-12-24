@@ -816,10 +816,12 @@ class TypeAndSemverLabels(unittest.TestCase):
         self.assertIn("- Added `type: security`", result.summary)
 
     def test_unreadable_alerts_are_a_warning_in_the_summary(self):
+        # The annotation takes GitHub's error on one line, with % escaped, and 300 characters of it.
+        error = "gh: Dependabot alerts are\n100% off (HTTP 403)" + "." * 300
         result = self.label(
             [],
             route(r"/pulls/7/commits", [[{"commit": {"message": COMMIT}}]]),
-            route(r"/dependabot/alerts", status=1, stderr="gh: Forbidden (HTTP 403)"),
+            route(r"/dependabot/alerts", status=1, stderr=error),
             AUTHOR="dependabot[bot]",
             TITLE=BUMP,
             INHERITED="",
@@ -831,8 +833,35 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn(
             "#### Warnings (1)\n\n- The Dependabot alerts could not be read, so no Dependabot "
-            "pull request is labeled as a security fix. Check that Dependabot alerts are on and "
-            "the caller grants `vulnerability-alerts: read`.\n",
+            "pull request is labeled as a security fix. Either they are off here, or GitHub did "
+            f"not answer. The error: `gh: Dependabot alerts are 100% off (HTTP 403){'.' * 255}`\n",
+            result.summary,
+        )
+        self.assertIn(
+            "Either they are off here, or GitHub did not answer. The error: gh: Dependabot alerts "
+            f"are 100%25 off (HTTP 403){'.' * 255}\n",
+            result.log,
+        )
+
+    def test_unreadable_commits_leave_a_dependabot_fix_unknown(self):
+        # A grouped update's title names no package, so without its commits the job cannot tell
+        # whether it fixes an alert.
+        result = self.label(
+            [],
+            route(r"/pulls/7/commits", status=1, stderr="gh: Server Error (HTTP 502)"),
+            route(r"/dependabot/alerts", [[ALERT]]),
+            AUTHOR="dependabot[bot]",
+            TITLE="chore(deps): 📦 bump the npm group with 2 updates",
+            INHERITED="",
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.summary.startswith("### ⚠️ Type and semver labels: added 2 labels\n"))
+        self.assertIn(
+            "- **Security fix:** unknown: its commits could not be read\n", result.summary
+        )
+        self.assertIn(
+            f"#### Warnings (1)\n\n- The commits of [#7]({PULL}/7) could not be read, so only its "
+            "title says what it updates. The error: `gh: Server Error (HTTP 502)`\n",
             result.summary,
         )
 
@@ -841,7 +870,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         self.assertIn("- **From closing issues:** unknown: they could not be read", result.summary)
         self.assertIn(
             f"- The issues [#7]({PULL}/7) closes could not be read, so it takes no label from "
-            "them.",
+            "them. The error: `gh: HTTP 502`\n",
             result.summary,
         )
 
@@ -854,6 +883,11 @@ class TypeAndSemverLabels(unittest.TestCase):
         self.assertIn(
             "- **Semver:** `semver: patch`, for a `docs` title, but the files it changes could "
             "not be read, so it is taken to ship one\n",
+            result.summary,
+        )
+        self.assertIn(
+            f"- The files [#7]({PULL}/7) changes could not be read, so it is taken to ship one. "
+            "The error: `gh: Server Error (HTTP 502)`\n",
             result.summary,
         )
         shipped = route(r"/pulls/7/files", [[{"filename": "src/app.py"}]])
@@ -1065,7 +1099,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn(
             "#### Warnings (1)\n\n- The latest release's commit could not be read, so merged pull "
-            "requests were not labeled.\n",
+            "requests were not labeled. The error: `gh: Server Error (HTTP 502)`\n",
             result.summary,
         )
         self.assertNotIn(f"[#60]({PULL}/60)", result.summary)
@@ -1115,7 +1149,7 @@ class TypeAndSemverLabels(unittest.TestCase):
         )
         self.assertIn(
             "#### Warnings (1)\n\n- The latest release could not be read, so merged pull requests "
-            "were not labeled.\n",
+            "were not labeled. The error: `gh: Server Error (HTTP 500)`\n",
             result.summary,
         )
 
