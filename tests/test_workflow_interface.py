@@ -620,6 +620,11 @@ class Repository(unittest.TestCase):
         self.assertIn(
             "Passed as not breaking (\\#\\#\\[warning\\]spoof \\<b\\>x\\</b\\>):", self.summary
         )
+        # An address left whole becomes a link that takes in the backslash after it, so the tag
+        # behind it would come through as one.
+        body = "## Validation\n\nNot breaking: see https://a<b>: x"
+        self.run_main(base, body=body)
+        self.assertIn("(see https\\://a\\<b\\>: x):", self.summary)
 
     def test_a_run_that_finds_only_changed_defaults_lists_them_to_be_judged(self):
         # Whether a passing repository now fails is for the author to judge, so the run gives no

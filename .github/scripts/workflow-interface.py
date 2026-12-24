@@ -478,8 +478,9 @@ def code(value):
 
 
 def plain(value):
-    """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+    """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+    the colon of a web address, which GitHub would make a link with the next backslash in it."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
 
 def logged(lines):
