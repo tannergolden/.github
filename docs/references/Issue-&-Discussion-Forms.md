@@ -219,7 +219,8 @@ lists. None of these forms sets a title or labels, so a post takes neither.
 | [`q-a.yml`](../../.github/DISCUSSION_TEMPLATE/q-a.yml)                     | `q-a`           | A question, whose best reply the asker marks as answer | No: questions asked as issues go there |
 
 [Discussion Posts](../operations/Discussion-Posts.md) fills in the Announcements and General forms,
-matching each field by its id, so a form can reword or reorder its fields but must keep those ids.
+matching each field by its id, so a form can reword or reorder its fields, but must keep those ids
+and the dropdown options the posts choose, which that page lists.
 
 ### Announcements
 
@@ -314,9 +315,10 @@ name the repository when reporting here for another of the owner's. The
   a label the repository lacks, as [Adding & Changing Labels][labels-changing] sets out.
 - **Polls stays, though no form serves it**: a poll is started there, and GitHub supports no
   category form for polls, as [Creating Discussion Category Forms][gh-discussion-forms] says.
-- **A category with another slug serves no form.** Rename the form to match, and pass the slug to
-  the Discussion Posts inputs `announcements-category`, `general-category` or
-  `questions-category`, whose defaults are the slugs above.
+- **A category with another slug serves no form.** Give the repository its own copy of the form,
+  named for the slug, as [Replacing A Default](Community-Health-Files.md#-replacing-a-default) sets
+  out. Then pass the slug to the Discussion Posts inputs `announcements-category`,
+  `general-category` or `questions-category`, whose defaults are the slugs above.
 
 ---
 
