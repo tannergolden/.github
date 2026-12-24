@@ -18,6 +18,7 @@ from fake_api import (
     OWNER,
     SHARED_LABELS,
     STALE,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -1210,10 +1211,7 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(run.required_checks(), [])
         self.assertEqual(
             run.notes,
-            [
-                "a job has a matrix whose checks the run cannot name, so no ruleset requires "
-                "them: add them to the rulesets by hand (Branch Protection)"
-            ],
+            [f"a job has a matrix, {UNNAMED}"],
         )
 
     @needs_yq
@@ -1225,8 +1223,9 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.notes,
             [
-                "a job whose ID is lint, test or build reports under another name, so no ruleset "
-                "requires it: name it after its ID, or drop its name (Branch Protection)"
+                "a job whose ID is lint, test or build reports under another name, so the run "
+                "requires none of its checks: name it after its ID, or drop its name (Branch "
+                "Protection)"
             ],
         )
 

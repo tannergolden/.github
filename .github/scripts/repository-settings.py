@@ -1256,14 +1256,18 @@ class Repository:
             if p.get("type") == "User" and (p.get("permissions") or {}).get("push")
         )
 
-    def note_unnamed_matrix(self, key, path, part="has a matrix"):
+    def note_unnamed_matrix(self, key, path, part="has a matrix", cure=None, halves=()):
         """Note that the job KEY in PATH has a matrix, or the PART given, whose checks the run
-        cannot name. A private repository's workflow files and jobs are its own, so its note names
-        neither."""
+        cannot name, with a CURE where naming the job another way is one, and the HALVES of their
+        names it knows. A private repository's workflow files, jobs and checks are its own, so its
+        note names none."""
         which = f"the job {key} in {path}" if self.public else "a job"
+        cure = f"{cure}, or " if cure else ""
+        left_out = f" ({self.named(halves, 'check', 'checks')})" if halves else ""
         self.note(
-            f"{which} {part} whose checks the run cannot name, so no ruleset requires them: add "
-            "them to the rulesets by hand (Branch Protection)"
+            f"{which} {part}, so the run cannot name its checks and requires none of "
+            f"them{left_out}: {cure}list them in the rulesets by hand, as pull requests name them "
+            "(Branch Protection)"
         )
 
     def reports(self, name, job, unread=False):
@@ -1321,6 +1325,7 @@ class Repository:
                 if not isinstance(job, dict):
                     continue
                 caller = str(job.get("name") or key)
+                own = own_check(key, caller)
                 uses = str(job.get("uses") or "")
                 called = re.match(
                     rf"(?:{re.escape(OWNER)}/\.github/|\./)\.github/workflows/([\w.-]+)\.ya?ml(?:@(\S+))?$",
@@ -1331,6 +1336,7 @@ class Repository:
                 # account's private repository cannot run dependency review, and a call by local
                 # path reaches the shared workflows only from .github.
                 shared = called and called.group(1) in CHECK_JOBS and not filters
+                unnamed = None  # why the run cannot name the call's checks, and how to cure it
                 if shared and called.group(1) == "dependency-review" and not self.public:
                     shared = False
                 if shared and uses.startswith("./"):
@@ -1338,15 +1344,21 @@ class Repository:
                 if shared and matrix_of(job):
                     # GitHub writes the calling job's matrix into its half of each check's name, in
                     # a form its docs do not give.
-                    if pull_requests:
-                        self.note_unnamed_matrix(key, path)
-                    shared = False
+                    unnamed = ("has a matrix", None)
+                elif shared and EXPRESSION.search(caller):
+                    # GitHub fills the expression in when the job runs, so no check of that name
+                    # reports.
+                    unnamed = ("has an expression in its name", "give it a plain name")
                 where = f"the job {key} in {path}"
-                if uses and not shared:
+                if uses and (unnamed or not shared):
                     # The jobs of a workflow the run does not read report under the calling job's
                     # name, which stands for them all.
                     self.reports(unknown_name(caller, job), where, unread=True)
-                    continue
+                    # The filter is not what leaves these out, so a filtered workflow gets it too.
+                    if own and pull_requests and not unnamed:
+                        self.note_unnamed_matrix(key, path, "calls a workflow")
+                    if not (unnamed and pull_requests):
+                        continue
                 if shared:
                     ref = called.group(2) or self.repo["default_branch"]
                     called_path = f".github/workflows/{called.group(1)}.yml"
@@ -1369,6 +1381,15 @@ class Repository:
                         # read gone wrong, never a workflow whose checks no job reports.
                         self.error(f"{unread}: it holds no jobs")
                         return None
+                    if unnamed:
+                        # The shared half of each check's name says which ones no ruleset requires.
+                        halves = [
+                            str((isinstance(hub_job, dict) and hub_job.get("name")) or hub_key)
+                            for hub_key, hub_job in hub_jobs.items()
+                            if hub_key in CHECK_JOBS[called.group(1)]
+                        ]
+                        self.note_unnamed_matrix(key, path, *unnamed, halves)
+                        continue
                     if pull_requests:
                         self.callers.add(caller)
                     for hub_key, hub_job in hub_jobs.items():
@@ -1376,6 +1397,7 @@ class Repository:
                         hub_name = str(hub_job.get("name") or hub_key)
                         hub_where = f"the job {hub_key} that {where} calls"
                         part = "calls a workflow" if hub_job.get("uses") else "has a matrix"
+                        cure = None
                         if hub_job.get("uses"):
                             # A shared job that calls a workflow in turn reports each of its jobs
                             # under both jobs' names, which the run does not read.
@@ -1391,6 +1413,10 @@ class Repository:
                             ]
                             for name in names:
                                 self.reports(name, hub_where)
+                            if known and any(EXPRESSION.search(name) for name in known):
+                                # As in a calling job's name, GitHub fills it in.
+                                known, part = None, "has an expression in its name"
+                                cure = "give it a plain name"
                         if not pull_requests or hub_key not in CHECK_JOBS[called.group(1)]:
                             continue
                         if known:
@@ -1403,13 +1429,13 @@ class Repository:
                                 hub_key,
                                 f"{called_path} from {DOT_GITHUB_REPOSITORY} at {ref}",
                                 part,
+                                cure,
                             )
                     continue
                 names = job_contexts(caller, job)
                 # Where the run cannot name them, the job's name stands for its checks.
                 for name in names or [unknown_name(caller, job)]:
                     self.reports(name, where)
-                own = key in OWN_CHECKS or caller in OWN_CHECKS or MATRIX_VALUE.fullmatch(caller)
                 if not pull_requests or filters or not own:
                     continue
                 if names is None:
@@ -1430,9 +1456,15 @@ class Repository:
                         if self.public
                         else "a job whose ID is lint, test or build reports under another name"
                     )
+                    # Without its name, the run could not name the checks of some matrices.
+                    how = (
+                        "name it after its ID, or drop its name"
+                        if job_contexts(key, job)
+                        else "list its checks in the rulesets by hand, as pull requests name them"
+                    )
                     self.note(
-                        f"{which}, so no ruleset requires it: name it after its ID, or drop its "
-                        "name (Branch Protection)"
+                        f"{which}, so the run requires none of its checks: {how} (Branch "
+                        "Protection)"
                     )
         return sorted(checks)
 
@@ -1590,19 +1622,22 @@ class Repository:
                     self.set_in(want["name"], {**want, "rules": []}, want, new=True)
                 continue
             # An apply removes each check the run could have set that no job reports any more,
-            # once it can name every check a job reports.
+            # once it can name every check a job reports. No job that runs reports a name with
+            # an expression as written, so one goes all the same.
             drop = removable_checks(have, self.reported, self.callers, self.shared_jobs)
-            if drop and not self.names_known:
+            raw = [name for name in drop if "${{" in name]
+            if drop != raw and not self.names_known:
                 if not unnamed_noted:
                     unnamed_noted = True
                     # A private repository's workflow files and jobs are its own.
                     which = self.unnamed if self.public else "a job"
                     self.note(
                         f"{which} reports a check under a name the run cannot work out, so an "
-                        "apply removes none of the checks no job reports: remove each by hand "
-                        "only where nothing else, such as another app, reports it"
+                        f"apply removes none of the {'other ' if raw else ''}checks no job "
+                        "reports: remove each by hand only where nothing else, such as another "
+                        "app, reports it"
                     )
-                drop = []
+                drop = raw
             kept = without_checks(have, drop)
             merged = merge_ruleset(kept, want, keep_reviews=self.reviews_unknown)
             removed = sorted(
@@ -1827,6 +1862,11 @@ def job_contexts(name, job):
     if any(key not in c for c in found for key in MATRIX_VALUE.findall(name)):
         return None
     return [MATRIX_VALUE.sub(lambda m, c=c: shown(c[m.group(1)]), name) for c in found]
+
+
+def own_check(key, name):
+    """Whether a job whose ID is KEY, reporting under NAME, counts as lint, test or build."""
+    return key in OWN_CHECKS or name in OWN_CHECKS or bool(MATRIX_VALUE.fullmatch(name))
 
 
 def unknown_name(name, job):
@@ -2115,15 +2155,19 @@ def check_pattern(name):
 
 def stale_checks(have, reported):
     """The checks the ruleset HAVE requires that no job reports: those that match none of the
-    REPORTED patterns. One it takes from another app is never among them, since the run cannot see
-    whether that app reports it."""
+    REPORTED patterns, and any that holds an expression as written, which no job that runs
+    reports. One it takes from another app is never among them, since the run cannot see whether
+    that app reports it."""
     for rule in have.get("rules", []):
         if rule["type"] == "required_status_checks":
             return sorted(
                 c["context"]
                 for c in rule["parameters"].get("required_status_checks", [])
                 if c.get("integration_id") in (None, ACTIONS_APP)
-                and not any(pattern.fullmatch(c["context"]) for pattern in reported)
+                and (
+                    "${{" in c["context"]
+                    or not any(pattern.fullmatch(c["context"]) for pattern in reported)
+                )
             )
     return []
 
@@ -2136,9 +2180,10 @@ OWN_CHECK = re.compile(rf"(?:{'|'.join(sorted(OWN_CHECKS))})(?: \(.*\))?")
 def removable_checks(have, reported, callers, shared_jobs):
     """The checks the ruleset HAVE requires that no job reports and the run could have set, which
     an apply removes. Each comes from GitHub Actions, under a name the run gives: lint, test or
-    build, alone or with a matrix's values after it, or '<calling job> / <job>' where CALLERS
-    holds the calling job, which still calls a shared workflow, or SHARED_JOBS holds the job, one
-    a ruleset requires from a shared workflow. Any other check no job reports stays."""
+    build, alone or with a matrix's values after it, '<calling job> / <job>' where CALLERS holds
+    the calling job, which still calls a shared workflow, or SHARED_JOBS holds the job, one a
+    ruleset requires from a shared workflow, or a name with an expression as written, which an
+    earlier run took from a workflow. Any other check no job reports stays."""
     stale, found = set(stale_checks(have, reported)), set()
     for rule in have.get("rules", []):
         if rule["type"] != "required_status_checks":
@@ -2148,7 +2193,8 @@ def removable_checks(have, reported, callers, shared_jobs):
             if name not in stale or c.get("integration_id") != ACTIONS_APP:
                 continue
             if (
-                OWN_CHECK.fullmatch(name)
+                "${{" in name
+                or OWN_CHECK.fullmatch(name)
                 or any(name.startswith(f"{caller} / ") for caller in callers)
                 or any(name.endswith(f" / {job}") for job in shared_jobs)
             ):

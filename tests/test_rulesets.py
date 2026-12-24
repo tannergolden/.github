@@ -16,6 +16,7 @@ from fake_api import (
     DOT_GITHUB,
     OWNER,
     STALE,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -969,6 +970,59 @@ jobs:
         run = area(m, fake, repo(public=False), "rulesets")
         self.assertEqual([n for n in run.notes if why_not in n], [f"a job {why_not}"])
 
+    def test_a_name_with_its_expression_as_written_goes_though_a_job_s_name_holds_one(self):
+        # An earlier run required the calling job's name as its workflow writes it, which no job
+        # that runs reports. A name with the expression filled in was added by hand, so it stays.
+        raw = "chk-${{ inputs.a }} / Secret scan"
+        caller = f"""on: [pull_request]
+jobs:
+  checks:
+    name: chk-${{{{ inputs.a }}}}
+    uses: {self.SHARED}
+"""
+        for public, others in ((True, []), (True, ["lint"]), (False, [])):
+            with self.subTest(public=public, others=others):
+                m = load(apply=True)
+                saved = in_line_rulesets(checks=[raw, "chk-1 / Secret scan"], codeql=public)
+                for ruleset in saved:
+                    for rule in ruleset["rules"]:
+                        if rule["type"] == "required_status_checks":
+                            # The run cannot tell whether another app reports its own.
+                            rule["parameters"]["required_status_checks"] += [
+                                {"context": raw, "integration_id": 254},
+                                *({"context": c, "integration_id": 15368} for c in others),
+                            ]
+                # Only a shared job whose check a ruleset requires is one it leaves out.
+                shared = self.files[self.SHARED] + "  links:\n    name: Links\n    steps: []\n"
+                fake = Fake(routes_with(saved), files={self.SHARED: shared, self.CI: caller})
+                run = area(m, fake, repo(public=public), "rulesets")
+                self.assertEqual(run.errors, [])
+                required = [
+                    [(c["context"], c["integration_id"]) for c in rule["parameters"][rule["type"]]]
+                    for method, _, body in fake.calls
+                    if method == "PUT"
+                    for rule in body["rules"]
+                    if rule["type"] == "required_status_checks"
+                ]
+                left = [("chk-1 / Secret scan", 15368), (raw, 254), *((c, 15368) for c in others)]
+                self.assertEqual(required, [left] * 3)
+                self.assertIn(
+                    f"Did remove {raw if public else '1 check'} from ruleset 'Release', since no "
+                    "job on the default branch reports it in a run that counts for a pull request",
+                    run.changes,
+                )
+                left_out = "Secret scan" if public else "1 check"
+                self.assertIn(f"requires none of them ({left_out}):", "\n".join(run.notes))
+                self.assertEqual(
+                    [note.split(" by hand")[0] for note in run.notes if "removes none" in note],
+                    [
+                        "the job checks in .github/workflows/ci.yml reports a check under a name "
+                        "the run cannot work out, so an apply removes none of the other checks no "
+                        "job reports: remove each"
+                    ]
+                    * len(others),
+                )
+
     def test_a_job_name_that_cannot_be_expanded_needs_no_note_where_nothing_would_go(self):
         m = load()
         _, key, text = self.UNNAMED["an expression in a job's name"]
@@ -1094,15 +1148,26 @@ jobs:
 
     def test_a_shared_job_whose_checks_the_run_cannot_name_is_required_under_none(self):
         # As a repository's own job is, with one note for the two calls to it: a matrix from an
-        # expression, or a call to a workflow the run does not read.
-        for part, job in (
-            ("has a matrix", "    strategy:\n      matrix:\n        part: ${{ inputs.parts }}\n"),
-            ("calls a workflow", "    uses: ./.github/workflows/inner.yml\n"),
+        # expression, a call to a workflow the run does not read, or an expression in the name.
+        inner = "Scan ${{ inputs.x }}"
+        parts = "    strategy:\n      matrix:\n        part: [one, two]\n"
+        for part, name, job in (
+            (
+                "has a matrix",
+                "Secret scan",
+                "    strategy:\n      matrix:\n        part: ${{ inputs.parts }}\n",
+            ),
+            ("calls a workflow", "Secret scan", "    uses: ./.github/workflows/inner.yml\n"),
+            ("has an expression in its name", inner, "    steps: []\n"),
+            ("has an expression in its name", inner + " ${{ matrix.part }}", parts),
         ):
-            with self.subTest(part=part):
+            note = f"{part}, {UNNAMED}"
+            if name != "Secret scan":
+                note = note.replace("them: list", "them: give it a plain name, or list")
+            with self.subTest(part=part, name=name):
                 m = load()
                 files = dict(self.files)
-                files[self.SHARED] = "jobs:\n  secret-scan:\n    name: Secret scan\n" + job
+                files[self.SHARED] = f"jobs:\n  secret-scan:\n    name: {name}\n" + job
                 files[self.CI] = f"on: pull_request\njobs:\n  more:\n    uses: {self.SHARED}\n"
                 run = m.Repository(Fake(files=files), repo(), "x")
                 self.assertEqual(run.required_checks(), ["test (3.13)"])
@@ -1110,11 +1175,29 @@ jobs:
                     run.notes,
                     [
                         "the job secret-scan in .github/workflows/baseline-checks.yml from "
-                        f"{DOT_GITHUB} at abc {part} whose checks the run cannot name, so no "
-                        "ruleset requires them: add them to the rulesets by hand (Branch "
-                        "Protection)"
+                        f"{DOT_GITHUB} at abc {note}"
                     ],
                 )
+
+    def test_a_shared_job_s_name_with_its_expression_as_written_is_removed_for_good(self):
+        raw = "baseline-checks / Scan ${{ inputs.x }}"
+        files = dict(self.files)
+        files[self.SHARED] = (
+            "jobs:\n  secret-scan:\n    name: Scan ${{ inputs.x }}\n    steps: []\n"
+        )
+        fake = Fake(routes_with(in_line_rulesets(checks=[raw, "test (3.13)"])), files=files)
+        run = area(load(apply=True), fake, repo(), "rulesets")
+        written = [body for method, _, body in fake.calls if method == "PUT"]
+        self.assertEqual(len(written), 3)
+        self.assertNotIn("${{", str(written))
+        self.assertEqual(
+            [line for line in run.changes if raw in line],
+            [
+                f"Did remove {raw} from ruleset '{name}', since no job on the default branch "
+                "reports it in a run that counts for a pull request"
+                for name in ("Integration", "Preview", "Release")
+            ],
+        )
 
 
 class GhAnswers(unittest.TestCase):

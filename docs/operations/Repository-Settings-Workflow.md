@@ -217,14 +217,16 @@ The rulesets require each check the default branch's workflows report on a pull 
   `<calling job> / <job name>`, such as `baseline-checks / Secret scan`: every job of Baseline
   Checks and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency
   review in a public repository, since a personal account's private repository cannot run it. The
-  run reads each job's name from `.github` at the commit or tag the call pins, unless the calling
-  job has a matrix, whose values GitHub writes into each name in a form its docs do not give: then
-  it requires none of the call's checks and says so. Where it cannot read that file, or reads it as
-  holding no jobs, it reports an error and leaves the rulesets as they are. A shared job with a
-  matrix is required under each name it reports, worked out as for a repository's own job below. One
-  that calls a workflow in turn reports `<calling job> / <job> / <its job>` for each of that
-  workflow's jobs, which the run does not read, so it requires none of its checks and says so, as it
-  does for a shared job's matrix it cannot work out.
+  run reads each job's name from `.github` at the commit or tag the call pins. Where the
+  calling job has an expression in its name, or a matrix, it cannot name the checks. So it requires
+  none of them, and says which shared jobs' checks those are. GitHub writes a matrix's values in a
+  form its docs do not give. Where it cannot read that file, or reads it as holding no jobs, it
+  reports an error and leaves the rulesets as they are. A shared job with a matrix is required under
+  each name it reports, worked out as for a repository's own job below. One that calls a workflow in
+  turn reports
+  `<calling job> / <job> / <its job>` for each of that workflow's jobs, which the run does not read.
+  So it requires none of its checks and says so. It does the same for a shared job with an
+  expression in its name, or with a matrix it cannot work out.
 - **The repository's own `lint`, `test` and `build` jobs.** A job reports under its `name:`, or its
   ID where it has none. Where a job whose ID is `lint`, `test` or `build` reports under another
   name, such as `Lint`, the run requires none of its checks and says so. A job with a matrix reports
@@ -233,9 +235,10 @@ The rulesets require each check the default branch's workflows report on a pull 
   as `${{ matrix.check }}`, each check takes the name with the value filled in, and the run requires
   each that comes out as `lint`, `test` or `build`. Any other name gets the combination's values
   after it in brackets, such as `test (3.12, ubuntu-24.04)`. Where the run cannot name a job's
-  checks, it requires none of them and says so: for a matrix from an expression, a value other than
-  a string, number or boolean, or `include` entries where the job's name holds no matrix value,
-  since GitHub does not say which of their values it writes. A matrix job that its own `if:` skips
+  checks, it requires none of them and says so. That holds for a job that calls a workflow the run
+  does not read, a matrix from an expression, and any value but a string, number or boolean. It
+  holds for `include` entries too where the job's name holds no matrix value, since
+  GitHub does not say which of their values it writes. A matrix job that its own `if:` skips
   reports one check under its plain name, never the names a ruleset requires. So put the condition
   on its steps.
 
@@ -264,12 +267,15 @@ GitHub Actions is its source and its name is one the run gives:
   a release that renames that job.
 - **`<calling job> / <job>`, where the job is one a ruleset requires from a shared workflow the run
   reads**, such as `checks / Prose lint` once the calling job is renamed `content-checks`.
+- **Any name that holds an expression as a workflow writes it**, such as
+  `Checks on ${{ github.base_ref }} / Secret scan`. GitHub fills the expression in, so no job that
+  runs reports that name.
 
-It removes none while it cannot know part of a check's name, as above, unless that part is only the
-job after `<calling job> /` for a workflow it does not read. Where that keeps it from removing a
-check, it names the first job whose checks it cannot name. Any other check no job reports stays,
-and the run says a pull request waits on it. Of a check a ruleset takes from another app it says
-nothing, since it cannot see whether that app reports it.
+It removes only the last kind while it cannot know part of a check's name, as above. An exception is
+the job after `<calling job> /` for a workflow it does not read, which holds nothing back. Where an
+unknown part keeps it from removing a check, it names the first job whose checks it cannot name. Any
+other check no job reports stays, and the run says a pull request waits on it. Of a check a ruleset
+takes from another app it says nothing, since it cannot see whether that app reports it.
 
 After a rename, swap the name as [Branch Protection][branch-protection] sets out: in each ruleset,
 right before the pull request that brings the rename into its branch merges. Swapped sooner, it
@@ -372,8 +378,8 @@ This repository's run logs are public, so the summary and the log name a private
 | `❌ could not read CodeQL default setup, so the rulesets stay as they are`         | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                                   |
 | `⚠️ could not check … for classic branch protection (…)`                           | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                               |
 | `⚠️ … filters its pull_request trigger by …, so no ruleset requires its checks: …` | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
-| `⚠️ … whose checks the run cannot name, so no ruleset requires them: …`            | The run cannot tell how GitHub names them, as Required Checks sets out | Add the job's checks to the rulesets by hand, as its pull requests name them            |
-| `⚠️ …, so no ruleset requires it: name it after its ID, …`                         | A lint, test or build job reports under a name no ruleset requires     | Name it after its ID, or drop its `name:`, so the rulesets require it                   |
+| `⚠️ …, so the run cannot name its checks and requires none of them…: …`            | The run cannot tell how GitHub names them, as Required Checks sets out | List them by hand, as pull requests name them, and change the list with the job         |
+| `⚠️ …, so the run requires none of its checks: …`                                  | A lint, test or build job reports under a name no ruleset requires     | Do what the note says: rename the job, or list its checks in the rulesets               |
 | `⚠️ classic branch protection still holds …`                                       | A branch keeps its classic protection beside the rulesets              | Delete it where the rulesets hold the branch, as [set out above](#required-checks)      |
 | `⚠️ … applies beside the run's own on each branch both hold, …`                    | Another active ruleset holds a branch the run's own hold               | Delete it where the run's own replace it, or keep both                                  |
 | `⚠️ ruleset '…' names none of the branches or tags the run's own …`                | It has one of the run's names, but guards other branches or tags       | Rename it, as [Running It](#-running-it) says, then run again                           |

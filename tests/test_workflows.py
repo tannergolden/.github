@@ -15,6 +15,7 @@ from fake_api import (
     DEFAULT_BRANCH,
     DOT_GITHUB,
     OWNER,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -304,13 +305,88 @@ jobs:
         self.assertEqual(
             notes,
             [
-                "the job lint in .github/workflows/ci.yml reports as Lint, so no ruleset requires "
-                "it: name it after its ID, or drop its name (Branch Protection)",
+                "the job lint in .github/workflows/ci.yml reports as Lint, so the run requires "
+                "none of its checks: name it after its ID, or drop its name (Branch Protection)",
                 "the job build in .github/workflows/ci.yml reports as Build linux, Build macos, so "
-                "no ruleset requires it: name it after its ID, or drop its name (Branch "
-                "Protection)",
+                "the run requires none of its checks: name it after its ID, or drop its name "
+                "(Branch Protection)",
             ],
         )
+
+    def test_a_job_whose_checks_need_its_name_is_told_to_list_them(self):
+        # Without the name, GitHub would give each check values the run cannot work out.
+        own = """on: [pull_request]
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [linux]
+        include: [{os: macos}]
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(found, [])
+        self.assertEqual(
+            notes,
+            [
+                "the job test in .github/workflows/ci.yml reports as Test (linux), Test (macos), "
+                "so the run requires none of its checks: list its checks in the rulesets by hand, "
+                "as pull requests name them (Branch Protection)"
+            ],
+        )
+
+    def test_a_lint_test_or_build_job_that_calls_a_workflow_gets_a_note(self):
+        # Its check reports as `test / <inner job>`, so the rulesets come out without it. A filter
+        # is not what leaves it out, so a filtered workflow's gets the note too.
+        def caller(on, *jobs):
+            return f"on: {on}\njobs:\n" + "".join(
+                f"  {key}:\n    name: {name}\n    uses: ./.github/workflows/suite.yml\n"
+                for key, name in jobs
+            )
+
+        for on, jobs, noted in (
+            ("[pull_request]", [("test", "test"), ("deploy", "deploy")], ["test"]),
+            ("[pull_request]", [("checks", "lint"), ("deploy", "deploy")], ["checks"]),
+            ("{pull_request: {paths: [src/**]}}", [("build", "Build it")], ["build"]),
+            ("[push]", [("test", "test")], []),
+        ):
+            with self.subTest(on=on, jobs=jobs):
+                found, notes = self.checks(files(ci=caller(on, *jobs)))
+                self.assertEqual(found, [])
+                self.assertEqual(
+                    [note for note in notes if "filters" not in note],
+                    [
+                        f"the job {key} in .github/workflows/ci.yml calls a workflow, {UNNAMED}"
+                        for key in noted
+                    ],
+                )
+        found, notes = self.checks(files(ci=caller("[pull_request]", ("test", "x"))), public=False)
+        self.assertEqual((found, notes), ([], [f"a job calls a workflow, {UNNAMED}"]))
+
+    def test_a_calling_job_named_by_an_expression_is_left_out_with_one_note(self):
+        # GitHub fills the expression in, so no job that runs reports under the name as written.
+        for key, name in (("checks", "Checks on"), ("test", "Test")):
+            workflow = (
+                f"on: [pull_request]\njobs:\n  {key}:\n"
+                f"    name: {name} ${{{{ github.base_ref }}}}\n"
+                f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
+            )
+            with self.subTest(key=key):
+                self.assertEqual(
+                    self.checks(files(ci=workflow)),
+                    (
+                        [],
+                        [
+                            f"the job {key} in .github/workflows/ci.yml has an expression in its "
+                            "name, "
+                            + UNNAMED.replace(
+                                "them: list", "them (Gitleaks): give it a plain name, or list"
+                            )
+                        ],
+                    ),
+                )
 
     def test_a_job_named_by_a_matrix_value_needs_no_note_where_none_is_lint_test_or_build(self):
         # Only a job whose ID is lint, test or build is meant to report as one.
@@ -340,11 +416,7 @@ jobs:
                 self.assertEqual(found, [])
                 self.assertEqual(
                     notes,
-                    [
-                        "the job test in .github/workflows/ci.yml has a matrix whose checks the "
-                        "run cannot name, so no ruleset requires them: add them to the rulesets "
-                        "by hand (Branch Protection)"
-                    ],
+                    [f"the job test in .github/workflows/ci.yml has a matrix, {UNNAMED}"],
                 )
 
     def test_a_shared_workflow_called_with_a_matrix_is_left_out_with_a_note(self):
@@ -362,9 +434,8 @@ jobs:
                     (
                         [],
                         [
-                            "the job baseline-checks in .github/workflows/secret.yml has a matrix "
-                            "whose checks the run cannot name, so no ruleset requires them: add "
-                            "them to the rulesets by hand (Branch Protection)"
+                            "the job baseline-checks in .github/workflows/secret.yml has a "
+                            f"matrix, {UNNAMED.replace('them:', 'them (Gitleaks):')}"
                         ],
                     ),
                 )
@@ -372,10 +443,7 @@ jobs:
                     self.checks(files(secret=workflow), public=False),
                     (
                         [],
-                        [
-                            "a job has a matrix whose checks the run cannot name, so no ruleset "
-                            "requires them: add them to the rulesets by hand (Branch Protection)"
-                        ],
+                        [f"a job has a matrix, {UNNAMED.replace('them:', 'them (1 check):')}"],
                     ),
                 )
 

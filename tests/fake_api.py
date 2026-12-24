@@ -318,6 +318,12 @@ STALE = (
     "other app reports it (Branch Protection)"
 )
 
+# What the run says of a job whose checks it cannot name, after the job and why.
+UNNAMED = (
+    "so the run cannot name its checks and requires none of them: list them in the rulesets by "
+    "hand, as pull requests name them (Branch Protection)"
+)
+
 # What the run says to do about classic branch protection, after the branches it holds.
 CLASSIC = (
     "once an apply has made the rulesets, move any demand of the repository's own into them and "
