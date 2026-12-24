@@ -17,8 +17,8 @@ on:
 permissions: {}
 
 concurrency:
-  # One group per commit, so every commit that lands is checked, and none is cancelled.
-  group: ${{ github.workflow }}-${{ github.sha }}
+  # Each run gets a group of its own, so every commit that lands is checked, and none is cancelled.
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
