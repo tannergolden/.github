@@ -794,6 +794,32 @@ class ThisRepository(unittest.TestCase):
                     self.assertIsNotNone(found)
                     self.assertTrue(found["checks"])
 
+    def test_each_output_a_workflow_declares_is_written_by_the_step_it_names(self):
+        # The check compares outputs by name, so one that names a key no step writes would reach
+        # each caller empty, and nothing else would say so.
+        def one(pattern, value):
+            found = re.fullmatch(r"\$\{\{ " + pattern + r" \}\}", value)
+            self.assertIsNotNone(found, value)
+            return found.groups()
+
+        for path in sorted((ROOT / ".github" / "workflows").glob("[!.]*.yml")):
+            doc = wi.parse(path.read_text(encoding="utf-8"))
+            for name, spec in (doc["on"]["workflow_call"].get("outputs") or {}).items():
+                with self.subTest(workflow=path.name, output=name):
+                    job_id, output = one(r"jobs\.([\w-]+)\.outputs\.([\w-]+)", spec["value"])
+                    job = doc["jobs"][job_id]
+                    step_id, key = one(
+                        r"steps\.([\w-]+)\.outputs\.([\w-]+)", job["outputs"][output]
+                    )
+                    run = next(s["run"] for s in job["steps"] if s.get("id") == step_id)
+                    if script := re.fullmatch(
+                        r"python3 -I \S+/(\.github/scripts/\S+)", run.strip()
+                    ):
+                        run = (ROOT / script[1]).read_text(encoding="utf-8")
+                    # The write itself, in the shell, in Python, or in the script's outputs.
+                    written = rf'(?:echo |write\(f?)"{re.escape(key)}=|^ +"{re.escape(key)}": '
+                    self.assertTrue(re.search(written, run, re.M), f"nothing writes {key}")
+
     def test_check_jobs_reads_as_the_settings_script_holds_it(self):
         text = (ROOT / wi.SETTINGS).read_text(encoding="utf-8")
         self.assertEqual(wi.check_jobs(text), load().CHECK_JOBS)
