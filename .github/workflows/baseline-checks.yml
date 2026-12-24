@@ -983,7 +983,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""
@@ -1157,7 +1157,7 @@ jobs:
 
           def text(value):
               """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def cell(value):
               """Code going into a table cell: a pipe would end the cell, even inside a code span."""

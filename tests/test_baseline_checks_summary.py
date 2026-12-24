@@ -1494,7 +1494,7 @@ class WorkflowLint(unittest.TestCase):
             runs["ZIZMOR"].log,
         )
         self.assertIn(
-            f"| {SHOWN_CELL} | 1 | `template-injection` (high) | a flaw: x\\]\\(https://evil\\.example"
+            f"| {SHOWN_CELL} | 1 | `template-injection` (high) | a flaw: x\\]\\(https\\://evil\\.example"
             "\\)\\|\\<img src=x\\>\\@someone\\` |",
             summary,
         )
@@ -1922,7 +1922,7 @@ class RepositoryHygiene(unittest.TestCase):
         result = self.check(REF_NAME=HOSTILE, REQUIRED=f"README.md\n{HOSTILE}")
         self.assertIn(f"on {SHOWN} against the Repository Hygiene rules.", result.summary)
         self.assertIn(f"- **Required at the root:** `README.md`, {SHOWN}\n", result.summary)
-        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https://evil\\.example\\)", result.summary)
+        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https\\://evil\\.example\\)", result.summary)
         tracked = "`` node_modules/x](evil.example)\\|<img src=x>@someone` ``"
         self.assertIn(f"| {tracked} |  |", result.summary)
         # Only ever inside a code span, which renders no link, tag or mention.
