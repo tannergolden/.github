@@ -1791,8 +1791,9 @@ class Entry(unittest.TestCase):
                     if args[-1] == "repos/{REPO}":
                         print(json.dumps([{{"default_branch": "Development"}}]))
                     elif args[1] == "graphql":
-                        print(json.dumps({{"data": {{"repository": {{"discussions": {{
-                            "pageInfo": {{"hasNextPage": False}}, "nodes": []}}}}}}}}))
+                        print(json.dumps({{"data": {{"repository": {{
+                            "id": "R_1", "discussionCategories": {{"nodes": []}}, "discussions": {{
+                                "pageInfo": {{"hasNextPage": False}}, "nodes": []}}}}}}}}))
                     """
                 )
             )
@@ -1816,10 +1817,11 @@ class Entry(unittest.TestCase):
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
-            args, data = calls[0]
+            # The run reads the real clock: on days 1 to 7 the monthly summary calls GitHub first.
+            args, data = calls[-1]
             self.assertEqual(args[:3], ["api", "graphql", "--input"])
             self.assertIn("states: [OPEN]", json.loads(data)["query"])
-            self.assertIn("### ➖ Discussion posts: nothing to post or close", summary.read_text())
+            self.assertIn("so there is nothing to close.", summary.read_text())
 
     def test_a_failed_gh_call_fails_the_run_with_its_error(self):
         with tempfile.TemporaryDirectory() as folder:
