@@ -365,7 +365,7 @@ file: its inputs, outputs, jobs with their permissions, and the calling job to c
    from `CHECK_JOBS`:
 
    ```bash
-   cd tests && python3 -m unittest test_docs
+   python3 -m unittest discover --start-directory tests --pattern 'test_docs.py'
    ```
 
 ---

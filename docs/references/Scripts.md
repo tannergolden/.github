@@ -23,11 +23,12 @@ _Each script runs at the commit of the workflow that runs it._
 
 ## 💡 How The Scripts Run
 
-The scripts in [`.github/scripts`](../../.github/scripts) hold the logic of the workflows that need
-more than a few lines of shell. This page is for anyone who changes one, or meets one in a run's
-log. Each is one Python file that imports only the standard library. The scripts reach GitHub
-through `gh` and the repository through `git`, and read YAML with mikefarah's `yq`, the Go one
-GitHub's runners carry.
+The scripts in [`.github/scripts`](../../.github/scripts) hold the logic of Discussion Posts, the
+release check, the version note, the Settings workflow and the breaking-change check. Every other
+job holds its logic in its own steps. This page is for anyone who changes a script, or meets one in
+a run's log. Each is one Python file that imports only the standard library. The scripts reach
+GitHub through `gh` and the repository through `git`, and read YAML with mikefarah's `yq`, the Go
+one GitHub's runners carry.
 
 - **A step runs each script with `python3 -I`, and passes every value through `env:`**, as
   [The Universal Rules][universal-rules] require. So a script reads environment variables and takes
@@ -115,10 +116,10 @@ is mikefarah's, the Go one, so install that: the one pip installs is kislyuk's, 
 Run every command from the root of a clone, with the tools the README names under
 [Checks](../../README.md#-checks) on your `PATH`.
 
-1. Run a script's tests, by the module names in the table above:
+1. Run a script's tests, by the file names in the table above:
 
    ```bash
-   cd tests && python3 -m unittest test_release_version
+   python3 -m unittest discover --start-directory tests --pattern 'test_release_version.py'
    ```
 
 2. Run every test, as the `test` job does:
@@ -137,13 +138,15 @@ Run every command from the root of a clone, with the tools the README names unde
 4. Run the settings script only with a token of your own in `GH_TOKEN`, with the access
    [The Token](../operations/Repository-Settings-Workflow.md#-the-token) lists. Leave `APPLY`
    unset, and the run reports what differs and changes nothing. It reads the `repositories` input
-   from the event file `GITHUB_EVENT_PATH` names, and covers every repository without one:
+   from the event file `GITHUB_EVENT_PATH` names, and covers every repository without one. The
+   report goes to the file `GITHUB_STEP_SUMMARY` names, which the last command prints:
 
    ```bash
-   event="$(mktemp)"
+   event="$(mktemp)" summary="$(mktemp)"
    echo '{"inputs": {"repositories": "<repository>"}}' > "$event"
    OWNER=<owner> DOT_GITHUB_REPOSITORY=<owner>/.github GITHUB_EVENT_PATH="$event" \
-     python3 -I .github/scripts/repository-settings.py
+     GITHUB_STEP_SUMMARY="$summary" python3 -I .github/scripts/repository-settings.py
+   cat "$summary"
    ```
 
 `discussion-posts.py` and `release-version.py` have no mode that only reports, and work on the
