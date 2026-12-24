@@ -253,8 +253,9 @@ This repository's run logs are public, so the summary and the log name a private
 - **Its lines count what they would name.** Where a public repository's line names a workflow file,
   branches, checks or the outside actions and reusable workflows it allows, a private repository's
   says `a workflow`, `2 branches`, `1 check` or `2 outside actions`.
-- **Its number stands in for its name** wherever a note or an error holds it, alone or as
-  `owner/name`, as GitHub's answers sometimes do.
+- **Its number stands in for its name** wherever GitHub's words in a note or an error hold it, alone
+  or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since it
+  can hold a file's or a branch's name.
 - **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
   value wherever it appears, even inside other words, so a short name masked alone would leave gaps
   all through the log that show what it is.

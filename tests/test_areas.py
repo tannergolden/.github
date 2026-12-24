@@ -106,6 +106,19 @@ class Applying(unittest.TestCase):
         )
         self.assertEqual(m.message({"documentation_url": "u"}), '{"documentation_url": "u"}')
 
+    def test_a_reason_of_several_lines_comes_on_one(self):
+        # The log would run a line of it that starts with :: as a workflow command, and an
+        # annotation ends at the first line.
+        m = load()
+        for data, said in (
+            (
+                {"message": "Invalid request.\n\nInvalid property /rules/0."},
+                "Invalid request. Invalid property /rules/0.",
+            ),
+            ("<!DOCTYPE html>\n::warning::Unicorn\n", "<!DOCTYPE html> ::warning::Unicorn"),
+        ):
+            self.assertEqual(m.message(data), said)
+
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
         run = m.Repository(Fake(), repo(), "x")
@@ -1029,6 +1042,81 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.notes,
             ["could not read the workflow token's permissions: 403 private repository 3 is locked"],
+        )
+
+    def test_a_name_that_is_a_common_word_leaves_the_script_s_own_words_whole(self):
+        # Anyone can read the script, so a gap in one of its sentences would show the name.
+        for name, said in (
+            ("projects", "the token cannot see the projects the account owns"),
+            ("workflow", "no workflow on the default branch reports a required check"),
+        ):
+            with self.subTest(name=name):
+                data = repo(public=False, full_name=f"{OWNER}/{name}", name=name, has_projects=True)
+                run = self.m.Repository(Fake(), data, "private repository 3")
+                run.features_and_merging()
+                run.rulesets()
+                self.assertTrue(any(said in note for note in run.notes), run.notes)
+
+    def test_a_name_among_the_words_the_script_adds_to_an_error_is_not_cleaned_there(self):
+        for name, error, shown in (
+            ("address", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
+            ("GitHub", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
+            ("https", 'Get "https://api.github.com/x', "Get an address on GitHub"),
+            ("listing", "listing failed with 502: no listing", "listing failed with 502: no {}"),
+            # Only as whole words, so not where a longer name ends in one.
+            ("my-listing", "my-listing failed with 5", "{} failed with 5"),
+            ("graphql", "GraphQL failed with 502: Bad", "GraphQL failed with 502: Bad"),
+            ("response", "gh failed with no response", "gh failed with no response"),
+            # GitHub's own words lose it before an address as after one.
+            ("x", 'x: "https://api.github.com/x": x', "{}: an address on GitHub: {}"),
+        ):
+            with self.subTest(name=name):
+                data = repo(public=False, full_name=f"{OWNER}/{name}", name=name)
+                run = self.m.Repository(Fake(), data, "private repository 3")
+                self.assertEqual(run.redact(error), shown.replace("{}", "private repository 3"))
+
+    def test_a_call_with_no_answer_shows_no_file_or_branch_name(self):
+        # gh quotes the call's whole address where the connection drops. The default branch's name
+        # is in each address that reads its workflows.
+        workflow = ".github/workflows/deploy-to-staging.yml"
+        listed = [{"type": "file", "name": "deploy-to-staging.yml", "path": workflow}]
+        for dropped, area_name in (
+            ("contents/.github/workflows?ref=payroll", "actions"),
+            (f"contents/{workflow}?ref=payroll", "actions"),
+            ("branches/feature%2Fpayroll/protection", "rulesets"),
+        ):
+            with self.subTest(dropped=dropped):
+                routes = base_routes()
+                routes["branches"] = (200, [{"name": "feature/payroll"}])
+                if area_name == "actions":
+                    routes["contents/.github/workflows"] = (200, listed)
+                run = self.private(routes)
+                run.repo["default_branch"] = "payroll"
+                get = run.api.get
+
+                def drop(path, accept=None, get=get, dropped=dropped):
+                    if path.endswith(dropped):
+                        raise RuntimeError(f'Get "https://api.github.com/{path}": unexpected EOF')
+                    return get(path, accept)
+
+                run.api.get = drop
+                run.run()
+                shown = "\n".join(run.changes + run.notes + run.errors)
+                self.assertIn("Get an address on GitHub: unexpected EOF", shown)
+                for name in ("payroll", "staging", "Quince", "github.com"):
+                    self.assertNotIn(name, shown)
+
+    @needs_yq
+    def test_a_workflow_file_is_read_by_its_name_in_quotes(self):
+        # gh refuses an address with a % of its own, on every run.
+        name = "100%.yml"
+        fake = Fake(files={f"{OWNER}/x/.github/workflows/{name}@{DEFAULT_BRANCH}": "on: push\n"})
+        run = area(self.m, fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        read = [path for _, path, _ in fake.calls if path.split("?")[0].endswith(".yml")]
+        self.assertEqual(
+            read,
+            [f"repos/{OWNER}/x/contents/.github/workflows/100%25.yml?ref={DEFAULT_BRANCH}"],
         )
 
     def test_only_its_name_as_a_whole_word_is_replaced(self):

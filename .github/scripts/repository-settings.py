@@ -9,12 +9,12 @@ except Release tags, instead. Run by the Settings workflow.
 Private repositories are named in the log and the summary only by a number, since the logs are
 public. A private repository's notes count the workflows, branches and checks they mean rather
 than name them, the change that allows its actions counts the outside ones its workflows use, and
-its number takes the place of its name wherever a note or an error repeats it. Its full name,
-owner/name, is also masked. Its name alone is not: the runner hides a masked value wherever it
-appears, even inside other words, so a short name masked alone would leave gaps across the whole
-log that show what it is. The repositories input comes from the event file, not the step's env:
-block, which the runner prints before anything is masked, and a private repository named there by
-its own name stops the run.
+its number takes the place of its name wherever GitHub's words in a note or an error repeat it. Its
+full name, owner/name, is also masked. Its name alone is not: the runner hides a masked value
+wherever it appears, even inside other words, so a short name masked alone would leave gaps across
+the whole log that show what it is. The repositories input comes from the event file, not the
+step's env: block, which the runner prints before anything is masked, and a private repository named
+there by its own name stops the run.
 """
 
 import base64
@@ -463,11 +463,19 @@ class Api:
         return data["data"]
 
 
+# What redact() leaves whole, or puts in place, in an error: the script's own words before GitHub's,
+# and the address gh quotes where a call got no answer, whose path can name a file or a branch.
+KEPT_WORDS = re.compile(
+    r'(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response)|"https?://[^"]*"?'
+)
+
+
 def message(data):
     """GitHub's reason for an answer, with the detail a 422 gives under 'errors' beside its bare
-    'Validation Failed'."""
+    'Validation Failed'. It comes on one line: the log would run a line of it that starts with :: as
+    a workflow command."""
     if not isinstance(data, dict):
-        return str(data)[:300]
+        return " ".join(str(data).split())[:300]
     details = []
     for error in data.get("errors") or []:
         if isinstance(error, dict):
@@ -481,7 +489,7 @@ def message(data):
     text = data.get("message") or ""
     if details:
         text = f"{text}: {'; '.join(details)}" if text else "; ".join(details)
-    return (text or json.dumps(data))[:300]
+    return " ".join((text or json.dumps(data)).split())[:300]
 
 
 class Repository:
@@ -527,20 +535,29 @@ class Repository:
         if status in ok:
             self.changes.append(f"Did {what}")
             return True
-        self.error(f"{what}: {status} {message(data)}")
+        self.error(f"{what}: {status} {self.redact(message(data))}")
         return False
 
     def note(self, text):
-        self.notes.append(self.redact(text))
+        self.notes.append(text)
 
     def error(self, text):
-        self.errors.append(self.redact(text))
+        self.errors.append(text)
 
     def redact(self, text):
-        """TEXT as the public log may show it. In a private repository, its label stands in for
-        its name wherever GitHub's answer or an error repeats it. Only the name as a whole word is
-        replaced, so a longer word that holds it stays as it is."""
-        return text if self.public else self.own_name.sub(lambda _: self.label, text)
+        """TEXT, GitHub's own words, as the public log may show them. In a private repository, its
+        label stands in for its name. Only the name as a whole word is replaced, so a longer word
+        that holds it stays as it is. The script's own words, KEPT_WORDS among them, are never
+        cleaned: anyone can read them, so a gap in one would give away a name that is a common
+        word."""
+        if self.public:
+            return text
+        shown, start = "", 0
+        for kept in KEPT_WORDS.finditer(text):
+            shown += self.own_name.sub(lambda _: self.label, text[start : kept.start()])
+            shown += kept[1] or "an address on GitHub"
+            start = kept.end()
+        return shown + self.own_name.sub(lambda _: self.label, text[start:])
 
     def named(self, names, one, many):
         """NAMES joined for a public repository. A private repository's branch, check and outside
@@ -581,7 +598,7 @@ class Repository:
         if status != 200 or not isinstance(listing, list):
             self.error(
                 f"could not read the default branch's workflows, {unread}: {status} "
-                f"{message(listing)}"
+                f"{self.redact(message(listing))}"
             )
             return None
         found = []
@@ -590,15 +607,17 @@ class Repository:
                 # A private repository's workflow files are its own, so its error names none.
                 workflow = item["path"] if self.public else "a workflow"
                 try:
-                    parsed = read_yaml(self.api, f"{self.path}/contents/{item['path']}?ref={ref}")
+                    path = urllib.parse.quote(item["path"])
+                    parsed = read_yaml(self.api, f"{self.path}/contents/{path}?ref={ref}")
                 except RuntimeError as error:
                     self.error(
-                        f"could not read {workflow} on the default branch, {unread}: {error}"
+                        f"could not read {workflow} on the default branch, {unread}: "
+                        f"{self.redact(str(error))}"
                     )
                     return None
                 except ValueError as error:
                     # yq's error can quote the file, so a private repository's leaves it out.
-                    detail = f": {error}" if self.public else ""
+                    detail = f": {self.redact(str(error))}" if self.public else ""
                     self.error(f"could not read {workflow} on the default branch, {unread}{detail}")
                     return None
                 if isinstance(parsed, dict):
@@ -720,7 +739,10 @@ class Repository:
             )["repository"]
             linked = data["projectsV2"]["totalCount"] > 0
         except (RuntimeError, KeyError, TypeError) as error:
-            self.note(f"could not count its projects, so the setting stays as it is: {error}")
+            self.note(
+                "could not count its projects, so the setting stays as it is: "
+                f"{self.redact(str(error))}"
+            )
         else:
             # Every repository here is a personal account's, and a fine-grained token cannot see the
             # projects such an account owns, so a count of 0 can leave out a linked project. Only a
@@ -794,7 +816,7 @@ class Repository:
             )
             self.changes.append(f"Did {what}")
         except RuntimeError as error:
-            self.error(f"{what}: {error}")
+            self.error(f"{what}: {self.redact(str(error))}")
 
     def issue_creation(self):
         # Only collaborators open issues, unless the owner opened them to everyone by hand.
@@ -807,7 +829,10 @@ class Repository:
                 name=name,
             )
         except RuntimeError as error:
-            self.note(f"could not read who may open issues, so it stays as it is: {error}")
+            self.note(
+                "could not read who may open issues, so it stays as it is: "
+                f"{self.redact(str(error))}"
+            )
             return
         policy = data["repository"]["issueCreationPolicy"]
         if policy == "COLLABORATORS_ONLY" or (policy == "ALL" and self.keep_open("issues")):
@@ -826,7 +851,7 @@ class Repository:
             )
             self.changes.append(f"Did {what}")
         except RuntimeError as error:
-            self.error(f"{what}: {error}")
+            self.error(f"{what}: {self.redact(str(error))}")
 
     def security(self):
         toggles = [
@@ -876,7 +901,9 @@ class Repository:
             return
         status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
         if status != 200:
-            self.note(f"could not read CodeQL default setup: {status} {message(setup)}")
+            self.note(
+                f"could not read CodeQL default setup: {status} {self.redact(message(setup))}"
+            )
             return
         configured = setup.get("state") == "configured"
         advanced = self.advanced_codeql()
@@ -909,7 +936,9 @@ class Repository:
     def actions(self):
         status, perms = self.api.get(f"{self.path}/actions/permissions")
         if status != 200:
-            self.error(f"could not read the Actions permissions: {status} {message(perms)}")
+            self.error(
+                f"could not read the Actions permissions: {status} {self.redact(message(perms))}"
+            )
             return
         want = {
             "enabled": True,
@@ -940,7 +969,10 @@ class Repository:
             "can_approve_pull_request_reviews": False,
         }
         if status != 200:
-            self.note(f"could not read the workflow token's permissions: {status} {message(flow)}")
+            self.note(
+                f"could not read the workflow token's permissions: {status} "
+                f"{self.redact(message(flow))}"
+            )
         elif any(flow.get(k) != v for k, v in want.items()):
             self.change(
                 "give the workflow token read access, never opening or approving pull requests",
@@ -954,7 +986,8 @@ class Repository:
             want = {"approval_policy": "all_external_contributors"}
             if status != 200:
                 self.note(
-                    f"could not read who needs approval to run workflows: {status} {message(fork)}"
+                    f"could not read who needs approval to run workflows: {status} "
+                    f"{self.redact(message(fork))}"
                 )
             elif fork.get("approval_policy") != want["approval_policy"]:
                 self.change(
@@ -971,7 +1004,7 @@ class Repository:
         path = f"{self.path}/actions/permissions/artifact-and-log-retention"
         status, have = self.api.get(path)
         if status != 200:
-            self.note(f"could not read the retention window: {status} {message(have)}")
+            self.note(f"could not read the retention window: {status} {self.redact(message(have))}")
         elif have.get("days") != RETENTION_DAYS:
             self.change(
                 "keep checks, runs, statuses, artifacts and logs for GitHub's default "
@@ -991,7 +1024,7 @@ class Repository:
             # Writing now would replace the patterns already set with only the computed ones.
             self.error(
                 f"could not read the allowed actions, so they stay as they are: {status} "
-                f"{message(have)}"
+                f"{self.redact(message(have))}"
             )
             return
         patterns = set(have.get("patterns_allowed") or [])
@@ -1050,7 +1083,7 @@ class Repository:
             if status != 200:
                 self.note(
                     f"could not read the Actions policies, so pull_request_target was not checked: "
-                    f"{status} {message(data)}"
+                    f"{status} {self.redact(message(data))}"
                 )
                 return
             batch = data if isinstance(data, list) else (data or {}).get("policies", [])
@@ -1072,7 +1105,7 @@ class Repository:
         try:
             have = {label["name"].lower(): label for label in self.api.pages(f"{self.path}/labels")}
         except RuntimeError as error:
-            self.error(f"could not read the labels: {error}")
+            self.error(f"could not read the labels: {self.redact(str(error))}")
             return
         for name, color, description in LABELS:
             label = have.get(name.lower())
@@ -1115,14 +1148,15 @@ class Repository:
             if status in (403, 404):
                 self.reviews_unknown = True
                 self.note(
-                    f"could not count maintainers ({status} {message(data)}), so a ruleset the run "
-                    "creates gets one maintainer's reviews and the existing ones keep theirs"
+                    f"could not count maintainers ({status} {self.redact(message(data))}), so a "
+                    "ruleset the run creates gets one maintainer's reviews and the existing ones "
+                    "keep theirs"
                 )
                 return 1
             if status != 200 or not isinstance(data, list):
                 self.error(
                     "could not count maintainers, so the rulesets stay as they are: "
-                    f"{status} {message(data)}"
+                    f"{status} {self.redact(message(data))}"
                 )
                 return None
             people += data
@@ -1240,7 +1274,7 @@ class Repository:
                     try:
                         hub_wf = read_yaml(self.api, source)
                     except (RuntimeError, ValueError) as error:
-                        self.error(f"{unread}: {error}")
+                        self.error(f"{unread}: {self.redact(str(error))}")
                         return None
                     hub_jobs = hub_wf.get("jobs") if isinstance(hub_wf, dict) else None
                     if not isinstance(hub_jobs, dict) or not hub_jobs:
@@ -1323,13 +1357,14 @@ class Repository:
         if status == 403 and not self.public:
             # GitHub Free gives a personal account's private repository no rulesets.
             self.note(
-                f"could not read rulesets ({status} {message(listed)}); a private repository needs "
-                "GitHub Pro for them, and follows Branch Protection without enforcement"
+                f"could not read rulesets ({status} {self.redact(message(listed))}); a private "
+                "repository needs GitHub Pro for them, and follows Branch Protection without "
+                "enforcement"
             )
             return
         unread = "could not read rulesets, so they stay as they are"
         if status != 200 or not isinstance(listed, list):
-            self.error(f"{unread}: {status} {message(listed)}")
+            self.error(f"{unread}: {status} {self.redact(message(listed))}")
             return
         existing = {}
         for item in listed:
@@ -1339,7 +1374,7 @@ class Repository:
             elif status != 404:  # a 404 is one deleted since the list, so missing
                 # A private repository's own rulesets are its own, so its error names none.
                 which = f"'{item.get('name')}'" if self.public else "one of them"
-                self.error(f"{unread}: {status} {message(full)} for {which}")
+                self.error(f"{unread}: {status} {self.redact(message(full))} for {which}")
                 return
         # GitHub lists a branch a ruleset covers as protected too, so ask each one for its classic
         # protection, which answers 404 where only rulesets hold it. Nothing is written from these
@@ -1347,7 +1382,8 @@ class Repository:
         status, protected = self.api.get(f"{self.path}/branches?protected=true&per_page=100")
         if status != 200 or not isinstance(protected, list):
             self.note(
-                f"could not check for classic branch protection ({status} {message(protected)})"
+                f"could not check for classic branch protection ({status} "
+                f"{self.redact(message(protected))})"
             )
             protected = []
         classic, unchecked, answer = [], [], None
@@ -1358,7 +1394,7 @@ class Repository:
                 classic.append(branch["name"])
             elif held != 404:
                 unchecked.append(branch["name"])
-                answer = answer or f"{held} {message(data)}"
+                answer = answer or f"{held} {self.redact(message(data))}"
         if classic:
             self.note(
                 "classic branch protection still holds "
@@ -1487,7 +1523,7 @@ class Repository:
         tags stays, so set_up_before() still finds a ruleset of the run's."""
         status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
         if status != 200:
-            self.error(f"could not read rulesets: {status} {message(listed)}")
+            self.error(f"could not read rulesets: {status} {self.redact(message(listed))}")
             return
         ours = {r["name"] for r in desired_rulesets([], 1, False)} - {SET_UP_MARKER}
         for item in listed:
@@ -1515,7 +1551,7 @@ class Repository:
             # scanning.
             self.error(
                 "could not read CodeQL default setup, so the rulesets stay as they are: "
-                f"{status} {message(setup)}"
+                f"{status} {self.redact(message(setup))}"
             )
             return None
         if setup.get("state") == "configured" and setup.get("languages"):
@@ -1542,7 +1578,7 @@ class Repository:
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest
-                self.error(f"{area.__name__}: {error}")
+                self.error(f"{area.__name__}: {self.redact(str(error))}")
 
 
 # A matrix value in a job's name, which GitHub fills in for each combination of the matrix.
@@ -2029,7 +2065,7 @@ def main():
             try:
                 run.remove_rulesets()
             except Exception as error:  # one repository failing never stops the rest
-                run.error(f"remove_rulesets: {error}")
+                run.error(f"remove_rulesets: {run.redact(str(error))}")
         else:
             run.run()
         out.write(f"### {name}\n\n")

@@ -544,7 +544,8 @@ class Fake:
         )
         if rest.startswith("contents/"):
             repository = "/".join(plain.split("/")[1:3])
-            found = self._contents(repository, rest[len("contents/") :], query)
+            wanted = urllib.parse.unquote(rest[len("contents/") :])
+            found = self._contents(repository, wanted, query)
             if found:
                 return found
         if rest.startswith("rulesets/"):
