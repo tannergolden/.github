@@ -76,10 +76,15 @@ environment allows, so no pull request's run can read it.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
    is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
-4. Read the run's summary. A `Would remove` line names required checks applying would take out of
-   a ruleset, since no job reports them in a run that counts for a pull request, as
-   [Required Checks](#required-checks) sets out. When the summary says what you expect, run it
-   again with **Apply the settings**.
+4. Read the run's summary. Under a ruleset, a `Would set in ruleset …` line says which checks
+   applying would start to require there. For an existing ruleset it also gives each part that would
+   change, such as its branches or its number of approvals. In a repository set up earlier,
+   `do_not_enforce_on_create` turns true once, so that a branch can be created before its checks can
+   report. No such line follows a created Experimental or Release tags ruleset, which requires no
+   check, or an update that only takes rules out. A `Would remove` line names the required
+   checks that applying the settings would take out of a ruleset, since no job reports them in a run
+   that counts for a pull request, as [Required Checks](#required-checks) sets out. When the summary
+   says what you expect, run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                        | Reads             | Changes                                                              |

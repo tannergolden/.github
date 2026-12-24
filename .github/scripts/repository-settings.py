@@ -1581,12 +1581,13 @@ class Repository:
                         "pull "
                         "requests here makes Verified commits (Branch Protection)"
                     )
-                self.change(
+                if self.change(
                     f"create ruleset '{want['name']}'",
                     "POST",
                     f"{self.path}/rulesets",
                     want,
-                )
+                ):
+                    self.set_in(want["name"], {**want, "rules": []}, want, new=True)
                 continue
             # An apply removes each check the run could have set that no job reports any more,
             # once it can name every check a job reports.
@@ -1647,6 +1648,8 @@ class Repository:
                     f"{self.path}/rulesets/{have['id']}",
                     merged,
                 )
+                if updated:
+                    self.set_in(want["name"], kept, merged)
                 if updated and drop:
                     # The update removes them, so a line names them, or counts a private
                     # repository's, which are its own.
@@ -1657,6 +1660,46 @@ class Repository:
                         + ("it" if len(drop) == 1 else "them")
                         + " in a run that counts for a pull request"
                     )
+
+    def set_in(self, name, have, merged, new=False):
+        """Add a line for what a write sets in the ruleset NAME, a phrase for each part normalize()
+        compares: only the checks of a NEW ruleset, whose other parts Branch Protection gives. A
+        private repository's checks and branches are its own, so its line counts them. A rule or
+        check the write removes has a line of its own."""
+        old, now = normalize(have), normalize(merged)
+        said = [
+            f"{part} {b}, not {a}"
+            for part, a, b in zip(("target", "enforcement"), old, now, strict=False)
+            if a != b
+        ]
+        ref = ("tag", "tags") if merged["target"] == "tag" else ("branch", "branches")
+        for part, a, b in zip(("targets", "excludes"), old[2:], now[2:], strict=False):
+            for sign, refs in (("no longer ", set(a) - set(b)), ("also ", set(b) - set(a))):
+                if refs:
+                    said.append(f"{sign}{part} {self.named(sorted(refs), *ref)}")
+        if more := set(now[4]) - set(old[4]):
+            said.append(f"adds {len(more)} to the bypass list")
+        if less := set(old[4]) - set(now[4]):
+            said.append(f"takes {len(less)} off the bypass list")
+        held, wanted = ({k: json.loads(v) for k, v in rules} for rules in (old[5], now[5]))
+        for kind, params in wanted.items():
+            was = held.get(kind) or {}
+            checks, had = (dict(p.pop("required_status_checks", [])) for p in (params, was))
+            if added := [c for c in checks if c not in had]:
+                said.append(f"requires {self.named(added, 'check', 'checks')}")
+            if tied := [c for c in checks if c in had and checks[c] != had[c]]:
+                said.append(f"takes {self.named(tied, 'check', 'checks')} from GitHub Actions only")
+            if kind in held:
+                said += [
+                    f"{k} {json.dumps(v)}, not {json.dumps(was.get(k))}"
+                    for k, v in params.items()
+                    if was.get(k) != v
+                ]
+            elif not new:
+                said.append(f"adds {kind}")
+        if said:
+            did = "Did" if APPLY else "Would"
+            self.changes.append(f"{did} set in ruleset '{name}': {'; '.join(said)}")
 
     def remove_rulesets(self):
         """Delete the rulesets the run creates, by name, and leave a repository's own ones, with a

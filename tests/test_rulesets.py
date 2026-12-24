@@ -112,13 +112,26 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
         fake = Fake(routes_with(in_line_rulesets(("lint",))), files=files)
         self.assertEqual(area(m, fake, repo(), "rulesets").changes, [])
         wanted = by_name(branch_protection(("lint",)))["Integration"]
-        for edit in (branches, check_from_any_app, scanning_threshold, target):
+        tool = '[{"alerts_threshold": "none", "security_alerts_threshold": "%s", "tool": "CodeQL"}]'
+        high, medium = tool % "high_or_higher", tool % "medium_or_higher"
+        for edit, said in (
+            (branches, "also targets refs/heads/Experimental"),
+            (check_from_any_app, "takes lint from GitHub Actions only"),
+            (scanning_threshold, f"code_scanning_tools {high}, not {medium}"),
+            (target, "target branch, not tag"),
+        ):
             with self.subTest(edit=edit.__name__):
                 saved = in_line_rulesets(("lint",))
                 edit(saved[0])
                 m = load()
                 run = area(m, Fake(routes_with(saved), files=files), repo(), "rulesets")
-                self.assertEqual(run.changes, ["Would update ruleset 'Integration'"])
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would update ruleset 'Integration'",
+                        f"Would set in ruleset 'Integration': {said}",
+                    ],
+                )
                 m = load(apply=True)
                 fake = Fake(routes_with(saved), files=files)
                 area(m, fake, repo(), "rulesets")
@@ -351,7 +364,100 @@ class ReleaseTags(unittest.TestCase):
         saved = in_line_rulesets()
         by_name(saved)["Release tags"]["bypass_actors"] = []
         run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
-        self.assertEqual(run.changes, ["Would update ruleset 'Release tags'"])
+        self.assertEqual(
+            run.changes,
+            [
+                "Would update ruleset 'Release tags'",
+                "Would set in ruleset 'Release tags': adds 1 to the bypass list",
+            ],
+        )
+
+
+class WhatARulesetWriteSets(unittest.TestCase):
+    """A report names what an apply would set in each ruleset, so an owner sees a gate or a
+    loosening before it lands. A check or rule that goes has a line of its own."""
+
+    WORKFLOW = {
+        "on": {"pull_request": None},
+        "jobs": {name: {"runs-on": "x", "steps": []} for name in ("lint", "test")},
+    }
+
+    def lines(self, saved, public=True, apply=False, failures=None):
+        """The lines of a run over the rulesets SAVED that say what it sets."""
+        files = {f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}": self.WORKFLOW}
+        fake = Fake(routes_with(saved), files=files, write_failures=failures)
+        run = area(load(apply=apply), fake, repo(public=public), "rulesets")
+        return [line for line in run.changes if " set in " in line]
+
+    def edited(self, public=True):
+        """The rulesets in line, but for Integration, edited by hand in most parts at once."""
+        saved = in_line_rulesets(("lint", "test"), codeql=public)
+        ruleset = by_name(saved)["Integration"]
+        ruleset["enforcement"] = "disabled"
+        refs = ruleset["conditions"]["ref_name"]
+        refs["include"].remove("refs/heads/Experimental")
+        refs["include"].append("refs/heads/more")
+        refs["exclude"] = ["refs/heads/a", "refs/heads/b"]
+        ruleset["bypass_actors"] = [
+            {"actor_id": 7, "actor_type": "Integration", "bypass_mode": "always"}
+        ]
+        ruleset["rules"] = [rule for rule in ruleset["rules"] if rule["type"] != "deletion"]
+        rules = {rule["type"]: rule.get("parameters") for rule in ruleset["rules"]}
+        rules["pull_request"]["required_approving_review_count"] = 2
+        rules["required_status_checks"]["strict_required_status_checks_policy"] = True
+        checks = rules["required_status_checks"]["required_status_checks"]
+        checks[:] = [{"context": "lint"}]
+        return saved
+
+    def test_every_part_a_write_changes_is_named(self):
+        for public, more, experimental, excluded, added, tied in (
+            (True, "refs/heads/more", "refs/heads/Experimental", "refs/heads/a, refs/heads/b")
+            + ("test", "lint"),
+            (False, "1 branch", "1 branch", "2 branches", "1 check", "1 check"),
+        ):
+            with self.subTest(public=public):
+                self.assertEqual(
+                    self.lines(self.edited(public), public=public),
+                    [
+                        "Would set in ruleset 'Integration': enforcement active, not disabled; no "
+                        f"longer targets {more}; also targets {experimental}; no longer excludes "
+                        f"{excluded}; adds 1 to the bypass list; takes 1 off the bypass list; adds "
+                        "deletion; required_approving_review_count 0, not 2; requires "
+                        f"{added}; takes {tied} from GitHub Actions only; "
+                        "strict_required_status_checks_policy false, not true"
+                    ],
+                )
+
+    def test_a_created_ruleset_s_line_names_only_the_checks_it_requires(self):
+        for public, checks in ((True, "lint, test"), (False, "2 checks")):
+            with self.subTest(public=public):
+                self.assertEqual(
+                    self.lines([], public=public),
+                    [
+                        f"Would set in ruleset '{name}': requires {checks}"
+                        for name in ("Integration", "Preview", "Release")
+                    ],
+                )
+
+    def test_a_private_repository_s_tags_are_counted_as_tags(self):
+        saved = in_line_rulesets(("lint", "test"), codeql=False)
+        by_name(saved)["Release tags"]["conditions"]["ref_name"]["include"].append("refs/tags/x")
+        self.assertEqual(
+            self.lines(saved, public=False),
+            ["Would set in ruleset 'Release tags': no longer targets 1 tag"],
+        )
+
+    def test_a_write_github_refuses_sets_nothing(self):
+        saved = self.edited()
+        number = by_name(saved)["Integration"]["id"]
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                failures = {("PUT", f"rulesets/{number}"): (422, {"message": "No"})}
+                lines = self.lines(saved, apply=True, failures=failures if refused else None)
+                self.assertEqual(
+                    [line.split(":")[0] for line in lines],
+                    [] if refused else ["Did set in ruleset 'Integration'"],
+                )
 
 
 class RulesetsKeepWhatTheRepositoryAdded(unittest.TestCase):
@@ -1534,6 +1640,8 @@ class Archiving(unittest.TestCase):
             sorted(run.changes),
             [
                 "Would create ruleset 'Release'",
+                "Would set in ruleset 'Experimental': enforcement active, not disabled",
+                "Would set in ruleset 'Preview': enforcement active, not disabled",
                 "Would update ruleset 'Experimental'",
                 "Would update ruleset 'Preview'",
             ],
