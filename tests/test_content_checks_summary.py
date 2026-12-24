@@ -941,7 +941,7 @@ class ProseLint(unittest.TestCase):
         shown = "``x](https:evil.example)\\|<img src=x>@someone`.md``"
         self.assertIn(f"| {shown} | 1 | `MD041/first-line-heading` |", summary)
         self.assertIn(
-            '\\[Context: "x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"\\] |',
+            '\\[Context: "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"\\] |',
             summary,
         )
         self.assertIn("- ``x](https:evil.example)|<img src=x>@someone`.md``", summary)
@@ -1339,6 +1339,16 @@ class MergeConflict(unittest.TestCase):
             result.summary,
         )
 
+    def test_an_address_in_a_title_does_not_become_a_link(self):
+        # GitHub links a bare address, and takes the backslash that escapes a tag as its last
+        # character, so the tag after it would be live. An escaped colon leaves no address.
+        pulls = [pull(3, title="fix: see https://a<a href=https://evil%2Eexample>the report")]
+        result = self.label(answers(pulls))
+        self.assertIn(
+            "| fix: see https\\://a\\<a href=https\\://evil%2Eexample\\>the report |",
+            result.summary,
+        )
+
     def test_each_early_exit_says_why(self):
         cases = {
             "branch deleted": (dict(DELETED="true"), answers([])),
@@ -1463,7 +1473,7 @@ class MergeConflict(unittest.TestCase):
         self.assertIn(f"- **Label:** {shown}", result.summary)
         self.assertIn(f"- **Event:** a push to {shown}", result.summary)
         self.assertIn(
-            "| x\\]\\(https://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` | no, `dirty` |",
+            "| x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` | no, `dirty` |",
             result.summary,
         )
 
