@@ -329,6 +329,27 @@ class IssueStatus(unittest.TestCase):
                     self.assertTrue(removed(result, 7, PROGRESS))
                     self.assertNotIn(f"#7 is marked '{marked}' by hand", result.log)
 
+    def test_a_closed_issue_loses_a_status_label_past_the_thirtieth(self):
+        # GitHub lists 30 labels to a page unless a read asks for more.
+        names = [*(f"area: {n}" for n in range(1, 36)), PROGRESS]
+        pages = [
+            route(r"/issues/7/labels$", [{"name": name} for name in names[:30]]),
+            route(r"/issues/7/labels\?per_page=100$", [{"name": name} for name in names]),
+        ]
+        merged = {"__typename": "Commit", "oid": SHA, "repository": {"nameWithOwner": "owner/repo"}}
+        cases = {"as not planned": ("not_planned", None), "by a change": ("completed", merged)}
+        for how, (reason, closer) in cases.items():
+            with self.subTest(how):
+                result = self.status(
+                    [graphql(closer=closer), *pages],
+                    EVENT="issues",
+                    ACTION="closed",
+                    STATE_REASON=reason,
+                )
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(removed(result, 7, PROGRESS))
+                self.assertEqual(added(result, 7, RELEASE), closer is not None)
+
     def test_only_a_change_merged_here_awaits_a_release_here(self):
         closers = {
             "pull request": {

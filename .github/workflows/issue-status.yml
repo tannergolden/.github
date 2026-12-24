@@ -436,7 +436,7 @@ jobs:
                   # Closed as not planned or as a duplicate, or as completed by hand with no commit or pull
                   # request behind it: no pull request will finish it and no release here ships it, so no
                   # status holds any more. Every status label goes, a hold a person set included.
-                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout)
                   how = ("as completed by hand" if by_hand
                          else {"not_planned": "as not planned", "duplicate": "as a duplicate"}.get(reason)
                          or (f"with {code(reason)}" if reason else "with no reason"))
@@ -449,7 +449,7 @@ jobs:
               elif commit:
                   why = closed_by(number)
                   facts.append(f"- **Issue:** {issue_link(number)}, {why}")
-                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels", "--jq", "[.[].name]").stdout)
+                  labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100", "--jq", "[.[].name]").stdout)
                   # The work is done, so a mark a person set goes too, and the table says why.
                   marks = [l for l in labels if l in (f"{prefix}blocked", f"{prefix}on hold")]
                   if marks:
