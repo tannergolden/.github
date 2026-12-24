@@ -164,7 +164,8 @@ as [Coping With Every Repository][coping] sets out.
    on.
 
 A job that asks for a permission, or a level, that no other job in its workflow asks for makes the
-calling job grant more, which breaks each caller that does not.
+calling job grant more, which breaks each caller that does not. So does a wider `permissions:` block
+at the top of the file, even where each job sets its own.
 
 ### Adding Or Changing An Input, Output Or Permission
 

@@ -170,6 +170,17 @@ class Breaking(unittest.TestCase):
         )
         self.assertEqual(breaking(old, workflow(permissions={"contents": "read"})), [])
 
+    def test_a_wider_block_at_the_top_breaks_though_each_job_sets_its_own(self):
+        # GitHub checks the called file's own block against the calling job, whatever its jobs set.
+        old = workflow(permissions={"contents": "read"})
+        for block, asked in (({"issues": "read"}, "issues: read"), ("write-all", "*: write")):
+            with self.subTest(block=block):
+                new = {**old, "permissions": block}
+                self.assertEqual(
+                    breaking(old, new), [f"the calling job must now grant {asked}, not none"]
+                )
+                self.assertEqual(breaking(new, old), [])
+
     def test_narrowing_read_all_to_named_scopes_asks_for_no_more(self):
         old = workflow(permissions="read-all")
         self.assertEqual(breaking(old, workflow(permissions={"contents": "read"})), [])

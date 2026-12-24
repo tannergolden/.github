@@ -91,12 +91,12 @@ def interface(doc):
         name: bool((spec or {}).get("required"))
         for name, spec in (call.get("secrets") or {}).items()
     }
-    granted = {}
+    # GitHub holds the calling job to the workflow's own block too, whatever its jobs set.
+    granted = dict(permissions(doc.get("permissions")))
     jobs = doc.get("jobs") or {}
     for job in jobs.values():
-        # A job without its own block gets the workflow's, and asks for nothing more without one.
-        wanted = permissions(job.get("permissions", doc.get("permissions")))
-        for scope, level in wanted.items():
+        # A job without its own block gets the workflow's, which is counted already.
+        for scope, level in permissions(job.get("permissions")).items():
             granted[scope] = max(granted.get(scope, 0), level)
     return {
         "inputs": inputs,
