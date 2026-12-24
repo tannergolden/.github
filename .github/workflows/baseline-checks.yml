@@ -1306,7 +1306,7 @@ jobs:
               meta, path = entry.split("\t", 1)
               size = meta.split()[3]
               if size != "-" and int(size) > limit:
-                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it"))
+                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it. For text the source needs, such as a lockfile, raise max-file-bytes"))
 
           # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
           # The rule is for text files: attributes that unset text, as binary does, list as -text,

@@ -1624,7 +1624,8 @@ class RepositoryHygiene(unittest.TestCase):
             "| `node_modules/pkg/index.js` |  | is never committed: dependency folders, local "
             "environment and OS files stay out of Git |\n"
             "| `big.txt` |  | is 2,000 bytes, over 1,000: a release asset, Git LFS or storage "
-            "outside Git holds it |\n"
+            "outside Git holds it\\. For text the source needs, such as a lockfile, raise "
+            "max\\-file\\-bytes |\n"
             "| `notes.txt` |  | is stored with CRLF line endings; text files are stored with "
             "LF |\n",
             result.summary,
@@ -1750,7 +1751,8 @@ class RepositoryHygiene(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.code, 1, result.log)
         over = (
-            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it"
+            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it. "
+            "For text the source needs, such as a lockfile, raise max-file-bytes"
         )
         self.assertEqual(self.problems(result), [("big.txt", over)])
 
