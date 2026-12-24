@@ -68,11 +68,11 @@ class Scope(unittest.TestCase):
         m = load(repositories=f"{OWNER}/a, nope")
         account = Account()
         code, summary, _ = run_main(m, account)
-        # The input names a repository too, so the error names only the entry that matches none.
+        # The input names a repository too, so the error gives only the entry that matches none.
         self.assertEqual(
             code,
-            "::error title=Repository settings::The repositories input names nope, which no "
-            "repository of the account matches. Nothing was read or changed.",
+            "::error title=Repository settings::The repositories input names entry 2 of its list, "
+            "which no repository of the account matches. Nothing was read or changed.",
         )
         self.assertFalse(any(path.startswith("repos/") for _, path, _ in account.fake.calls))
         self.assertEqual(summary, "")
@@ -95,6 +95,30 @@ class Scope(unittest.TestCase):
                 )
                 self.assertEqual(summary, "")
                 self.assertEqual(log.splitlines(), [f"::add-mask::{OWNER}/secret"])
+
+    def test_an_entry_that_only_holds_a_private_name_is_given_by_its_place(self):
+        # The right name in the wrong form matches nothing, and the public log shows the error.
+        for entry in (
+            "b hollow-quince",
+            "b; hollow-quince",
+            "hollow-quince.git",
+            "hollow-quince/",
+            "@hollow-quince",
+            "someone/hollow-quince",
+            f"https://github.com/{OWNER}/Hollow-Quince",
+            "hollow-quinse",
+        ):
+            with self.subTest(entry=entry):
+                m = load(repositories=f"b, {entry}, {entry}")
+                account = Account(names=("b", "Hollow-Quince"), private=("Hollow-Quince",))
+                code, summary, _ = run_main(m, account)
+                self.assertEqual(
+                    code,
+                    "::error title=Repository settings::The repositories input names entries 2, 3 "
+                    "of its list, which no repository of the account matches. Nothing was read or "
+                    "changed.",
+                )
+                self.assertEqual(summary, "")
 
     def test_the_input_comes_from_the_event_and_never_the_environment(self):
         # Set in a step's env: block, the runner would print it in the public log.
@@ -213,10 +237,61 @@ class Failures(unittest.TestCase):
         m = load()
         code, summary, log = run_main(m, Account(failing=("a",)))
         self.assertEqual(code, 1)
-        self.assertIn(f"### {OWNER}/a\n\n- ❌ could not read it (0)", summary)
+        lost = f'could not read it (Get "https://api.github.com/repos/{OWNER}/a": unexpected EOF)'
+        self.assertIn(f"### {OWNER}/a\n\n- ❌ {lost}\n", summary)
         self.assertIn(f"### {OWNER}/b\n", summary)
         self.assertIn("### private repository 1\n", summary)
-        self.assertIn(f"::error title=Repository settings::{OWNER}/a: could not read it (0)", log)
+        self.assertIn(f"::error title=Repository settings::{OWNER}/a: {lost}\n", log)
+
+    def test_an_unreadable_private_repository_s_reason_leaves_out_its_name(self):
+        account = Account(names=("quince",), private=("quince",), failing=("quince",))
+        code, summary, log = run_main(load(), account)
+        lost = "could not read it (Get an address on GitHub: unexpected EOF)"
+        self.assertEqual(code, 1)
+        self.assertIn(f"### private repository 1\n\n- ❌ {lost}\n", summary)
+        self.assertEqual(
+            log.splitlines()[1:],
+            [f"::error title=Repository settings::private repository 1: {lost}"],
+        )
+
+    def test_a_listing_that_fails_is_one_error_and_a_summary(self):
+        again = "Run it again."
+        for why, what in (
+            (
+                "listing failed with 401: Bad credentials",
+                "The token expired or was revoked: replace REPOSITORY_SETTINGS_TOKEN.",
+            ),
+            ("listing failed with 403: API rate limit exceeded", again),
+            ("listing failed with 502: 100% <b>down</b>", again),
+            ("unexpected EOF", again),
+        ):
+            with self.subTest(why=why):
+                account = Account(unlisted=why)
+                code, summary, log = run_main(load(apply=True), account)
+                lost = (
+                    f"Could not list the account's repositories: {why}. {what} Nothing was read "
+                    "or changed."
+                )
+                shown = lost.replace("<", "&lt;").replace(">", "&gt;")
+                self.assertEqual(summary, f"## Repository settings\n\n❌ {shown}\n")
+                self.assertEqual(
+                    code, f"::error title=Repository settings::{lost}".replace("%", "%25")
+                )
+                self.assertEqual((log, account.fake.calls), ("", []))
+
+    def test_a_runner_without_yq_fails_each_repository_and_reads_the_rest(self):
+        account = Account()
+        for name in account.names:
+            account.fake.files[f"{OWNER}/{name}/.github/workflows/ci.yml@{DEFAULT_BRANCH}"] = (
+                "on: push\njobs: {}\n"
+            )
+        m = load(apply=True)
+        with mock.patch.object(m.shutil, "which", return_value=None):
+            code, summary, log = run_main(m, account)
+        self.assertEqual(code, 1)
+        self.assertEqual(log.count("yq is missing from the runner"), 3)
+        self.assertEqual(repository_sections(summary)[-1], "Set by hand")
+        self.assertFalse(any("rulesets" in path for _, path in account.fake.writes()))
 
     def test_without_a_token_nothing_is_read(self):
         m = load()

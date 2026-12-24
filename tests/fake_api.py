@@ -619,10 +619,17 @@ class Account:
     """The account main() lists: one Fake answers every repository, by name."""
 
     def __init__(
-        self, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
+        self,
+        names=("b", "a", "p"),
+        private=("p",),
+        failing=(),
+        skipped=None,
+        routes=None,
+        unlisted=None,
     ):
         self.names, self.private, self.failing = names, set(private), set(failing)
         self.skipped = skipped or {}
+        self.unlisted = unlisted  # why GitHub does not list the repositories, where it does not
         self.fake = Fake(routes)
 
     def listing(self):
@@ -651,7 +658,7 @@ class Account:
                     account.fake.calls.append(("GET", path, None))
                     name = path.rsplit("/", 1)[1]
                     if name in account.failing:
-                        raise RuntimeError("network down")
+                        raise RuntimeError(f'Get "https://api.github.com/{path}": unexpected EOF')
                     return 200, repo(
                         public=name not in account.private,
                         full_name=f"{OWNER}/{name}",
@@ -661,6 +668,8 @@ class Account:
 
             def pages(self, path):
                 if path.startswith("user/repos"):
+                    if account.unlisted:
+                        raise RuntimeError(account.unlisted)
                     return account.listing()
                 return account.fake.pages(path)
 

@@ -91,10 +91,15 @@ environment allows, so no pull request's run can read it.
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
-public run page. A name the run cannot find stops it before it reads or changes anything, and the
-error repeats that name. So does a private repository named by its own name, but its error gives
-only its label: the run reads the input from its event, which the runner does not print, so the log
-never shows the name.
+public run page. An entry the run cannot find stops it before it reads or changes anything. The
+error gives the entry's place in the list, not its text, which could hold a private repository's
+name. A private repository named by its own name stops the run too, and that error gives only its
+label. The run reads the input from its event, which the runner does not print, so the log never
+shows the name.
+
+The labels follow the order the private repositories were created in, the oldest first, with
+archived ones and forks counted. So a number moves when an older one is deleted or changes
+visibility: take the label from a report made just before.
 
 - **Run it when you create a repository**, before its first pull request, and again whenever one of
   the standards above changes. In a public repository that uses CodeQL default setup, run it once
@@ -280,10 +285,13 @@ This repository's run logs are public, so the summary and the log name a private
 | :--------------------------------------------------------------------------------- | :--------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
 | The job shows as skipped                                                           | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                                  |
 | `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`           | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                                    |
-| The run stops with `listing failed with 401`                                       | The token expired or was revoked                                       | Create another token and replace the secret                                             |
+| `❌ Could not list the account's repositories: …`                                  | GitHub refused the list, or the connection dropped                     | For `listing failed with 401`, replace the token. For any other reason, run it again    |
 | A repository is missing from the summary                                           | The token does not reach it                                            | Give the token access to all repositories                                               |
-| `❌ could not read it (…)`                                                         | GitHub answered that repository's read with an error                   | A 403 or 404 points at the token; for any other code, run it again                      |
-| `The repositories input names …, which no repository of the account matches`       | A name in **Repositories** matches no repository                       | Check the name, and name a private repository by its `private repository` label         |
+| `❌ could not read it (…)`                                                         | GitHub answered that repository's read with an error, or not at all    | A 403 or 404 points at the token; for any other reason, run it again                    |
+| `❌ <change>: <code> <message>`, or `❌ <change>: GraphQL failed with <code>: …`   | GitHub refused that change                                             | For a 403 or 404, give the access [The Token](#-the-token) lists. A 200 or 422 says why |
+| `❌ could not read the Actions permissions: …`, or `the labels: …`                 | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
+| `❌ could not read the allowed actions, so they stay as they are: …`               | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
+| `The repositories input names …, which no repository of the account matches`       | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                     | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`            | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |
 | `⚠️ could not read …, so it stays as it is`                                        | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                         |

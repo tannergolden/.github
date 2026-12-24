@@ -467,7 +467,9 @@ class Api:
 # What redact() leaves whole, or puts in place, in an error: the script's own words before GitHub's,
 # and the address gh quotes where a call got no answer, whose path can name a file or a branch.
 KEPT_WORDS = re.compile(
-    r'(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response)|"https?://[^"]*"?'
+    r"(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response|yq exited with"
+    r"|yq is missing from the runner, so the workflows cannot be read)"
+    r'|"https?://[^"]*"?'
 )
 
 
@@ -1777,7 +1779,7 @@ def read_yaml(api, path):
         # The API call decodes a file whose text is JSON, which is YAML too, as yq would parse it.
         return text
     if not shutil.which("yq"):
-        sys.exit("yq is missing from the runner, so the workflows cannot be read")
+        raise RuntimeError("yq is missing from the runner, so the workflows cannot be read")
     r = subprocess.run(
         ["yq", "--output-format=json", "."], input=text, capture_output=True, text=True
     )
@@ -2074,11 +2076,23 @@ def main():
             "REPOSITORY_SETTINGS_TOKEN, so nothing can be read or changed."
         )
     api = Api()
-    repos = [
-        r
-        for r in api.pages("user/repos?affiliation=owner&visibility=all&sort=full_name")
-        if r["owner"]["login"].lower() == OWNER.lower()
-    ]
+    try:
+        listed = api.pages("user/repos?affiliation=owner&visibility=all&sort=full_name")
+    except RuntimeError as error:
+        # Only a 401 is the token's own fault. Any other answer, or none, can pass on the next run.
+        what = (
+            "The token expired or was revoked: replace REPOSITORY_SETTINGS_TOKEN."
+            if "failed with 401" in str(error)
+            else "Run it again."
+        )
+        lost = (
+            f"Could not list the account's repositories: {error}. {what} Nothing was read or "
+            "changed."
+        )
+        with open(SUMMARY, "a", encoding="utf-8") as out:
+            out.write(f"## Repository settings\n\n❌ {html.escape(lost, quote=False)}\n")
+        sys.exit(f"::error title=Repository settings::{lost}".replace("%", "%25"))
+    repos = [r for r in listed if r["owner"]["login"].lower() == OWNER.lower()]
     # Mask each private repository's full name before anything else is printed. Its name alone is
     # left unmasked: the runner would hide it inside every word that holds it, all through the log,
     # and the gaps would show it. Repository.redact keeps it out of the notes and errors instead.
@@ -2115,13 +2129,15 @@ def main():
         def names(repo):
             return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
 
-        # Only the names that match nothing, since the input can hold others that match.
-        unknown = sorted(wanted - set().union(set(), *(names(r) for r in repos)))
+        # An entry that matches nothing is named by its place in the list: it can hold a private
+        # repository's name, misspelled or run together with another.
+        known = set().union(set(), *(names(r) for r in repos))
+        unknown = [str(n) for n, e in enumerate(REPOSITORIES, 1) if e.lower() not in known]
         if unknown:
             sys.exit(
                 "::error title=Repository settings::The repositories input names "
-                f"{', '.join(unknown)}, which no repository of the account matches. Nothing was "
-                "read or changed."
+                f"{'entry' if len(unknown) == 1 else 'entries'} {', '.join(unknown)} of its list, "
+                "which no repository of the account matches. Nothing was read or changed."
             )
         repos = [r for r in repos if names(r) & wanted]
 
@@ -2154,8 +2170,10 @@ def main():
             status, full = 0, str(error)
         if status != 200:
             failed = True
-            out.write(f"### {name}\n\n- ❌ could not read it ({status})\n\n")
-            print(f"::error title=Repository settings::{name}: could not read it ({status})")
+            why = full if status == 0 else f"{status} {message(full)}"
+            lost = f"could not read it ({Repository(api, repo, name).redact(why)})"
+            out.write(f"### {name}\n\n- ❌ {html.escape(lost, quote=False)}\n\n")
+            print(f"::error title=Repository settings::{name}: {lost}")
             continue
         run = Repository(api, full, name)
         if REMOVE_RULESETS:
