@@ -70,6 +70,9 @@ author email, author login and parents. It applies [Sign-Off][sign-off] this way
   another form, such as one without its address, fails.
 - **It names the author.** The address in its angle brackets must be the commit's author email, in
   any letter case. For a login in `bot-sign-offs`, the address set there passes too.
+- **It cannot tell a person from an AI.** The job only compares the addresses, so a commit an AI
+  authored and signed off as itself passes. Only a person can certify a change, so a reviewer sends
+  such a commit back, to be made again as the person who answers for it.
 - **No error shows a person's address.** The log and the summary are as public as the repository,
   and stay after a commit is fixed. So an address in a line an error quotes shows as `…@…`, and an
   error about two addresses that differ gives the command that shows both.
