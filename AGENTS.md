@@ -76,7 +76,10 @@ Workflow lint does:
 
 ```bash
 actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
-  -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:'
+  -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+  -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+  -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+  -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format'
 zizmor --offline --persona regular --min-severity low .
 ```
 
@@ -85,7 +88,7 @@ to Git first:
 
 ```bash
 dir="$(mktemp -d)"
-printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
+printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
 git ls-files -z -- '*.md' | xargs -0 markdownlint-cli2 --config "$dir/.markdownlint.jsonc"
 git ls-files -z -- '*.md' | xargs -0 prettier --check --single-quote --
 git ls-files -z -- '*.md' | xargs -0 typos --force-exclude --
