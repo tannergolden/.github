@@ -41,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
           WORKFLOW: ${{ github.workflow }}
@@ -57,6 +58,7 @@ jobs:
           repo, branch, workflow = os.environ["REPOSITORY"], os.environ["BRANCH"], os.environ["WORKFLOW"]
           server, sha = os.environ["SERVER"], os.environ["SHA"]
           run_url = f"{server}/{repo}/actions/runs/{os.environ['RUN_ID']}"
+          run_link = f"[run {os.environ['RUN_NUMBER']}]({run_url})"  # names_this_run() looks for its address
           title = f"{workflow} is failing on {branch}"
           bot = "github-actions[bot]"  # the account the run's token opens and comments on issues as
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
@@ -135,9 +137,11 @@ jobs:
               sys.exit(1)
           jobs[:] = [(j["name"], j.get("conclusion") or j.get("status") or "unknown") for j in others]
           failed = sorted(j["name"] for j in others if j.get("conclusion") in ("failure", "timed_out"))
-          waiting = sorted(j["name"] for j in others if j.get("conclusion") in ("cancelled", None))
-          unsettled = sorted(f"{j['name']} ({j.get('conclusion') or j.get('status')})" for j in others
-                             if j.get("conclusion") in ("cancelled", None))
+          # GitHub ends a job that runs past its time limit as cancelled. A cancelled run skips this
+          # job, so where no job failed, a cancelled one counts as failed.
+          failed = failed or sorted(j["name"] for j in others if j.get("conclusion") == "cancelled")
+          waiting = sorted(j["name"] for j in others if j.get("conclusion") is None)
+          unsettled = sorted(f"{j['name']} ({j.get('status')})" for j in others if j.get("conclusion") is None)
           head = f"{len(failed)} failed {'job' if len(failed) == 1 else 'jobs'} on {code(branch)}"
 
           if json.loads(gh(f"repos/{repo}").stdout).get("has_issues", True) is False:
@@ -154,7 +158,7 @@ jobs:
                   summary("✅", f"{code(branch)} passes", "This repository has issues turned off, so no issue tracks failures.")
               sys.exit(0)
           # A failed job settles that the branch fails, even when a fail-fast matrix cancels the rest.
-          # Without one, a job that was cancelled or has not finished leaves open whether it passes.
+          # Without one, a job that has not finished leaves open whether it passes.
           if not failed and unsettled:
               leave(f"Left the tracking issue as it is: {', '.join(unsettled)} did not finish, "
                     f"so this run cannot tell whether {branch} passes.",
@@ -187,20 +191,22 @@ jobs:
           tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i
                       and (i.get("user") or {}).get("login") == bot]
 
-          def names_this_run(issue):
-              """Whether the issue, or a comment on it, already links this run, as a re-run finds."""
+          def own_comments(issue):
+              """The text of each comment the bot wrote on the issue. Anyone can comment on an issue,
+              so no one else's comment counts as the job's own report."""
               comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
-              texts = [issue.get("body"), *(c.get("body") for page in comments for c in page)]
-              return any(f"({run_url})" in (text or "") for text in texts)
+              return [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+
+          def names_this_run(issue):
+              """Whether the issue, or a comment the bot wrote on it, already links this run, as a
+              re-run finds."""
+              return any(f"({run_url})" in text for text in [issue.get("body") or "", *own_comments(issue)])
 
           def failed_at_this_commit(issue):
               """Whether the issue, or a comment the bot wrote on it, names this commit as one that
-              failed, as the issue's body and each later failure's comment do. Anyone can comment on
-              an issue, so no one else's comment counts."""
-              comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
-              own = [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+              failed, as the issue's body and each later failure's comment do."""
               return (f"failed on {code(branch)} at {sha}," in (issue.get("body") or "")
-                      or any(f"It failed again at {sha}," in text for text in own))
+                      or any(f"It failed again at {sha}," in text for text in own_comments(issue)))
 
           if failed:
               names = "\n".join(f"- {code(name)}" for name in failed)
@@ -212,11 +218,11 @@ jobs:
                       lead = f"{link} already names this run, so it gets no second comment."
                   else:
                       gh("-X", "POST", f"repos/{repo}/issues/{number}/comments",
-                         "-f", f"body=It failed again at {sha}, in [this run]({run_url}):\n\n{names}\n")
+                         "-f", f"body=It failed again at {sha}, in {run_link}:\n\n{names}\n")
                       print(f"#{number}: added this failed run.")
                       lead = f"Added this run to {link}, which tracks the failure."
               else:
-                  body = (f"{workflow} failed on {code(branch)} at {sha}, in [this run]({run_url}).\n\n"
+                  body = (f"{workflow} failed on {code(branch)} at {sha}, in {run_link}.\n\n"
                           f"The jobs that failed:\n\n{names}\n\n"
                           "A failed check on a long-lived branch comes before any other work: whoever merged the "
                           "change fixes it or reverts it. This issue closes when the branch passes again.\n")
@@ -240,7 +246,7 @@ jobs:
                   for issue in tracking:
                       gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
                          "-f", f"body={workflow} passes on {code(branch)} at {sha} only on a re-run, attempt {attempt} "
-                               f"of [this run]({run_url}). The same commit failed before, so a check may be flaky. "
+                               f"of {run_link}. The same commit failed before, so a check may be flaky. "
                                "A re-run never fixes a failed check, so this issue stays open.")
                       print(f"#{issue['number']}: left open, since this commit passes only on a re-run.")
                       kept.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")
@@ -251,7 +257,7 @@ jobs:
               closed = []
               for issue in tracking:
                   gh("-X", "POST", f"repos/{repo}/issues/{issue['number']}/comments",
-                     "-f", f"body={workflow} passes again on {code(branch)} at {sha}, in [this run]({run_url}).")
+                     "-f", f"body={workflow} passes again on {code(branch)} at {sha}, in {run_link}.")
                   gh("-X", "PATCH", f"repos/{repo}/issues/{issue['number']}", "-f", "state=closed", "-f", "state_reason=completed")
                   print(f"#{issue['number']}: closed, since the branch passes again.")
                   closed.append(f"[#{issue['number']}]({server}/{repo}/issues/{issue['number']})")

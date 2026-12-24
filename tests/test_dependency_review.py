@@ -91,6 +91,10 @@ class DependencyReview(unittest.TestCase):
         cases = {
             "a promotion": ({"HEAD_REF": "Development"}, True),
             "a topic branch": ({}, False),
+            "a branch whose name joins two long-lived ones": (
+                {"HEAD_REF": "Development,Preview"},
+                False,
+            ),
             "a fork's branch named like a long-lived one": (
                 {"HEAD_REF": "Development", "HEAD_REPOSITORY": "someone/repo"},
                 False,
@@ -106,6 +110,19 @@ class DependencyReview(unittest.TestCase):
                 self.assertEqual(warn_only, "true" if promotion else "false")
                 continues = value(self.review.get("continue-on-error", False), context)
                 self.assertIs(continues, promotion)
+
+    def test_the_action_takes_each_rule_a_caller_sets(self):
+        """Dropped or misspelled here, an input would leave the action on a rule of its own, and
+        the caller's allowlist or severity would go unread while the review passes."""
+        rules = (
+            "fail-on-severity",
+            "fail-on-scopes",
+            "allow-licenses",
+            "allow-dependencies-licenses",
+        )
+        for name in rules:
+            with self.subTest(name):
+                self.assertEqual(self.review["with"].get(name), f"${{{{ inputs.{name} }}}}")
 
     def test_a_list_written_over_lines_names_each_of_its_branches(self):
         # A YAML block scalar gives the list its line breaks, and one at its end.
