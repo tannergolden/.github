@@ -381,6 +381,17 @@ class ProseLint(unittest.TestCase):
         self.assertIn("- **Scope:** every link, fetching other sites too", summary)
         self.assertIn("- **Configuration:** `lychee.toml` at the root", summary)
 
+    def test_a_markdownlint_file_the_tool_does_not_read_leaves_the_default_on(self):
+        read = [".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml"]
+        read += [f".markdownlint.{end}" for end in ("jsonc", "json", "yaml", "yml")]
+        unread = [".markdownlint-cli2.json", ".markdownlint-cli2.yml", ".markdownlint.toml"]
+        for name in read:
+            with self.subTest(name):
+                summary = self.job({**FILES, name: "{}\n"}).run().summary
+                self.assertIn(f"- **Configuration:** `{name}` at the root", summary)
+        summary = self.job({**FILES, **dict.fromkeys(unread, "{}\n")}).run().summary
+        self.assertIn("- **Configuration:** markdownlint's rules, with MD013", summary)
+
     def test_the_markdownlint_config_input_is_named(self):
         files = {**FILES, "lint/strict.markdownlint.yaml": "default: true\n"}
         summary = self.job(files, CONFIG="lint/strict.markdownlint.yaml").run().summary
@@ -440,13 +451,15 @@ class ProseLint(unittest.TestCase):
         self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
 
     def test_each_tool_runs_with_the_options_that_hold_it(self):
-        # markdownlint's container sees the checkout read-only and has no network, and typos
-        # leaves out what its configuration excludes, though the job names each file.
+        # markdownlint's container sees the checkout read-only and has no network, and the globs
+        # of the repository's configuration add no file. typos leaves out what its configuration
+        # excludes, though the job names each file.
         job = self.job()
         job.run()
         docker = Path(f"{job.docker}.args").read_text().split("\n")
         self.assertEqual(docker[docker.index("--network") + 1], "none")
         self.assertIn(f"{job.repo.resolve()}:/workdir:ro", docker)
+        self.assertIn("--no-globs", docker)
         self.assertIn("--force-exclude", (job.typos / "args").read_text().split("\n"))
 
     def test_a_refused_image_pull_is_tried_again(self):

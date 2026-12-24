@@ -438,7 +438,8 @@ jobs:
           tool="${tool##*/}"
           echo "${tool/:/ }" > "${part}/markdownlint.version"
           mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
-          args=()
+          # The inputs say which files are checked, not the globs of the repository's configuration.
+          args=(--no-globs)
           # The image runs as an unprivileged user, sees the checkout read-only, and has no network.
           docker_args=(--rm --network none --volume "${PWD}:/workdir:ro")
           # The configuration used, for the summary: where it came from, then its files.
@@ -446,8 +447,14 @@ jobs:
             args+=(--config "$CONFIG")
             printf 'input\n%s\n' "$CONFIG" > "${part}/markdownlint.config"
           else
-            shopt -s nullglob
-            own=(.markdownlint-cli2.* .markdownlint.*)
+            # Only the names markdownlint-cli2 reads count: the configuration check refuses the
+            # JavaScript ones it also reads, and it passes over any other, such as a .json.
+            own=()
+            for name in .markdownlint-cli2.{jsonc,yaml} .markdownlint.{jsonc,json,yaml,yml}; do
+              if [ -f "$name" ]; then
+                own+=("$name")
+              fi
+            done
             if [ "${#own[@]}" -eq 0 ]; then
               mkdir -p "${RUNNER_TEMP}/markdownlint"
               printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
