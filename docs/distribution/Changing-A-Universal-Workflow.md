@@ -25,7 +25,8 @@ _The workflow, its tests and its page change in one pull request._
 
 This page is for anyone who changes a universal workflow in this repository: the owner, an AI agent,
 or a contributor. It takes the change step by step, from finding the files to the pull request that
-carries it.
+carries it. An AI agent asks the owner for each step that merges, changes a ruleset or runs the
+settings workflow.
 
 The standard sets the rules a universal workflow follows: [The Universal Rules][rules],
 [Coping With Every Repository][coping], [What A Repository May Change][may-change] and
@@ -160,7 +161,7 @@ as [Coping With Every Repository][coping] sets out.
 2. **Write the job** with a `name:`, which names its check, a `timeout-minutes` and its own
    `permissions:`. Write each permission on a line of its own with the reason beside it, as
    `scope: level # why`. `tests/doc_blocks.py` reads the reasons from those lines, and fails on a
-   block written another way.
+   block laid out another way, such as on one line.
 3. **Pin every action and tool** it uses, as [The Universal Rules][rules] require and the other
    jobs in the file show.
 4. **Add its ID to `CHECK_JOBS`** in `repository-settings.py` when it judges a change, so the

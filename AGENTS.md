@@ -40,6 +40,7 @@ Read the page for each kind of change before you make it. Each page links the st
 
 | Before you change                                                                       | Read                                                                                                                                                                     |
 | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anything, before your first commit or pull request                                      | The [contributing guide](.github/CONTRIBUTING.md) and the [pull request template](.github/pull_request_template.md)                                                      |
 | A universal workflow in `.github/workflows/`, named without a leading dot, or its tests | [Changing A Universal Workflow](docs/distribution/Changing-A-Universal-Workflow.md), then the workflow's own page in [Documentation](docs/README.md)                     |
 | A script in `.github/scripts/`, or its tests                                            | [Scripts](docs/references/Scripts.md), then the page of the workflow that runs it                                                                                        |
 | A caller, `.github/workflows/.github-<caller>.yml`, or `.github-integration.yml`        | [Callers](docs/references/Callers.md)                                                                                                                                    |
@@ -119,7 +120,7 @@ A change is done when:
   pages it writes in the same commit. Never edit between its markers by hand.
 - **Write each permission on a line of its own, as `scope: level # why`**, in a universal workflow's
   job and on each calling job here that grants it. `doc_blocks.py` reads the reason from that
-  comment, and fails on a block written another way.
+  comment, and fails on a block laid out another way, such as on one line.
 - **Keep each script in `.github/scripts/` to Python's standard library**: no workflow installs a
   package for one.
 - **Answer GitHub's API from a fake in every test**, as [`tests/fake_gh.py`](tests/fake_gh.py) and
@@ -146,7 +147,9 @@ Beyond the approvals [Keeping Agents Safe][safe] requires, ask the owner before:
   repository that calls the workflow then runs it.
 - **Changing a `##` heading or the Validation list in the pull request template**: Daily Upkeep
   lays out each bot's pull request by those headings, and Pull Request Checks fails a Validation
-  section laid out another way.
+  section laid out another way. Both act at each repository's pin, so
+  [Community Health Files](docs/references/Community-Health-Files.md) gives the order to
+  change them in.
 
 [safe]: https://github.com/tannergolden/standards/blob/HEAD/docs/introduction/Artificial-Intelligence.md#-keeping-agents-safe
 
