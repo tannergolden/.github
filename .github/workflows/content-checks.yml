@@ -881,9 +881,11 @@ jobs:
               facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
               error=stopped("markdownlint", log, status, why))
 
-          # Prettier names each file it would change, and each it cannot parse with the reason.
-          log, status, rows, known = read("prettier.log"), (read("prettier.status") or "").strip(), [], set(files)
-          for line in (log or "").splitlines():
+          # Prettier names each file it would change, and each it cannot parse with the reason. It
+          # colors its output on a runner, where CI is set, so the color codes come out first.
+          log = re.sub(r"\x1b\[[0-9;]*m", "", read("prettier.log") or "")
+          status, rows, known = (read("prettier.status") or "").strip(), [], set(files)
+          for line in log.splitlines():
               if line.startswith("[warn] ") and line[7:] in known:
                   rows.append((line[7:], "Not formatted as Prettier formats it"))
               elif line.startswith("[error] "):

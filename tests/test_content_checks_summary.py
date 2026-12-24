@@ -21,7 +21,8 @@ from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, route, run, step
 WORKFLOW = "content-checks.yml"
 
 # What the pinned tools print, captured from markdownlint-cli2 v0.24.2, Prettier 3.10.2, typos
-# 1.53.0 (with its locale set to en-us) and lychee 0.24.2.
+# 1.53.0 (with its locale set to en-us) and lychee 0.24.2. Prettier colors its output where CI is
+# set, as it is on a runner.
 MARKDOWNLINT_PASS = (
     "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n"
     "Finding: :README.md :docs/guide.md\n"
@@ -38,11 +39,11 @@ MARKDOWNLINT_FINDINGS = (
 PRETTIER_PASS = "Checking formatting...\nAll matched files use Prettier code style!\n"
 PRETTIER_FINDINGS = (
     "Checking formatting...\n"
-    "[error] docs/bad.yml: SyntaxError: Flow sequence in block collection must be sufficiently"
-    " indented and end with a ] (2:1)\n"
-    "[error]   1 | a: [\n"
-    "[error] > 2 | b: 1\n"
-    "[warn] README.md\n"
+    "[\x1b[31merror\x1b[39m] docs/bad.yml: SyntaxError: Flow sequence in block collection must be"
+    " sufficiently indented and end with a ] (2:1)\n"
+    "[\x1b[31merror\x1b[39m]   1 | a: [\n"
+    "[\x1b[31merror\x1b[39m] > 2 | b: 1\n"
+    "[\x1b[33mwarn\x1b[39m] README.md\n"
     "Error occurred when checking code style in the above file.\n"
 )
 TYPOS_FINDINGS = (
