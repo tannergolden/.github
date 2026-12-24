@@ -331,6 +331,28 @@ class SecretScanRange(unittest.TestCase):
                 self.assertEqual(scanned, commits)
                 self.assertEqual(result.outputs, "leaks-found=0\n")
 
+    def test_the_whole_entry_clears_a_revoked_credential_in_the_history_and_no_live_one(self):
+        # A revoked credential stays in a long-lived branch's history, so every full scan finds it
+        # until .gitleaksignore holds the entry that names its commit. The entry without the commit
+        # would also pass a live credential that takes the same line later.
+        leaked = self.repo.commit("one", {"k.txt": f"key = {MARKER}\n"})
+        self.repo.commit("remove", {"k.txt": "key = none\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 1, result.log)
+        entry = re.search(
+            r"On a long-lived branch it stays in the history, so add (\S+) to \.gitleaksignore\.",
+            result.log,
+        )
+        self.assertEqual(entry[1], f"{leaked}:k.txt:test:1")
+        self.repo.commit("ignore", {".gitleaksignore": f"{entry[1]}\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 0, result.log)
+        live = self.repo.commit("live", {"k.txt": f"key = {MARKER}\n"})
+        result, _ = self.scan(EVENT="schedule")
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(result.outputs, "leaks-found=1\n")
+        self.assertIn(f"::test in commit {live[:12]}.", result.log)
+
 
 @needs_yq
 class HygieneStep(unittest.TestCase):

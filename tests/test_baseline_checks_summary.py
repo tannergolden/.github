@@ -267,10 +267,15 @@ class Gitleaks(unittest.TestCase):
         self.assertEqual(result.outputs, "leaks-found=2\n")
         self.assertTrue(result.summary.startswith("### ❌ Gitleaks: 2 leaks in 2 commits\n"))
         self.assertIn(
-            "Revoke each credential first, then remove it from the history. If one is not a "
-            "credential, add the entry its annotation gives to `.gitleaksignore`: it names no "
-            "commit, so it can still match after a squash merge or a rebase. For a value that "
-            "recurs, add an allowlist to the Gitleaks configuration instead.",
+            "Revoke each credential first, then rewrite a topic branch to drop it. On a long-lived "
+            "branch it stays in the history, so add the entry that names its commit to "
+            "`.gitleaksignore`. If one is not a credential, add the entry that names no commit, "
+            "which can still match after a squash merge or a rebase. Each finding's error in the "
+            "log gives both entries. For a value that recurs, add an allowlist to the Gitleaks "
+            "configuration instead, starting it with `[extend]` and `useDefault = true`. A topic "
+            "pull request reads both files from its base commit, so merge the change there in a "
+            "pull request of its own, then push to this branch again: a re-run still reads the old "
+            "base commit.\n",
             result.summary,
         )
         commit = f"[`{'c' * 12}`]({SERVER}/owner/repo/commit/{'c' * 64})"
@@ -282,12 +287,18 @@ class Gitleaks(unittest.TestCase):
         )
         for private in ("Ada Example", "ada@example.com", "REDACTED", "feat: add the settings"):
             self.assertNotIn(private, result.summary)
-        # Each annotation gives the entry that ignores its finding, which names no commit.
+        # Each annotation gives the entry for a revoked credential, which names the commit, and
+        # the one for what is no credential, which does not.
         self.assertIn(
             "::error file=app/.env,line=3,title=Secret scan::test-marker in commit cccccccccccc. "
-            "Revoke the credential first, then remove it. If it is not a credential, add "
+            "If it is a credential, revoke it first, then rewrite a topic branch to drop it. On a "
+            "long-lived branch it stays in the history, so add "
+            f"{'c' * 64}:app/.env:test-marker:3 to .gitleaksignore. If it is not a credential, add "
             "app/.env:test-marker:3 to .gitleaksignore; for a value that recurs, add an allowlist "
-            "to the Gitleaks configuration instead.\n",
+            "to the Gitleaks configuration instead, starting it with [extend] and useDefault = "
+            "true. A topic pull request reads both files from its base commit, so merge the change "
+            "there in a pull request of its own, then push to this branch again: a re-run still "
+            "reads the old base commit.\n",
             result.log,
         )
 

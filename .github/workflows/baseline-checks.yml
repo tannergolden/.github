@@ -297,10 +297,14 @@ jobs:
                   findings = json.load(f)
               icon = "❌"
               words = plural(len(findings), "leak") + (f" in {plural(count, 'commit')}" if count is not None else "")
-              lead += (" Revoke each credential first, then remove it from the history. If one is not a credential,"
-                       " add the entry its annotation gives to `.gitleaksignore`: it names no commit, so it can still"
-                       " match after a squash merge or a rebase. For a value that recurs, add an allowlist to the"
-                       " Gitleaks configuration instead.")
+              lead += (" Revoke each credential first, then rewrite a topic branch to drop it. On a long-lived branch it"
+                       " stays in the history, so add the entry that names its commit to `.gitleaksignore`. If one is not a"
+                       " credential, add the entry that names no commit, which can still match after a squash merge or a"
+                       " rebase. Each finding's error in the log gives both entries. For a value that recurs, add an"
+                       " allowlist to the Gitleaks configuration instead, starting it with `[extend]` and"
+                       " `useDefault = true`. A topic pull request reads both files from its base commit, so merge the"
+                       " change there in a pull request of its own, then push to this branch again: a re-run still reads"
+                       " the old base commit.")
               rows = ["", f"#### Findings ({len(findings)})", "", "| Rule | File | Line | Commit |", "| --- | --- | ---: | --- |"]
               # Each finding's email, author and secret stay out: the summary is as public as the repository.
               rows += [f"| {cell(code(f['RuleID']))} | {cell(code(f['File']))} | {int(f['StartLine'])} | {cell(commit(f['Commit']))} |"
@@ -535,10 +539,12 @@ jobs:
           for f in findings:
               # .gitleaksignore matches Gitleaks' own fingerprint, commit:file:rule:line, which keeps
               # any b/ dropped above, or the same without its commit. A squash merge or a rebase gives
-              # the change a new commit, so the entry given leaves the commit out.
-              entry = f["Fingerprint"].removeprefix(f"{f['Commit']}:")
-              entry = entry.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. Revoke the credential first, then remove it. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead.")
+              # the change a new commit, so the entry for what is no credential leaves the commit out.
+              # A revoked credential in a long-lived branch's history keeps its commit, so its entry
+              # names it, and a live value on that line later still fails.
+              whole = f["Fingerprint"].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              entry = whole.removeprefix(f"{f['Commit']}:")
+              print(f"::error file={esc(f['File'])},line={f['StartLine']},title=Secret scan::{f['RuleID']} in commit {f['Commit'][:12]}. If it is a credential, revoke it first, then rewrite a topic branch to drop it. On a long-lived branch it stays in the history, so add {whole} to .gitleaksignore. If it is not a credential, add {entry} to .gitleaksignore; for a value that recurs, add an allowlist to the Gitleaks configuration instead, starting it with [extend] and useDefault = true. A topic pull request reads both files from its base commit, so merge the change there in a pull request of its own, then push to this branch again: a re-run still reads the old base commit.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"leaks-found={len(findings)}\n")
           PY
