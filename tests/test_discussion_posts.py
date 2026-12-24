@@ -503,7 +503,11 @@ class ReleasePost(unittest.TestCase):
             )
         )
         self.assertIn("**It breaks compatibility.** Rename the token input (#12)", announcement)
-        self.assertIn("**It fixes a vulnerability** in #13.", announcement)
+        self.assertIn(
+            "**It holds a security change** in #13. Read there what it closes or hardens, and "
+            "update soon if it affects you.",
+            announcement,
+        )
         # The release page holds the notes; the post points there rather than copying them.
         self.assertNotIn("What's Changed", announcement)
         self.assertNotIn("What changed", announcement)
@@ -512,7 +516,12 @@ class ReleasePost(unittest.TestCase):
         )
         action = section(body, "✅ Action Needed")
         self.assertIn("- The `token` input is now `app-token`; rename it in each caller.", action)
-        self.assertIn("- Update to v2.0.0 soon: it fixes a vulnerability (#13).", action)
+        # What breaks comes before the update, and the rest stands on its own after it.
+        self.assertIn(
+            "if a step doesn't fit how you use it.\n\n"
+            "- Read what #13 closes or hardens, and update to v2.0.0 soon if it affects you.",
+            action,
+        )
         self.assertTrue(action.startswith("Before you update to v2.0.0:"))
         links = section(body, "🔗 Links")
         self.assertIn(f"{SERVER}/{REPO}/compare/v1.4.0...v2.0.0", links)
@@ -522,17 +531,21 @@ class ReleasePost(unittest.TestCase):
         self.assertIn("<!-- discussion-posts: release v2.0.0 -->", body)
         self.assertEqual(fake.made("createDiscussion"), [])
 
-    def post(self, *held, notes="## What's Changed", loose=(), first=False):
+    def post(self, *held, notes="## What's Changed", loose=(), carriers=(), first=False):
         """The title and body of the post for a release that holds the pull requests HELD, each
         with a commit of its own, and a commit for each of the messages LOOSE that no pull request
-        merged. NOTES are its release notes, and the FIRST release has none before it."""
+        merged, though the promotions CARRIERS brought it along. NOTES are its release notes, and
+        the FIRST release has none before it."""
         commits = [{"sha": p["merge_commit_sha"], "commit": {"message": p["title"]}} for p in held]
         commits += [{"sha": f"loose{i}", "commit": {"message": m}} for i, m in enumerate(loose)]
         fake = self.fake(
             extra_routes={
                 f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
                 f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1": commits,
-                **{f"repos/{REPO}/commits/loose{i}/pulls": [] for i, _ in enumerate(loose)},
+                **{
+                    f"repos/{REPO}/commits/loose{i}/pulls": list(carriers)
+                    for i, _ in enumerate(loose)
+                },
                 **{f"repos/{REPO}/commits/{p['merge_commit_sha']}/pulls": [p] for p in held},
             }
         )
@@ -542,6 +555,198 @@ class ReleasePost(unittest.TestCase):
         run(fake, "release", self.event())
         (update,) = fake.made("updateDiscussion")
         return update["title"], update["body"]
+
+    def test_an_advisory_s_fix_is_said_as_one_whatever_carries_the_security_label(self):
+        advisory = "**`v2.0.0` fixes GHSA-abcd-1234-wxyz.** Update now."
+        # A hotfix whose pull request says only what changes, and a hardening beside a fix merged in
+        # private: both carry the label.
+        fixed = pull(12, "fix(api): 🩹 read a title as text", ["type: bug", "type: security"])
+        hardened = pull(12, "security(ci): 🔒 pin every action", ["type: security"])
+        # A fix merged in private counts beside those labeled; one only the notes name does not.
+        for held, loose, counted, holds in (
+            (fixed, [], "1 security fix", "1 change since v1.4.0: 1 security fix."),
+            (
+                hardened,
+                ["Merge commit from fork"],
+                "2 security fixes",
+                "2 changes since v1.4.0: 1 security fix and 1 change no pull request here shows.",
+            ),
+        ):
+            with self.subTest(title=held["title"]):
+                title, body = self.post(held, notes=advisory, loose=loose)
+                self.assertEqual(title, f"🔒 v2.0.0 released: {counted}")
+                announcement = section(body, "📢 Announcement")
+                self.assertIn(f"It holds {holds}", announcement)
+                self.assertIn(
+                    "**It fixes a vulnerability.** Update soon, even if nothing else here matters "
+                    "to you. Its notes, under Links, say more.",
+                    announcement,
+                )
+                self.assertIn("#### 🔒 Security fixes", announcement)
+                self.assertNotIn("closes or hardens", body)
+                self.assertIn("is exposed to the vulnerability", section(body, "👥 Who It Affects"))
+                self.assertEqual(
+                    section(body, "✅ Action Needed"),
+                    "- Update to v2.0.0 soon: it fixes a vulnerability.",
+                )
+        # With notes that name no advisory, the post points nobody to them.
+        title, body = self.post(loose=["Merge commit from fork"])
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "Action is recommended")
+        announcement = section(body, "📢 Announcement")
+        self.assertIn(
+            "It holds 1 change since v1.4.0, which no pull request here shows.", announcement
+        )
+        self.assertNotIn("Its notes", announcement)
+        # The opening counts it beside a change with no part in it.
+        title, body = self.post(
+            pull(12, "docs(api): 📝 explain it"), loose=["Merge commit from fork"]
+        )
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertIn(
+            "2 changes since v1.4.0: 1 docs change and 1 change no pull request here shows.",
+            section(body, "📢 Announcement"),
+        )
+        # One that breaks something too is one change, and counts as a breaking one.
+        title, body = self.post(
+            loose=["Merge commit from fork\n\nBREAKING CHANGE: pass y.", "feat!: ✨ drop v1"]
+        )
+        self.assertEqual(title, "💥 v2.0.0 released: 2 breaking changes and a security fix")
+        self.assertIn("It holds 2 changes since", section(body, "📢 Announcement"))
+
+    def test_a_commit_only_promotions_carried_counts_as_one_no_pull_request_merged(self):
+        carriers = [
+            pull(20, "chore(promotion): 🚀 promote to Preview", ["type: release"]),
+            pull(21, "chore(promotion): 🚀 promote to Release", ["type: release"]),
+        ]
+        docs = pull(12, "docs(api): 📝 explain it")
+        for message, title in (
+            ("Merge commit from fork", "🔒 v2.0.0 released: 1 security fix"),
+            ("feat(api)!: ✨ drop v1", "💥 v2.0.0 released: 1 breaking change"),
+        ):
+            with self.subTest(message=message):
+                shown, body = self.post(docs, loose=[message], carriers=carriers)
+                self.assertEqual(shown, title)
+                self.assertIn(
+                    "2 changes since v1.4.0: 1 docs change and 1 change no pull request here "
+                    "shows.",
+                    section(body, "📢 Announcement"),
+                )
+        # A promotion's own commit is no change, whatever its title holds.
+        carriers[0]["merge_commit_sha"] = "loose0"
+        shown, _ = self.post(docs, loose=["chore(promotion)!: 🚀 promote"], carriers=carriers)
+        self.assertEqual(shown, "🚀 v2.0.0 released: upkeep only")
+
+    def test_an_advisory_a_generated_note_names_is_no_fix(self):
+        chore = "chore(ci): 🧰 ignore GHSA-abcd-1234-wxyz in the scan"
+        for who, end in (("sam", "\n"), ("dependabot[bot]", "\r\n")):
+            with self.subTest(who=who):
+                line = f"* {chore} by @{who} in {SERVER}/{REPO}/pull/12"
+                notes = end.join(["## What's Changed", line, line, "", "**Full Changelog**: x"])
+                title, body = self.post(pull(12, chore, ["type: chore"]), notes=notes)
+                self.assertEqual(title, "🚀 v2.0.0 released: upkeep only")
+                self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+                self.assertNotIn("fixes a vulnerability", body)
+                # A person's own words above that line still name one.
+                title, _ = self.post(
+                    pull(12, chore, ["type: chore"]),
+                    notes=f"It fixes GHSA-abcd-1234-wxyz.{end}{notes}",
+                )
+                self.assertEqual(title, "🔒 v2.0.0 released: a security fix")
+
+    def test_a_security_change_says_no_reader_is_exposed(self):
+        title, body = self.post(pull(12, "security(ci): 🔒 pin every action", ["type: security"]))
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix")
+        self.assertNotIn("fixes a vulnerability", body)
+        self.assertNotIn("is exposed", body)
+        self.assertIn(
+            "Anyone affected by what the security changes above close should update soon.",
+            section(body, "👥 Who It Affects"),
+        )
+        # Nothing breaks, so there is nothing to change before the update.
+        self.assertEqual(
+            section(body, "✅ Action Needed"),
+            "- Read what #12 closes or hardens, and update to v2.0.0 soon if it affects you.",
+        )
+
+    def test_the_title_counts_each_group_readers_notice(self):
+        for title, labels, counted in (
+            ("feat(api): ✨ mark v1 as going", ["type: deprecation"], "1 deprecation"),
+            ("perf(api): ⚡ read it once", [], "1 performance change"),
+            ("fix(ui): 🐛 name the field", ["type: accessibility"], "1 accessibility change"),
+            ("Tidy things", [], "1 other change"),
+            ("docs(api): 📝 explain it", [], "upkeep only"),
+        ):
+            with self.subTest(title=title):
+                shown, _ = self.post(pull(12, title, labels))
+                self.assertEqual(shown, f"🚀 v2.0.0 released: {counted}")
+
+    def test_a_release_with_a_revert_makes_no_promise(self):
+        revert = pull(12, "revert(api): ⏪ drop the flag", ["type: revert"], f"Refs: {'a' * 40}")
+        fix = pull(13, "fix(api): 🐛 fix it")
+        for held, words in (([revert], "1 revert"), ([revert, fix], "1 fix and 1 revert")):
+            with self.subTest(held=len(held)):
+                title, body = self.post(*held)
+                self.assertEqual(title, f"🚀 v2.0.0 released: {words}")
+                self.assertNotIn("Nothing in it changes", body)
+        _, body = self.post(fix)
+        self.assertIn("Nothing in it changes", section(body, "👥 Who It Affects"))
+
+    def test_a_first_release_asks_nobody_to_act(self):
+        title, body = self.post(
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY),
+            pull(13, "revert(api): ⏪ drop the flag", ["type: revert"], f"Refs: {'a' * 40}"),
+            pull(14, "security(ci): 🔒 pin every action", ["type: security"]),
+            notes="It fixes GHSA-abcd-1234-wxyz.",
+            loose=["Merge commit from fork", "feat(api)!: ✨ drop v1"],
+            first=True,
+        )
+        self.assertEqual(title, "🔒 v2.0.0 released: 1 security fix and 1 feature")
+        self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+        self.assertEqual(
+            section(body, "👥 Who It Affects"), "Everyone who uses `x`, once they update to v2.0.0."
+        )
+        for words in ("fixes a vuln", "is exposed", "It holds a security", "It breaks compat"):
+            self.assertNotIn(words, body)
+
+    def test_a_break_no_pull_request_merged_counts_as_the_release_check_counts_it(self):
+        title, body = self.post(
+            pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY),
+            loose=["feat(api)!: ✨ drop v1\n\nCall v2.", "fix: 🐛 x\n\nBREAKING CHANGE: pass y."],
+        )
+        self.assertEqual(title, "💥 v2.0.0 released: 3 breaking changes")
+        self.assertIn(
+            "**It breaks compatibility.** Rename the token input (#12), Drop v1 (loose0) and X "
+            "(loose1) change how it works",
+            section(body, "📢 Announcement"),
+        )
+        self.assertIn(
+            "It holds 3 changes since v1.4.0: 1 feature and 2 changes no pull request here shows.",
+            section(body, "📢 Announcement"),
+        )
+        action = section(body, "✅ Action Needed")
+        self.assertIn("- Drop v1 (loose0) breaks compatibility: read its message, and ask", action)
+        self.assertIn("- Pass y.", action)
+        self.assertNotIn("X (loose1)", action)
+        # One a pull request brought in a merge commit of its own counts once, by that title.
+        merged = pull(12, "feat(api)!: ✨ rename the token input", ["semver: major"], PULL_BODY)
+        fake = self.fake(extra_routes={f"repos/{REPO}/commits/inner/pulls": [merged]})
+        fake.routes[f"repos/{REPO}/compare/v1.4.0...v2.0.0"]["commits"].append(
+            {"sha": "inner", "commit": {"message": "feat(api)!: ✨ rename the token input"}}
+        )
+        run(fake, "release", self.event())
+        self.assertIn("released: 1 breaking change and", fake.made("updateDiscussion")[0]["title"])
+
+    def test_the_glance_counts_people_only_where_one_took_part(self):
+        for kind, line in (
+            ("Bot", "- 1 pull request\n"),
+            ("User", "- 1 pull request from 1 person\n"),
+        ):
+            with self.subTest(kind=kind):
+                change = pull(12, "build(deps): 📦 bump x")
+                change["user"] = {"login": "x[bot]" if kind == "Bot" else "x", "type": kind}
+                _, body = self.post(change)
+                self.assertIn(line, section(body, "📢 Announcement") + "\n")
 
     def test_a_footer_a_description_only_shows_breaks_nothing(self):
         footer = "BREAKING CHANGE: the v1 endpoints are gone; call v2 instead."
@@ -1108,7 +1313,9 @@ class ReleasePost(unittest.TestCase):
                     announcement,
                 )
                 self.assertIn(
-                    "**It deprecates something.** Retire the b flag (#62) still works", announcement
+                    "**It deprecates something.** What it deprecates still works, and goes in the "
+                    "next major release: Retire the b flag (#62).",
+                    announcement,
                 )
                 self.assertEqual(
                     section(update["body"], "🚦 Do Readers Need To Act?"), "Action is required"
@@ -1683,6 +1890,10 @@ class Sweep(unittest.TestCase):
         self.assertEqual(
             [n for n, _ in fake.mutations], ["addDiscussionComment", "closeDiscussion"]
         )
+        # A release can be withdrawn after its post, so the note doesn't vouch for it.
+        note = fake.made("addDiscussionComment")[0]["body"]
+        self.assertIn("no new comments or replies for 30 days", note)
+        self.assertNotIn("still stands", note)
 
     def test_past_ten_pages_of_open_discussions_the_run_warns_once_that_it_read_only_some(self):
         # GitHub gives 100 open discussions to a page, and the run reads ten. A post on the fifth
@@ -2174,6 +2385,7 @@ class PostDetails(unittest.TestCase):
         # the post says at least 300, and leaves out the lines, which it can't count for the rest.
         for count, said in (
             (299, "- 400 commits, 299 files changed: 299 lines added and 598 removed\n"),
+            (1, "- 400 commits, 1 file changed: 1 line added and 2 removed\n"),
             (300, "- 400 commits, at least 300 files changed\n"),
         ):
             with self.subTest(files=count):
@@ -2185,7 +2397,7 @@ class PostDetails(unittest.TestCase):
                 run(fake, "release", release.event())
                 announcement = section(fake.made("updateDiscussion")[0]["body"], "📢 Announcement")
                 self.assertIn(said, announcement)
-                self.assertEqual(announcement.count("lines added"), int(count < 300))
+                self.assertEqual(announcement.count("lines added"), int(count == 299))
 
     def test_the_summary_compares_months_and_says_who_took_part_and_what_comes_next(self):
         summary = MonthlySummary("run")
@@ -2568,7 +2780,7 @@ class OutsideText(unittest.TestCase):
         announcement = section(body, "📢 Announcement")
         for shown in (
             f"**It breaks compatibility.** X{self.SHOWN} (#12) changes how it works",
-            f"**It deprecates something.** X{self.SHOWN} (#13) still works",
+            f"still works, and goes in the next major release: X{self.SHOWN} (#13).",
             f"#### 💥 Breaking changes\n\n**X{self.SHOWN}** ([#12]({SERVER}/{REPO}/pull/12))",
             f"#### ⚠️ Deprecations\n\n**X{self.SHOWN}** ([#13]({SERVER}/{REPO}/pull/13))",
             f"- X{self.SHOWN} ([#12]({SERVER}/{REPO}/pull/12))",

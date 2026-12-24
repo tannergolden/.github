@@ -53,6 +53,12 @@ import sys
 import tempfile
 import urllib.parse
 
+# The commit GitHub writes when it merges an advisory's temporary private fork, and an advisory's
+# ID.
+ADVISORY_MERGE = re.compile(r"Merge (?:commit from fork|pull request from GHSA-)")
+ADVISORY_ID = re.compile(r"\bGHSA(?:-[0-9a-z]{4}){3}\b", re.IGNORECASE)
+# A line GitHub generates in release notes: a pull request's title, who wrote it and its address.
+GENERATED_NOTE = re.compile(r"^[*-] .* by @\S+ in https?://\S+/pull/\d+\s*$", re.MULTILINE)
 MARKER = "<!-- discussion-posts: {kind} {key} -->"
 MARKER_RE = re.compile(r"<!-- discussion-posts: (?P<kind>[a-z-]+) (?P<key>\S+) -->")
 NO_RESPONSE = "_No response_"
@@ -669,6 +675,11 @@ def subject(title):
     return text[:1].upper() + text[1:]
 
 
+def title_of(commit):
+    """The first line of a commit's message."""
+    return commit["commit"]["message"].split("\n", 1)[0]
+
+
 def labels_of(item):
     return {label["name"] for label in item.get("labels") or []}
 
@@ -881,8 +892,9 @@ class Run:
         # repository's default branch.
         self._form_sources = {}
         # The merged pull requests of each commit looked up, by its SHA. A release's commits and
-        # those of each promotion in it hold the same changes, so each is looked up once.
-        self._pulls = {}
+        # those of each promotion in it hold the same changes, so each is looked up once. Beside
+        # them, the commits looked up that no merged pull request holds.
+        self._pulls, self._loose = {}, set()
 
     # The repository.
 
@@ -1202,9 +1214,11 @@ class Run:
                         f"GitHub gave pull request #{pull.get('number')} of {sha} with no "
                         "merge_commit_sha, so the changes in the release cannot be read."
                     )
-            self._pulls[sha] = [
-                p for p in pulls if p.get("merged_at") and p["merge_commit_sha"] == sha
-            ]
+            merged = [p for p in pulls if p.get("merged_at")]
+            self._pulls[sha] = [p for p in merged if p["merge_commit_sha"] == sha]
+            # GitHub lists each promotion that carried the commit too, but none is a change.
+            if not self._pulls[sha] and all("type: release" in labels_of(p) for p in merged):
+                self._loose.add(sha)
         return self._pulls[sha]
 
     def carried(self, pull, commit, seen):
@@ -1268,9 +1282,22 @@ class Run:
             for pull in self.pulls_of(commit["sha"]):
                 pulls += self.carried(pull, commit, seen)
         messages = [c["commit"]["message"] for c in commits]
-        values = self.release_values(release, previous, pulls, messages, compare)
+        # A first release leaves nobody exposed and breaks nothing.
+        private = bool(previous) and self.fixed_in_private(release, messages)
+        # The merges that show it, which no pull request here stands for.
+        advisories = [
+            c
+            for c in commits
+            if private and c["sha"] in self._loose and ADVISORY_MERGE.match(c["commit"]["message"])
+        ]
+        # A commit no pull request merged breaks by its own title or footer, as the release check
+        # reads it.
+        alone = [c for c in commits if previous and self.breaks_alone(c)]
+        values = self.release_values(
+            release, previous, pulls, messages, compare, private, alone, advisories
+        )
         key = tag
-        title = self.release_title(release, pulls)
+        title = self.release_title(release, previous, pulls, private, alone, advisories)
         discussion = None
         url = release.get("discussion_url")
         if url:
@@ -1327,18 +1354,36 @@ class Run:
             # once already.
             self.start("release", key, category, form, title, body)
 
-    def release_title(self, release, pulls):
+    def fixed_in_private(self, release, messages):
+        """Whether a release fixes a vulnerability no pull request shows: a commit that merged an
+        advisory's temporary private fork, or notes that name an advisory."""
+        return any(ADVISORY_MERGE.match(m) for m in messages) or self.names_advisory(release)
+
+    def names_advisory(self, release):
+        """Whether a person named an advisory in a release's notes. A line GitHub generated names
+        none, since a pull request's title may mention one the release does not fix."""
+        return bool(ADVISORY_ID.search(GENERATED_NOTE.sub("", strip_comments(release.get("body")))))
+
+    def release_title(self, release, previous, pulls, private=False, alone=(), advisories=()):
         """The release post's title: the release's name, then up to two of the kinds of change
-        that matter most, breaking first, then security fixes, features and fixes, led by an
-        emoji for the first of them."""
+        that matter most, breaking first, then security fixes, features and fixes, then the other
+        groups readers notice, led by an emoji for the first of them."""
         name = release.get("name") or release["tag_name"]
-        breaking = [p for p in pulls if self.is_breaking(p)]
+        breaking = [p for p in pulls if previous and self.is_breaking(p)]
         rest = {n: [p for p in g if p not in breaking] for n, g in grouped(pulls)}
-        parts = [plural(len(breaking), "breaking change")] if breaking else []
-        for group in ("Security", "Features", "Fixes"):
+        breaks = len(breaking) + len(alone)
+        parts = [plural(breaks, "breaking change")] if breaks else []
+        # One that breaks something too counts as that alone, as a pull request does.
+        fixes = len(rest.get("Security", ())) + sum(c not in alone for c in advisories)
+        if fixes:
+            parts.append(plural(fixes, *COUNTED["Security"]))
+        elif private:
+            parts.append("a security fix")
+        first = ("Features", "Fixes")
+        for group in (*first, *(n for n in rest if n in NEWS and n not in (*first, "Security"))):
             if rest.get(group):
                 parts.append(plural(len(rest[group]), *COUNTED[group]))
-        emoji = "💥" if breaking else "🔒" if rest.get("Security") else "🚀"
+        emoji = "💥" if breaks else "🔒" if private or rest.get("Security") else "🚀"
         if parts:
             return f"{emoji} {name} released: {listed(parts[:2])}"
         # Changes no reader would notice, or none at all on a first release of old commits.
@@ -1417,21 +1462,36 @@ class Run:
                 return commits, False
         return commits, True
 
-    def release_values(self, release, previous_release, pulls, messages, compare=None):
+    def release_values(
+        self,
+        release,
+        previous_release,
+        pulls,
+        messages,
+        compare=None,
+        private=False,
+        alone=(),
+        advisories=(),
+    ):
         compare = compare or {}
         tag = release["tag_name"]
         title = release.get("name") or tag
         previous = previous_release["tag_name"] if previous_release else None
         published = release.get("published_at") or self.now.isoformat()
-        breaking = [p for p in pulls if self.is_breaking(p)]
+        # A first release breaks nothing and leaves nobody exposed: no one held a release before it.
+        held = pulls if previous else []
+        breaking = [p for p in held if self.is_breaking(p)]
         # The labels by the names Pull Request Triage gives them and the release notes group by.
         deprecations = [p for p in pulls if "type: deprecation" in labels_of(p)]
-        security = [p for p in pulls if "type: security" in labels_of(p)]
-        notes = footers(*messages, *(p.get("body") or "" for p in pulls))
+        security = [p for p in held if "type: security" in labels_of(p)]
+        notes = footers(*messages, *(p.get("body") or "" for p in held)) if previous else []
+        # What breaks, each by its title and its pull request's number or its commit.
+        breaks = [f"{plain(subject(p['title']))} (#{p['number']})" for p in breaking]
+        breaks += [f"{plain(subject(title_of(c)))} ({c['sha'][:7]})" for c in alone]
         groups = grouped(pulls)
-        if breaking or notes:
+        if breaks or notes:
             urgency = "Action is required"
-        elif security or deprecations:
+        elif private or security or deprecations:
             urgency = "Action is recommended"
         else:
             urgency = "No action is needed"
@@ -1439,35 +1499,54 @@ class Run:
         opening = f"**{title}** of `{self.name}` is out, published on {human_date(published)}."
         if not previous:
             opening += " It is the first release."
-        if pulls:
+        # What the post tells of and no pull request shows: a breaking commit, an advisory's merge.
+        unseen = len(alone) + sum(c not in alone for c in advisories)
+        if pulls or unseen:
             since = f" since {previous}" if previous else ""
             floor = "at least " if compare.get("more") else ""
-            opening += (
-                f" It holds {floor}{plural(len(pulls), 'change')}{since}: "
-                + listed(plural(len(g), *COUNTED[n]) for n, g in groups)
-                + "."
-            )
+            opening += f" It holds {floor}{plural(len(pulls) + unseen, 'change')}{since}"
+            if pulls:
+                counts = [plural(len(g), *COUNTED[n]) for n, g in groups]
+                if unseen:
+                    counts.append(f"{plural(unseen, 'change')} no pull request here shows")
+                opening += f": {listed(counts)}."
+            else:
+                opening += ", which no pull request here shows."
         announcement = [opening]
         highlights = []
-        if breaking:
+        if breaks:
             highlights.append(
                 "**It breaks compatibility.** "
-                + listed(f"{plain(subject(p['title']))} (#{p['number']})" for p in breaking)
-                + (" changes" if len(breaking) == 1 else " change")
+                + listed(breaks)
+                + (" changes" if len(breaks) == 1 else " change")
                 + " how it works, so read Action Needed before you update."
             )
-        if security:
+        # A vulnerability is said as one, whatever else carries the security label.
+        if private:
+            advisory = self.names_advisory(release)
             highlights.append(
-                "**It fixes a vulnerability**"
-                + (" in each of " if len(security) > 1 else " in ")
+                "**It fixes a vulnerability.** Update soon, even if nothing else here matters to "
+                "you." + (" Its notes, under Links, say more." if advisory else "")
+            )
+        elif security:
+            several = len(security) > 1
+            highlights.append(
+                (
+                    "**It holds security changes** in "
+                    if several
+                    else "**It holds a security change** in "
+                )
                 + listed(f"#{p['number']}" for p in security)
-                + ". Update soon, even if nothing else here matters to you."
+                + ". Read there what "
+                + ("each" if several else "it")
+                + " closes or hardens, and update soon if it affects you."
             )
         if deprecations:
             highlights.append(
-                "**It deprecates something.** "
+                "**It deprecates something.** What it deprecates still works, and goes in the next "
+                "major release: "
                 + listed(f"{plain(subject(p['title']))} (#{p['number']})" for p in deprecations)
-                + " still works, and goes in the next major release."
+                + "."
             )
         announcement += highlights
 
@@ -1483,10 +1562,8 @@ class Run:
             )
         authors = {p["user"]["login"]: p["user"] for p in pulls if self.is_person(p.get("user"))}
         if pulls:
-            glance.append(
-                f"{plural(len(pulls), 'pull request')} from "
-                f"{plural(len(authors), 'person', 'people')}"
-            )
+            people = f" from {plural(len(authors), 'person', 'people')}" if authors else ""
+            glance.append(plural(len(pulls), "pull request") + people)
         if compare.get("total_commits"):
             files = compare.get("files")
             if len(files or []) >= COMPARE_FILES:
@@ -1501,7 +1578,7 @@ class Run:
                 removed = sum(f.get("deletions") or 0 for f in files)
                 glance.append(
                     f"{plural(compare['total_commits'], 'commit')}, {plural(len(files), 'file')} "
-                    f"changed: {added} lines added and {removed} removed"
+                    f"changed: {plural(added, 'line')} added and {removed} removed"
                 )
             elif compare.get("more"):
                 read = compare["total_commits"]
@@ -1559,7 +1636,7 @@ class Run:
 
         since = f" at {previous} or earlier" if previous else ""
         impact = [f"Everyone who uses `{self.name}`{since}, once they update to {tag}."]
-        if breaking or notes:
+        if breaks or notes:
             impact.append(
                 "Anyone who relies on what the breaking changes above remove or rename has to "
                 "change their own code or configuration when they update. Until then, the "
@@ -1571,12 +1648,16 @@ class Run:
                 risk = for_readers(sections(p.get("body") or "").get("risk & rollback", ""))
                 if risk:
                     impact.append(f"From #{p['number']}:\n\n{prose(risk)}")
-        elif security:
+        elif private:
             impact.append(
                 "Anyone on an earlier version is exposed to the vulnerability it fixes until "
                 "they update."
             )
-        else:
+        elif security:
+            impact.append(
+                "Anyone affected by what the security changes above close should update soon."
+            )
+        elif previous and "Reverts" not in dict(groups):
             impact.append(
                 "Nothing in it changes how existing use works, so updating is safe whenever "
                 "it suits you."
@@ -1590,12 +1671,10 @@ class Run:
             if not footers(p.get("body") or "")
         ]
         action += [
-            f"- Move off what #{p['number']} deprecates before the next major release: "
-            f"{plain(subject(p['title']))}."
-            for p in deprecations
-        ]
-        action += [
-            f"- Update to {tag} soon: it fixes a vulnerability (#{p['number']})." for p in security
+            f"- {plain(subject(title_of(c)))} ({c['sha'][:7]}) breaks compatibility: read its "
+            "message, and ask here if it doesn't say what to change."
+            for c in alone
+            if not footers(c["commit"]["message"])
         ]
         if action:
             action.insert(0, f"Before you update to {tag}:\n")
@@ -1603,7 +1682,23 @@ class Run:
                 "\nMake those changes in your own code or configuration, then update. Ask here "
                 "if a step doesn't fit how you use it."
             )
+        # Nothing to change first: each of these says when it is due.
+        if private:
+            later = [f"- Update to {tag} soon: it fixes a vulnerability."]
         else:
+            later = [
+                f"- Read what #{p['number']} closes or hardens, and update to {tag} soon if it "
+                "affects you."
+                for p in security
+            ]
+        later += [
+            f"- Move off what #{p['number']} deprecates before the next major release: "
+            f"{plain(subject(p['title']))}."
+            for p in deprecations
+        ]
+        if later:
+            action += ([""] if action else []) + later
+        if not action:
             action = [f"None. Update to {tag} when it suits you to get the changes above."]
 
         noted = " and its notes" if strip_comments(release.get("body")) else ""
@@ -1644,6 +1739,12 @@ class Run:
             or bool(match and match.group("bang"))
             or bool(footers(pull.get("body") or ""))
         )
+
+    def breaks_alone(self, commit):
+        """Whether COMMIT, looked up already, breaks something and no pull request merged it."""
+        match = HEADER.match(title_of(commit))
+        breaks = bool(match and match["bang"]) or bool(footers(commit["commit"]["message"]))
+        return breaks and commit["sha"] in self._loose
 
     # Issues.
 
@@ -2204,8 +2305,8 @@ class Run:
                 node,
                 "OUTDATED",
                 f"This {what} has had no new comments or replies for {plural(days, 'day')}, so "
-                "it's closing to keep these discussions current. Everything in it still stands. "
-                "If you have a question about it, start a new discussion and link this one.",
+                "it's closing to keep these discussions current. If you have a question about it, "
+                "start a new discussion and link this one.",
                 f"the {kind} post {code(key)}, with no new comment or reply for "
                 f"{plural(quiet, 'day')}",
             )
