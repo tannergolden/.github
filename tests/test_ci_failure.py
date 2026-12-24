@@ -208,7 +208,10 @@ class CIFailure(unittest.TestCase):
     def test_a_rerun_adds_no_second_comment_for_its_run(self):
         failed = job(8, "baseline-checks / Gitleaks", "failure")
         cases = {
-            "a comment links it": (issue(3), [{"body": f"It failed again, in [this run]({RUN})."}]),
+            "a comment the job wrote links it": (
+                issue(3),
+                [{"body": f"It failed again, in [this run]({RUN}).", "user": BOT}],
+            ),
             "the issue links it": (issue(3, body=f"Push failed, in [this run]({RUN})."), []),
         }
         for case, (tracked, comments) in cases.items():
@@ -225,9 +228,24 @@ class CIFailure(unittest.TestCase):
                     result.summary,
                 )
         with self.subTest("another run's link only starts with this one's"):
-            listed = route(r"/issues/3/comments\?", [[{"body": f"In [this run]({RUN}0)."}]])
+            longer = {"body": f"In [this run]({RUN}0).", "user": BOT}
+            listed = route(r"/issues/3/comments\?", [[longer]])
             result = self.track([failed], issues=[issue(3)], routes=[listed])
             self.assertTrue(result.called("POST", "repos/owner/repo/issues/3/comments"))
+
+    def test_someone_else_s_comment_that_links_the_run_is_not_the_job_s_report(self):
+        """Anyone can link a run that is still going. Were that taken for the job's report, no
+        failure would be recorded, and a pass on a re-run would close the issue."""
+        failed = job(8, "baseline-checks / Gitleaks", "failure")
+        note = {
+            "body": f"Looking at [it]({RUN}).",
+            "user": {"login": "mallory", "type": "User"},
+        }
+        listed = route(r"/issues/3/comments\?", [[note]])
+        result = self.track([failed], issues=[issue(3)], routes=[listed])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(len(fields(result, "POST", "repos/owner/repo/issues/3/comments")), 1)
+        self.assertIn("#3: added this failed run.", result.log)
 
     def test_a_commit_that_passes_only_on_a_rerun_leaves_the_issue_open(self):
         """A re-run diagnoses a failed check, never fixes it. When the issue, or a comment the job

@@ -84,8 +84,9 @@ label is missing, the issue it opens has none, so it lists every open issue. The
   lists the jobs that failed, and says it closes when the branch passes again. It carries the label
   `failure-label` names, if the repository has that label.
 - **On a failure with the issue open**, it comments `It failed again at <sha>`, with a link to the
-  run and the jobs that failed. A re-run finds its run's link already in the issue or a comment,
-  and adds no second one. With more than one such issue open, it comments on the first listed.
+  run and the jobs that failed. A re-run finds its run's link already in the issue, or in a comment
+  the job wrote on it, and adds no second one. A link to the run in anyone else's comment does not
+  count. With more than one such issue open, it comments on the first listed.
 - **On a pass**, it comments `<workflow> passes again on <branch> at <sha>` on each such issue, with
   a link to the run, and closes it as completed. With none open, it says there is nothing to close.
 - **On a pass in a re-run**, when the issue, or a comment the job wrote on it, names the commit as

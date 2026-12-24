@@ -134,7 +134,8 @@ class CIFailureSummary(unittest.TestCase):
 
     def test_a_rerun_says_the_issue_names_it_already(self):
         run_link = {
-            "body": "It failed again, in [this run](https://github.com/owner/repo/actions/runs/1)."
+            "body": "It failed again, in [this run](https://github.com/owner/repo/actions/runs/1).",
+            "user": TRACKING["user"],
         }
         result = self.track(routes(FAILED[:1], issues=[TRACKING], comments=[run_link]))
         self.assertFalse(result.called("POST", "issues/5/comments"))

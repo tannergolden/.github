@@ -189,20 +189,22 @@ jobs:
           tracking = [i for page in pages for i in page if i["title"] == title and "pull_request" not in i
                       and (i.get("user") or {}).get("login") == bot]
 
-          def names_this_run(issue):
-              """Whether the issue, or a comment on it, already links this run, as a re-run finds."""
+          def own_comments(issue):
+              """The text of each comment the bot wrote on the issue. Anyone can comment on an issue,
+              so no one else's comment counts as the job's own report."""
               comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
-              texts = [issue.get("body"), *(c.get("body") for page in comments for c in page)]
-              return any(f"({run_url})" in (text or "") for text in texts)
+              return [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+
+          def names_this_run(issue):
+              """Whether the issue, or a comment the bot wrote on it, already links this run, as a
+              re-run finds."""
+              return any(f"({run_url})" in text for text in [issue.get("body") or "", *own_comments(issue)])
 
           def failed_at_this_commit(issue):
               """Whether the issue, or a comment the bot wrote on it, names this commit as one that
-              failed, as the issue's body and each later failure's comment do. Anyone can comment on
-              an issue, so no one else's comment counts."""
-              comments = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/issues/{issue['number']}/comments?per_page=100").stdout)
-              own = [c.get("body") or "" for page in comments for c in page if (c.get("user") or {}).get("login") == bot]
+              failed, as the issue's body and each later failure's comment do."""
               return (f"failed on {code(branch)} at {sha}," in (issue.get("body") or "")
-                      or any(f"It failed again at {sha}," in text for text in own))
+                      or any(f"It failed again at {sha}," in text for text in own_comments(issue)))
 
           if failed:
               names = "\n".join(f"- {code(name)}" for name in failed)
