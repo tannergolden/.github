@@ -27,8 +27,8 @@ This repository holds the forms people fill in to open an issue, start a discuss
 vulnerability, and the file that sets what the issue chooser offers. Read it when you change a
 form, when you set a repository up, or when an item arrives without the labels or category you
 expect. Each section has one table per form, with a row per field in the form's order. A form's
-`markdown` blocks are left out, since GitHub does not submit them, as
-[GitHub's form schema][gh-schema] says.
+`markdown` blocks are left out, since GitHub does not submit them, as its page _Syntax for GitHub's
+form schema_ says.
 
 | File                                                                           | What it is                                      |
 | :----------------------------------------------------------------------------- | :---------------------------------------------- |
@@ -43,19 +43,19 @@ expect. Each section has one table per form, with a row per field in the form's 
 
 - **Each kind has its own place.** GitHub reads issue forms and `config.yml` from
   `.github/ISSUE_TEMPLATE`, discussion category forms from `.github/DISCUSSION_TEMPLATE`, and the
-  vulnerability report form from the `.github` folder, as
-  [Creating A Default Community Health File][gh-default] lists.
+  vulnerability report form from the `.github` folder, as its page _Creating a default community
+  health file_ lists.
 - **This repository serves them to the account.** The same page says GitHub uses the forms in the
   account's `.github` repository as defaults, and that this repository must be public.
 - **A repository's own issue forms replace all of these.** Once a repository holds valid issue
   templates or configuration in its own `.github/ISSUE_TEMPLATE`, GitHub uses none of the
-  defaults, as [Creating A Default Community Health File][gh-default] says. So such a repository
-  needs its own accessibility report, as [Reports & Fixes][a11y-reports] sets.
+  defaults, as that page also says. So such a repository needs its own accessibility report, as
+  [Reports & Fixes][a11y-reports] sets.
 - **A repository's own vulnerability report form takes precedence** over this one, as
-  [Configuring Private Vulnerability Reporting][gh-pvr] says.
-- **GitHub enforces a required field only in a public repository**, as the `required` key of
-  [GitHub's form schema][gh-schema] says. In a private repository, the Required columns below are
-  a request, not a rule.
+  GitHub's page _Configuring private vulnerability reporting for a repository_ says.
+- **GitHub enforces a required field only in a public repository**, as its page _Syntax for
+  GitHub's form schema_ says of the `required` key. In a private repository, the Required columns
+  below are a request, not a rule.
 - **Only collaborators open issues** until the owner opens them to everyone, as
   [Features][settings-features] sets. Anyone else reaches the owner through discussions.
 
@@ -65,7 +65,7 @@ expect. Each section has one table per form, with a row per field in the form's 
 
 Every issue form sets its own `type:` label and `status: needs triage`, and nothing else: no `title`
 prefix, no `type`, no `assignees`. GitHub adds a form's labels to each issue opened with it, and
-leaves off any label the repository lacks, as [Syntax For Issue Forms][gh-issue-syntax] says.
+leaves off any label the repository lacks, as its page _Syntax for issue forms_ says.
 [Labels](Labels.md) says what each label means to the workflows.
 
 | Form                    | File                                                                                | Labels it sets                                | Title prefix, type, assignees |
@@ -194,8 +194,8 @@ Sends an idea still taking shape to the Ideas category of the repository's discu
 
 [`config.yml`](../../.github/ISSUE_TEMPLATE/config.yml) sets `blank_issues_enabled: false`, so the
 chooser offers the forms and its links instead of a blank issue. A person with write access still
-sees a blank issue, marked **Maintainers only**, as
-[Configuring Issue Templates][gh-issue-config] says.
+sees a blank issue, marked **Maintainers only**, as GitHub's page _Configuring issue templates for
+your repository_ says.
 
 | Link                      | Goes to                                          | Says                                                          |
 | :------------------------ | :----------------------------------------------- | :------------------------------------------------------------ |
@@ -206,10 +206,10 @@ sees a blank issue, marked **Maintainers only**, as
 
 ## 💬 Discussion Category Forms
 
-Each form's file name must be the slug of a discussion category, as
-[Creating Discussion Category Forms][gh-discussion-forms] says, and a form may set a `title` and
-`labels` as well as its `body`, as [Syntax For Discussion Category Forms][gh-discussion-syntax]
-lists. None of these forms sets a title or labels, so a post takes neither.
+Each form's file name must be the slug of a discussion category, as GitHub's page _Creating
+discussion category forms_ says. A form may set a `title` and `labels` as well as its `body`, as
+GitHub's page _Syntax for discussion category forms_ lists. None of these forms sets a title or
+labels, so a post takes neither.
 
 | Form                                                                       | Category slug   | What it is for                                         | Filled in by a workflow                |
 | :------------------------------------------------------------------------- | :-------------- | :----------------------------------------------------- | :------------------------------------- |
@@ -219,7 +219,8 @@ lists. None of these forms sets a title or labels, so a post takes neither.
 | [`q-a.yml`](../../.github/DISCUSSION_TEMPLATE/q-a.yml)                     | `q-a`           | A question, whose best reply the asker marks as answer | No: questions asked as issues go there |
 
 [Discussion Posts](../operations/Discussion-Posts.md) fills in the Announcements and General forms,
-matching each field by its id, so a form can reword or reorder its fields but must keep those ids.
+matching each field by its id, so a form can reword or reorder its fields, but must keep those ids
+and the dropdown options the posts choose, which that page lists.
 
 ### Announcements
 
@@ -284,10 +285,10 @@ the repository, as the [support guide](../../.github/SUPPORT.md) and the
 
 [`VULNERABILITY_REPORT.yml`](../../.github/VULNERABILITY_REPORT.yml) sets what a reporter fills in
 through private vulnerability reporting, which only a public repository offers, as
-[Configuring Private Vulnerability Reporting][gh-pvr] says. The same page says it uses the issue
-form syntax, that a form GitHub cannot parse falls back to GitHub's own, and that a report sent
-through the API must hold the form's required sections. It sets no labels, and asks a reporter to
-name the repository when reporting here for another of the owner's. The
+GitHub's page _Configuring private vulnerability reporting for a repository_ says. The same page
+says it uses the issue form syntax, that a form GitHub cannot parse falls back to GitHub's own, and
+that a report sent through the API must hold the form's required sections. It sets no labels, and
+asks a reporter to name the repository when reporting here for another of the owner's. The
 [security policy](../../.github/SECURITY.md) says where to report and what happens next.
 
 | Field               | Id           | Kind      | Required |
@@ -307,16 +308,17 @@ name the repository when reporting here for another of the owner's. The
 | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The labels the forms set | `LABELS` in [`repository-settings.py`](../../.github/scripts/repository-settings.py): the [settings workflow](../operations/Repository-Settings-Workflow.md) creates each one a repository lacks |
 | Discussions turned on    | The same script turns Discussions on in every repository it applies the settings to                                                                                                              |
-| A category for each form | GitHub's default categories: Announcements, General, Ideas, Polls, Q&A and Show and tell, as [Managing Categories For Discussions][gh-categories] lists. The script creates none                 |
+| A category for each form | GitHub's default categories: Announcements, General, Ideas, Polls, Q&A and Show and tell, as its page _Managing categories for discussions_ lists. The script creates none                       |
 | Show and tell deleted    | By hand: `BY_HAND` in the script lists `Each repository's Discussions category Show and tell, deleted: no form serves it.`                                                                       |
 
 - **Run the settings workflow before a repository's first issue**, since an issue form leaves off
   a label the repository lacks, as [Adding & Changing Labels][labels-changing] sets out.
 - **Polls stays, though no form serves it**: a poll is started there, and GitHub supports no
-  category form for polls, as [Creating Discussion Category Forms][gh-discussion-forms] says.
-- **A category with another slug serves no form.** Rename the form to match, and pass the slug to
-  the Discussion Posts inputs `announcements-category`, `general-category` or
-  `questions-category`, whose defaults are the slugs above.
+  category form for polls, as its page _Creating discussion category forms_ says.
+- **A category with another slug serves no form.** Give the repository its own copy of the form,
+  named for the slug, as [Replacing A Default](Community-Health-Files.md#-replacing-a-default) sets
+  out. Then pass the slug to the Discussion Posts inputs `announcements-category`,
+  `general-category` or `questions-category`, whose defaults are the slugs above.
 
 ---
 
@@ -340,12 +342,13 @@ How triage moves an issue from `status: needs triage` on is set out in
   [`test_forms.py`](../../tests/test_forms.py) read every form, `config.yml` and this page. They
   fail when a form or `config.yml` holds a key its syntax page does not list, or a form an element
   type its kind does not take: an issue or discussion form takes each type
-  [GitHub's form schema][gh-schema] lists, `upload` included, and the vulnerability report form
-  only those [Configuring Private Vulnerability Reporting][gh-pvr] names. They fail too when a
-  form gives two fields one id, writes an id with a character GitHub refuses, or sets a label
-  `LABELS` lacks; when a field's label, id, kind or Required cell differs from its row here; when
-  an issue form's name or labels differ from the table under Issue Forms; and when `config.yml`
-  offers a blank issue or other links than [The Issue Chooser](#the-issue-chooser) lists.
+  GitHub's page _Syntax for GitHub's form schema_ lists, `upload` included, and the vulnerability
+  report form only those its page _Configuring private vulnerability reporting for a repository_
+  names. They fail too when a form gives two fields one id, writes an id with a character GitHub
+  refuses, or sets a label `LABELS` lacks; when a field's label, id, kind or Required cell differs
+  from its row here; when an issue form's name or labels differ from the table under Issue Forms;
+  and when `config.yml` offers a blank issue or other links than
+  [The Issue Chooser](#the-issue-chooser) lists.
 - **Keep the ids Discussion Posts fills in.** The `FormContract` tests in
   [`test_discussion_posts.py`](../../tests/test_discussion_posts.py) read the real forms. They fail
   when a field or dropdown option the script fills is missing, or a field's label does not lead
@@ -379,14 +382,6 @@ How triage moves an issue from `status: needs triage` on is set out in
 [a11y-reports]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Accessibility.md#-reports--fixes
 [settings-features]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md#-features
 [security-reports]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md#taking-reports
-[gh-default]: https://docs.github.com/en/communities/setting-up-your-project-for-healthy-contributions/creating-a-default-community-health-file
-[gh-issue-config]: https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
-[gh-issue-syntax]: https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
-[gh-schema]: https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-githubs-form-schema
-[gh-discussion-forms]: https://docs.github.com/en/discussions/managing-discussions-for-your-community/creating-discussion-category-forms
-[gh-discussion-syntax]: https://docs.github.com/en/discussions/managing-discussions-for-your-community/syntax-for-discussion-category-forms
-[gh-categories]: https://docs.github.com/en/discussions/managing-discussions-for-your-community/managing-categories-for-discussions
-[gh-pvr]: https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository
 
 ---
 

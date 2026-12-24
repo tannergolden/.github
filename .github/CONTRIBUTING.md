@@ -47,9 +47,9 @@ have a reason and, where it changes behavior, a test.
 
 ### 1. Propose The Change
 
-If this repository has a license, what you submit is licensed under it too. If it has none, or you
-can't open a pull request, don't send code: your request is the contribution, and
-[@tannergolden](https://github.com/tannergolden) may make the change.
+If this repository has a license, what you submit is licensed under it too. If it has none and you
+aren't a collaborator here, or you can't open a pull request, don't send code. Your request is the
+contribution, and [@tannergolden](https://github.com/tannergolden) may make the change.
 
 Found a security vulnerability? Don't fix it in public: a public issue, discussion, pull request or
 commit shows everyone the flaw before a fix ships. Report it privately, as the
@@ -101,8 +101,10 @@ write the changelog, so the format matters.
   was made, not only what it does.
 - **Breaking change**: a `!` before the title's colon, and a `BREAKING CHANGE:` footer saying what
   breaks.
-- **Footers**, in this order: `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:`
-  lines and your `Signed-off-by:`, in either order, last.
+- **Footers**, each on one line however long, with no blank line between them, in this order:
+  `BREAKING CHANGE:`, `Refs:`, `Closes:`, then any `Co-Authored-By:` lines and your
+  `Signed-off-by:`, in either order, last. With a `BREAKING CHANGE:` footer, `git commit -s` puts a
+  blank line above your sign-off, so take it out.
 
 ### Before You Push
 
@@ -157,8 +159,8 @@ This is a rule, not a preference:
 - **Pin every action from another repository to a full commit SHA**, with its version in a comment.
 - **Never run a pull request's code in a run with secrets or a write token**, and pass untrusted
   text, such as a title, through `env:`.
-- **Set `timeout-minutes` on every job**, and call the README's commands rather than repeating
-  their work in steps.
+- **Set `timeout-minutes` on every job that runs steps**, and call the README's commands rather
+  than repeating their work in steps.
 
 ---
 
@@ -226,6 +228,11 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
   ```bash
   git commit -s
   ```
+
+- **Sign every commit too**, with an SSH or GPG key on your GitHub account, so GitHub shows it as
+  **Verified**. Signing off does not do that, and a commit that is not Verified can block the merge.
+  [Git Commands](https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#commit-signing-with-ssh)
+  sets it up.
 
 ### 2. CI Gating
 

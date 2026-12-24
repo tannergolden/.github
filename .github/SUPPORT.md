@@ -49,7 +49,7 @@ repository's discussions instead: **General** for a problem or feedback, **Ideas
 
 If this repository has no discussions, ask in the
 [discussions of the owner's `.github` repository](https://github.com/tannergolden/.github/discussions)
-instead.
+instead, naming this repository if it is public.
 
 If the cause is in someone else's project, such as a dependency, report it there.
 

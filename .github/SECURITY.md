@@ -58,8 +58,8 @@ the latest code still has it, or if you can't tell.
 
 ### 1. Submit The Report
 
-Use GitHub's private vulnerability reporting: open this repository's **Security** tab and select
-**Report a vulnerability**. Only you and the maintainers of this repository see the report.
+Use GitHub's private vulnerability reporting: open this repository's **Security and quality** tab
+and select **Report a vulnerability**. Only you and this repository's maintainers see the report.
 
 If this repository doesn't offer it,
 [report it in the owner's `.github` repository](https://github.com/tannergolden/.github/security/advisories/new)
@@ -123,12 +123,12 @@ Every repository on the account has:
 
 - **Dependabot alerts and security updates**, which warn of a dependency with a known vulnerability
   or one that is malware, and open a pull request that moves it to a fixed version.
-- **Secret scanning** of every pull request and push, for committed credentials, once the
-  repository calls the account's shared checks.
+- **Secret scanning** of every pull request and every push to a long-lived branch, for committed
+  credentials, once the repository calls the account's shared checks.
 
 A public repository also turns on private vulnerability reporting, GitHub's secret scanning with
 push protection, code scanning with CodeQL, and dependency review, which flags a vulnerable
-dependency a pull request adds. Check this repository's **Security** tab for what is active here.
+dependency a pull request adds. The **Security and quality** tab shows what is active here.
 
 ---
 
