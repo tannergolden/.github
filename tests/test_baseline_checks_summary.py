@@ -842,8 +842,9 @@ class WorkflowLint(unittest.TestCase):
         install="success",
         **env,
     ):
-        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: a
-        step after a failed one is skipped, and the summary step runs after either."""
+        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: both
+        tools run once the install worked, whatever either found, and the summary step runs
+        after either."""
         Path(self.folder, "actionlint.out").write_text(json.dumps(list(errors)), encoding="utf-8")
         Path(self.folder, "zizmor.out").write_text(json.dumps(list(findings)), encoding="utf-8")
         temp = tempfile.mkdtemp(dir=self.folder)
@@ -863,14 +864,13 @@ class WorkflowLint(unittest.TestCase):
             "FAKE_AUDITED": "\n".join(audited),
             **env,
         }
-        runs, outcomes, failed = {}, {"INSTALL": install}, install != "success"
+        runs, outcomes = {}, {"INSTALL": install}
         for key, name in (("ACTIONLINT", "Run actionlint"), ("ZIZMOR", "Run zizmor")):
-            if failed:
+            if install != "success":
                 outcomes[key] = "skipped"
                 continue
             runs[key] = run(self.steps[name], values, cwd=self.repo)
-            failed = runs[key].code != 0
-            outcomes[key] = "failure" if failed else "success"
+            outcomes[key] = "failure" if runs[key].code else "success"
         summary = run(self.steps["Summarize the lint"], {**values, **outcomes}, cwd=self.repo)
         self.assertEqual(summary.code, 0, summary.log)
         return runs, summary.summary, summary.log
@@ -918,9 +918,7 @@ class WorkflowLint(unittest.TestCase):
         )
         self.assertIn("actionlint found errors; see the annotations.", runs["ACTIONLINT"].log)
         self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 1 file\n"))
-        self.assertIn(
-            "actionlint found problems, so zizmor, which runs after it, did not run.", summary
-        )
+        self.assertNotIn("did not run", summary)
         self.assertIn(
             "#### ❌ actionlint: 2 problems in 1 file\n\n"
             "| File | Line | Rule | Message |\n| --- | ---: | --- | --- |\n"
@@ -929,8 +927,21 @@ class WorkflowLint(unittest.TestCase):
             "is untrusted |\n",
             summary,
         )
-        self.assertIn("- **zizmor:** persona `regular`", summary)
-        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+        self.assertIn("- **zizmor:** 1.33.1, persona `regular`", summary)
+        self.assertTrue(summary.endswith("#### ✅ zizmor: no findings in 2 files\n"))
+
+    def test_zizmor_runs_after_actionlint_finds_errors_so_one_run_shows_what_both_found(self):
+        # Without a status function in its condition, a step does not run after a failed one.
+        self.assertEqual(
+            job_steps("workflow-lint")["Run zizmor"].get("if"),
+            "${{ !cancelled() && steps.install.outcome == 'success' }}",
+        )
+        errors = [lint_error(WORKFLOWS[1], 1, "events", 'unknown Webhook event "pushh"')]
+        findings = [finding("artipacked", "action.yml", 4, "no persist-credentials")]
+        _, summary, _ = self.lint(errors=errors, lint_status=1, findings=findings, zizmor_status=14)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 2 files\n"))
+        self.assertIn("#### ❌ actionlint: 1 problem in 1 file\n", summary)
+        self.assertIn("#### ❌ zizmor: 1 finding in 1 file\n", summary)
 
     def test_syntax_the_pinned_actionlint_predates_passes_and_a_misspelling_of_it_fails(self):
         # Each message is one actionlint 1.7.12 gives, cut after the words a pattern can match.
@@ -1294,7 +1305,12 @@ class WorkflowLint(unittest.TestCase):
             "Its step stopped before it saved what actionlint found; the step's log says why.\n",
             summary,
         )
-        self.assertTrue(summary.endswith("#### ➖ zizmor: not run\n"))
+        self.assertTrue(
+            summary.endswith(
+                "#### ❌ zizmor: could not finish\n\nIts step stopped before it "
+                "saved what zizmor found; the step's log says why.\n"
+            )
+        )
 
     def test_a_failed_install_says_neither_tool_ran(self):
         _, summary, _ = self.lint(install="failure")

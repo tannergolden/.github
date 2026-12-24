@@ -684,8 +684,10 @@ jobs:
           fi
           exit "$checked"
 
+      # It runs after a failed actionlint too, so one run reports what both found.
       - name: Run zizmor
         id: zizmor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
           ONLINE: ${{ inputs.zizmor-online }}
@@ -1040,8 +1042,6 @@ jobs:
               lead += f" {' and '.join(failed)} could not finish, so the check is not complete."
           elif found:
               icon, words = "❌", f"{plural(len(found), 'problem')} in {plural(len({f['file'] for f in found}), 'file')}"
-              if z[1] == "not run":
-                  lead += " actionlint found problems, so zizmor, which runs after it, did not run."
           elif z[0] == "⚠️":
               icon, words = "⚠️", f"no problems, {z[1].partition(', ')[2]}"
           else:
