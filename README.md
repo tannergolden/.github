@@ -43,6 +43,21 @@ The [documentation](docs/README.md) says how each part of this repository works,
 standard behind it. [Versioning & Rollout](docs/distribution/Versioning-&-Rollout.md) says what a
 release holds and how each repository moves to one.
 
+Start with [Calling The Workflows](docs/distribution/Calling-The-Workflows.md) to call the workflows
+from a repository, or with [Community Health Files](docs/references/Community-Health-Files.md) to
+replace a default.
+
+---
+
+## 💬 Getting Help
+
+- **Ask a question or suggest a change** in this repository's
+  [Discussions](https://github.com/tannergolden/.github/discussions), as the
+  [support guide](.github/SUPPORT.md) says.
+- **Report a vulnerability privately**, as the [security policy](.github/SECURITY.md) says, never in
+  an issue or a discussion.
+- **[@tannergolden](https://github.com/tannergolden) maintains it.**
+
 ---
 
 ## 🚀 Releases
