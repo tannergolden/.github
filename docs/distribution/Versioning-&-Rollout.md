@@ -167,29 +167,33 @@ back-merges, which carry `type: release`. They also leave out a change labeled `
 `type: tests`, `type: ci` or `type: style` that no other label puts in a group. So the summary names
 each input, job or required check such a change renames or removes, with its name before and after.
 
-A [hotfix][hotfixes] repairs `Release` when the fix cannot wait for the next promotion. It comes
-back to `Development` at once, before anything else is promoted, by the back-merge, which follows a
-hotfix only:
+A [hotfix][hotfixes] repairs `Release` when the fix cannot wait for the next promotion. A
+vulnerability fixed in private always ships as one, as [Handling Vulnerability Reports][reports]
+sets out. Each hotfix comes back to `Development` at once, before anything else is promoted, by the
+back-merge, which follows a hotfix only:
 
 1. **Fix** the defect on `hotfix/<topic>`, cut from `Release`, and open a pull request into
    `Release`. Its version note proposes the next free patch, such as `v1.2.1`. With a candidate of
    `v1.2.1` released already, it is `v1.2.2`, since `v1.2.1` must ship that candidate's code.
 2. **Squash** it into `Release`, then tag the squash commit with that version and publish the
-   release, as steps 5 and 6 do for a promotion.
+   release, as steps 5 and 6 do for a promotion. Then close the issue it fixes by hand, since GitHub
+   ignores `Closes:` in a pull request into `Release`. Do not name it in the back-merge's `Closes:`,
+   or Issue Status marks it `status: awaiting release` until the next release.
 3. **Cut** `chore/back-merge-<x>-<y>-<z>` from `Development`, named after the hotfix's version with
    hyphens for its dots, such as `chore/back-merge-1-2-1` for `v1.2.1`. Branch flow refuses a
    version's dots in a branch name, and a pull request from `Release` itself. Merge `Release` into
    it with `git merge --no-ff --signoff origin/Release`, resolve any conflict there, and write a
    Conventional title and body in the editor: Conventional commits checks this merge commit, and
    refuses git's default title, `Merge remote-tracking branch 'origin/Release' into …`. Then push
-   it, as [Merging A Hotfix Back][merging-back] shows.
-4. **Merge** its pull request into `Development` with a merge commit: choose Create a merge commit
-   from the merge button's menu. Pull Request Triage labels it `type: release` and leaves it
-   unsized. Sign-off and Conventional commits leave out the commits it brings from `Release`, and
-   check its own.
+   it, as [Merging A Hotfix Back][merging-back] shows. Never rebase this branch, since a rebase
+   drops the merge: fix the merge commit's message with `git commit --amend`.
+4. **Merge** its pull request into `Development` with a merge commit: choose
+   **Create a merge commit** from the merge button's menu. Pull Request Triage labels it
+   `type: release` and leaves it unsized. Sign-off and Conventional commits leave out the commits it
+   brings from `Release`, and check its own.
 
-A promotion into `Preview` that lacks the fix gets a version note that holds instead of a version,
-and 🏷️ Release Tag refuses a candidate that lacks it.
+A promotion into `Preview` that lacks the fix gets a version note that says Hold instead of a
+version, and 🏷️ Release Tag refuses a candidate that lacks it.
 
 ---
 
@@ -249,6 +253,7 @@ as [Pinning A Release][pinning] sets out:
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#hotfixes
 [notes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-release-notes--changelog
 [merging-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Git-Commands.md#merging-a-hotfix-back
+[reports]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md#-handling-vulnerability-reports
 [rolling-back]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Releases-&-Versioning.md#-rolling-back
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
