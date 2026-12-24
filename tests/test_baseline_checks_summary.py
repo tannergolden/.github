@@ -482,6 +482,18 @@ class Gitleaks(unittest.TestCase):
                     result.summary,
                 )
 
+    def test_a_name_that_joins_two_long_lived_ones_with_a_comma_is_a_topic_branch_s(self):
+        # Git allows a comma in a branch name, so the text of the list holds this one too.
+        head = self.repo.commit({".gitleaksignore": "cfg.ini:test-marker:1\n"})
+        for name in ("Development,Preview", "Experimental,Development", "Preview,Release"):
+            with self.subTest(name):
+                result = self.scan(HEAD_REF=name, HEAD_SHA=head)
+                self.assertIn(
+                    "- **Configuration:** `.gitleaks.toml` from the base commit\n"
+                    "- **Ignore file:** none\n",
+                    result.summary,
+                )
+
     def test_without_a_configuration_the_default_rules_are_named(self):
         self.repo.git("rm", "-q", ".gitleaks.toml")
         self.repo.git("commit", "-q", "-m", "chore: drop the configuration")

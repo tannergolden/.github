@@ -347,7 +347,9 @@ jobs:
           # only through this pull request, so a fault in it could never be fixed. A back-merge
           # comes from a branch of its own, chore/back-merge-<x>-<y>-<z>, so it is scanned as a
           # topic branch is: an exception by name would let any branch so named weaken its own
-          # scan. Branch names hold no spaces, so the list is matched with its spaces removed.
+          # scan. Branch names hold no spaces, so the list is matched with its spaces removed. They
+          # can hold a comma, so a name such as Development,Preview, which would match two entries
+          # of the list as one, is a topic branch's.
           config="${CONFIG_PATH:-.gitleaks.toml}"
           # Text going into a workflow command, escaped as the runner reads it: % and line breaks
           # anywhere, and : and , in a property's value too.
@@ -378,7 +380,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             source_ref="$BASE_SHA"
             if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] \
-              && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+              && [[ "$HEAD_REF" != *,* && ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
               source_ref=""
             fi
           fi

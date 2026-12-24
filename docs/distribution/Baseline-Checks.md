@@ -69,7 +69,8 @@ Which commits it scans, and which copy of those files it reads, depend on the ev
 - **On a promotion**, it reads both files from the merge it checks out instead. That copy came only
   through topic pull requests already judged. The base's copy changes only through the promotion
   itself, so a fault in it could never be fixed. A pull request counts as a promotion when its head
-  branch is in the same repository and `long-lived-branches` names it.
+  branch is in the same repository and `long-lived-branches` names it. A branch whose name joins two
+  of them with a comma is a topic branch.
 - **On a back-merge**, from a `chore/back-merge-<x>-<y>-<z>` branch, it scans as on any other pull
   request, with the base's files. The back-merge has a branch of its own to take a fix, and an
   exception by name would let any branch so named weaken its own scan.
