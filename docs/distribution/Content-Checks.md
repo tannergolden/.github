@@ -101,9 +101,10 @@ The repository's own files and the inputs change each check:
   code included: by default, the em dash (U+2014). The input holds its characters written together,
   so a comma or space between them is forbidden too. It fails on a phrase from `banned-phrases`,
   matched whole and in any case, outside fenced and inline code, link targets, HTML tags and bare
-  URLs. The default list is Document Styling's [Plain Words][plain-words] and
-  [Inclusive Words][inclusive-words], less the words that need a reader's judgment, which review
-  checks. An empty `banned-phrases` turns the phrase check off.
+  URLs. It reads each line on its own, so inline code or a tag that runs over two lines counts as
+  prose. The default list is Document Styling's [Plain Words][plain-words] and [Inclusive
+  Words][inclusive-words], less the words that need a reader's judgment, which review checks. An
+  empty `banned-phrases` turns the phrase check off.
 
 Each tool is pinned by hash: markdownlint-cli2's container image by digest, and the Prettier, typos
 and lychee downloads by SHA-256. Docker Hub can refuse a pull for a while, so the job pulls the

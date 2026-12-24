@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -561,7 +562,41 @@ class CheckCharactersAndPhrases(unittest.TestCase):
             "a fence": ("```bash\ngit push origin master\n```\n\nDelve.\n", [(5, "delve")]),
             "a tilde fence": ("~~~text\nmaster\n~~~\n\nDelve.\n", [(5, "delve")]),
             "a shorter fence inside": ("````text\n```\nmaster\n````\nDelve.\n", [(5, "delve")]),
+            "a fence in a quote": (
+                "> ```bash\n> git push origin master\n> ```\n> Delve.\n",
+                [(4, "delve")],
+            ),
+            "a fence in an alert": (
+                "> [!TIP]\n>\n> ```bash\n> git push origin master\n> ```\n",
+                [],
+            ),
+            "a fence on a list item's line": (
+                "- ```bash\n  master\n  ```\n\nDelve.\n",
+                [(5, "delve")],
+            ),
+            "a fence shown in a longer one": (
+                "````text\n```js\nmaster\n```\n````\nDelve.\n",
+                [(6, "delve")],
+            ),
+            "a fence with a language inside": (
+                "```text\n```js\nmaster\n```\nDelve.\n",
+                [(5, "delve")],
+            ),
+            "a line that starts with a span": ("```x``` is code.\nDelve.\n", [(2, "delve")]),
+            "a span in two backticks": ("Write ``master ` it`` here.\n", []),
+            "two spans in one line": ("Use `a` on master, not `b`.\n", [(1, "master")]),
             "a link target": ("See [the guide](docs/master.md).\n", []),
+            "a target that holds parentheses": ("See [it](docs/a_(b)/master.md).\n", []),
+            "a target in angle brackets": (
+                "See [it](<docs/a (b/master.md>) and delve.\n",
+                [(1, "delve")],
+            ),
+            "prose in parentheses": ("See [it](a.md) (on master).\n", [(1, "master")]),
+            "a link's definition": ("[guide]: ../master/README.md\n", []),
+            "a definition's title": ("[guide]: ../a.md 'Delve'\n", [(1, "delve")]),
+            "a note in brackets": ("[Note]: master the tool.\n", [(1, "master")]),
+            "a definition's target alone": ("[Note]: simply-run/master.md  \n", []),
+            "a footnote": ("[^1]: Master the tool.\n", [(1, "master")]),
             "a link's text": ("See [master](docs/guide.md).\n", [(1, "master")]),
             "an HTML tag": ('<a name="master"></a>\n', []),
             "a bare address": ("See https://example.com/tree/master today.\n", []),
@@ -569,6 +604,14 @@ class CheckCharactersAndPhrases(unittest.TestCase):
         for case, (document, expected) in cases.items():
             with self.subTest(case):
                 self.assertEqual(self.found(document), expected)
+
+    def test_a_long_run_of_spaces_after_a_bracket_is_read_in_a_moment(self):
+        # A pattern that tries each space as the start of a target takes 47 seconds on this run, and
+        # the step's takes none to speak of, so the limit leaves room for a busy machine.
+        start = time.monotonic()
+        found = self.found("](" + " " * 60_000 + "\nDelve.\n")
+        self.assertEqual(found, [(2, "delve")])
+        self.assertLess(time.monotonic() - start, 10)
 
     def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
         self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])

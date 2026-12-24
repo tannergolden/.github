@@ -682,19 +682,23 @@ jobs:
                   for ch in sorted(set(line) & set(forbidden)):
                       problems.append((path, number, f"U+{ord(ch):04X}", "Not allowed; use a comma, colon, parentheses or a spaced hyphen"))
                       print(f"::error file={esc(path)},line={number},title=Forbidden character::U+{ord(ch):04X} is not allowed; use a comma, colon, parentheses or a spaced hyphen.")
-                  stripped = line.lstrip()
-                  marker = re.match(r"(`{3,}|~{3,})", stripped)
-                  if marker:
-                      if fence is None:
-                          fence = marker.group(1)[0] * len(marker.group(1))
-                          continue
-                      if stripped.startswith(fence):
-                          fence = None
-                          continue
+                  # A fence can stand in a quote, and open on a list item's own line. The line that
+                  # closes it holds nothing but its marker.
+                  bare = re.sub(r"^[\s>]+", "", line)
                   if fence is not None:
+                      if re.fullmatch(re.escape(fence) + re.escape(fence[0]) + r"*\s*", bare):
+                          fence = None
                       continue
-                  text = re.sub(r"`[^`]*`", "", line)
-                  text = re.sub(r"\]\([^)]*\)", "]", text)
+                  opened = re.match(r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})", bare)
+                  if opened:
+                      fence = opened[1]
+                      continue
+                  # A code span ends at as many backticks as it starts with. A link's target, in the
+                  # text or in a definition, can hold parentheses, or stand in angle brackets. Only a
+                  # title can follow a definition's target, so [Note]: with a sentence is prose.
+                  text = re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", "", line)
+                  text = re.sub(r"^[\s>]*\[(?!\^)[^\]]+\]:\s*(?:<[^<>]*>|\S+)(?=\s*$|\s+[\"'(])", "", text)
+                  text = re.sub(r"\]\(\s*+(?:<[^<>]*>)?(?:[^()]|\([^()]*\))*+\)", "]", text)
                   text = re.sub(r"<[^>]+>", "", text)
                   text = re.sub(r"https?://\S+", "", text).lower().replace("’", "'")
                   for phrase, pattern in patterns:
