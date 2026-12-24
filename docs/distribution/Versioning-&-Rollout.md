@@ -239,14 +239,28 @@ as [Pinning A Release][pinning] sets out:
 
 ## 🧯 Rolling Back
 
-[Rolling Back][rolling-back] sets the rules. In this repository, they work as follows:
+[Rolling Back][rolling-back] sets the rules. Make each revert by hand: cut `revert/<topic>` from the
+default branch, run `git revert -s` on the squash commit, and write its title and body as
+[Reverts][reverts] sets. Open the pull request from that branch, not with GitHub's **Revert**
+button, since Pull Request Checks refuses that button's branch name and commit title.
+
+In this repository, the rules work as follows:
 
 - **A repository goes back on its own.** Revert the pull request that moved its pins, so it runs the
-  previous release again. Until the fix is released, leave unmerged any pull request that moves it
-  back to the broken release.
+  previous release again.
+  - **Where the release renamed or added a required check**, the revert reports only the earlier
+    names. Right before the revert merges, put those back in the Integration ruleset, and take the
+    changed or added ones out. Do the same in each promotion ruleset right before the promotion that
+    carries the revert. The Integration ruleset guards `Experimental` too, so right after the merge,
+    carry the revert there on a topic branch of its own.
+  - **Leave unmerged any pull request that moves it back to the broken release**, even once the fix
+    is out. Dependabot offers the fix only once it is seven days old, and offers the broken release
+    until then.
+  - **Where the broken release is its first**, such as `v1.0.0`, it has none to go back to. Move its
+    pins to the fix, such as `v1.0.1`, by hand once that is out.
 - **This repository fixes forward.** Revert the cause on `Development`, or fix it, cut the next
   version, and mark the broken release as Rolling Back sets out. Each repository then moves to the
-  fix as to any release.
+  fix as to any release, or sooner where a person raises its pins by hand.
 - **A community health file has no release to go back to.** Revert the pull request that changed
   it, and every repository without its own copy shows the old version once the revert reaches the
   default branch.
@@ -278,6 +292,7 @@ as [Pinning A Release][pinning] sets out:
 [changing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-changing-a-universal-workflow
 [renaming]: Changing-A-Universal-Workflow.md#renaming-a-required-job
 [conventional]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md
+[reverts]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Conventional-Commits.md#reverts
 [pr-validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 [dependabot]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
 
