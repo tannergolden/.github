@@ -744,8 +744,8 @@ jobs:
                   what = f["summary"] or (subject[:1].upper() + subject[1:] + ".")
                   files = f"It changes {listed(f['files'])}." if f["files"] else "It changes no file."
                   if f["dependency"]:
-                      why = (f"{bot} opened it to keep a dependency current, on the schedule its configuration "
-                             "sets, as Dependency Management sets out.")
+                      # True of a version update and of a security update, which keeps no schedule.
+                      why = f"{bot} opened it to keep a dependency current, as Dependency Management sets out."
                       left = (f"Left out: whatever {bot}'s configuration skips, such as a version it is "
                               "set to ignore.")
                   else:

@@ -157,7 +157,12 @@ class Summary(BotRun):
     def test_one_commit_is_counted_listed_and_marked_as_the_place_to_start(self):
         text = self.summary([bump("actions/checkout", "4.1.0", "4.2.0")])
         opening, bullet, left = text.split("\n\n")
-        self.assertTrue(opening.startswith("Dependabot opened it to keep a dependency current"))
+        # Neither a schedule nor an alert is named: the job cannot tell a security update from a
+        # version update, and only the second keeps a schedule.
+        why = (
+            "Dependabot opened it to keep a dependency current, as Dependency Management sets out."
+        )
+        self.assertTrue(flat(opening).startswith(f"{why} Bumps actions/checkout"), opening)
         self.assertTrue(opening.endswith("One commit:"), opening)
         self.assertEqual(
             " ".join(bullet.split()),
@@ -174,7 +179,7 @@ class Summary(BotRun):
             [bump("actions/checkout", "4.1.0", "4.2.0"), bump("actions/stale", "9.0.0", "9.1.0")]
         )
         opening, bullets, _ = text.split("\n\n")
-        self.assertTrue(opening.endswith("Two commits:"), opening)
+        self.assertTrue(flat(opening).endswith("Two commits:"), opening)
         items = [" ".join(b.split()) for b in bullets.split("\n- ")]
         self.assertEqual(len(items), 2)
         self.assertIn("actions/checkout", items[0])

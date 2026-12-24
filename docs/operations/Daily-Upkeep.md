@@ -198,7 +198,8 @@ description follows the sections, folded under `<bot>'s notes`, and Footers come
 A pull request counts as a dependency update when its title starts `<type>(deps)` or
 `<type>(deps-dev)`, or when Dependabot or Renovate opened it. So does one that changes dependency
 files alone. Its Summary then says the bot keeps a dependency current, as
-[Version Updates][updates] sets out. Risk & Rollback says how to stop the bot opening it again.
+[Keeping Dependencies Current][updates] sets out. Risk & Rollback says how to stop the bot opening
+it again.
 
 The layout opens with a comment that names the head commit it was laid out from:
 `<!-- Laid out by the Bot Pull Requests workflow at <commit>. -->`. A comment that starts
@@ -404,7 +405,7 @@ jobs:
 [summary]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#the-summary
 [validation]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#validation
 [risk]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#risk--rollback
-[updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
+[updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#-keeping-dependencies-current
 [ci]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md
 [forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
 
