@@ -1809,6 +1809,28 @@ class RepositoryHygiene(unittest.TestCase):
                     f"| `.editorconfig` | {expected[0][0] or ''} | {root} |\n", result.summary
                 )
 
+    def test_a_settings_file_that_starts_with_a_byte_order_mark_fails_for_the_mark_alone(self):
+        # The rest of each file is right, so the mark is the only problem named.
+        marked = "starts with a byte order mark; save it as UTF-8 without one"
+        for name in (".gitattributes", ".editorconfig"):
+            with self.subTest(name):
+                self.repo.commit({**GOOD, name: "\ufeff" + GOOD[name]})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(self.problems(result), [(name, marked)])
+                self.assertIn(f"| `{name}` | 1 | {marked} |\n", result.summary.replace("\\-", "-"))
+
+    def test_a_file_name_that_is_not_utf_8_is_read_and_its_problems_named(self):
+        # Git tracks a name as bytes, such as this one in Latin-1.
+        name = os.fsdecode(b"\xe9.txt")
+        self.repo.commit({**GOOD, name: "x\n"})
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.repo.commit({name: "x" * 2000})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual([path for path, _ in self.problems(result)], ["\ufffd.txt"])
+
     def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
         self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
         result = self.check()

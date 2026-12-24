@@ -1215,7 +1215,8 @@ jobs:
                   f.write("\n".join(out) + "\n")
 
           def git(*args):
-              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              # A tracked file's name can hold bytes that are not UTF-8, which show as U+FFFD.
+              r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
               if r.returncode:
                   command, error = " ".join(("git",) + args), r.stderr.strip() or f"exit code {r.returncode}"
                   summary("❌", "could not finish", f"the command {code(command)} failed with {code(error[:300])}.")
@@ -1240,6 +1241,16 @@ jobs:
                       shown = line.replace("%", "%25")
                       print(f"::warning title=Repository hygiene::The {name} line '{shown}' holds a comma, but each line is one {noun}. Write one {noun} a line.")
           problems = []  # (path, line, message)
+
+          def numbered(path):
+              """A settings file's lines with their numbers, past a byte order mark. The mark is a
+              problem of its own: a checkout reads .gitattributes from Git's index, where the mark
+              becomes part of the first line, so a rule there covers nothing."""
+              with open(path, "rb") as f:
+                  if f.read(3) == b"\xef\xbb\xbf":
+                      problems.append((path, 1, "starts with a byte order mark; save it as UTF-8 without one"))
+              return enumerate(open(path, encoding="utf-8-sig"), 1)
+
           tracked = set(git("ls-files", "-z").split("\0")) - {""}
 
           for name in lines("REQUIRED"):
@@ -1260,7 +1271,7 @@ jobs:
                   problems.append((path, 0, "a README belongs at the root; GitHub would show this one in place of the root's"))
 
           if ".gitattributes" in tracked:
-              rules = [(n, l.strip()) for n, l in enumerate(open(".gitattributes", encoding="utf-8"), 1)
+              rules = [(n, l.strip()) for n, l in numbered(".gitattributes")
                        if l.strip() and not l.lstrip().startswith("#")]
               if not rules or rules[0][1].split() != ["*", "text=auto", "eol=lf"]:
                   problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
@@ -1270,7 +1281,7 @@ jobs:
               # section, which a missing root goes before, or the first [*] section, which a missing
               # key goes in. With no such line, the problem is the file's (line 0).
               section, first, star_at, root, star = None, 0, 0, None, {}
-              for number, raw in enumerate(open(".editorconfig", encoding="utf-8"), 1):
+              for number, raw in numbered(".editorconfig"):
                   line = raw.strip()
                   if not line or line[0] in "#;":
                       continue
