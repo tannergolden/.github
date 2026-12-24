@@ -353,7 +353,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_the_first_run_limits_issues_to_collaborators(self):
         m = load(apply=True)
         fake = Fake(graphql=self.issues_open_to_all())
-        run = area(m, fake, repo(), "issue_creation")
+        run = area(m, fake, repo(), "features_and_merging")
         self.assertEqual(run.changes, ["Did let only collaborators open issues"])
         self.assertEqual(len(fake.mutations()), 1)
         self.assertIn("issueCreationPolicy: COLLABORATORS_ONLY", fake.mutations()[0])
@@ -435,12 +435,14 @@ class Security(unittest.TestCase):
         routes = base_routes()
         routes["automated-security-fixes"] = (200, {"enabled": False})
         routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
+        routes["private-vulnerability-reporting"] = (200, {"enabled": False})
         run = area(m, Fake(routes), repo(), "security")
         self.assertEqual(
             run.changes,
             [
                 "Would turn on Dependabot alerts and the dependency graph",
                 "Would turn on Dependabot security updates",
+                "Would turn on private vulnerability reporting",
             ],
         )
 
@@ -588,6 +590,31 @@ class Actions(unittest.TestCase):
         self.assertEqual(
             run.changes,
             ["Would keep checks, runs, statuses, artifacts and logs for GitHub's default 90 days"],
+        )
+
+    def test_a_write_token_and_loose_run_approval_are_tightened(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions/workflow"] = (
+            200,
+            {"default_workflow_permissions": "write", "can_approve_pull_request_reviews": True},
+        )
+        routes["actions/permissions/fork-pr-contributor-approval"] = (
+            200,
+            {"approval_policy": "first_time_contributors"},
+        )
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(
+            {path.rsplit("/", 1)[1]: body for method, path, body in fake.calls if method == "PUT"},
+            {
+                "workflow": {
+                    "default_workflow_permissions": "read",
+                    "can_approve_pull_request_reviews": False,
+                },
+                "fork-pr-contributor-approval": {"approval_policy": "all_external_contributors"},
+            },
         )
 
     def test_only_an_active_policy_allowing_pull_request_target_is_named(self):
@@ -859,7 +886,9 @@ class Labels(unittest.TestCase):
         routes["labels"] = (403, {"message": "Forbidden"})
         run = area(m, Fake(routes), repo(), "labels")
         self.assertEqual(run.changes, [])
-        self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+        self.assertEqual(
+            run.errors, ["could not read the labels: listing failed with 403: Forbidden"]
+        )
 
     def test_the_other_areas_still_run_where_the_labels_cannot_be_read(self):
         # A whole run reads and reports as it does where the labels are in line, the rulesets that
@@ -873,7 +902,9 @@ class Labels(unittest.TestCase):
         in_line = area(m, fine, repo())
         run = area(m, failing, repo())
         self.assertEqual(in_line.errors, [])
-        self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+        self.assertEqual(
+            run.errors, ["could not read the labels: listing failed with 403: Forbidden"]
+        )
         self.assertIn("Would create ruleset 'Integration'", run.changes)
         self.assertEqual(run.changes, in_line.changes)
         self.assertEqual(run.notes, in_line.notes)

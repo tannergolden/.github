@@ -204,17 +204,18 @@ class RulesetsInLine(unittest.TestCase):
         )
 
     def test_a_failed_list_of_rulesets_is_an_error_and_changes_nothing(self):
-        for answer in [
-            (502, {"message": "Server Error"}),
+        for answer, public in [
+            ((502, {"message": "Server Error"}), True),
             # Only a private repository's 403 means its plan has no rulesets.
-            (403, {"message": "You have exceeded a secondary rate limit"}),
+            ((403, {"message": "You have exceeded a secondary rate limit"}), True),
+            ((502, {"message": "Server Error"}), False),
         ]:
-            with self.subTest(answer=answer):
+            with self.subTest(answer=answer, public=public):
                 m = load(apply=True)
                 routes = base_routes()
                 routes["rulesets"] = answer
                 fake = Fake(routes)
-                run = area(m, fake, repo(), "rulesets")
+                run = area(m, fake, repo(public=public), "rulesets")
                 self.assertEqual(fake.writes(), [])
                 self.assertEqual(
                     run.errors,
@@ -226,26 +227,29 @@ class RulesetsInLine(unittest.TestCase):
                 self.assertEqual(run.notes, [])
 
     def test_a_ruleset_that_cannot_be_read_leaves_every_ruleset(self):
-        # Taken for missing, the run would create it again beside the one GitHub holds.
-        m = load(apply=True)
-        fake = Fake(routes_with(in_line_rulesets()))
-        get = fake.get
+        # Taken for missing, the run would create it again beside the one GitHub holds. A private
+        # repository's own rulesets are its own, so its error names none.
+        for public, which in ((True, "'Integration'"), (False, "one of them")):
+            with self.subTest(public=public):
+                m = load(apply=True)
+                fake = Fake(routes_with(in_line_rulesets()))
+                get = fake.get
 
-        def get_or_fail(path, accept=None):
-            if path == f"repos/{OWNER}/x/rulesets/1":
-                return 502, {"message": "Server Error"}
-            return get(path, accept)
+                def get_or_fail(path, accept=None, get=get):
+                    if path == f"repos/{OWNER}/x/rulesets/1":
+                        return 502, {"message": "Server Error"}
+                    return get(path, accept)
 
-        fake.get = get_or_fail
-        run = area(m, fake, repo(), "rulesets")
-        self.assertEqual(fake.writes(), [])
-        self.assertEqual(
-            run.errors,
-            [
-                "could not read rulesets, so they stay as they are: 502 Server Error for "
-                "'Integration'"
-            ],
-        )
+                fake.get = get_or_fail
+                run = area(m, fake, repo(public=public), "rulesets")
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        "could not read rulesets, so they stay as they are: 502 Server Error for "
+                        f"{which}"
+                    ],
+                )
 
     def test_a_ruleset_deleted_since_the_list_is_created_again(self):
         m = load(apply=True)
@@ -745,6 +749,48 @@ jobs:
             run.changes,
         )
 
+    def test_a_failed_update_removes_no_check_and_says_so(self):
+        m = load(apply=True)
+        refused = {("PUT", "rulesets/1"): (422, {"message": "Validation Failed"})}
+        fake = Fake(routes_with(self.saved()), files=self.files, write_failures=refused)
+        run = area(m, fake, repo(), "rulesets")
+        self.assertEqual([line for line in run.changes if "'Integration'" in line], [])
+        self.assertEqual(run.errors, ["update ruleset 'Integration': 422 Validation Failed"])
+
+    def test_a_job_that_drops_its_matrix_leaves_none_of_its_checks(self):
+        plain = "on: pull_request\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+        fake = Fake(
+            routes_with(in_line_rulesets(checks=["test", "test (3.12)"])), files={self.CI: plain}
+        )
+        run = area(load(), fake, repo(), "rulesets")
+        self.assertIn(
+            "Would remove test (3.12) from ruleset 'Integration', since no job on the default "
+            "branch reports it in a run that counts for a pull request",
+            run.changes,
+        )
+
+    def test_another_app_s_check_of_a_removed_name_stays(self):
+        saved = in_line_rulesets(checks=["lint", "test"])
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["required_status_checks"].append(
+                        {"context": "test", "integration_id": 254}
+                    )
+        lint = "on: pull_request\njobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+        m = load(apply=True)
+        fake = Fake(routes_with(saved), files={self.CI: lint})
+        area(m, fake, repo(), "rulesets")
+        left = [
+            [(check["context"], check["integration_id"]) for check in checks]
+            for method, _, body in fake.calls
+            if method == "PUT"
+            for rule in body["rules"]
+            if rule["type"] == "required_status_checks"
+            for checks in [rule["parameters"]["required_status_checks"]]
+        ]
+        self.assertEqual(left, [[("lint", m.ACTIONS_APP), ("test", 254)]] * 3)
+
     def test_a_private_repository_s_line_counts_the_checks(self):
         m = load()
         fake = Fake(routes_with(self.saved(codeql=False)), files=self.files)
@@ -1114,6 +1160,19 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(rule["required_approving_review_count"], 1)
         self.assertTrue(rule["require_code_owner_review"])
         self.assertTrue(rule["require_last_push_approval"])
+
+    def test_a_second_maintainer_brings_a_saved_ruleset_the_required_review(self):
+        # Only where the maintainers could not be counted does a saved ruleset keep its reviews.
+        routes = routes_with(in_line_rulesets(maintainers=1))
+        routes["collaborators"] = (200, [{"type": "User", "permissions": {"push": True}}] * 2)
+        fake = Fake(routes)
+        area(load(apply=True), fake, repo(), "rulesets")
+        updated = [body for method, _, body in fake.calls if method == "PUT"]
+        wanted = by_name(branch_protection(maintainers=2))
+        self.assertEqual(
+            in_any_order(updated),
+            in_any_order([wanted[name] for name in ("Integration", "Preview", "Release")]),
+        )
 
     def test_a_bot_or_a_collaborator_who_cannot_push_is_no_second_maintainer(self):
         # Neither one's approval counts for a merge, so the one person who can push still works

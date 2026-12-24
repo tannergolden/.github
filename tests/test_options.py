@@ -137,15 +137,35 @@ class Summary(unittest.TestCase):
         routes = base_routes()
         routes["rulesets"] = (200, in_line_rulesets())
         routes["labels"] = (200, in_line_labels())
-        code, summary, _ = run_main(m, Account(names=("a",), private=(), routes=routes))
+        account = Account(names=("a",), private=(), routes=routes)
+        code, summary, log = run_main(m, account)
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
-        # The fake repository has no workflows, so this note is the one line left.
+        # The fake repository has no workflows, so this note is the one line left, and the log
+        # shows it as a warning.
+        note = (
+            "no workflow on the default branch reports a required check, so the rulesets leave the "
+            "status checks rule out"
+        )
+        self.assertEqual(section, f"- ⚠️ {note}")
         self.assertEqual(
-            section,
-            "- ⚠️ no workflow on the default branch reports a required check, so the rulesets "
-            "leave the status checks rule out",
+            log.splitlines(), [f"::warning title=Repository settings::{OWNER}/a: {note}"]
         )
         self.assertEqual(code, 0)
+
+    @needs_yq
+    def test_a_repository_with_nothing_to_change_or_note_is_already_in_line(self):
+        routes = base_routes()
+        routes["rulesets"] = (200, in_line_rulesets(checks=["test"]))
+        routes["labels"] = (200, in_line_labels())
+        account = Account(names=("a",), private=(), routes=routes)
+        account.fake.files = {
+            f"{OWNER}/a/.github/workflows/ci.yml@{DEFAULT_BRANCH}": (
+                "on: pull_request\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+            )
+        }
+        code, summary, log = run_main(load(), account)
+        section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual((section, log, code), ("- Already in line.", "", 0))
 
     def test_archived_repositories_and_forks_are_skipped_unread(self):
         m = load()

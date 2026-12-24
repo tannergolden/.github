@@ -141,9 +141,12 @@ class RequiredChecks(unittest.TestCase):
             "paths-ignore": "['docs/**']",
         }.items():
             with self.subTest(key):
+                # Neither its own lint nor the shared checks it calls.
                 filtered = (
                     f"on:\n  pull_request:\n    {key}: {value}\n"
                     "jobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+                    "  baseline-checks:\n"
+                    f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
                 )
                 found, notes = self.checks(files(lint=filtered))
                 self.assertEqual(found, [])
@@ -979,6 +982,33 @@ class SettingsGuard(unittest.TestCase):
             )
             with self.subTest(ref=ref):
                 self.assertEqual(runs(job.get("if"), github), expected)
+
+
+@needs_yq
+class SettingsModes(unittest.TestCase):
+    def test_only_the_apply_and_remove_modes_change_anything(self):
+        """A mode's name stands in the options and again in the expressions that tell the script
+        what to do, so a name changed in one place alone would run another mode."""
+        workflow = read(WORKFLOWS / ".github-settings.yml")
+        mode = workflow["on"]["workflow_dispatch"]["inputs"]["mode"]
+        env = next(
+            step["env"] for step in workflow["jobs"]["settings"]["steps"] if "APPLY" in str(step)
+        )
+        modes = {
+            "Report what differs": (False, False),
+            "Apply the settings": (True, False),
+            "List the rulesets to remove": (False, True),
+            "Remove the rulesets": (True, True),
+        }
+        self.assertEqual(mode["options"], list(modes))
+        self.assertEqual(mode["default"], "Report what differs")
+        for name, expected in modes.items():
+            with self.subTest(mode=name):
+                told = (env["APPLY"], env["REMOVE_RULESETS"])
+                self.assertEqual(
+                    tuple(runs(expression, Context(), Context(mode=name)) for expression in told),
+                    expected,
+                )
 
 
 @needs_yq

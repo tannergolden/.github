@@ -5,6 +5,7 @@ when it is imported, so each test loads a fresh copy of it with the environment 
 then puts the environment back.
 """
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -495,7 +496,8 @@ class Fake:
     Routes are keyed by the path after repos/{owner}/{repo}/, without its query. Files are keyed by
     repository, path and ref, written owner/repo/path@ref, so a read finds a file only in the
     repository and at the ref it names, or on DEFAULT_BRANCH when it names none, as GitHub reads
-    the default branch. A read of a folder lists the files directly in it. GraphQL answers are
+    the default branch. A file's text comes back only to a read that asks for the raw media type,
+    and a read of a folder lists the files directly in it. GraphQL answers are
     keyed by a piece of the query they answer. A write answers 200 unless WRITE_FAILURES holds a
     (method, path piece) that matches it.
     """
@@ -516,7 +518,12 @@ class Fake:
                 if method == fail_method and piece in path:
                     return answer
             return (204, None) if method == "DELETE" else (200, {})
-        return self._read(path)
+        status, data = self._read(path)
+        if isinstance(data, str) and accept != "application/vnd.github.raw+json":
+            # Without the raw media type, GitHub gives a file as JSON, with its text in base64.
+            text = base64.b64encode(data.encode()).decode()
+            data = {"type": "file", "encoding": "base64", "content": text}
+        return status, data
 
     def _graphql(self, query):
         if "mutation" in query:
@@ -571,7 +578,7 @@ class Fake:
     def pages(self, path):
         status, data = self.get(path)
         if status != 200:
-            raise RuntimeError(f"listing failed with {status}")
+            raise RuntimeError(f"listing failed with {status}: {data['message']}")
         return data
 
     def graphql(self, query, **variables):
