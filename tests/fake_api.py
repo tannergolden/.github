@@ -5,6 +5,7 @@ when it is imported, so each test loads a fresh copy of it with the environment 
 then puts the environment back.
 """
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -309,6 +310,27 @@ def in_line_labels():
 # release tags rulesets.
 ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 
+# What the run says of a required check that no job reports, after the checks' names.
+STALE = (
+    "which no workflow on the default branch reports, so a pull request from the default branch "
+    "waits on it: after a rename, swap the name in each ruleset right before the pull request that "
+    "brings the rename into its branch merges, and remove it only where its job is gone and no "
+    "other app reports it (Branch Protection)"
+)
+
+# What the run says of a job whose checks it cannot name, after the job and why.
+UNNAMED = (
+    "so the run cannot name its checks and requires none of them: list them in the rulesets by "
+    "hand, as pull requests name them (Branch Protection)"
+)
+
+# What the run says to do about classic branch protection, after the branches it holds.
+CLASSIC = (
+    "once an apply has made the rulesets, move any demand of the repository's own into them and "
+    "delete it on each branch they hold, and convert it to a ruleset only on another branch "
+    "(Branch Protection)"
+)
+
 
 def branch_protection(checks=(), maintainers=1, codeql=True):
     """Branch Protection's five rulesets, as the run sends them to a repository whose workflows
@@ -333,8 +355,8 @@ def branch_protection(checks=(), maintainers=1, codeql=True):
         }
 
     def status_checks():
-        # Each check from GitHub Actions, and no branch required to be up to date. A repository
-        # whose workflows report no check gets no such rule.
+        # Each check from GitHub Actions, and no branch required to be up to date. A branch can be
+        # created without them. A repository whose workflows report no check gets no such rule.
         if not checks:
             return []
         return [
@@ -342,7 +364,7 @@ def branch_protection(checks=(), maintainers=1, codeql=True):
                 "type": "required_status_checks",
                 "parameters": {
                     "strict_required_status_checks_policy": False,
-                    "do_not_enforce_on_create": False,
+                    "do_not_enforce_on_create": True,
                     "required_status_checks": [
                         {"context": check, "integration_id": 15368} for check in checks
                     ],
@@ -495,7 +517,8 @@ class Fake:
     Routes are keyed by the path after repos/{owner}/{repo}/, without its query. Files are keyed by
     repository, path and ref, written owner/repo/path@ref, so a read finds a file only in the
     repository and at the ref it names, or on DEFAULT_BRANCH when it names none, as GitHub reads
-    the default branch. A read of a folder lists the files directly in it. GraphQL answers are
+    the default branch. A file's text comes back only to a read that asks for the raw media type,
+    and a read of a folder lists the files directly in it. GraphQL answers are
     keyed by a piece of the query they answer. A write answers 200 unless WRITE_FAILURES holds a
     (method, path piece) that matches it.
     """
@@ -516,7 +539,12 @@ class Fake:
                 if method == fail_method and piece in path:
                     return answer
             return (204, None) if method == "DELETE" else (200, {})
-        return self._read(path)
+        status, data = self._read(path)
+        if status == 200 and isinstance(data, str) and accept != "application/vnd.github.raw+json":
+            # Without the raw media type, GitHub gives a file as JSON, with its text in base64.
+            text = base64.b64encode(data.encode()).decode()
+            data = {"type": "file", "encoding": "base64", "content": text}
+        return status, data
 
     def _graphql(self, query):
         if "mutation" in query:
@@ -537,7 +565,8 @@ class Fake:
         )
         if rest.startswith("contents/"):
             repository = "/".join(plain.split("/")[1:3])
-            found = self._contents(repository, rest[len("contents/") :], query)
+            wanted = urllib.parse.unquote(rest[len("contents/") :])
+            found = self._contents(repository, wanted, query)
             if found:
                 return found
         if rest.startswith("rulesets/"):
@@ -571,7 +600,7 @@ class Fake:
     def pages(self, path):
         status, data = self.get(path)
         if status != 200:
-            raise RuntimeError(f"listing failed with {status}")
+            raise RuntimeError(f"listing failed with {status}: {data['message']}")
         return data
 
     def graphql(self, query, **variables):
@@ -611,10 +640,17 @@ class Account:
     """The account main() lists: one Fake answers every repository, by name."""
 
     def __init__(
-        self, names=("b", "a", "p"), private=("p",), failing=(), skipped=None, routes=None
+        self,
+        names=("b", "a", "p"),
+        private=("p",),
+        failing=(),
+        skipped=None,
+        routes=None,
+        unlisted=None,
     ):
         self.names, self.private, self.failing = names, set(private), set(failing)
         self.skipped = skipped or {}
+        self.unlisted = unlisted  # why GitHub does not list the repositories, where it does not
         self.fake = Fake(routes)
 
     def listing(self):
@@ -643,7 +679,7 @@ class Account:
                     account.fake.calls.append(("GET", path, None))
                     name = path.rsplit("/", 1)[1]
                     if name in account.failing:
-                        raise RuntimeError("network down")
+                        raise RuntimeError(f'Get "https://api.github.com/{path}": unexpected EOF')
                     return 200, repo(
                         public=name not in account.private,
                         full_name=f"{OWNER}/{name}",
@@ -653,6 +689,8 @@ class Account:
 
             def pages(self, path):
                 if path.startswith("user/repos"):
+                    if account.unlisted:
+                        raise RuntimeError(account.unlisted)
                     return account.listing()
                 return account.fake.pages(path)
 

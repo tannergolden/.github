@@ -15,6 +15,7 @@ from fake_api import (
     DEFAULT_BRANCH,
     DOT_GITHUB,
     OWNER,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -141,18 +142,63 @@ class RequiredChecks(unittest.TestCase):
             "paths-ignore": "['docs/**']",
         }.items():
             with self.subTest(key):
+                # Neither its own lint nor the shared checks it calls.
                 filtered = (
                     f"on:\n  pull_request:\n    {key}: {value}\n"
                     "jobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+                    "  baseline-checks:\n"
+                    f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
                 )
                 found, notes = self.checks(files(lint=filtered))
                 self.assertEqual(found, [])
                 self.assertIn(
                     f".github/workflows/lint.yml filters its pull_request trigger by {key}, so "
-                    "no ruleset requires its checks: every required check runs on every pull "
+                    "the run requires none of its checks: every required check runs on every pull "
                     "request (Branch Protection)",
                     notes,
                 )
+
+    def test_a_workflow_whose_types_leave_out_an_open_pull_request_is_not_required(self):
+        # Its check would wait for good on a new pull request, or on a push to one.
+        lint = "on:\n  pull_request:\n    types: {}\njobs:\n  lint:\n    steps: []\n"
+        for types, required in (
+            ("[closed]", False),
+            ("closed", False),
+            ("[opened, reopened]", False),
+            ("synchronize", False),
+            ("[opened, synchronize]", True),
+            ("[labeled, synchronize, opened]", True),
+            ("[]", True),
+        ):
+            with self.subTest(types=types):
+                note = (
+                    ".github/workflows/lint.yml filters its pull_request trigger by types, so the "
+                    "run requires none of its checks: every required check runs on every pull "
+                    "request (Branch Protection)"
+                )
+                self.assertEqual(
+                    self.checks(files(lint=lint.format(types))),
+                    (["lint"], []) if required else ([], [note]),
+                )
+
+    def test_a_filtered_workflow_with_no_check_to_require_draws_no_note(self):
+        # Dropping its filter would change nothing, such as for the callers that run on a close.
+        for job in (
+            f"  tracking:\n    uses: {DOT_GITHUB}/.github/workflows/tracking.yml@abc\n",
+            "  tidy:\n    steps: []\n",
+        ):
+            with self.subTest(job=job):
+                closed = f"on:\n  pull_request:\n    types: [closed]\njobs:\n{job}"
+                self.assertEqual(self.checks(files(closed=closed)), ([], []))
+        # A build job that calls another account's workflow is left out for what it calls.
+        closed = (
+            "on:\n  pull_request:\n    types: closed\n"
+            "jobs:\n  build:\n    uses: someone/x/.github/workflows/build.yml@abc\n"
+        )
+        self.assertEqual(
+            self.checks(files(closed=closed)),
+            ([], [f"the job build in .github/workflows/closed.yml calls a workflow, {UNNAMED}"]),
+        )
 
     def test_a_workflow_that_never_runs_on_pull_requests_is_not_required(self):
         found, _ = self.checks(
@@ -301,13 +347,88 @@ jobs:
         self.assertEqual(
             notes,
             [
-                "the job lint in .github/workflows/ci.yml reports as Lint, so no ruleset requires "
-                "it: name it after its ID, or drop its name (Branch Protection)",
+                "the job lint in .github/workflows/ci.yml reports as Lint, so the run requires "
+                "none of its checks: name it after its ID, or drop its name (Branch Protection)",
                 "the job build in .github/workflows/ci.yml reports as Build linux, Build macos, so "
-                "no ruleset requires it: name it after its ID, or drop its name (Branch "
-                "Protection)",
+                "the run requires none of its checks: name it after its ID, or drop its name "
+                "(Branch Protection)",
             ],
         )
+
+    def test_a_job_whose_checks_need_its_name_is_told_to_list_them(self):
+        # Without the name, GitHub would give each check values the run cannot work out.
+        own = """on: [pull_request]
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [linux]
+        include: [{os: macos}]
+    runs-on: x
+    steps: []
+"""
+        found, notes = self.checks(files(ci=own))
+        self.assertEqual(found, [])
+        self.assertEqual(
+            notes,
+            [
+                "the job test in .github/workflows/ci.yml reports as Test (linux), Test (macos), "
+                "so the run requires none of its checks: list its checks in the rulesets by hand, "
+                "as pull requests name them (Branch Protection)"
+            ],
+        )
+
+    def test_a_lint_test_or_build_job_that_calls_a_workflow_gets_a_note(self):
+        # Its check reports as `test / <inner job>`, so the rulesets come out without it. A filter
+        # is not what leaves it out, so a filtered workflow's gets the note too.
+        def caller(on, *jobs):
+            return f"on: {on}\njobs:\n" + "".join(
+                f"  {key}:\n    name: {name}\n    uses: ./.github/workflows/suite.yml\n"
+                for key, name in jobs
+            )
+
+        for on, jobs, noted in (
+            ("[pull_request]", [("test", "test"), ("deploy", "deploy")], ["test"]),
+            ("[pull_request]", [("checks", "lint"), ("deploy", "deploy")], ["checks"]),
+            ("{pull_request: {paths: [src/**]}}", [("build", "Build it")], ["build"]),
+            ("[push]", [("test", "test")], []),
+        ):
+            with self.subTest(on=on, jobs=jobs):
+                found, notes = self.checks(files(ci=caller(on, *jobs)))
+                self.assertEqual(found, [])
+                self.assertEqual(
+                    [note for note in notes if "filters" not in note],
+                    [
+                        f"the job {key} in .github/workflows/ci.yml calls a workflow, {UNNAMED}"
+                        for key in noted
+                    ],
+                )
+        found, notes = self.checks(files(ci=caller("[pull_request]", ("test", "x"))), public=False)
+        self.assertEqual((found, notes), ([], [f"a job calls a workflow, {UNNAMED}"]))
+
+    def test_a_calling_job_named_by_an_expression_is_left_out_with_one_note(self):
+        # GitHub fills the expression in, so no job that runs reports under the name as written.
+        for key, name in (("checks", "Checks on"), ("test", "Test")):
+            workflow = (
+                f"on: [pull_request]\njobs:\n  {key}:\n"
+                f"    name: {name} ${{{{ github.base_ref }}}}\n"
+                f"    uses: {DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc\n"
+            )
+            with self.subTest(key=key):
+                self.assertEqual(
+                    self.checks(files(ci=workflow)),
+                    (
+                        [],
+                        [
+                            f"the job {key} in .github/workflows/ci.yml has an expression in its "
+                            "name, "
+                            + UNNAMED.replace(
+                                "them: list", "them (Gitleaks): give it a plain name, or list"
+                            )
+                        ],
+                    ),
+                )
 
     def test_a_job_named_by_a_matrix_value_needs_no_note_where_none_is_lint_test_or_build(self):
         # Only a job whose ID is lint, test or build is meant to report as one.
@@ -337,11 +458,7 @@ jobs:
                 self.assertEqual(found, [])
                 self.assertEqual(
                     notes,
-                    [
-                        "the job test in .github/workflows/ci.yml has a matrix whose checks the "
-                        "run cannot name, so no ruleset requires them: add them to the rulesets "
-                        "by hand (Branch Protection)"
-                    ],
+                    [f"the job test in .github/workflows/ci.yml has a matrix, {UNNAMED}"],
                 )
 
     def test_a_shared_workflow_called_with_a_matrix_is_left_out_with_a_note(self):
@@ -359,9 +476,8 @@ jobs:
                     (
                         [],
                         [
-                            "the job baseline-checks in .github/workflows/secret.yml has a matrix "
-                            "whose checks the run cannot name, so no ruleset requires them: add "
-                            "them to the rulesets by hand (Branch Protection)"
+                            "the job baseline-checks in .github/workflows/secret.yml has a "
+                            f"matrix, {UNNAMED.replace('them:', 'them (Gitleaks):')}"
                         ],
                     ),
                 )
@@ -369,10 +485,7 @@ jobs:
                     self.checks(files(secret=workflow), public=False),
                     (
                         [],
-                        [
-                            "a job has a matrix whose checks the run cannot name, so no ruleset "
-                            "requires them: add them to the rulesets by hand (Branch Protection)"
-                        ],
+                        [f"a job has a matrix, {UNNAMED.replace('them:', 'them (1 check):')}"],
                     ),
                 )
 
@@ -982,6 +1095,33 @@ class SettingsGuard(unittest.TestCase):
 
 
 @needs_yq
+class SettingsModes(unittest.TestCase):
+    def test_only_the_apply_and_remove_modes_change_anything(self):
+        """A mode's name stands in the options and again in the expressions that tell the script
+        what to do, so a name changed in one place alone would run another mode."""
+        workflow = read(WORKFLOWS / ".github-settings.yml")
+        mode = workflow["on"]["workflow_dispatch"]["inputs"]["mode"]
+        env = next(
+            step["env"] for step in workflow["jobs"]["settings"]["steps"] if "APPLY" in str(step)
+        )
+        modes = {
+            "Report what differs": (False, False),
+            "Apply the settings": (True, False),
+            "List the rulesets to remove": (False, True),
+            "Remove the rulesets": (True, True),
+        }
+        self.assertEqual(mode["options"], list(modes))
+        self.assertEqual(mode["default"], "Report what differs")
+        for name, expected in modes.items():
+            with self.subTest(mode=name):
+                told = (env["APPLY"], env["REMOVE_RULESETS"])
+                self.assertEqual(
+                    tuple(runs(expression, Context(), Context(mode=name)) for expression in told),
+                    expected,
+                )
+
+
+@needs_yq
 class CallerConcurrency(unittest.TestCase):
     def test_the_sweeps_run_one_at_a_time_however_they_start(self):
         """Every sweep acts on the whole repository, so a run by hand that overlaps a scheduled
@@ -1276,19 +1416,74 @@ class CodeQLWorkflow(unittest.TestCase):
         self.m = load()
 
     def test_a_codeql_workflow_turns_default_setup_off(self):
-        run = area(
-            self.m,
-            Fake(files=files(codeql=CODEQL)),
-            repo(),
-            "code_scanning",
-        )
-        self.assertEqual(
-            run.changes,
-            [
-                "Would turn off CodeQL default setup, since .github/workflows/codeql.yml "
-                "runs CodeQL itself"
-            ],
-        )
+        # Where GitHub gives no state for it, the line says so, since a disabled one scans nothing.
+        unread = ", though GitHub did not say whether it is on"
+        for answer, more in (
+            ((200, {"state": "active"}), ""),
+            ((200, {}), unread),
+            ((404, {"message": "Not Found"}), unread),
+        ):
+            with self.subTest(answer=answer):
+                routes = base_routes()
+                routes["actions/workflows/codeql.yml"] = answer
+                fake = Fake(routes, files=files(codeql=CODEQL))
+                run = area(self.m, fake, repo(), "code_scanning")
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would turn off CodeQL default setup, since .github/workflows/codeql.yml "
+                        f"runs CodeQL itself{more}"
+                    ],
+                )
+
+    def test_default_setup_stays_as_it_is_beside_a_disabled_codeql_workflow(self):
+        # GitHub disables the workflow when default setup is turned on, and turning that off again
+        # would leave nothing that scans the repository.
+        name = ".github/workflows/codeql.yml"
+        for state in ("disabled_manually", "disabled_inactivity", "disabled_fork"):
+            for setup, stays in (
+                ("configured", "on"),
+                ("not-configured", "off, and nothing scans the repository"),
+            ):
+                with self.subTest(state=state, setup=setup):
+                    routes = base_routes()
+                    routes["code-scanning/default-setup"] = (200, {"state": setup})
+                    routes["actions/workflows/codeql.yml"] = (200, {"state": state})
+                    fake = Fake(routes, files=files(codeql=CODEQL))
+                    run = area(load(apply=True), fake, repo(), "code_scanning")
+                    self.assertEqual(fake.writes(), [])
+                    self.assertEqual(
+                        run.notes,
+                        [
+                            f"{name} runs CodeQL but is disabled, so CodeQL default setup stays "
+                            f"{stays}: enable the workflow on the Actions tab, or delete its file "
+                            "to use default setup"
+                        ],
+                    )
+
+    def test_one_codeql_workflow_that_is_not_disabled_turns_default_setup_off(self):
+        # An answer that gives no state counts as not disabled, and the line says so.
+        off, on = (200, {"state": "disabled_manually"}), (200, {"state": "active"})
+        none = (404, {"message": "Not Found"})
+        for first, answer, more in (
+            (off, on, ""),
+            (none, on, ""),
+            (off, none, ", though GitHub did not say whether it is on"),
+        ):
+            with self.subTest(first=first, answer=answer):
+                routes = base_routes()
+                routes["actions/workflows/codeql.yml"] = first
+                routes["actions/workflows/scan.yml"] = answer
+                fake = Fake(routes, files=files(codeql=CODEQL, scan=CODEQL))
+                run = area(self.m, fake, repo(), "code_scanning")
+                self.assertEqual(run.notes, [])
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would turn off CodeQL default setup, since .github/workflows/codeql.yml, "
+                        f".github/workflows/scan.yml runs CodeQL itself{more}"
+                    ],
+                )
 
     def test_with_default_setup_off_a_codeql_workflow_needs_nothing(self):
         routes = base_routes()
@@ -1355,10 +1550,111 @@ jobs:
         self.assertEqual(
             run.changes,
             [
-                "Would allow GitHub's actions, plus other/action@*, "
-                "someone/tools/.github/workflows/build.yml@*"
+                "Would allow GitHub's actions, plus `other/action/sub@*`, "
+                "`someone/tools/.github/workflows/build.yml@*`"
             ],
         )
+
+    COMPOSITES = {
+        ".github/actions/setup/action.yml": """runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@abc
+    - uses: ./.github/actions/deep
+    - uses: ./.github/actions/setup
+""",
+        ".github/actions/deep/action.yaml": """runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun/sub@abc
+    - uses: actions/cache@abc
+    - run: echo done
+""",
+        "action.yml": "runs:\n  using: node24\n  main: index.js\n",
+    }
+    CALLS_THEM = """on: push
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  step:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: $/.github/actions/setup
+      - uses: ./
+      - uses: ./made/in/the/run
+"""
+
+    def test_outside_actions_the_repository_s_own_actions_call_are_allowed(self):
+        # At any depth. GitHub checks each against the list, and a folder that is missing from the
+        # default branch is one a run makes or checks out.
+        holds = {f"{OWNER}/x/{path}@{DEFAULT_BRANCH}": t for path, t in self.COMPOSITES.items()}
+        fake = Fake(files={**files(ci=self.CALLS_THEM), **holds})
+        run = area(load(), fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(
+            run.changes,
+            [
+                "Would allow GitHub's actions, plus `astral-sh/setup-uv@*`, "
+                "`oven-sh/setup-bun/sub@*`"
+            ],
+        )
+        asked = [path for _, path, _ in fake.calls if "actions/setup/action.yml" in path]
+        self.assertEqual(len(asked), 1)
+
+    def test_an_action_of_its_own_that_cannot_be_read_leaves_what_the_workflows_decide(self):
+        # Before any write, since a list without its outside actions would block them.
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        routes["contents/.github/actions/setup/action.yml"] = (502, {"message": "Server Error"})
+        for public, which in (
+            (True, ".github/actions/setup/action.yml"),
+            (False, "an action of its own"),
+        ):
+            with self.subTest(public=public):
+                fake = Fake(routes, files=files(ci=self.CALLS_THEM))
+                run = area(
+                    load(apply=True), fake, repo(public=public), "actions", "security", "rulesets"
+                )
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        f"could not read {which} on the default branch, so the allowed actions, "
+                        "CodeQL default setup and the rulesets stay as they are: 502 Server Error"
+                    ],
+                )
+
+    def test_a_workflow_or_composite_action_with_a_docker_step_gets_a_note(self):
+        # GitHub refuses the step whatever the list holds, so an apply stops the workflow.
+        image = (
+            "on: push\njobs:\n  lint:\n    runs-on: x\n    steps:\n"
+            "      - uses: docker://alpine:3\n      - uses: docker://alpine:3\n"
+        )
+        plain = "on: push\njobs:\n  use:\n    steps: [{uses: ./setup}]\n"
+        holds = {
+            f"{OWNER}/x/{folder}/action.yml@{DEFAULT_BRANCH}": (
+                f"runs:\n  using: composite\n  steps: [{{uses: '{uses}'}}]\n"
+            )
+            for folder, uses in (("setup", "./deep"), ("deep", "docker://alpine:3"))
+        }
+        for public, which in (
+            (True, ".github/workflows/a.yml, .github/workflows/b.yml, deep/action.yml"),
+            (False, "3 files"),
+        ):
+            for apply in (False, True):
+                with self.subTest(public=public, apply=apply):
+                    fake = Fake(files={**files(a=image, b=image, plain=plain), **holds})
+                    run = area(load(apply=apply), fake, repo(public=public), "actions")
+                    self.assertEqual(run.changes, [])
+                    self.assertEqual(
+                        run.notes,
+                        [
+                            "GitHub refuses a docker:// step under these settings, so a workflow "
+                            f"that runs one fails: in {which}, run the image with docker run in "
+                            "a run: step instead (Repository Settings)"
+                        ],
+                    )
 
 
 @needs_yq

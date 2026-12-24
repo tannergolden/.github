@@ -15,6 +15,8 @@ from fake_api import (
     DEFAULT_BRANCH,
     DOT_GITHUB,
     OWNER,
+    STALE,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -68,6 +70,22 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
         created = [body for method, _, body in fake.calls if method == "POST"]
         self.assertEqual(in_any_order(created), in_any_order(branch_protection()))
 
+    def test_a_ruleset_saved_by_an_earlier_run_lets_its_branch_be_created(self):
+        # An earlier run refused the first push to a branch whose required checks report only on
+        # pull requests. An apply changes that alone, once in each ruleset that requires checks.
+        saved = in_line_rulesets(("lint",))
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["do_not_enforce_on_create"] = False
+        workflow = {"on": {"pull_request": None}, "jobs": {"lint": {"runs-on": "x", "steps": []}}}
+        files = {f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}": workflow}
+        fake = Fake(routes_with(saved), files=files)
+        area(load(apply=True), fake, repo(), "rulesets")
+        put = [body for method, _, body in fake.calls if method == "PUT"]
+        wanted = branch_protection(("lint",))[:3]
+        self.assertEqual(in_any_order(put), in_any_order(wanted))
+
     def test_a_ruleset_edited_by_hand_in_any_part_the_run_sets_is_put_back(self):
         # A repository whose lint job reports a check on pull requests, with Integration as the run
         # saved it, then edited by hand in one part the run compares.
@@ -95,13 +113,26 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
         fake = Fake(routes_with(in_line_rulesets(("lint",))), files=files)
         self.assertEqual(area(m, fake, repo(), "rulesets").changes, [])
         wanted = by_name(branch_protection(("lint",)))["Integration"]
-        for edit in (branches, check_from_any_app, scanning_threshold, target):
+        tool = '[{"alerts_threshold": "none", "security_alerts_threshold": "%s", "tool": "CodeQL"}]'
+        high, medium = tool % "high_or_higher", tool % "medium_or_higher"
+        for edit, said in (
+            (branches, "also targets refs/heads/Experimental"),
+            (check_from_any_app, "takes lint from GitHub Actions only"),
+            (scanning_threshold, f"code_scanning_tools {high}, not {medium}"),
+            (target, "target branch, not tag"),
+        ):
             with self.subTest(edit=edit.__name__):
                 saved = in_line_rulesets(("lint",))
                 edit(saved[0])
                 m = load()
                 run = area(m, Fake(routes_with(saved), files=files), repo(), "rulesets")
-                self.assertEqual(run.changes, ["Would update ruleset 'Integration'"])
+                self.assertEqual(
+                    run.changes,
+                    [
+                        "Would update ruleset 'Integration'",
+                        f"Would set in ruleset 'Integration': {said}",
+                    ],
+                )
                 m = load(apply=True)
                 fake = Fake(routes_with(saved), files=files)
                 area(m, fake, repo(), "rulesets")
@@ -198,23 +229,30 @@ class RulesetsInLine(unittest.TestCase):
         routes["rulesets"] = (403, {"message": "Upgrade to GitHub Pro"})
         run = area(self.m, Fake(routes), repo(public=False), "rulesets")
         self.assertEqual(run.changes, [])
-        self.assertEqual(len(run.notes), 1)
-        self.assertTrue(
-            run.notes[0].startswith("could not read rulesets (403 Upgrade to GitHub Pro)")
+        # No ruleset keeps automatic deletion from taking a promotion's branch, so the note says so.
+        self.assertEqual(
+            run.notes,
+            [
+                "could not read rulesets (403 Upgrade to GitHub Pro); a private repository needs "
+                "GitHub Pro for them, and follows Branch Protection without enforcement, so "
+                "GitHub deletes Preview or Experimental when a promotion from it merges: restore "
+                "the branch from its pull request"
+            ],
         )
 
     def test_a_failed_list_of_rulesets_is_an_error_and_changes_nothing(self):
-        for answer in [
-            (502, {"message": "Server Error"}),
+        for answer, public in [
+            ((502, {"message": "Server Error"}), True),
             # Only a private repository's 403 means its plan has no rulesets.
-            (403, {"message": "You have exceeded a secondary rate limit"}),
+            ((403, {"message": "You have exceeded a secondary rate limit"}), True),
+            ((502, {"message": "Server Error"}), False),
         ]:
-            with self.subTest(answer=answer):
+            with self.subTest(answer=answer, public=public):
                 m = load(apply=True)
                 routes = base_routes()
                 routes["rulesets"] = answer
                 fake = Fake(routes)
-                run = area(m, fake, repo(), "rulesets")
+                run = area(m, fake, repo(public=public), "rulesets")
                 self.assertEqual(fake.writes(), [])
                 self.assertEqual(
                     run.errors,
@@ -226,26 +264,29 @@ class RulesetsInLine(unittest.TestCase):
                 self.assertEqual(run.notes, [])
 
     def test_a_ruleset_that_cannot_be_read_leaves_every_ruleset(self):
-        # Taken for missing, the run would create it again beside the one GitHub holds.
-        m = load(apply=True)
-        fake = Fake(routes_with(in_line_rulesets()))
-        get = fake.get
+        # Taken for missing, the run would create it again beside the one GitHub holds. A private
+        # repository's own rulesets are its own, so its error names none.
+        for public, which in ((True, "'Integration'"), (False, "one of them")):
+            with self.subTest(public=public):
+                m = load(apply=True)
+                fake = Fake(routes_with(in_line_rulesets()))
+                get = fake.get
 
-        def get_or_fail(path, accept=None):
-            if path == f"repos/{OWNER}/x/rulesets/1":
-                return 502, {"message": "Server Error"}
-            return get(path, accept)
+                def get_or_fail(path, accept=None, get=get):
+                    if path == f"repos/{OWNER}/x/rulesets/1":
+                        return 502, {"message": "Server Error"}
+                    return get(path, accept)
 
-        fake.get = get_or_fail
-        run = area(m, fake, repo(), "rulesets")
-        self.assertEqual(fake.writes(), [])
-        self.assertEqual(
-            run.errors,
-            [
-                "could not read rulesets, so they stay as they are: 502 Server Error for "
-                "'Integration'"
-            ],
-        )
+                fake.get = get_or_fail
+                run = area(m, fake, repo(public=public), "rulesets")
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        "could not read rulesets, so they stay as they are: 502 Server Error for "
+                        f"{which}"
+                    ],
+                )
 
     def test_a_ruleset_deleted_since_the_list_is_created_again(self):
         m = load(apply=True)
@@ -324,7 +365,100 @@ class ReleaseTags(unittest.TestCase):
         saved = in_line_rulesets()
         by_name(saved)["Release tags"]["bypass_actors"] = []
         run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
-        self.assertEqual(run.changes, ["Would update ruleset 'Release tags'"])
+        self.assertEqual(
+            run.changes,
+            [
+                "Would update ruleset 'Release tags'",
+                "Would set in ruleset 'Release tags': adds 1 to the bypass list",
+            ],
+        )
+
+
+class WhatARulesetWriteSets(unittest.TestCase):
+    """A report names what an apply would set in each ruleset, so an owner sees a gate or a
+    loosening before it lands. A check or rule that goes has a line of its own."""
+
+    WORKFLOW = {
+        "on": {"pull_request": None},
+        "jobs": {name: {"runs-on": "x", "steps": []} for name in ("lint", "test")},
+    }
+
+    def lines(self, saved, public=True, apply=False, failures=None):
+        """The lines of a run over the rulesets SAVED that say what it sets."""
+        files = {f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}": self.WORKFLOW}
+        fake = Fake(routes_with(saved), files=files, write_failures=failures)
+        run = area(load(apply=apply), fake, repo(public=public), "rulesets")
+        return [line for line in run.changes if " set in " in line]
+
+    def edited(self, public=True):
+        """The rulesets in line, but for Integration, edited by hand in most parts at once."""
+        saved = in_line_rulesets(("lint", "test"), codeql=public)
+        ruleset = by_name(saved)["Integration"]
+        ruleset["enforcement"] = "disabled"
+        refs = ruleset["conditions"]["ref_name"]
+        refs["include"].remove("refs/heads/Experimental")
+        refs["include"].append("refs/heads/more")
+        refs["exclude"] = ["refs/heads/a", "refs/heads/b"]
+        ruleset["bypass_actors"] = [
+            {"actor_id": 7, "actor_type": "Integration", "bypass_mode": "always"}
+        ]
+        ruleset["rules"] = [rule for rule in ruleset["rules"] if rule["type"] != "deletion"]
+        rules = {rule["type"]: rule.get("parameters") for rule in ruleset["rules"]}
+        rules["pull_request"]["required_approving_review_count"] = 2
+        rules["required_status_checks"]["strict_required_status_checks_policy"] = True
+        checks = rules["required_status_checks"]["required_status_checks"]
+        checks[:] = [{"context": "lint"}]
+        return saved
+
+    def test_every_part_a_write_changes_is_named(self):
+        for public, more, experimental, excluded, added, tied in (
+            (True, "refs/heads/more", "refs/heads/Experimental", "refs/heads/a, refs/heads/b")
+            + ("test", "lint"),
+            (False, "1 branch", "1 branch", "2 branches", "1 check", "1 check"),
+        ):
+            with self.subTest(public=public):
+                self.assertEqual(
+                    self.lines(self.edited(public), public=public),
+                    [
+                        "Would set in ruleset 'Integration': enforcement active, not disabled; no "
+                        f"longer targets {more}; also targets {experimental}; no longer excludes "
+                        f"{excluded}; adds 1 to the bypass list; takes 1 off the bypass list; adds "
+                        "deletion; required_approving_review_count 0, not 2; requires "
+                        f"{added}; takes {tied} from GitHub Actions only; "
+                        "strict_required_status_checks_policy false, not true"
+                    ],
+                )
+
+    def test_a_created_ruleset_s_line_names_only_the_checks_it_requires(self):
+        for public, checks in ((True, "lint, test"), (False, "2 checks")):
+            with self.subTest(public=public):
+                self.assertEqual(
+                    self.lines([], public=public),
+                    [
+                        f"Would set in ruleset '{name}': requires {checks}"
+                        for name in ("Integration", "Preview", "Release")
+                    ],
+                )
+
+    def test_a_private_repository_s_tags_are_counted_as_tags(self):
+        saved = in_line_rulesets(("lint", "test"), codeql=False)
+        by_name(saved)["Release tags"]["conditions"]["ref_name"]["include"].append("refs/tags/x")
+        self.assertEqual(
+            self.lines(saved, public=False),
+            ["Would set in ruleset 'Release tags': no longer targets 1 tag"],
+        )
+
+    def test_a_write_github_refuses_sets_nothing(self):
+        saved = self.edited()
+        number = by_name(saved)["Integration"]["id"]
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                failures = {("PUT", f"rulesets/{number}"): (422, {"message": "No"})}
+                lines = self.lines(saved, apply=True, failures=failures if refused else None)
+                self.assertEqual(
+                    [line.split(":")[0] for line in lines],
+                    [] if refused else ["Did set in ruleset 'Integration'"],
+                )
 
 
 class RulesetsKeepWhatTheRepositoryAdded(unittest.TestCase):
@@ -440,9 +574,27 @@ class MergeRuleset(unittest.TestCase):
         saved = in_line_rulesets(checks=["gone"])
         run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
         self.assertIn(
-            "ruleset 'Integration' requires gone, which no workflow on the default branch "
-            "reports, so a pull request waits on it: rename or remove it",
+            f"ruleset 'Integration' requires gone, {STALE}",
             run.notes,
+        )
+
+    def test_a_required_check_of_another_app_is_not_called_stale(self):
+        # Another app reports it, which the run cannot see. One with no source counts as before.
+        saved = in_line_rulesets(checks=["coverage"])
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["required_status_checks"] = [
+                        {"context": "codecov/patch", "integration_id": 254},
+                        {"context": "coverage"},
+                    ]
+        run = area(self.m, Fake(routes_with(saved)), repo(), "rulesets")
+        self.assertEqual(
+            [note for note in run.notes if "requires" in note],
+            [
+                f"ruleset '{name}' requires coverage, {STALE}"
+                for name in ("Integration", "Preview", "Release")
+            ],
         )
 
     def test_a_status_checks_rule_left_requiring_nothing_goes(self):
@@ -553,9 +705,7 @@ jobs:
         # The shared job's old name, a job's ID where it reports under its name, and a calling
         # job's name alone.
         self.assertIn(
-            "ruleset 'Integration' requires baseline-checks / Gitleaks, e2e, preview, which no "
-            "workflow on the default branch reports, so a pull request waits on it: rename or "
-            "remove it",
+            f"ruleset 'Integration' requires baseline-checks / Gitleaks, e2e, preview, {STALE}",
             self.stale_notes("baseline-checks / Gitleaks", "e2e", "preview"),
         )
 
@@ -594,10 +744,7 @@ jobs:
     REMOVED = ["baseline-checks / Gitleaks", "checks / Secret scan", "lint", "test (3.12)"]
     # Checks no job reports under names the run never gives, which the warning names.
     KEPT = ["deploy / Upload", "e2e"]
-    WARNING = (
-        "ruleset 'Integration' requires build, deploy / Upload, e2e, which no workflow on the "
-        "default branch reports, so a pull request waits on it: rename or remove it"
-    )
+    WARNING = f"ruleset 'Integration' requires build, deploy / Upload, e2e, {STALE}"
     # A workflow's jobs, which report on a pull request's head commit where a push to its branch
     # runs them, say, but count for no required check from a run on schedule or workflow_dispatch.
     ELSEWHERE = f"""jobs:
@@ -745,6 +892,48 @@ jobs:
             run.changes,
         )
 
+    def test_a_failed_update_removes_no_check_and_says_so(self):
+        m = load(apply=True)
+        refused = {("PUT", "rulesets/1"): (422, {"message": "Validation Failed"})}
+        fake = Fake(routes_with(self.saved()), files=self.files, write_failures=refused)
+        run = area(m, fake, repo(), "rulesets")
+        self.assertEqual([line for line in run.changes if "'Integration'" in line], [])
+        self.assertEqual(run.errors, ["update ruleset 'Integration': 422 Validation Failed"])
+
+    def test_a_job_that_drops_its_matrix_leaves_none_of_its_checks(self):
+        plain = "on: pull_request\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+        fake = Fake(
+            routes_with(in_line_rulesets(checks=["test", "test (3.12)"])), files={self.CI: plain}
+        )
+        run = area(load(), fake, repo(), "rulesets")
+        self.assertIn(
+            "Would remove test (3.12) from ruleset 'Integration', since no job on the default "
+            "branch reports it in a run that counts for a pull request",
+            run.changes,
+        )
+
+    def test_another_app_s_check_of_a_removed_name_stays(self):
+        saved = in_line_rulesets(checks=["lint", "test"])
+        for ruleset in saved:
+            for rule in ruleset["rules"]:
+                if rule["type"] == "required_status_checks":
+                    rule["parameters"]["required_status_checks"].append(
+                        {"context": "test", "integration_id": 254}
+                    )
+        lint = "on: pull_request\njobs:\n  lint:\n    runs-on: x\n    steps: []\n"
+        m = load(apply=True)
+        fake = Fake(routes_with(saved), files={self.CI: lint})
+        area(m, fake, repo(), "rulesets")
+        left = [
+            [(check["context"], check["integration_id"]) for check in checks]
+            for method, _, body in fake.calls
+            if method == "PUT"
+            for rule in body["rules"]
+            if rule["type"] == "required_status_checks"
+            for checks in [rule["parameters"]["required_status_checks"]]
+        ]
+        self.assertEqual(left, [[("lint", m.ACTIONS_APP), ("test", 254)]] * 3)
+
     def test_a_private_repository_s_line_counts_the_checks(self):
         m = load()
         fake = Fake(routes_with(self.saved(codeql=False)), files=self.files)
@@ -771,11 +960,7 @@ jobs:
                 run = area(m, fake, repo(), "rulesets")
                 self.assertEqual(fake.writes(), [])
                 self.assertEqual(run.changes, [])
-                self.assertIn(
-                    f"ruleset 'Integration' requires {stale}, which no workflow on the default "
-                    "branch reports, so a pull request waits on it: rename or remove it",
-                    run.notes,
-                )
+                self.assertIn(f"ruleset 'Integration' requires {stale}, {STALE}", run.notes)
                 # One note says which job keeps the run from removing them.
                 self.assertEqual([n for n in run.notes if why_not in n], [f"{job} {why_not}"])
         # A private repository's workflow files and jobs are its own.
@@ -784,6 +969,59 @@ jobs:
         fake = Fake(routes_with(self.saved(codeql=False)), files={**self.files, key: text})
         run = area(m, fake, repo(public=False), "rulesets")
         self.assertEqual([n for n in run.notes if why_not in n], [f"a job {why_not}"])
+
+    def test_a_name_with_its_expression_as_written_goes_though_a_job_s_name_holds_one(self):
+        # An earlier run required the calling job's name as its workflow writes it, which no job
+        # that runs reports. A name with the expression filled in was added by hand, so it stays.
+        raw = "chk-${{ inputs.a }} / Secret scan"
+        caller = f"""on: [pull_request]
+jobs:
+  checks:
+    name: chk-${{{{ inputs.a }}}}
+    uses: {self.SHARED}
+"""
+        for public, others in ((True, []), (True, ["lint"]), (False, [])):
+            with self.subTest(public=public, others=others):
+                m = load(apply=True)
+                saved = in_line_rulesets(checks=[raw, "chk-1 / Secret scan"], codeql=public)
+                for ruleset in saved:
+                    for rule in ruleset["rules"]:
+                        if rule["type"] == "required_status_checks":
+                            # The run cannot tell whether another app reports its own.
+                            rule["parameters"]["required_status_checks"] += [
+                                {"context": raw, "integration_id": 254},
+                                *({"context": c, "integration_id": 15368} for c in others),
+                            ]
+                # Only a shared job whose check a ruleset requires is one it leaves out.
+                shared = self.files[self.SHARED] + "  links:\n    name: Links\n    steps: []\n"
+                fake = Fake(routes_with(saved), files={self.SHARED: shared, self.CI: caller})
+                run = area(m, fake, repo(public=public), "rulesets")
+                self.assertEqual(run.errors, [])
+                required = [
+                    [(c["context"], c["integration_id"]) for c in rule["parameters"][rule["type"]]]
+                    for method, _, body in fake.calls
+                    if method == "PUT"
+                    for rule in body["rules"]
+                    if rule["type"] == "required_status_checks"
+                ]
+                left = [("chk-1 / Secret scan", 15368), (raw, 254), *((c, 15368) for c in others)]
+                self.assertEqual(required, [left] * 3)
+                self.assertIn(
+                    f"Did remove {raw if public else '1 check'} from ruleset 'Release', since no "
+                    "job on the default branch reports it in a run that counts for a pull request",
+                    run.changes,
+                )
+                left_out = "Secret scan" if public else "1 check"
+                self.assertIn(f"requires none of them ({left_out}):", "\n".join(run.notes))
+                self.assertEqual(
+                    [note.split(" by hand")[0] for note in run.notes if "removes none" in note],
+                    [
+                        "the job checks in .github/workflows/ci.yml reports a check under a name "
+                        "the run cannot work out, so an apply removes none of the other checks no "
+                        "job reports: remove each"
+                    ]
+                    * len(others),
+                )
 
     def test_a_job_name_that_cannot_be_expanded_needs_no_note_where_nothing_would_go(self):
         m = load()
@@ -834,8 +1072,7 @@ jobs:
         self.assertIn(self.would_remove(self.REMOVED), run.changes)
         self.assertIn(
             "ruleset 'Integration' requires build, deploy / Upload, e2e, push-checks / Gitleaks, "
-            "which no workflow on the default branch reports, so a pull request waits on it: "
-            "rename or remove it",
+            + STALE,
             run.notes,
         )
 
@@ -911,15 +1148,26 @@ jobs:
 
     def test_a_shared_job_whose_checks_the_run_cannot_name_is_required_under_none(self):
         # As a repository's own job is, with one note for the two calls to it: a matrix from an
-        # expression, or a call to a workflow the run does not read.
-        for part, job in (
-            ("has a matrix", "    strategy:\n      matrix:\n        part: ${{ inputs.parts }}\n"),
-            ("calls a workflow", "    uses: ./.github/workflows/inner.yml\n"),
+        # expression, a call to a workflow the run does not read, or an expression in the name.
+        inner = "Scan ${{ inputs.x }}"
+        parts = "    strategy:\n      matrix:\n        part: [one, two]\n"
+        for part, name, job in (
+            (
+                "has a matrix",
+                "Secret scan",
+                "    strategy:\n      matrix:\n        part: ${{ inputs.parts }}\n",
+            ),
+            ("calls a workflow", "Secret scan", "    uses: ./.github/workflows/inner.yml\n"),
+            ("has an expression in its name", inner, "    steps: []\n"),
+            ("has an expression in its name", inner + " ${{ matrix.part }}", parts),
         ):
-            with self.subTest(part=part):
+            note = f"{part}, {UNNAMED}"
+            if name != "Secret scan":
+                note = note.replace("them: list", "them: give it a plain name, or list")
+            with self.subTest(part=part, name=name):
                 m = load()
                 files = dict(self.files)
-                files[self.SHARED] = "jobs:\n  secret-scan:\n    name: Secret scan\n" + job
+                files[self.SHARED] = f"jobs:\n  secret-scan:\n    name: {name}\n" + job
                 files[self.CI] = f"on: pull_request\njobs:\n  more:\n    uses: {self.SHARED}\n"
                 run = m.Repository(Fake(files=files), repo(), "x")
                 self.assertEqual(run.required_checks(), ["test (3.13)"])
@@ -927,11 +1175,29 @@ jobs:
                     run.notes,
                     [
                         "the job secret-scan in .github/workflows/baseline-checks.yml from "
-                        f"{DOT_GITHUB} at abc {part} whose checks the run cannot name, so no "
-                        "ruleset requires them: add them to the rulesets by hand (Branch "
-                        "Protection)"
+                        f"{DOT_GITHUB} at abc {note}"
                     ],
                 )
+
+    def test_a_shared_job_s_name_with_its_expression_as_written_is_removed_for_good(self):
+        raw = "baseline-checks / Scan ${{ inputs.x }}"
+        files = dict(self.files)
+        files[self.SHARED] = (
+            "jobs:\n  secret-scan:\n    name: Scan ${{ inputs.x }}\n    steps: []\n"
+        )
+        fake = Fake(routes_with(in_line_rulesets(checks=[raw, "test (3.13)"])), files=files)
+        run = area(load(apply=True), fake, repo(), "rulesets")
+        written = [body for method, _, body in fake.calls if method == "PUT"]
+        self.assertEqual(len(written), 3)
+        self.assertNotIn("${{", str(written))
+        self.assertEqual(
+            [line for line in run.changes if raw in line],
+            [
+                f"Did remove {raw} from ruleset '{name}', since no job on the default branch "
+                "reports it in a run that counts for a pull request"
+                for name in ("Integration", "Preview", "Release")
+            ],
+        )
 
 
 class GhAnswers(unittest.TestCase):
@@ -1115,6 +1381,19 @@ class Maintainers(unittest.TestCase):
         self.assertTrue(rule["require_code_owner_review"])
         self.assertTrue(rule["require_last_push_approval"])
 
+    def test_a_second_maintainer_brings_a_saved_ruleset_the_required_review(self):
+        # Only where the maintainers could not be counted does a saved ruleset keep its reviews.
+        routes = routes_with(in_line_rulesets(maintainers=1))
+        routes["collaborators"] = (200, [{"type": "User", "permissions": {"push": True}}] * 2)
+        fake = Fake(routes)
+        area(load(apply=True), fake, repo(), "rulesets")
+        updated = [body for method, _, body in fake.calls if method == "PUT"]
+        wanted = by_name(branch_protection(maintainers=2))
+        self.assertEqual(
+            in_any_order(updated),
+            in_any_order([wanted[name] for name in ("Integration", "Preview", "Release")]),
+        )
+
     def test_a_bot_or_a_collaborator_who_cannot_push_is_no_second_maintainer(self):
         # Neither one's approval counts for a merge, so the one person who can push still works
         # alone.
@@ -1176,6 +1455,274 @@ class Maintainers(unittest.TestCase):
             run.errors,
             ["could not count maintainers, so the rulesets stay as they are: 502 Server Error"],
         )
+
+
+class OtherRulesets(unittest.TestCase):
+    """GitHub applies every active ruleset of a branch at once, so the run names each one it did
+    not make that holds a branch its own hold, and leaves it. A ruleset under one of the run's
+    names is the run's only where it guards one of the same branches or tags."""
+
+    BESIDE = (
+        "applies beside the run's own on each branch both hold, the stricter rule winning: delete "
+        "it where the run's replace it"
+    )
+    OWN = (
+        "names none of the branches or tags the run's own of that name does, so the run leaves it "
+        "and makes none: rename it"
+    )
+
+    def notes(self, *others, public=True, name="Mine", rules=(), apply=False, **more):
+        """The run's notes on a ruleset beside its own, saved with the fields each of OTHERS
+        gives, and what the run writes."""
+        saved = in_line_rulesets(codeql=public)
+        for number, other in enumerate(others, 90):
+            include, exclude = other.pop("include"), other.pop("exclude", [])
+            other = {
+                "id": number,
+                "name": name,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {"ref_name": {"include": include, "exclude": exclude}},
+                "rules": list(rules),
+                **other,
+            }
+            saved = [ruleset for ruleset in saved if ruleset["name"] != other["name"]] + [other]
+        fake = Fake(routes_with(saved))
+        run = area(load(apply=apply), fake, repo(public=public, **more), "rulesets")
+        self.assertEqual(run.errors, [])
+        said = [n for n in run.notes if "of its own" in n or f"'{name}'" in n]
+        return said, fake.writes()
+
+    def test_one_that_holds_a_branch_the_run_s_own_hold_is_named_and_left(self):
+        for include in (
+            ["refs/heads/Preview", "refs/heads/gh-pages"],
+            ["~ALL"],
+            ["~DEFAULT_BRANCH"],
+            ["refs/heads/Re*"],
+            ["refs/heads/**/Development"],
+            ["refs/heads/?elease"],
+        ):
+            with self.subTest(include=include):
+                said, writes = self.notes({"include": include}, apply=True)
+                self.assertEqual((said, writes), ([f"ruleset 'Mine' {self.BESIDE}"], []))
+
+    def test_one_that_holds_none_of_them_is_not_named(self):
+        for other in (
+            {"include": ["refs/heads/release/*", "refs/heads/gh-pages"]},
+            {"include": ["refs/heads/*/*", "refs/*"]},
+            {"include": []},
+            {"include": ["refs/heads/Preview"], "enforcement": "disabled"},
+            {"include": ["~ALL"], "target": "tag"},
+            {"include": ["refs/heads/Re*"], "exclude": ["refs/heads/Release"]},
+        ):
+            with self.subTest(other=dict(other)):
+                self.assertEqual(self.notes(other), ([], []))
+
+    def test_its_checks_that_nothing_reports_are_named_too(self):
+        rules = [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [
+                        {"context": "old lint", "integration_id": 15368},
+                        {"context": "codecov/patch", "integration_id": 254},
+                    ]
+                },
+            }
+        ]
+        for public, which, checks in (
+            (True, "ruleset 'Mine'", "old lint"),
+            (False, "a ruleset of its own", "1 check"),
+        ):
+            with self.subTest(public=public):
+                said, _ = self.notes(
+                    {"include": ["refs/heads/Release"]}, public=public, rules=rules
+                )
+                self.assertEqual(
+                    said,
+                    [
+                        f"{which} requires {checks}, which no workflow on the default branch "
+                        f"reports, so a pull request waits on it, and {self.BESIDE}"
+                    ],
+                )
+
+    def test_one_under_a_name_of_the_run_s_that_guards_other_refs_is_left(self):
+        # Taken for the run's own, an apply would move it off the branches it guards.
+        for name, target, include, more in (
+            ("Release", "branch", ["refs/heads/release/*"], ""),
+            ("Release tags", "tag", ["refs/tags/v*"], ""),
+            ("Preview", "branch", ["~ALL"], ", or delete it where the run's would replace it"),
+        ):
+            with self.subTest(name=name):
+                said, writes = self.notes(
+                    {"include": include, "target": target}, name=name, apply=True
+                )
+                self.assertEqual(
+                    (said, writes), ([f"ruleset '{name}' {self.OWN}{more}, then run again"], [])
+                )
+
+    def test_a_removal_knows_the_default_branch_by_its_own_name(self):
+        saved = in_line_rulesets()[:3]
+        saved[0]["conditions"]["ref_name"]["include"] = ["refs/heads/main"]
+        saved[2]["conditions"]["ref_name"]["include"] = ["~DEFAULT_BRANCH"]
+        for default, deleted in (("main", [1, 2]), ("Release", [2, 3])):
+            with self.subTest(default=default):
+                fake = Fake(routes_with(saved))
+                area(load(apply=True), fake, repo(default=default), "remove_rulesets")
+                self.assertEqual(
+                    fake.writes(), [("DELETE", f"repos/{OWNER}/x/rulesets/{n}") for n in deleted]
+                )
+
+    def test_one_under_a_name_of_the_run_s_that_guards_the_same_is_corrected(self):
+        # The default branch is the same branch by its own name as by ~DEFAULT_BRANCH.
+        for name, include, default in (
+            ("Release", ["refs/heads/Release", "refs/heads/main"], DEFAULT_BRANCH),
+            ("Integration", ["refs/heads/main"], "main"),
+            ("Release", ["~DEFAULT_BRANCH"], "Release"),
+        ):
+            with self.subTest(name=name, include=include):
+                said, writes = self.notes(
+                    {"include": include}, name=name, apply=True, default=default
+                )
+                self.assertEqual((said, writes), ([], [("PUT", f"repos/{OWNER}/x/rulesets/90")]))
+
+
+class ChecksSomePullRequestsNeverGet(unittest.TestCase):
+    """The run keeps a required check while a job reports it on any run GitHub counts, so it names
+    each one that no run reports on every pull request, and says where none of the repository's own
+    jobs is required."""
+
+    CI = f"{OWNER}/x/.github/workflows/ci.yml@{DEFAULT_BRANCH}"
+    MORE = f"{OWNER}/x/.github/workflows/more.yml@{DEFAULT_BRANCH}"
+    # Every filter that leaves out some pull requests.
+    FILTERED = (
+        {"pull_request": {"types": ["closed"]}},
+        {"pull_request": {"types": "labeled"}},
+        {"pull_request": {"paths": ["src/**"]}},
+        {"pull_request_target": {"branches-ignore": ["x"]}},
+        {"pull_request": {"branches": [DEFAULT_BRANCH, "Preview", "Release"]}},
+        {"pull_request": {"branches": "Release"}},
+        {"pull_request": {"branches": ["**", "!Preview"]}},
+        {"pull_request": {"branches": ["**"], "paths": ["src/**"]}},
+        {"push": {"branches": [DEFAULT_BRANCH, "Experimental", "Preview", "Release"]}},
+        {"push": {"tags": ["v*"]}},
+    )
+
+    def notes(self, *workflows, checks=("test",), public=True):
+        """The notes of a run over the rulesets that require CHECKS, where each of WORKFLOWS gives
+        its trigger and the names of its jobs, and what the run would change."""
+        files = {
+            path: {"on": on, "jobs": {job: {"steps": []} for job in jobs}}
+            for path, (on, jobs) in zip((self.CI, self.MORE), workflows, strict=False)
+        }
+        saved = in_line_rulesets(checks, codeql=public)
+        run = area(load(), Fake(routes_with(saved), files=files), repo(public=public), "rulesets")
+        self.assertEqual(run.changes, [])
+        return run.notes
+
+    def waits(self, checks):
+        return (
+            f"the rulesets require {checks}, which some pull requests never get, since each "
+            "workflow that reports it filters its trigger: run it on every pull request, or take "
+            "the check out of each ruleset"
+        )
+
+    def test_a_required_check_only_a_filtered_workflow_reports_is_named_once(self):
+        for on in self.FILTERED:
+            for public, checks in ((True, "test"), (False, "1 check")):
+                with self.subTest(on=on, public=public):
+                    notes = self.notes((on, ["test"]), public=public)
+                    self.assertEqual(notes[-1], self.waits(checks))
+                    # It is neither unreported nor the repository's own addition, and the rulesets
+                    # hold the rule that requires it.
+                    said = " ".join(notes)
+                    for wrong in ("no workflow on the default", "which the repository", "rule out"):
+                        self.assertNotIn(wrong, said)
+
+    def test_a_check_some_run_reports_on_every_pull_request_is_not_named(self):
+        for steady in (
+            "pull_request",
+            ["push"],
+            {"pull_request": {"types": ["opened"]}, "push": None},
+            # A pull request event's branches are the ones pull requests go into.
+            {"pull_request": {"branches": [DEFAULT_BRANCH, "Experimental", "Preview", "Release"]}},
+            {"pull_request_target": {"branches": ["**"]}},
+            {"pull_request": {"branches": ["*e*"]}},
+        ):
+            with self.subTest(steady=steady):
+                notes = self.notes((self.FILTERED[-2], ["test"]), (steady, ["test"]))
+                self.assertFalse([note for note in notes if "never get" in note], notes)
+
+    def test_a_check_no_job_reports_at_all_is_named_for_that_alone(self):
+        notes = self.notes((self.FILTERED[0], ["test"]), checks=("deploy / Upload", "test"))
+        self.assertEqual(notes[-1], self.waits("test"))
+        self.assertTrue([note for note in notes if f"requires deploy / Upload, {STALE}" in note])
+
+    def test_a_filter_is_held_against_the_branches_of_the_rulesets_that_require_it(self):
+        # The check is one a person added to Release's ruleset, the one branch the filter lists.
+        for required, named in ((("Release",), False), (("Preview", "Release"), True)):
+            with self.subTest(required=required):
+                saved = in_line_rulesets(["e2e"])
+                for ruleset in saved:
+                    if ruleset["name"] not in required:
+                        ruleset["rules"] = [
+                            r for r in ruleset["rules"] if r["type"] != "required_status_checks"
+                        ]
+                on = {"pull_request": {"branches": "Release"}}
+                files = {self.CI: {"on": on, "jobs": {"e2e": {"steps": []}}}}
+                run = area(load(), Fake(routes_with(saved), files=files), repo(), "rulesets")
+                self.assertEqual(self.waits("e2e") in run.notes, named, run.notes)
+
+    def none_required(self, checks):
+        return (
+            f"the rulesets require no check of the repository's own, such as {checks}: name a job "
+            "that runs on every pull request lint, test or build, or add its check to the "
+            "rulesets by hand (Branch Protection)"
+        )
+
+    def test_a_repository_none_of_whose_own_jobs_is_required_is_told_so(self):
+        shared = {
+            f"{DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc": {
+                "jobs": {"secret-scan": {"name": "Secret scan", "steps": []}}
+            },
+            self.CI: {
+                "on": ["pull_request"],
+                "jobs": {
+                    "baseline-checks": {
+                        "uses": f"{DOT_GITHUB}/.github/workflows/baseline-checks.yml@abc"
+                    }
+                },
+            },
+        }
+        scan = "baseline-checks / Secret scan"
+
+        def notes(on, jobs, checks=(scan,), public=True):
+            files = {**shared, self.MORE: {"on": on, "jobs": jobs}}
+            routes = routes_with(in_line_rulesets(checks, codeql=public))
+            run = area(load(), Fake(routes, files=files), repo(public=public), "rulesets")
+            return [note for note in run.notes if "of the repository's own" in note]
+
+        jobs = {
+            "unit": {"name": "Unit tests", "steps": []},
+            "race": {"name": "Race ${{ github.base_ref }}", "steps": []},
+        }
+        both = self.none_required("Race …, Unit tests")
+        self.assertEqual(notes("pull_request", jobs), [both])
+        # A filtered workflow's jobs count, since it has no note of its own.
+        self.assertEqual(notes({"pull_request": {"paths": ["src/**"]}}, jobs), [both])
+        self.assertEqual(
+            notes("pull_request", jobs, public=False), [self.none_required("2 checks it reports")]
+        )
+        for case, silent in {
+            "none runs on a pull request": notes("push", jobs),
+            "a ruleset requires one": notes("pull_request", jobs, (scan, "Unit tests")),
+            "a job is lint": notes("pull_request", {**jobs, "lint": {"steps": []}}),
+            "a job named otherwise has a note": notes(
+                "pull_request", {**jobs, "lint": {"name": "Style", "steps": []}}
+            ),
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(silent, [])
 
 
 class CodeScanningRule(unittest.TestCase):
@@ -1314,6 +1861,8 @@ class Archiving(unittest.TestCase):
             sorted(run.changes),
             [
                 "Would create ruleset 'Release'",
+                "Would set in ruleset 'Experimental': enforcement active, not disabled",
+                "Would set in ruleset 'Preview': enforcement active, not disabled",
                 "Would update ruleset 'Experimental'",
                 "Would update ruleset 'Preview'",
             ],

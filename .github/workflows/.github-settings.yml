@@ -10,7 +10,8 @@ name: ⚙️ Settings
 # are public, so the run names a private repository only by a number, masks its owner/name, and
 # counts the workflows, branches, checks and outside actions its lines would name. The repositories
 # input names one the same way: the script reads it from the event, which the runner does not
-# print, stops on a private repository's own name, and repeats only names that match no repository.
+# print, stops on a private repository's own name, and gives an entry that matches no repository by
+# its place in the list, never its text.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:

@@ -11,11 +11,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fake_api import (
+    CLASSIC,
     DEFAULT_BRANCH,
     DOT_GITHUB,
     MERGE_OPTIONS,
     OWNER,
     SHARED_LABELS,
+    STALE,
+    UNNAMED,
     Fake,
     area,
     base_routes,
@@ -105,6 +108,19 @@ class Applying(unittest.TestCase):
             m.message({"errors": [{"field": "name", "code": "missing"}]}), "name missing"
         )
         self.assertEqual(m.message({"documentation_url": "u"}), '{"documentation_url": "u"}')
+
+    def test_a_reason_of_several_lines_comes_on_one(self):
+        # The log would run a line of it that starts with :: as a workflow command, and an
+        # annotation ends at the first line.
+        m = load()
+        for data, said in (
+            (
+                {"message": "Invalid request.\n\nInvalid property /rules/0."},
+                "Invalid request. Invalid property /rules/0.",
+            ),
+            ("<!DOCTYPE html>\n::warning::Unicorn\n", "<!DOCTYPE html> ::warning::Unicorn"),
+        ):
+            self.assertEqual(m.message(data), said)
 
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
@@ -209,13 +225,28 @@ class FeaturesAndMerging(unittest.TestCase):
         del data["web_commit_signoff_required"]
         run = area(m, Fake(), data, "features_and_merging")
         self.assertEqual(run.changes, ["Would set web_commit_signoff_required = true"])
-        self.assertTrue(any("did not return 'web_commit_signoff_required'" in n for n in run.notes))
+        # The same words in a report and an apply, so they claim nothing a report did not do.
+        self.assertEqual(
+            run.notes,
+            [
+                "GitHub did not return 'web_commit_signoff_required', so the run sets it without "
+                "comparing; the token may lack Contents: write"
+            ],
+        )
 
     def test_secret_scanning_is_turned_on_only_where_public(self):
         m = load()
         public = repo(security_and_analysis={})
         run = area(m, Fake(), public, "features_and_merging")
-        self.assertEqual(run.changes, ["Would set security_and_analysis = enabled"])
+        self.assertEqual(
+            run.changes,
+            ["Would set secret_scanning = enabled, secret_scanning_push_protection = enabled"],
+        )
+        only_scanning = repo(security_and_analysis={"secret_scanning": {"status": "enabled"}})
+        self.assertEqual(
+            area(m, Fake(), only_scanning, "features_and_merging").changes,
+            ["Would set secret_scanning_push_protection = enabled"],
+        )
         private = repo(public=False)
         self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
 
@@ -320,12 +351,12 @@ class WhoMayOpen(unittest.TestCase):
     def test_once_set_up_pull_requests_opened_by_hand_stay_open(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Integration")
+        routes["rulesets"] = ruleset_listing("Integration", "Release tags")
         run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open pull requests, as set by hand, so the run leaves it "
-            "(Repository Settings)",
+            "lets everyone open pull requests, which the run takes as set by hand and leaves: "
+            "limit it by hand if it was not (Repository Settings)",
             run.notes,
         )
 
@@ -353,7 +384,7 @@ class WhoMayOpen(unittest.TestCase):
     def test_the_first_run_limits_issues_to_collaborators(self):
         m = load(apply=True)
         fake = Fake(graphql=self.issues_open_to_all())
-        run = area(m, fake, repo(), "issue_creation")
+        run = area(m, fake, repo(), "features_and_merging")
         self.assertEqual(run.changes, ["Did let only collaborators open issues"])
         self.assertEqual(len(fake.mutations()), 1)
         self.assertIn("issueCreationPolicy: COLLABORATORS_ONLY", fake.mutations()[0])
@@ -361,11 +392,12 @@ class WhoMayOpen(unittest.TestCase):
     def test_once_set_up_issues_opened_by_hand_stay_open(self):
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Mine", "Release")
+        routes["rulesets"] = ruleset_listing("Mine", "Release tags")
         run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open issues, as set by hand, so the run leaves it (Repository Settings)",
+            "lets everyone open issues, which the run takes as set by hand and leaves: limit it by "
+            "hand if it was not (Repository Settings)",
             run.notes,
         )
 
@@ -384,15 +416,16 @@ class WhoMayOpen(unittest.TestCase):
         run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(run.changes, [])
         self.assertIn(
-            "lets everyone open pull requests, as set by hand, so the run leaves it "
-            "(Repository Settings)",
+            "lets everyone open pull requests, which the run takes as set by hand and leaves: "
+            "limit it by hand if it was not (Repository Settings)",
             run.notes,
         )
 
     def test_a_ruleset_of_the_repository_s_own_does_not_count_as_set_up(self):
+        # Nor does one under a name the run gives its own, but for the last one it makes.
         m = load()
         routes = base_routes()
-        routes["rulesets"] = ruleset_listing("Mine")
+        routes["rulesets"] = ruleset_listing("Mine", "Release")
         run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
         self.assertEqual(run.changes, ["Would let only collaborators open issues"])
 
@@ -435,12 +468,14 @@ class Security(unittest.TestCase):
         routes = base_routes()
         routes["automated-security-fixes"] = (200, {"enabled": False})
         routes["vulnerability-alerts"] = (404, {"message": "Not Found"})
+        routes["private-vulnerability-reporting"] = (200, {"enabled": False})
         run = area(m, Fake(routes), repo(), "security")
         self.assertEqual(
             run.changes,
             [
                 "Would turn on Dependabot alerts and the dependency graph",
                 "Would turn on Dependabot security updates",
+                "Would turn on private vulnerability reporting",
             ],
         )
 
@@ -559,6 +594,10 @@ class CodeScanning(unittest.TestCase):
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         run = m.Repository(Fake(routes), repo(), "x")
         run.run()
+        self.assertIn(
+            "Would turn Actions on, and allow selected actions only, pinned by full commit SHA",
+            run.changes,
+        )
         self.assertIn("Would turn on CodeQL default setup", run.changes)
 
     def test_an_unreadable_default_setup_is_a_note(self):
@@ -588,6 +627,38 @@ class Actions(unittest.TestCase):
         self.assertEqual(
             run.changes,
             ["Would keep checks, runs, statuses, artifacts and logs for GitHub's default 90 days"],
+        )
+
+    def test_a_write_token_and_loose_run_approval_are_tightened(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["actions/permissions/workflow"] = (
+            200,
+            {"default_workflow_permissions": "write", "can_approve_pull_request_reviews": True},
+        )
+        routes["actions/permissions/fork-pr-contributor-approval"] = (
+            200,
+            {"approval_policy": "first_time_contributors"},
+        )
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(
+            run.changes,
+            [
+                "Did give the workflow token read access, never opening or approving pull requests",
+                "Did require approval for every outside contributor's run",
+            ],
+        )
+        self.assertEqual(
+            {path.rsplit("/", 1)[1]: body for method, path, body in fake.calls if method == "PUT"},
+            {
+                "workflow": {
+                    "default_workflow_permissions": "read",
+                    "can_approve_pull_request_reviews": False,
+                },
+                "fork-pr-contributor-approval": {"approval_policy": "all_external_contributors"},
+            },
         )
 
     def test_only_an_active_policy_allowing_pull_request_target_is_named(self):
@@ -642,6 +713,67 @@ class Actions(unittest.TestCase):
                 "patterns_allowed": [f"{OWNER}/*"],
             },
         )
+
+    def test_a_line_says_where_an_apply_stops_allowing_verified_creators(self):
+        m = load()
+        routes = base_routes()
+        routes["actions/permissions/selected-actions"][1]["verified_allowed"] = True
+        run = area(m, Fake(routes), repo(), "actions")
+        self.assertEqual(
+            run.changes,
+            [
+                "Would allow GitHub's actions, plus the list as it is, and stop allowing verified "
+                "creators"
+            ],
+        )
+        # Actions is on already, so the line for the policy does not speak of it.
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        run = area(m, Fake(routes), repo(), "actions")
+        self.assertIn("Would allow selected actions only, pinned by full commit SHA", run.changes)
+
+    def test_a_line_says_where_an_apply_allows_more_than_the_repository_s_own_actions(self):
+        routes = base_routes()
+        routes["actions/permissions"][1]["allowed_actions"] = "local_only"
+        run = area(load(), Fake(routes), repo(), "actions")
+        self.assertIn(
+            "Would allow selected actions, not the repository's own actions only, pinned by full "
+            "commit SHA",
+            run.changes,
+        )
+
+    def test_a_policy_set_without_its_list_says_what_that_blocks(self):
+        # GitHub takes the list only once the policy allows selected actions, so a failure between
+        # the two calls blocks every outside action the workflows use.
+        said = (
+            "now allows selected actions only, but the list of them was not set, so its workflows' "
+            "outside actions are blocked: run Apply the settings again"
+        )
+
+        class Dropped(Fake):
+            def call(self, method, path, body=None, accept=None):
+                if method == "PUT" and path.endswith("/selected-actions"):
+                    raise RuntimeError("unexpected EOF")
+                return super().call(method, path, body, accept)
+
+        refused = {("PUT", "selected-actions"): (502, {"message": "Server Error"})}
+        for why, before, fakes, errors in (
+            ("refused", "all", lambda r: Fake(r, write_failures=refused), 2),
+            ("no answer", "all", Dropped, 2),
+            # The list there before still holds.
+            ("selected already", "selected", lambda r: Fake(r, write_failures=refused), 1),
+            ("both set", "all", Fake, 0),
+        ):
+            with self.subTest(why=why):
+                routes = base_routes()
+                routes["actions/permissions"][1]["allowed_actions"] = before
+                routes["actions/permissions/selected-actions"][1]["patterns_allowed"] = []
+                run = load(apply=True).Repository(fakes(routes), repo(), "x")
+                run.run()
+                self.assertEqual(run.errors.count(said), 1 if errors == 2 else 0)
+                self.assertEqual(len(run.errors), errors, run.errors)
+        routes["actions/permissions"][1]["allowed_actions"] = "all"
+        self.assertEqual(area(load(), Fake(routes), repo(), "actions").errors, [])
 
     def test_a_private_repository_skips_fork_approval_and_policies(self):
         m = load()
@@ -859,7 +991,9 @@ class Labels(unittest.TestCase):
         routes["labels"] = (403, {"message": "Forbidden"})
         run = area(m, Fake(routes), repo(), "labels")
         self.assertEqual(run.changes, [])
-        self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+        self.assertEqual(
+            run.errors, ["could not read the labels: listing failed with 403: Forbidden"]
+        )
 
     def test_the_other_areas_still_run_where_the_labels_cannot_be_read(self):
         # A whole run reads and reports as it does where the labels are in line, the rulesets that
@@ -873,7 +1007,9 @@ class Labels(unittest.TestCase):
         in_line = area(m, fine, repo())
         run = area(m, failing, repo())
         self.assertEqual(in_line.errors, [])
-        self.assertEqual(run.errors, ["could not read the labels: listing failed with 403"])
+        self.assertEqual(
+            run.errors, ["could not read the labels: listing failed with 403: Forbidden"]
+        )
         self.assertIn("Would create ruleset 'Integration'", run.changes)
         self.assertEqual(run.changes, in_line.changes)
         self.assertEqual(run.notes, in_line.notes)
@@ -945,6 +1081,84 @@ class PrivateNames(unittest.TestCase):
             ["could not read the workflow token's permissions: 403 private repository 3 is locked"],
         )
 
+    def test_a_name_that_is_a_common_word_leaves_the_script_s_own_words_whole(self):
+        # Anyone can read the script, so a gap in one of its sentences would show the name.
+        for name, said in (
+            ("projects", "the token cannot see the projects the account owns"),
+            ("workflow", "no workflow on the default branch reports a required check"),
+        ):
+            with self.subTest(name=name):
+                data = repo(public=False, full_name=f"{OWNER}/{name}", name=name, has_projects=True)
+                run = self.m.Repository(Fake(), data, "private repository 3")
+                run.features_and_merging()
+                run.rulesets()
+                self.assertTrue(any(said in note for note in run.notes), run.notes)
+
+    def test_a_name_among_the_words_the_script_adds_to_an_error_is_not_cleaned_there(self):
+        missing = "yq is missing from the runner, so the workflows cannot be read"
+        for name, error, shown in (
+            ("address", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
+            ("GitHub", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
+            ("https", 'Get "https://api.github.com/x', "Get an address on GitHub"),
+            ("listing", "listing failed with 502: no listing", "listing failed with 502: no {}"),
+            # Only as whole words, so not where a longer name ends in one.
+            ("my-listing", "my-listing failed with 5", "{} failed with 5"),
+            ("graphql", "GraphQL failed with 502: Bad", "GraphQL failed with 502: Bad"),
+            ("response", "gh failed with no response", "gh failed with no response"),
+            ("yq", "yq exited with 1: yq", "yq exited with 1: {}"),
+            ("runner", missing, missing),
+            # GitHub's own words lose it before an address as after one.
+            ("x", 'x: "https://api.github.com/x": x', "{}: an address on GitHub: {}"),
+        ):
+            with self.subTest(name=name):
+                data = repo(public=False, full_name=f"{OWNER}/{name}", name=name)
+                run = self.m.Repository(Fake(), data, "private repository 3")
+                self.assertEqual(run.redact(error), shown.replace("{}", "private repository 3"))
+
+    def test_a_call_with_no_answer_shows_no_file_or_branch_name(self):
+        # gh quotes the call's whole address where the connection drops. The default branch's name
+        # is in each address that reads its workflows.
+        workflow = ".github/workflows/deploy-to-staging.yml"
+        listed = [{"type": "file", "name": "deploy-to-staging.yml", "path": workflow}]
+        for dropped, area_name in (
+            ("contents/.github/workflows?ref=payroll", "actions"),
+            (f"contents/{workflow}?ref=payroll", "actions"),
+            ("branches/feature%2Fpayroll/protection", "rulesets"),
+        ):
+            with self.subTest(dropped=dropped):
+                routes = base_routes()
+                routes["branches"] = (200, [{"name": "feature/payroll"}])
+                if area_name == "actions":
+                    routes["contents/.github/workflows"] = (200, listed)
+                run = self.private(routes)
+                run.repo["default_branch"] = "payroll"
+                get = run.api.get
+
+                def drop(path, accept=None, get=get, dropped=dropped):
+                    if path.endswith(dropped):
+                        raise RuntimeError(f'Get "https://api.github.com/{path}": unexpected EOF')
+                    return get(path, accept)
+
+                run.api.get = drop
+                run.run()
+                shown = "\n".join(run.changes + run.notes + run.errors)
+                self.assertIn("Get an address on GitHub: unexpected EOF", shown)
+                for name in ("payroll", "staging", "Quince", "github.com"):
+                    self.assertNotIn(name, shown)
+
+    @needs_yq
+    def test_a_workflow_file_is_read_by_its_name_in_quotes(self):
+        # gh refuses an address with a % of its own, on every run.
+        name = "100%.yml"
+        fake = Fake(files={f"{OWNER}/x/.github/workflows/{name}@{DEFAULT_BRANCH}": "on: push\n"})
+        run = area(self.m, fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        read = [path for _, path, _ in fake.calls if path.split("?")[0].endswith(".yml")]
+        self.assertEqual(
+            read,
+            [f"repos/{OWNER}/x/contents/.github/workflows/100%25.yml?ref={DEFAULT_BRANCH}"],
+        )
+
     def test_only_its_name_as_a_whole_word_is_replaced(self):
         routes = base_routes()
         routes["actions/permissions"] = (
@@ -981,8 +1195,9 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.notes,
             [
-                "a workflow filters its pull_request trigger by paths, so no ruleset requires its "
-                "checks: every required check runs on every pull request (Branch Protection)"
+                "a workflow filters its pull_request trigger by paths, so the run requires none "
+                "of its checks: every required check runs on every pull request (Branch "
+                "Protection)"
             ],
         )
 
@@ -997,10 +1212,7 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(run.required_checks(), [])
         self.assertEqual(
             run.notes,
-            [
-                "a job has a matrix whose checks the run cannot name, so no ruleset requires "
-                "them: add them to the rulesets by hand (Branch Protection)"
-            ],
+            [f"a job has a matrix, {UNNAMED}"],
         )
 
     @needs_yq
@@ -1012,8 +1224,9 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.notes,
             [
-                "a job whose ID is lint, test or build reports under another name, so no ruleset "
-                "requires it: name it after its ID, or drop its name (Branch Protection)"
+                "a job whose ID is lint, test or build reports under another name, so the run "
+                "requires none of its checks: name it after its ID, or drop its name (Branch "
+                "Protection)"
             ],
         )
 
@@ -1048,11 +1261,7 @@ class PrivateNames(unittest.TestCase):
                     routes[f"branches/{name.replace('/', '%2F')}/protection"] = (200, {"url": "x"})
                 run = self.private(routes)
                 run.rulesets()
-                self.assertIn(
-                    f"classic branch protection still holds {said}: convert it to a ruleset, "
-                    "then delete it (Branch Protection)",
-                    run.notes,
-                )
+                self.assertIn(f"classic branch protection still holds {said}: {CLASSIC}", run.notes)
                 self.assertFalse(any("hotfix" in note for note in run.notes), run.notes)
 
     def test_a_stale_check_gives_how_many_checks(self):
@@ -1061,11 +1270,7 @@ class PrivateNames(unittest.TestCase):
         routes["rulesets"] = (200, saved)
         run = self.private(routes)
         run.rulesets()
-        self.assertIn(
-            "ruleset 'Integration' requires 2 checks, which no workflow on the default branch "
-            "reports, so a pull request waits on it: rename or remove it",
-            run.notes,
-        )
+        self.assertIn(f"ruleset 'Integration' requires 2 checks, {STALE}", run.notes)
         named = [n for n in run.notes if "deploy-staging" in n or "e2e" in n]
         self.assertEqual(named, [])
 
@@ -1077,7 +1282,7 @@ class PrivateNames(unittest.TestCase):
             "      - uses: other/action@abc\n"
         )
         for have, said in (
-            ([], f"{OWNER}/* and 1 outside action"),
+            ([], f"`{OWNER}/*` and 1 outside action"),
             ([f"{OWNER}/*", "other/action@*"], "the list as it is"),
         ):
             with self.subTest(have=have):

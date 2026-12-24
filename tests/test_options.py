@@ -21,14 +21,7 @@ OURS = ("Integration", "Preview", "Release", "Experimental", "Release tags")
 
 def remove_routes():
     routes = base_routes()
-    names = OURS + ("Mine",)
-    routes["rulesets"] = (
-        200,
-        [
-            {"id": n, "name": name, "target": "branch", "rules": []}
-            for n, name in enumerate(names, 1)
-        ],
-    )
+    routes["rulesets"] = (200, in_line_rulesets() + [{"id": 6, "name": "Mine", "rules": []}])
     return routes
 
 
@@ -68,11 +61,11 @@ class Scope(unittest.TestCase):
         m = load(repositories=f"{OWNER}/a, nope")
         account = Account()
         code, summary, _ = run_main(m, account)
-        # The input names a repository too, so the error names only the entry that matches none.
+        # The input names a repository too, so the error gives only the entry that matches none.
         self.assertEqual(
             code,
-            "::error title=Repository settings::The repositories input names nope, which no "
-            "repository of the account matches. Nothing was read or changed.",
+            "::error title=Repository settings::The repositories input names entry 2 of its list, "
+            "which no repository of the account matches. Nothing was read or changed.",
         )
         self.assertFalse(any(path.startswith("repos/") for _, path, _ in account.fake.calls))
         self.assertEqual(summary, "")
@@ -95,6 +88,30 @@ class Scope(unittest.TestCase):
                 )
                 self.assertEqual(summary, "")
                 self.assertEqual(log.splitlines(), [f"::add-mask::{OWNER}/secret"])
+
+    def test_an_entry_that_only_holds_a_private_name_is_given_by_its_place(self):
+        # The right name in the wrong form matches nothing, and the public log shows the error.
+        for entry in (
+            "b hollow-quince",
+            "b; hollow-quince",
+            "hollow-quince.git",
+            "hollow-quince/",
+            "@hollow-quince",
+            "someone/hollow-quince",
+            f"https://github.com/{OWNER}/Hollow-Quince",
+            "hollow-quinse",
+        ):
+            with self.subTest(entry=entry):
+                m = load(repositories=f"b, {entry}, {entry}")
+                account = Account(names=("b", "Hollow-Quince"), private=("Hollow-Quince",))
+                code, summary, _ = run_main(m, account)
+                self.assertEqual(
+                    code,
+                    "::error title=Repository settings::The repositories input names entries 2, 3 "
+                    "of its list, which no repository of the account matches. Nothing was read or "
+                    "changed.",
+                )
+                self.assertEqual(summary, "")
 
     def test_the_input_comes_from_the_event_and_never_the_environment(self):
         # Set in a step's env: block, the runner would print it in the public log.
@@ -126,6 +143,33 @@ class Summary(unittest.TestCase):
         self.assertIn("'Dismiss package malware alerts'", by_hand)
         self.assertIn("kept off in every repository (Dependency Management)", by_hand)
 
+    def test_the_set_by_hand_list_names_github_s_pages_and_the_sponsor_button(self):
+        # GitHub's docs call a repository's page Advanced Security, and Code security the account's.
+        _, summary, _ = run_main(load(), Account(names=("a",), private=()))
+        by_hand = summary.split("### Set by hand\n\n", 1)[1].splitlines()
+        for line in (
+            "- Dependabot malware alerts: Settings > Advanced Security > Dependabot malware "
+            "alerts, in every repository.",
+            "- Each public repository's Sponsorships switch: Settings > General > Features > "
+            "Sponsorships, on where it should show the Sponsor button (Community Health Files).",
+        ):
+            self.assertIn(line, by_hand)
+
+    def test_the_summary_shows_github_s_words_as_text(self):
+        # GitHub can answer with a page of HTML, which Markdown would render. The log shows it as
+        # it is.
+        m = load()
+        routes = base_routes()
+        page = "<h1>Unicorn & friends</h1>"
+        routes["actions/permissions"] = (502, page)
+        routes["code-scanning/default-setup"] = (502, page)
+        _, summary, log = run_main(m, Account(names=("a",), private=(), routes=routes))
+        shown = "502 &lt;h1&gt;Unicorn &amp; friends&lt;/h1&gt;\n"
+        self.assertIn(f"- ❌ could not read the Actions permissions: {shown}", summary)
+        self.assertIn(f"- ⚠️ could not read CodeQL default setup: {shown}", summary)
+        self.assertNotIn("<h1>", summary)
+        self.assertIn(f"a: could not read the Actions permissions: 502 {page}\n", log)
+
     def test_an_applied_run_says_so(self):
         m = load(apply=True)
         code, summary, _ = run_main(m, Account(names=("a",), private=()))
@@ -137,15 +181,35 @@ class Summary(unittest.TestCase):
         routes = base_routes()
         routes["rulesets"] = (200, in_line_rulesets())
         routes["labels"] = (200, in_line_labels())
-        code, summary, _ = run_main(m, Account(names=("a",), private=(), routes=routes))
+        account = Account(names=("a",), private=(), routes=routes)
+        code, summary, log = run_main(m, account)
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
-        # The fake repository has no workflows, so this note is the one line left.
+        # The fake repository has no workflows, so this note is the one line left, and the log
+        # shows it as a warning.
+        note = (
+            "no workflow on the default branch reports a required check, so the rulesets leave the "
+            "status checks rule out"
+        )
+        self.assertEqual(section, f"- ⚠️ {note}")
         self.assertEqual(
-            section,
-            "- ⚠️ no workflow on the default branch reports a required check, so the rulesets "
-            "leave the status checks rule out",
+            log.splitlines(), [f"::warning title=Repository settings::{OWNER}/a: {note}"]
         )
         self.assertEqual(code, 0)
+
+    @needs_yq
+    def test_a_repository_with_nothing_to_change_or_note_is_already_in_line(self):
+        routes = base_routes()
+        routes["rulesets"] = (200, in_line_rulesets(checks=["test"]))
+        routes["labels"] = (200, in_line_labels())
+        account = Account(names=("a",), private=(), routes=routes)
+        account.fake.files = {
+            f"{OWNER}/a/.github/workflows/ci.yml@{DEFAULT_BRANCH}": (
+                "on: pull_request\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+            )
+        }
+        code, summary, log = run_main(load(), account)
+        section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual((section, log, code), ("- Already in line.", "", 0))
 
     def test_archived_repositories_and_forks_are_skipped_unread(self):
         m = load()
@@ -166,10 +230,61 @@ class Failures(unittest.TestCase):
         m = load()
         code, summary, log = run_main(m, Account(failing=("a",)))
         self.assertEqual(code, 1)
-        self.assertIn(f"### {OWNER}/a\n\n- ❌ could not read it (0)", summary)
+        lost = f'could not read it (Get "https://api.github.com/repos/{OWNER}/a": unexpected EOF)'
+        self.assertIn(f"### {OWNER}/a\n\n- ❌ {lost}\n", summary)
         self.assertIn(f"### {OWNER}/b\n", summary)
         self.assertIn("### private repository 1\n", summary)
-        self.assertIn(f"::error title=Repository settings::{OWNER}/a: could not read it (0)", log)
+        self.assertIn(f"::error title=Repository settings::{OWNER}/a: {lost}\n", log)
+
+    def test_an_unreadable_private_repository_s_reason_leaves_out_its_name(self):
+        account = Account(names=("quince",), private=("quince",), failing=("quince",))
+        code, summary, log = run_main(load(), account)
+        lost = "could not read it (Get an address on GitHub: unexpected EOF)"
+        self.assertEqual(code, 1)
+        self.assertIn(f"### private repository 1\n\n- ❌ {lost}\n", summary)
+        self.assertEqual(
+            log.splitlines()[1:],
+            [f"::error title=Repository settings::private repository 1: {lost}"],
+        )
+
+    def test_a_listing_that_fails_is_one_error_and_a_summary(self):
+        again = "Run it again."
+        for why, what in (
+            (
+                "listing failed with 401: Bad credentials",
+                "The token expired or was revoked: replace REPOSITORY_SETTINGS_TOKEN.",
+            ),
+            ("listing failed with 403: API rate limit exceeded", again),
+            ("listing failed with 502: 100% <b>down</b>", again),
+            ("unexpected EOF", again),
+        ):
+            with self.subTest(why=why):
+                account = Account(unlisted=why)
+                code, summary, log = run_main(load(apply=True), account)
+                lost = (
+                    f"Could not list the account's repositories: {why}. {what} Nothing was read "
+                    "or changed."
+                )
+                shown = lost.replace("<", "&lt;").replace(">", "&gt;")
+                self.assertEqual(summary, f"## Repository settings\n\n❌ {shown}\n")
+                self.assertEqual(
+                    code, f"::error title=Repository settings::{lost}".replace("%", "%25")
+                )
+                self.assertEqual((log, account.fake.calls), ("", []))
+
+    def test_a_runner_without_yq_fails_each_repository_and_reads_the_rest(self):
+        account = Account()
+        for name in account.names:
+            account.fake.files[f"{OWNER}/{name}/.github/workflows/ci.yml@{DEFAULT_BRANCH}"] = (
+                "on: push\njobs: {}\n"
+            )
+        m = load(apply=True)
+        with mock.patch.object(m.shutil, "which", return_value=None):
+            code, summary, log = run_main(m, account)
+        self.assertEqual(code, 1)
+        self.assertEqual(log.count("yq is missing from the runner"), 3)
+        self.assertEqual(repository_sections(summary)[-1], "Set by hand")
+        self.assertFalse(any("rulesets" in path for _, path in account.fake.writes()))
 
     def test_without_a_token_nothing_is_read(self):
         m = load()
@@ -270,7 +385,7 @@ jobs:
                             "github_owned_allowed": True,
                             "verified_allowed": False,
                             "patterns_allowed": [
-                                "other/action@*",
+                                "other/action/sub@*",
                                 "someone/tools/.github/workflows/build.yml@*",
                                 f"{OWNER}/*",
                             ],
@@ -292,6 +407,13 @@ class RemoveRulesets(unittest.TestCase):
         self.assertNotIn("ruleset 'Release tags'", summary)
         self.assertNotIn("Mine", summary)
         self.assertIn("Removing the rulesets this workflow creates, except Release tags", summary)
+        # Automatic deletion stays on, and those rulesets kept it from taking a promotion's branch.
+        self.assertIn(
+            "Without them, GitHub deletes Preview or Experimental when a promotion from it merges: "
+            "first apply the settings again or turn off its automatic deletion, or restore the "
+            "branch from its pull request.\n",
+            summary,
+        )
         self.assertNotIn("Set by hand", summary)
         self.assertEqual(account.fake.writes(), [])
         self.assertEqual(code, 0)
@@ -301,9 +423,14 @@ class RemoveRulesets(unittest.TestCase):
         account = Account(routes=remove_routes())
         run_main(m, account)
         read = sorted({path for _, path, _ in account.fake.calls})
+        # Each of the four rulesets is read, for the branches it guards.
         self.assertEqual(
             read,
-            [f"repos/{OWNER}/a", f"repos/{OWNER}/a/rulesets?includes_parents=false&per_page=100"],
+            [
+                f"repos/{OWNER}/a",
+                *(f"repos/{OWNER}/a/rulesets/{number}" for number in range(1, 5)),
+                f"repos/{OWNER}/a/rulesets?includes_parents=false&per_page=100",
+            ],
         )
 
     def test_applying_deletes_only_those_four(self):
@@ -318,6 +445,46 @@ class RemoveRulesets(unittest.TestCase):
         self.assertEqual({meth for meth, _ in account.fake.writes()}, {"DELETE"})
         self.assertEqual(summary.count("- Did delete ruleset"), 4)
         self.assertEqual(code, 0)
+
+    def test_a_ruleset_of_the_repository_s_own_under_one_of_the_names_stays(self):
+        # It guards none of the branches the run's does. One that cannot be read may be either.
+        m = load(repositories="a", remove=True, apply=True)
+        routes = remove_routes()
+        release = routes["rulesets"][1][2]
+        release["conditions"]["ref_name"]["include"] = ["refs/heads/release/*"]
+        code, summary, _ = run_main(m, Account(routes=routes))
+        said = (
+            "- ⚠️ ruleset 'Release' names none of the branches or tags the run's own of that name "
+            "does, so a removal leaves it: delete it by hand if nothing needs it\n"
+        )
+        self.assertIn(said, summary)
+        self.assertNotIn("delete ruleset 'Release'", summary)
+        self.assertEqual(summary.count("- Did delete ruleset"), 3)
+        self.assertEqual(code, 0)
+        # Alone, it is still one the summary speaks of, in either mode.
+        for apply in (False, True):
+            routes["rulesets"] = (200, [release])
+            alone = Account(routes=routes)
+            m = load(repositories="a", remove=True, apply=apply)
+            code, summary, _ = run_main(m, alone)
+            self.assertIn(said, summary)
+            self.assertNotIn("Holds none", summary)
+            self.assertEqual((alone.fake.writes(), code), ([], 0))
+        account = Account(routes=remove_routes())
+        get = account.fake.get
+
+        def fail_preview(path, accept=None):
+            if path.endswith("/rulesets/2"):
+                return 502, {"message": "Server Error"}
+            return get(path, accept)
+
+        account.fake.get = fail_preview
+        code, summary, _ = run_main(m, account)
+        self.assertIn(
+            "- ❌ could not read ruleset 'Preview', so it stays: 502 Server Error\n", summary
+        )
+        self.assertEqual(summary.count("- Did delete ruleset"), 3)
+        self.assertEqual(code, 1)
 
     def test_a_repository_with_none_of_them_says_so(self):
         m = load(repositories="a", remove=True)
