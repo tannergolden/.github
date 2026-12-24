@@ -105,8 +105,11 @@ summary names the call. A failed listing, lookup or deletion prints an `::error`
 [Troubleshooting](#-troubleshooting) says what to do about each.
 
 On a promotion, the head is a long-lived branch, so it shows as `long-lived branch, kept`, merged or
-not. The rulesets keep GitHub's automatic deletion from removing it, as [The Rulesets][rulesets]
-sets, so the job does not say GitHub removes it.
+not. The rulesets keep GitHub's automatic deletion from removing a tier, such as `Preview`, as
+[The Rulesets][rulesets] sets, so the job does not say GitHub removes it. A branch with another
+name may have none, and a repository without rulesets has none for any branch. Where no ruleset
+holds the head and it is not the default branch, GitHub deletes it when its pull request merges, if
+the repository deletes head branches. That pull request can restore it.
 
 The run's summary has a heading with `Branch cleanup:` and the outcome, after an icon: ✅ deleted,
 ➖ left in place or already gone, ⚠️ GitHub refused the deletion, and ❌ failed. Only ❌ fails the

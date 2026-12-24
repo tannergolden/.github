@@ -120,11 +120,14 @@ jobs:
               summary("❌", outcome, f"{code(branch)}: {reason}: {code(answer)}")
               sys.exit(1)
 
-          # A fork's branch comes first: GitHub's automatic deletion never removes it, merged or not.
+          # A fork's branch comes first: this repository's automatic deletion setting never reaches it,
+          # merged or not.
           if os.environ["HEAD_REPOSITORY"] != repo:
               done("➖", "a fork's branch, left alone", "{branch} lives in a fork, which this run cannot change.")
-          # A long-lived or default branch comes before a merge: the rulesets keep it, so a merged
-          # promotion's head stays rather than goes to GitHub's automatic deletion.
+          # A long-lived or default branch comes before a merge: the rulesets keep a tier from being
+          # deleted, so a merged promotion's head stays. Where no ruleset holds the head and it is not
+          # the default branch, GitHub deletes it when its pull request merges, if the repository
+          # deletes head branches.
           if branch in long_lived:
               done("➖", "long-lived branch, kept", "{branch} is a long-lived branch, so it stays.")
           if branch == os.environ["DEFAULT_BRANCH"]:
