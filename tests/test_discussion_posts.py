@@ -521,6 +521,67 @@ class ReleasePost(unittest.TestCase):
         self.assertIn("<!-- discussion-posts: release v2.0.0 -->", body)
         self.assertEqual(fake.made("createDiscussion"), [])
 
+    def post(self, *held, notes="## What's Changed", loose=(), first=False):
+        """The title and body of the post for a release that holds the pull requests HELD, each
+        with a commit of its own, and a commit for each of the messages LOOSE that no pull request
+        merged. NOTES are its release notes, and the FIRST release has none before it."""
+        commits = [{"sha": p["merge_commit_sha"], "commit": {"message": p["title"]}} for p in held]
+        commits += [{"sha": f"loose{i}", "commit": {"message": m}} for i, m in enumerate(loose)]
+        fake = self.fake(
+            extra_routes={
+                f"repos/{REPO}/compare/v1.4.0...v2.0.0": {"commits": commits},
+                f"repos/{REPO}/commits?sha=v2.0.0&per_page=100&page=1": commits,
+                **{f"repos/{REPO}/commits/loose{i}/pulls": [] for i, _ in enumerate(loose)},
+                **{f"repos/{REPO}/commits/{p['merge_commit_sha']}/pulls": [p] for p in held},
+            }
+        )
+        fake.routes[f"repos/{REPO}/releases/9"]["body"] = notes
+        if first:
+            del fake.routes[f"repos/{REPO}/releases"][1:]
+        run(fake, "release", self.event())
+        (update,) = fake.made("updateDiscussion")
+        return update["title"], update["body"]
+
+    def test_a_footer_a_description_only_shows_breaks_nothing(self):
+        footer = "BREAKING CHANGE: the v1 endpoints are gone; call v2 instead."
+        for shown in (
+            f"## Summary\n\nMark a break so:\n\n```text\n{footer}\n```",
+            f"## Summary\n\nExplains it.\n\n<!-- An example:\n\n{footer}",
+        ):
+            with self.subTest(shown=shown):
+                title, body = self.post(pull(12, "docs(guide): 📚 show a footer", body=shown))
+                self.assertEqual(title, "🚀 v2.0.0 released: upkeep only")
+                self.assertEqual(section(body, "🚦 Do Readers Need To Act?"), "No action is needed")
+        # A real one still counts, after a comment's opener in a code span too.
+        real = f"## Summary\n\nWhy `<!--` matters.\n\n{footer}\n\n<!-- a note -->"
+        title, body = self.post(pull(12, "docs(guide): 📚 show a footer", body=real))
+        self.assertEqual(title, "💥 v2.0.0 released: 1 breaking change")
+        self.assertIn(
+            "- The v1 endpoints are gone; call v2 instead.", section(body, "✅ Action Needed")
+        )
+
+    def test_a_code_block_in_a_breaking_change_s_points_keeps_the_post_whole(self):
+        fields = [f["attributes"]["label"] for f in form("announcements").fields]
+        for risk, kept in (
+            (
+                "- Callers of v1 fail.\n- To roll back, pin the last release:\n\n"
+                "```yaml\nsteps:\n  - uses: owner/action@v1.4.0\n```",
+                "- Callers of v1 fail.",
+            ),
+            (
+                "- Move the old file first:\n\n```bash\n## Move the old file\nmv a b\n```",
+                "- Move the old file first:\n\n```bash\n## Move the old file\nmv a b\n```",
+            ),
+        ):
+            with self.subTest(risk=risk):
+                body = f"## Summary\n\nDrops v1.\n\n## Risk & Rollback\n\n{risk}\n"
+                _, posted = self.post(pull(12, "feat(api)!: ✨ drop v1", body=body))
+                who = section(posted, "👥 Who It Affects")
+                self.assertEqual(who.split("From #12:\n\n")[1], kept)
+                # Every heading of the form is one to GitHub too: no code block swallows it.
+                shown = posts.description_text(posted).split("\n")
+                self.assertEqual([s[4:] for s in shown if s.startswith("### ")], fields)
+
     def test_a_release_with_no_linked_discussion_starts_one(self):
         fake = self.fake(discussion_url=None)
         run(fake, "release", self.event())
@@ -1677,6 +1738,15 @@ class Helpers(unittest.TestCase):
             with self.subTest(written=written):
                 self.assertNotIn("@alice", posts.prose(written))
 
+    def test_a_description_reads_by_the_rule_the_checks_use(self):
+        def rule(path):
+            start, end = "# The description rule: how", "# End of the description rule.\n"
+            words = path.read_text("utf-8")
+            self.assertEqual((words.count(start), words.count(end)), (1, 1))
+            return words[words.index(start) : words.index(end)]
+
+        self.assertEqual(rule(SCRIPT), rule(SCRIPT.with_name("workflow-interface.py")))
+
     @unittest.skipUnless(hasattr(signal, "setitimer"), "needs an alarm to stop a slow run")
     def test_a_long_or_crafted_line_is_read_in_seconds(self):
         # A pull request's description can hold any of these. A pattern that could split a line
@@ -1691,6 +1761,17 @@ class Helpers(unittest.TestCase):
         ):
             with self.subTest(written=written[:10]), within(seconds=2):
                 self.assertEqual(posts.prose(written), written)
+        # A whole description of line breaks, comments never closed, a heading's spaces or a
+        # link's took from 3 seconds to more than a minute.
+        for written in (
+            "x" + "\n" * 65000 + "y",
+            "<!--" * 16000,
+            "## a" + " " * 65000 + "b",
+            "[a](" + " " * 65000 + "x",
+        ):
+            with self.subTest(written=written[:10]), within(seconds=2):
+                posts.sections(written)
+                posts.prose(posts.strip_comments(written))
 
 
 class TrialFindings(unittest.TestCase):
