@@ -103,12 +103,12 @@ the same commands before you push, from the repository's root.
    ruff format --check --line-length 100 .github/scripts tests
    ```
 
-4. **Run the breaking-change check** as the `lint` job does, against the branch your pull request
-   merges into, such as `Development`.
+4. **Run the breaking-change check** against the commit where your branch left the one it merges
+   into, such as `Development`. So a change merged there since does not count as yours.
    [Checking The Interface](#-checking-the-interface) says what it reports:
 
    ```bash
-   BASE=origin/Development python3 -I .github/scripts/workflow-interface.py
+   BASE="$(git merge-base origin/Development HEAD)" python3 -I .github/scripts/workflow-interface.py
    ```
 
 5. **Lint the workflows** as Workflow lint does on a pull request here, offline and with the
@@ -301,7 +301,8 @@ Run it locally with the pull request's title and description to see how they pas
 `BODY` default to empty:
 
 ```bash
-BASE=origin/Development TITLE='docs(docs): x' BODY='' python3 -I .github/scripts/workflow-interface.py
+BASE="$(git merge-base origin/Development HEAD)" TITLE='docs(docs): x' BODY='' \
+  python3 -I .github/scripts/workflow-interface.py
 ```
 
 ---
