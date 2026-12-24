@@ -40,6 +40,7 @@ Read the page for each kind of change before you make it. Each page links the st
 
 | Before you change                                                                       | Read                                                                                                                                                                     |
 | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anything, before your first commit or pull request                                      | The [contributing guide](.github/CONTRIBUTING.md) and the [pull request template](.github/pull_request_template.md)                                                      |
 | A universal workflow in `.github/workflows/`, named without a leading dot, or its tests | [Changing A Universal Workflow](docs/distribution/Changing-A-Universal-Workflow.md), then the workflow's own page in [Documentation](docs/README.md)                     |
 | A script in `.github/scripts/`, or its tests                                            | [Scripts](docs/references/Scripts.md), then the page of the workflow that runs it                                                                                        |
 | A caller, `.github/workflows/.github-<caller>.yml`, or `.github-integration.yml`        | [Callers](docs/references/Callers.md)                                                                                                                                    |
@@ -59,8 +60,10 @@ Read the page for each kind of change before you make it. Each page links the st
 ## ✅ Checks
 
 The scripts need only Python's standard library, `git` and mikefarah's `yq`, the Go one GitHub's
-runners carry, and the tests need `jq` too: the fake `gh` runs each `--jq` filter with it. Install
-each linter at the version a workflow file pins, as
+runners carry. The tests need `jq` too, since the fake `gh` runs each `--jq` filter with it. They
+also need the Bash, `find` and `wc` the README names under [Checks](README.md#-checks), which macOS
+does not carry. `actionlint` needs `shellcheck` to check each `run:` script, and skips that silently
+without it. Install each linter at the version a workflow file pins, as
 [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
 lists. Run every command from the root, before every push.
 
@@ -76,7 +79,10 @@ Workflow lint does:
 
 ```bash
 actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
-  -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:'
+  -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+  -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+  -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+  -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format'
 zizmor --offline --persona regular --min-severity low .
 ```
 
@@ -85,7 +91,7 @@ to Git first:
 
 ```bash
 dir="$(mktemp -d)"
-printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
+printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
 git ls-files -z -- '*.md' | xargs -0 markdownlint-cli2 --config "$dir/.markdownlint.jsonc"
 git ls-files -z -- '*.md' | xargs -0 prettier --check --single-quote --
 git ls-files -z -- '*.md' | xargs -0 typos --force-exclude --
@@ -97,9 +103,10 @@ A change is done when:
 - **Every command exits 0, with mikefarah's `yq` on your `PATH`.** Without it, each test that
   parses a workflow file skips, and the run passes without checking them.
 - **The interface check prints `No reusable workflow changed in a way that could break a caller.`**
-  A change it lists passes only once the pull request marks it, as
+  A run that finds only changed defaults passes with a list of them for you to judge. Any other
+  change it lists passes only once the pull request marks it. For both, follow
   [Checking The Interface](docs/distribution/Changing-A-Universal-Workflow.md#-checking-the-interface)
-  sets out, and [Ask First](#-ask-first) applies.
+  and [Ask First](#-ask-first).
 - **Prose lint's scan for forbidden characters and banned phrases passes on the pull request.** No
   tool runs it locally, so report it as not run until the pull request's run summary shows it.
 
@@ -113,7 +120,7 @@ A change is done when:
   pages it writes in the same commit. Never edit between its markers by hand.
 - **Write each permission on a line of its own, as `scope: level # why`**, in a universal workflow's
   job and on each calling job here that grants it. `doc_blocks.py` reads the reason from that
-  comment, and fails on a block written another way.
+  comment, and fails on a block laid out another way, such as on one line.
 - **Keep each script in `.github/scripts/` to Python's standard library**: no workflow installs a
   package for one.
 - **Answer GitHub's API from a fake in every test**, as [`tests/fake_gh.py`](tests/fake_gh.py) and
@@ -140,7 +147,9 @@ Beyond the approvals [Keeping Agents Safe][safe] requires, ask the owner before:
   repository that calls the workflow then runs it.
 - **Changing a `##` heading or the Validation list in the pull request template**: Daily Upkeep
   lays out each bot's pull request by those headings, and Pull Request Checks fails a Validation
-  section laid out another way.
+  section laid out another way. Both act at each repository's pin, so
+  [Community Health Files](docs/references/Community-Health-Files.md) gives the order to
+  change them in.
 
 [safe]: https://github.com/tannergolden/standards/blob/HEAD/docs/introduction/Artificial-Intelligence.md#-keeping-agents-safe
 
@@ -162,7 +171,22 @@ Beyond the approvals [Keeping Agents Safe][safe] requires, ask the owner before:
 
 ## 🔧 Overrides
 
-None.
+This repository departs from the [account's standards][standards] in these ways:
+
+- **Code Style & Naming: a script in `.github/scripts/` joins words with hyphens**, not
+  with `_`. Each workflow runs it by path, and no program imports it by name.
+- **Continuous Integration & Delivery: no workflow lockfile.** Every action is pinned to a full
+  commit instead, until a trial shows that a lockfile works here.
+- **Environment & Technologies: no dev container**, since the scripts need only the few tools
+  [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
+  names.
+- **Environment & Technologies: no file pins a Python version**, since the workflows run the scripts
+  on the runner's own Python.
+- **Code Style & Naming, until after `v1.0.0`: ruff takes its settings from the commands**, not
+  from a committed file.
+- **Testing Strategy, until after `v1.0.0`: the tests run in a fixed order.**
+
+[standards]: https://github.com/tannergolden/standards
 
 ---
 

@@ -25,7 +25,8 @@ _The workflow, its tests and its page change in one pull request._
 
 This page is for anyone who changes a universal workflow in this repository: the owner, an AI agent,
 or a contributor. It takes the change step by step, from finding the files to the pull request that
-carries it.
+carries it. An AI agent asks the owner for each step that merges, changes a ruleset or runs the
+settings workflow.
 
 The standard sets the rules a universal workflow follows: [The Universal Rules][rules],
 [Coping With Every Repository][coping], [What A Repository May Change][may-change] and
@@ -73,21 +74,25 @@ the same commands before you push, from the repository's root.
 1. **Install the tools** at the versions the workflow files pin, and check each download's SHA-256
    as the step that installs it does:
 
-   | Tool              | Checks                                                              | Pinned in                                                                         |
-   | :---------------- | :------------------------------------------------------------------ | :-------------------------------------------------------------------------------- |
-   | yq                | Nothing: it parses the workflow files                               | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
-   | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it | Not pinned: the tests use the jq GitHub's runners carry                           |
-   | ruff              | The Python in `.github/scripts/` and `tests/`                       | `RUFF_REQUIREMENT`, in the `lint` job of `.github-integration.yml`                |
-   | actionlint        | Workflow syntax and expressions                                     | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
-   | zizmor            | Workflow security flaws                                             | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
-   | markdownlint-cli2 | Markdown structure                                                  | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
-   | Prettier          | Markdown formatting                                                 | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
-   | typos             | Spelling                                                            | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
-   | lychee            | Links and anchors                                                   | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
+   | Tool              | Checks                                                                      | Pinned in                                                                         |
+   | :---------------- | :-------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
+   | yq                | Nothing: it parses the workflow files                                       | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
+   | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it         | Not pinned: the tests use the jq GitHub's runners carry                           |
+   | Bash              | Nothing: the tests run each step's script with it                           | Not pinned: 5.1 or later, as GitHub's runners carry and macOS does not            |
+   | GNU find and wc   | Nothing: steps the tests run call them                                      | Not pinned: the tests use the ones GitHub's runners carry                         |
+   | ruff              | The Python in `.github/scripts/` and `tests/`                               | `RUFF_REQUIREMENT`, in the `lint` job of `.github-integration.yml`                |
+   | actionlint        | Workflow syntax and expressions                                             | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
+   | shellcheck        | Each `run:` script: actionlint runs it, and says nothing when it is missing | Not pinned: Workflow lint uses the shellcheck GitHub's runners carry              |
+   | zizmor            | Workflow security flaws                                                     | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
+   | markdownlint-cli2 | Markdown structure                                                          | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
+   | Prettier          | Markdown formatting                                                         | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
+   | typos             | Spelling                                                                    | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
+   | lychee            | Links and anchors                                                           | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
 
-   The runners' yq is mikefarah's, the Go one, so install that. The `yq` that pip installs is
-   kislyuk's, a different tool that hands the YAML to jq as JSON. Away from CI, a test that parses
-   workflow files skips when yq is missing, so a run without it passes without checking them.
+   The [README](../../README.md#-checks) says how to get Bash, `find` and `wc` on macOS. The
+   runners' yq is mikefarah's, the Go one, so install that. The `yq` that pip installs is kislyuk's,
+   a different tool that hands the YAML to jq as JSON. Away from CI, a test that parses workflow
+   files skips when yq is missing, so a run without it passes without checking them.
 
 2. **Run the tests** for the workflow you change first, then all of them as the `test` job does:
 
@@ -103,12 +108,12 @@ the same commands before you push, from the repository's root.
    ruff format --check --line-length 100 .github/scripts tests
    ```
 
-4. **Run the breaking-change check** as the `lint` job does, against the branch your pull request
-   merges into, such as `Development`.
+4. **Run the breaking-change check** against the commit where your branch left the one it merges
+   into, such as `Development`. So a change merged there since does not count as yours.
    [Checking The Interface](#-checking-the-interface) says what it reports:
 
    ```bash
-   BASE=origin/Development python3 -I .github/scripts/workflow-interface.py
+   BASE="$(git merge-base origin/Development HEAD)" python3 -I .github/scripts/workflow-interface.py
    ```
 
 5. **Lint the workflows** as Workflow lint does on a pull request here, offline and with the
@@ -117,7 +122,10 @@ the same commands before you push, from the repository's root.
 
    ```bash
    actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
-     -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:'
+     -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+     -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+     -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+     -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format'
    zizmor --offline --persona regular --min-severity low .
    ```
 
@@ -128,7 +136,7 @@ the same commands before you push, from the repository's root.
 
    ```bash
    dir="$(mktemp -d)"
-   printf '{\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
+   printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' > "$dir/.markdownlint.jsonc"
    git ls-files -z -- '*.md' | xargs -0 markdownlint-cli2 --config "$dir/.markdownlint.jsonc"
    git ls-files -z -- '*.md' | xargs -0 prettier --check --single-quote --
    git ls-files -z -- '*.md' | xargs -0 typos --force-exclude --
@@ -153,18 +161,21 @@ as [Coping With Every Repository][coping] sets out.
 2. **Write the job** with a `name:`, which names its check, a `timeout-minutes` and its own
    `permissions:`. Write each permission on a line of its own with the reason beside it, as
    `scope: level # why`. `tests/doc_blocks.py` reads the reasons from those lines, and fails on a
-   block written another way.
+   block laid out another way, such as on one line.
 3. **Pin every action and tool** it uses, as [The Universal Rules][rules] require and the other
    jobs in the file show.
 4. **Add its ID to `CHECK_JOBS`** in `repository-settings.py` when it judges a change, so the
    rulesets require its check. Leave out a job that only labels. `test_workflows.py` fails when a
    job `CHECK_JOBS` names is missing from its workflow, unless its `RENAMED_JOBS` lists the ID: a
    renamed job's old ID stays in `CHECK_JOBS` while a repository still pins a release that has it.
+   The rulesets require the check only after a settings run, whose timing step 5 of
+   [Opening The Pull Request](#-opening-the-pull-request) sets.
 5. **Write its tests** in the workflow's test file, covering each case it passes, warns on and fails
    on.
 
 A job that asks for a permission, or a level, that no other job in its workflow asks for makes the
-calling job grant more, which breaks each caller that does not.
+calling job grant more, which breaks each caller that does not. So does a wider `permissions:` block
+at the top of the file, even where each job sets its own.
 
 ### Adding Or Changing An Input, Output Or Permission
 
@@ -219,7 +230,10 @@ moves. Raise a tool that is behind in a `build` pull request of its own:
 
 1. **Wait out the cooldown.** Take a release only once it is seven days old, the cooldown
    [`dependabot.yml`](../../.github/dependabot.yml) sets for the actions. Read its notes for a
-   change in what the tool reports or in the settings it reads.
+   change in what the tool reports or in the settings it reads. Where it reports more than before,
+   title the pull request `feat(<scope>)` in place of `build`, as
+   [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets. A check that finds
+   more is a MINOR, so its candidate soaks.
 2. **Take its checksum from the publisher**, so the pin matches what the publisher released rather
    than what reached you:
 
@@ -254,7 +268,8 @@ The `lint` job runs [`workflow-interface.py`](../../.github/scripts/workflow-int
 pull request here. It compares each universal workflow's inputs, outputs, secrets, the permissions
 its calling job must grant, its job names, and the IDs of the jobs `CHECK_JOBS` names, on the base
 and on the head. It fails when a change could break a caller and the pull request does not say so.
-A changed default only warns.
+A changed default only warns. A workflow the check cannot read fails it too, with an error that
+names the file and the mistake.
 [The Breaking-Change Check](Versioning-&-Rollout.md#-the-breaking-change-check) lists each change it
 fails on, and why.
 
@@ -262,13 +277,23 @@ A required job's ID is part of the interface, though no caller writes it: the se
 finds each check it requires by its job's ID, in the workflow file at each repository's pin. The
 check reads `CHECK_JOBS` from the base's `repository-settings.py`.
 
-The check compares an input only by its type, whether it is required, and its default. A change in
-how the workflow reads an input, such as a list now split at newlines rather than commas, breaks a
-call that passes the old form, and the check cannot see it: mark it breaking yourself, as step 2
-below sets.
+The check cannot see some changes, such as these. Mark each one breaking yourself, as step 2 below
+sets:
+
+- **An input is read another way**, such as a list now split at newlines rather than commas. The
+  check compares an input only by its type, whether it is required, and its default, and a call that
+  passes the old form breaks.
+- **An output holds something else**, such as a version that keeps its `v`. The check compares only
+  the names of the outputs.
+- **A job stops running on an event its callers start on**, or needs an `if:`, `needs:` or
+  `concurrency:` they lack. A moved pin changes no caller, so the job is skipped there, or runs
+  wrongly, until each caller changes.
 
 A run that finds nothing prints
-`No reusable workflow changed in a way that could break a caller.` When the check flags a change:
+`No reusable workflow changed in a way that could break a caller.` A run that finds only changed
+defaults passes too, but prints
+`No change fails this check, but each changed default needs judging:` and lists them. Take step 1
+below for each. When the check flags a change:
 
 1. **Decide whether the change breaks a caller**, by the standard's
    [Changing A Universal Workflow][changing].
@@ -284,7 +309,8 @@ Run it locally with the pull request's title and description to see how they pas
 `BODY` default to empty:
 
 ```bash
-BASE=origin/Development TITLE='docs(docs): x' BODY='' python3 -I .github/scripts/workflow-interface.py
+BASE="$(git merge-base origin/Development HEAD)" TITLE='docs(docs): x' BODY='' \
+  python3 -I .github/scripts/workflow-interface.py
 ```
 
 ---
@@ -340,7 +366,7 @@ file: its inputs, outputs, jobs with their permissions, and the calling job to c
    from `CHECK_JOBS`:
 
    ```bash
-   cd tests && python3 -m unittest test_docs
+   python3 -m unittest discover --start-directory tests --pattern 'test_docs.py'
    ```
 
 ---
@@ -351,9 +377,11 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
 [Pull Request Checks](Pull-Request-Checks.md). For a universal workflow, the steps are these:
 
 1. **Branch from the default branch**, named `<type>/<topic>`, such as `feat/content-checks-input`.
-2. **Commit each task on its own**, such as the workflow and its tests, then its page, each titled
-   `type(scope): emoji subject` and signed off with `git commit -s`. A commit an AI shaped carries a
-   `Co-Authored-By:` line too.
+2. **Commit each task on its own**, such as the workflow with its tests and its page. Title each
+   commit `type(scope): emoji subject`, and sign it so GitHub shows it as **Verified**. Sign it off
+   too, with `git commit -s`, as the person who answers for the change. An agent commits with that
+   person's git identity, never its own, and a commit an AI shaped carries a `Co-Authored-By:` line
+   too.
 3. **Fill in the [pull request template](../../.github/pull_request_template.md)** in full. In
    Validation, give a line to each test file you add or change and each check you ran, such as
    ``- Pass on `1a2b3c4`: unit tests``, and end with the `Not verified:` line. Add the
@@ -362,10 +390,18 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
    run the workflows as your branch changes them. Pull Request Triage gives a change to a shipped
    file at least `semver: patch`, as
    [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets out.
-5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** once a change to
-   `CHECK_JOBS` reaches the default branch. A run sets the checks each ruleset requires, reading
-   each job's name from this repository at the commit or tag the call pins. A renamed required job
-   takes the steps in [Renaming A Required Job](#renaming-a-required-job).
+5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once a change
+   to `CHECK_JOBS` is on Release, or at once where nothing has been promoted into Preview yet. A
+   run sets the checks each ruleset requires, reading each job's name from this repository at the
+   commit or tag the call pins. A renamed required job takes the steps in
+   [Renaming A Required Job](#renaming-a-required-job). For an added one:
+   - **An earlier run blocks other pull requests.** It requires the default branch's checks in every
+     ruleset. A hotfix into Release, or a promotion of a candidate cut before the job, then waits
+     on a check it cannot report.
+   - **An apply covers every repository unless it names some**, so name only those whose Release
+     holds the job.
+   - **To require the check sooner, add it to the Integration ruleset by hand**, then carry the job
+     into Experimental, which that ruleset guards too.
 
 Other repositories take the change only when their pins move to a release that holds it.
 [Cutting A Release](Versioning-&-Rollout.md#-cutting-a-release) sets out how this repository cuts
