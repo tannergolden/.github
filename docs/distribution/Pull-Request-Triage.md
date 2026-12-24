@@ -229,7 +229,7 @@ applies.
 The job reads the version tags from the checkout, and which of them have a release through the API.
 The previous release is the highest version tag with a published release, candidates aside. A
 promotion counts each commit since then by the `semver:` label of the pull request that
-squash-merged it. Where no pull request did, or it carries none, the commit counts by its own
+merged it. Where no pull request did, or it carries none, the commit counts by its own
 message, and a title type `no-release-types` names counts as nothing, as the release workflow
 counts it. A commit no pull request merged that changes a file `shipped-paths` matches counts as at
 least a patch, whatever its title, as the pull request's label would. A hotfix counts as one change,

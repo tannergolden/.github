@@ -121,8 +121,8 @@ The step a tag needs comes from its changes:
   output names. A tag that follows no stable release, the first release or a candidate before it,
   has none, so no change is counted.
 - **The changes** are the commits the tag holds since the previous release, merges left out.
-- **A change's step** is the largest `semver:` label on the pull request that squash-merged it. A
-  promotion that carried it does not count.
+- **A change's step** is the largest `semver:` label on the pull request that merged it, by a squash
+  or a merge commit. A promotion that carried it does not count.
 - **A change with no `semver:` label**, or that no pull request merged, counts by its
   [Conventional Commits][conventional] title. A `!` before the colon, or a footer that marks a
   [breaking change][breaking], counts as a major, `feat` as a minor, and a type `no-release-types`
@@ -148,7 +148,9 @@ so a draft given notes by hand counts too.
 
 The check's reads through the API are tried again after 10 seconds, then after 30, to ride out a
 brief outage. A `4xx` answer is not tried again, since it would come back the same. A read that
-still fails stops the check, and gh's message goes to the log.
+still fails stops the check, and gh's message goes to the log. Each read asks for REST API version
+`2022-11-28`, which names the commit each pull request left. An answer without that commit stops the
+check too, rather than drop a label in silence.
 
 Once the tag passes, the job looks for a GitHub release on the tag:
 

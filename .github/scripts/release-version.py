@@ -745,8 +745,10 @@ def api(path):
     """One GET from the REST API through gh, every page of a list joined into one. A 4xx would
     answer the same again, so it fails at once. Any other failure, such as a 5xx in a brief
     outage or a dropped connection, is tried again after 10 and then 30 seconds. What gh says
-    about a failure that lasts goes to the log."""
-    command = ["gh", "api", "--paginate", "--slurp", path]
+    about a failure that lasts goes to the log. The version is named, since a later one, which gh
+    may come to ask for, leaves out the merge_commit_sha that ties a commit to its pull request."""
+    version = "X-GitHub-Api-Version: 2022-11-28"
+    command = ["gh", "api", "-H", version, "--paginate", "--slurp", path]
     for wait in (10, 30, None):
         done = subprocess.run(command, capture_output=True, text=True)
         if not done.returncode:
@@ -889,14 +891,26 @@ class History:
         for sha in git("log", "--no-merges", "--format=%H", f"{base}..{commit}").split():
             # A topic pull request is squash-merged, so its pull request is the one whose merge
             # commit this is. Promotions that carried the commit list it too, but merged it as
-            # part of a merge commit of their own.
-            merged = [
+            # part of a merge commit of their own. With no such pull request, a topic one may have
+            # landed with a merge commit too. It is the merged one with a semver label, which a
+            # promotion does not take. Where several list the commit, every label counts, so the
+            # order GitHub lists them in decides nothing, and the one with the largest is named.
+            pulls = api(f"repos/{self.repo}/commits/{sha}/pulls?per_page=100")
+            for pull in pulls:
+                if "merge_commit_sha" not in pull:
+                    raise RuntimeError(
+                        f"GitHub gave pull request #{pull.get('number')} of {sha} with no "
+                        "merge_commit_sha, so the label its change counts by cannot be told."
+                    )
+            merged = [pull for pull in pulls if pull["merge_commit_sha"] == sha] or [
                 pull
-                for pull in api(f"repos/{self.repo}/commits/{sha}/pulls?per_page=100")
-                if pull.get("merge_commit_sha") == sha
+                for pull in pulls
+                if pull.get("merged_at")
+                and any(label["name"].startswith("semver: ") for label in pull["labels"])
             ]
-            labels = tuple(label["name"] for label in merged[0]["labels"]) if merged else None
-            number = merged[0]["number"] if merged else None
+            named = {p["number"]: tuple(label["name"] for label in p["labels"]) for p in merged}
+            labels = tuple(name for names in named.values() for name in names) if merged else None
+            number = max(named, key=lambda n: RANK[bump_of(Change("", named[n]))[0]], default=None)
             ships = not merged and self.ships(sha)
             changes.append(Change(git("log", "-1", "--format=%B", sha), labels, number, ships))
         return changes

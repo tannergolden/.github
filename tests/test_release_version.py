@@ -1598,6 +1598,69 @@ class Repository(unittest.TestCase):
         self.assertEqual(outputs["bump"], "minor")
         self.assertIn("its 1 commit(s) call for at least a minor release.", log)
 
+    def test_a_merge_commit_s_pull_request_counts_by_its_label_and_a_promotion_s_does_not(self):
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        # Its pull request, landed with a merge commit, alone marks the break, so none names the
+        # commit as the one it left. A promotion lists the commit too, and so does an open one.
+        self.commit("feat(a): ✨ rename the input")
+        sha = self.git("rev-parse", "HEAD").strip()
+        merged = {"merge_commit_sha": "0" * 64, "merged_at": "2026-12-01T00:00:00Z"}
+        promotion = {**merged, "number": 9, "labels": [{"name": "type: release"}]}
+        waiting = {**promotion, "number": 10, "merged_at": None}
+        waiting["labels"] = [{"name": "semver: patch"}]
+        topic = {**merged, "number": 7, "labels": [{"name": "semver: major"}]}
+        self.pulls[sha] = [promotion, waiting, topic]
+        self.promote("Development", "Preview")
+        self.tag("v1.1.0-rc.1", "Preview")
+        code, log, _ = self.run_main("v1.1.0-rc.1")
+        self.assertEqual(code, 1, log)
+        self.assertIn("call for a major release, but v1.1.0-rc.1 is a minor one", log)
+        self.assertIn(
+            "[#7](https://github.com/owner/repo/pull/7) | `semver: major` | major, by its label |",
+            self.check["markdown"],
+        )
+        # Where two topic pull requests list it, the larger label counts, whichever comes first.
+        other = {**merged, "number": 5, "labels": [{"name": "semver: minor"}]}
+        for listed in ([topic, other], [other, topic]):
+            with self.subTest(listed=[pull["number"] for pull in listed]):
+                self.pulls[sha] = listed
+                code, log, _ = self.run_main("v1.1.0-rc.1")
+                self.assertEqual(code, 1, log)
+                self.assertIn("call for a major release, but v1.1.0-rc.1 is a minor one", log)
+                self.assertIn("[#7](https://github.com/owner/repo/pull/7)", self.check["markdown"])
+        # With no topic pull request, the commit counts by its own title.
+        self.pulls[sha] = [promotion, waiting]
+        code, log, _ = self.run_main("v1.1.0-rc.1")
+        self.assertEqual(code, 0, log)
+        self.assertIn("| none | none | minor, by its title |", self.check["markdown"])
+
+    def test_a_pull_request_with_no_merge_commit_named_stops_the_check(self):
+        # REST API version 2026-03-10 leaves the field out. Read as no pull request, the label
+        # would be lost and v1.0.1 would pass.
+        self.commit("feat(a): ✨ one")
+        self.promote("Development", "Preview")
+        self.promote("Preview", "Release")
+        self.release("v1.0.0", "Release")
+        self.commit("fix(a): 🐛 rename the input")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.pulls[sha] = [{"number": 7, "labels": [{"name": "semver: major"}]}]
+        self.promote("Development", "Preview")
+        self.tag("v1.0.1-rc.1", "Preview")
+        with self.assertRaises(RuntimeError):
+            self.run_main("v1.0.1-rc.1")
+        check = json.loads((self.runner / "release-check.json").read_text())
+        self.assertEqual(
+            (check["outcome"], check["lead"]),
+            (
+                "failed",
+                f"It stopped on an error: `RuntimeError: GitHub gave pull request #7 of {sha} "
+                "with no merge_commit_sha, so the label its change counts by cannot be told.`",
+            ),
+        )
+
     def test_a_commit_with_no_pull_request_counts_by_the_files_it_changes(self):
         self.commit("feat(a): ✨ one")
         self.promote("Development", "Preview")
@@ -3115,6 +3178,14 @@ class Api(unittest.TestCase):
         waits = [c.args[0] for c in sleep.call_args_list]
         calls = int((self.folder / "calls").read_text())
         return found, waits, calls, log.getvalue()
+
+    def test_each_read_names_the_api_version(self):
+        # gh sends a version of its own, and a later one drops merge_commit_sha.
+        answer = subprocess.CompletedProcess([], 0, "[[]]", "")
+        with mock.patch.object(rv.subprocess, "run", return_value=answer) as ran:
+            self.assertEqual(rv.api("repos/owner/repo/releases"), [])
+        command = ran.call_args.args[0]
+        self.assertEqual(command[command.index("-H") + 1], "X-GitHub-Api-Version: 2022-11-28")
 
     def test_a_brief_outage_is_tried_again(self):
         # A 5xx with a JSON message, one with an error page, and a dropped connection.
