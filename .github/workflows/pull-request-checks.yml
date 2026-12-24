@@ -51,9 +51,11 @@ on:
         default: true
       emoji-exempt-authors:
         description: >-
-          Comma-separated logins whose commits may leave out the emoji, because their tool has no
-          setting for it. Their pull request titles still need one, since the squash merge makes
-          that title the commit. Empty for none.
+          Comma-separated logins whose commits, on their own pull requests, may leave out the emoji,
+          start the subject with a capital and run past max-title-length, because their tool cannot
+          choose an emoji for each title, nor its first word's case or its length. Their pull
+          request titles keep every rule, since the squash merge makes that title the commit. Empty
+          for none.
         type: string
         required: false
         default: dependabot[bot]
@@ -89,9 +91,8 @@ on:
       conventional-commits-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
-          longer. Empty, the default, leaves out none: bots follow the same rules as people, and
-          Dependabot's settings give it Conventional Commits titles. Their titles' form is still
-          checked.
+          longer. Empty, the default, leaves out none: bots follow the same rules as people, but
+          for what emoji-exempt-authors lets their commits do. Their titles' form is still checked.
         type: string
         required: false
         default: ''
@@ -615,7 +616,9 @@ jobs:
                       i += 1
               return count
 
-          def check_title(title, limit, emoji=True):
+          def check_title(title, limit, tool=False):
+              # A TOOL's own commit may leave out the emoji and start with a capital, since the tool
+              # cannot choose either for each title.
               found = []
               if limit and len(title) > limit:
                   found.append(f"is {len(title)} characters; the most is {limit}")
@@ -636,14 +639,14 @@ jobs:
               count = emoji_count(words[0])
               if count:
                   subject = words[1] if len(words) == 2 else ""
-              if require_emoji and emoji and count > 1:
+              if require_emoji and not tool and count > 1:
                   found.append(f"has {count} emoji between the colon and the subject, not one")
-              elif require_emoji and emoji and not count:
+              elif require_emoji and not tool and not count:
                   found.append("has no emoji between the colon and the subject")
               if not subject.strip():
                   found.append("has no subject")
               else:
-                  if subject[0].isupper():
+                  if subject[0].isupper() and not tool:
                       found.append("subject starts with a capital")
                   if subject.rstrip().endswith("."):
                       found.append("subject ends with a full stop")
@@ -983,7 +986,10 @@ jobs:
               message = c["message"].replace("\r\n", "\n")
               ctitle, _, cbody = message.partition("\n")
               checked.append((c["sha"], ctitle))
-              found, m = check_title(ctitle, max_length, emoji=c["login"] not in emoji_exempt)
+              # GitHub takes a commit's login from its author email, which anyone can set, so a tool's
+              # commit counts as its own only on a pull request that the tool opened.
+              tool = c["login"] in emoji_exempt and os.environ["PR_AUTHOR"] in emoji_exempt
+              found, m = check_title(ctitle, None if tool else max_length, tool)
               for item in found:
                   problem(where, commit(c["sha"]), f"title {item}")
               for item in check_breaking(m, cbody, strict=True):
@@ -1007,13 +1013,16 @@ jobs:
                   [f"{exempted} by exempt accounts"] if exempted else [])
               scope = f"{len(checked)} of {listed}" + (f"; left out: {' and '.join(left)}" if left else "")
           emoji = "required" if require_emoji else "optional"
+          tools = f"commits by {', '.join(code(a) for a in sorted(emoji_exempt))} on their own pull requests"
           if require_emoji and emoji_exempt:
-              emoji += f", not in commits by {', '.join(code(a) for a in sorted(emoji_exempt))}"
+              emoji += f", not in {tools}"
           rules = ["types " + ", ".join(code(t) for t in sorted(types)),
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
                    f"validation list {'checked where the section is present' if require_validation else 'off'}",
                    f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
+          if emoji_exempt:
+              rules.append(f"{tools} may start with a capital and run longer")
           exempt_shown = ", ".join(code(a) for a in sorted(exempt))
           facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
                    f"- **Description:** {plural(description_problems, 'problem') if description_problems else 'passes'}",

@@ -519,8 +519,9 @@ LINT_ENV = {
 }
 RULES = (
     "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
-    "`dependabot[bot]`; body required; validation list checked where the section is present; "
-    "titles at most 72 characters, a pull request's at most 65\n"
+    "`dependabot[bot]` on their own pull requests; body required; validation list checked where "
+    "the section is present; titles at most 72 characters, a pull request's at most 65; commits by "
+    "`dependabot[bot]` on their own pull requests may start with a capital and run longer\n"
 )
 
 
@@ -633,7 +634,7 @@ class ConventionalCommits(unittest.TestCase):
                 result = run(self.script, {**LINT_ENV, "NUMBER": number, "TITLE": title}, [commits])
                 self.assertEqual(result.code, 0 if room == 65 else 1, result.log)
                 self.assertIn(
-                    f"titles at most 72 characters, a pull request's at most {room}\n",
+                    f"titles at most 72 characters, a pull request's at most {room};",
                     result.summary,
                 )
         self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
@@ -650,6 +651,40 @@ class ConventionalCommits(unittest.TestCase):
             with self.subTest(length=length):
                 result = self.check([commit(1, title.ljust(length, "x"))])
                 self.assertEqual(result.code, code, result.log)
+
+    def test_a_tool_s_commit_may_start_with_a_capital_and_run_long(self):
+        # Dependabot picks the case and the length itself, and a person can edit only its pull
+        # request's title, which keeps every rule.
+        long = "build(deps): Bump tannergolden/.github/.github/workflows/baseline-checks.yml"
+        self.assertEqual(len(long), 76)
+        env = {"TYPES": "build", "PR_AUTHOR": "dependabot[bot]"}
+        good = "build(deps): 📦 bump the workflows group"
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=good, **env)
+        self.assertEqual(result.code, 0, result.log)
+        # Its other rules hold, and a person's commit keeps them all. So does one that claims to be
+        # the tool's, with its email address as the author, on a person's pull request.
+        result = self.check([commit(1, f"{long}.", login="dependabot[bot]")], TITLE=good, **env)
+        self.assertIn(f"| {link(1)} | title subject ends with a full stop |\n", result.summary)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 1 problem\n"))
+        for login, opened_by in (("ada", "dependabot[bot]"), ("dependabot[bot]", "ada")):
+            with self.subTest(login=login, opened_by=opened_by):
+                listed = commit(1, long, login=login)
+                result = self.check([listed], TITLE=good, **{**env, "PR_AUTHOR": opened_by})
+                self.assertEqual(result.code, 1)
+                for problem in (
+                    "is 76 characters; the most is 72",
+                    "has no emoji between the colon and the subject",
+                    "subject starts with a capital",
+                ):
+                    self.assertIn(f"| {link(1)} | title {problem} |\n", result.summary)
+        title = "build(deps): 📦 Bump the workflows group ".ljust(66, "x")
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=title, **env)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "| Title | is 66 characters; the most is 65 |\n"
+            "| Title | subject starts with a capital |\n",
+            result.summary,
+        )
 
     def test_an_exempt_account_s_title_has_no_length_limit(self):
         title = "fix(auth): 🐛 accept early tokens ".ljust(85, "x")
