@@ -188,8 +188,8 @@ jobs:
               return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
 
           def handing_back(item, since, answer):
-              """The summary's row for the item being handed back, put in at its first change, so a call that
-              fails after that still leaves what changed in the summary."""
+              """The summary's row for the item being handed back, put in with its first note or change, so a
+              call that fails after that still leaves what changed in the summary."""
               if not handed_back or handed_back[-1]["item"] is not item:
                   handed_back.append({"item": item, "since": since, "answer": answer, "removed": [], "notes": [],
                                       "done": False})
@@ -239,8 +239,21 @@ jobs:
               # label comes off under the spelling the item carries.
               names = {l["name"].casefold(): l["name"] for l in item["labels"]}
               # Each change is noted as its call goes through, here and in the log, so a run that stops on a
-              # failed call still shows what it changed.
-              for wanted in (waiting, stale):
+              # failed call still shows what it changed. The waiting label comes off last, since the next run
+              # lists items by it: one a failed call left half done is found again, and finished.
+              if "pull_request" not in item and triage:
+                  if triage.casefold() in names:
+                      note = f"had {cell(code(triage))} already"
+                  elif triage_exists:
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
+                      print(f"#{number}: put on '{triage}'.")
+                      note = f"put on {cell(code(triage))}"
+                  else:
+                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
+                      note = f"{cell(code(triage))} does not exist here, so none was put on"
+                      unlabeled.append(number)
+                  handing_back(item, since, answers[0])["notes"].append(note)
+              for wanted in (stale, waiting):
                   label = names.get(wanted.casefold())
                   if label:
                       # GitHub answers 404 for a label gone already, as when a person took it off after the
@@ -252,17 +265,6 @@ jobs:
                       print(f"#{number}: took off '{label}'.")
                       handing_back(item, since, answers[0])["removed"].append(label)
               row = handing_back(item, since, answers[0])
-              if "pull_request" not in item and triage and triage.casefold() not in names:
-                  if triage_exists:
-                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={triage}")
-                      print(f"#{number}: put on '{triage}'.")
-                      row["notes"].append(f"put on {cell(code(triage))}")
-                  else:
-                      print(f"::warning title=Author answered::The label '{triage}' does not exist here, so none was added.")
-                      row["notes"].append(f"{cell(code(triage))} does not exist here, so none was put on")
-                      unlabeled.append(number)
-              elif "pull_request" not in item and triage:
-                  row["notes"].append(f"had {cell(code(triage))} already")
               row["done"] = True
               print(f"#{number}: its author answered, so it is back with triage.")
           count = f"{len(handed_back)} {'item' if len(handed_back) == 1 else 'items'} handed back"

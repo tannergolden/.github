@@ -67,6 +67,8 @@ item's conversation for one its author wrote after that.
   name, where the item carries them. An issue also takes `triage-label`, unless it has that label
   already or the input is empty. A pull request takes no triage label, since its review state shows
   where it stands. The job compares label names in any letter case, as GitHub does.
+- **A half-done item is found again.** The triage label goes on first and `waiting-label` comes off
+  last. The job lists items by `waiting-label`, so after a failed call the next run finishes them.
 - **Only its author's comment in the conversation is an answer.** A comment from anyone else, or
   one its author wrote before the label went on, leaves the item waiting. The job reads only labels,
   label events and the conversation's comments. So a pushed commit is no answer, and on a pull
