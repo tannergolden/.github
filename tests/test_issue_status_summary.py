@@ -302,6 +302,20 @@ class IssueStatus(unittest.TestCase):
             result.summary,
         )
 
+    def test_an_empty_review_label_fails_before_any_call(self):
+        result = self.status([answer([ref(7, "status: ready")])], REVIEW="")
+        self.assertEqual(result.code, 1)
+        self.assertEqual(result.calls, [])
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Issue status: no review label\n\nThe `review-label` input is empty, so "
+                "every open issue would count as in review, and the daily catch-up would change "
+                "its status. No label changes until it names a label. Leave the input out for "
+                "`status: needs review`.\n"
+            ),
+            result.summary,
+        )
+
     def test_a_label_already_gone_counts_as_removed(self):
         gone = route(
             r"/issues/6/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"

@@ -236,6 +236,17 @@ class IssueStatus(unittest.TestCase):
         self.assertIn("::error title=Issue status::status-prefix must not be empty", result.log)
         self.assertEqual(result.calls, [])
 
+    def test_an_empty_review_label_stops_the_run_before_any_change(self):
+        # GitHub lists every open issue for an empty label filter, whatever status each one has.
+        every_open = route(r"/issues\?state=open&labels=(%20)*&", [[listed(7, "status: ready")]])
+        for review in ("", "  "):
+            with self.subTest(review):
+                result = self.status([every_open, graphql()], **SWEEP, REVIEW=review)
+                self.assertEqual(result.code, 1)
+                error = "::error title=Issue status::review-label must not be empty"
+                self.assertIn(error, result.log)
+                self.assertEqual(result.calls, [])
+
     def test_a_label_already_gone_counts_as_removed(self):
         gone = route(
             r"/issues/7/labels/", method="DELETE", status=1, stderr="gh: Not Found (HTTP 404)"
