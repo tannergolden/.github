@@ -559,12 +559,20 @@ def waiting(waits, role, past):
     has no release the preview can see, and what to do. role says which tag it is, and past is
     the version the note would give were waits refused, when that steps past it and no other tag
     with no release the preview can see could still refuse it."""
-    keep = f", or keep it and tag {past}, the next version past it" if past else ""
+    # Dependabot offers a tag once its cooldown passes, whether or not it has a release, so a
+    # refused tag stays only where no other repository would be offered it.
+    keep = (
+        f", or, where no other repository pins this one's tags, keep it and tag {past}, the next "
+        "version past it"
+        if past
+        else ""
+    )
     return (
         f"{waits} is {role}, but it has no published release. Release Tag counts a draft "
         "release once it has notes, as each draft it makes or fills in has, and the job that "
         "writes this note cannot see drafts, so it cannot tell which version Release Tag would "
-        f"accept. If the release of {waits} is a draft with notes, publish it. If Release Tag "
+        f"accept. If the release of {waits} is a draft with notes, publish it. If {waits} was "
+        "tagged before this repository had Release Tag, publish a release for it. If Release Tag "
         f"refused {waits}, delete the tag{keep}. The next run then brings this note up to date."
     )
 

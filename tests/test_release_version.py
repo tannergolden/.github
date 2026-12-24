@@ -559,6 +559,15 @@ class Propose(unittest.TestCase):
         # measures from v1.1.0 and refuses it, while a check with v1.1.0 refused accepts it.
         waiting = propose("candidate", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes=feature)
         self.assertIn("keep it and tag v1.1.1-rc.1, the next version past it", waiting["problem"])
+        # A repository may have tagged it before it had Release Tag, and Dependabot would offer a
+        # refused tag to whoever pins this repository's tags.
+        self.assertIn(
+            "publish it. If v1.1.0 was tagged before this repository had Release Tag, publish a "
+            "release for it. If Release Tag refused v1.1.0, delete the tag, or, where no other "
+            "repository pins this one's tags, keep it and tag v1.1.1-rc.1, the next version past "
+            "it. The next run then brings this note up to date.",
+            waiting["problem"],
+        )
         with self.assertRaisesRegex(rv.Refused, "minor release, but v1.1.1-rc.1 is a patch one"):
             check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], changes_since=lambda name: feature)
         check("v1.1.1-rc.1", ["v1.0.0", "v1.1.0"], ["v1.0.0"], changes_since=lambda name: feature)
