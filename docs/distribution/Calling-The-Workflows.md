@@ -44,7 +44,14 @@ out: each accepts an object ID of 40 or 64 characters, so one path serves both.
 ## 📂 Adding The Callers
 
 A repository holds one caller for each kind of event, and each caller calls the workflows for that
-event. Copy each from this repository's caller of the same name:
+event.
+
+First choose the release to pin, as [Pinning Each Call](#-pinning-each-call) sets out, and open this
+page at its tag, in GitHub's branch menu. Its links then lead to that release's callers and pages.
+The default branch can hold an input no release has yet, or leave out a permission the release still
+asks for.
+
+Then copy each caller from this repository's caller of the same name:
 
 | Caller                 | File in the repository    | Copy from                                                                                    | Calls                                                                                                                                                                                                                                     |
 | :--------------------- | :------------------------ | :------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -80,11 +87,24 @@ event. Copy each from this repository's caller of the same name:
    skipped check that no ruleset requires.
 6. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
-   goes with it.
-7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private
-   repository, whose runs draw on the account's Actions minutes, name one day of the week, such as
-   `41 12 * * 1` for Mondays, as [What A Caller Holds][holds] allows. A weekly cron delays what the
-   caller's jobs do:
+   goes with it. Put it back on every long-lived branch before the repository goes public, as
+   [Going Public][going-public] sets out, since no run says it is missing. A template that public
+   repositories are made from keeps it.
+7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private repository,
+   name one day of the week, such as `41 12 * * 1` for Mondays, as [What A Caller Holds][holds]
+   allows.
+
+   A private repository's runs draw on the account's Actions minutes, and GitHub bills each job at
+   least one whole minute. So a pull request costs it about 13 minutes when it opens, and 12 for
+   each later push or edit. Each push to a long-lived branch costs 7, and each scheduled run 11. A
+   daily cron alone comes to about 335 minutes a month, and a weekly one to about 48.
+
+   All the account's private repositories share one monthly allowance, which GitHub's page _GitHub
+   Actions billing_ gives, so prefer the weekly cron where there are several. Once it is used up,
+   GitHub bills for more or starts none of their jobs. The payment method and budgets under the
+   account's **Settings > Billing & Licensing** decide which.
+
+   A weekly cron delays what the caller's jobs do:
    - **The monthly summary** in Discussions still posts, since a weekly run always falls in a
      month's first seven days. If that run fails, or GitHub drops it, run the caller by hand by the
      7th, in UTC, or the month before gets no summary.
@@ -95,15 +115,26 @@ event. Copy each from this repository's caller of the same name:
      much later. A pull request from Dependabot is still labeled at once.
    - **The full-history secret scan and Workflow lint's online audits run weekly.** Only this
      caller turns on `zizmor-online`, so no other run makes those audits.
+
 8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own. Where they differ from the default,
    `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
-   each job that calls a workflow that takes it: `baseline-checks`,
-   `pull-request-checks`, `pull-request-triage` and `dependency-review` in each caller, and
-   `ci-failure` in the 📤 Push caller and in each workflow of the repository's own. Pass
-   `branch-cleanup` the list with `Archived` added, the final branch of a repository no longer
-   maintained, so it never deletes that branch either.
+   each job that calls a workflow that takes it: `baseline-checks`, `pull-request-checks`,
+   `pull-request-triage` and `dependency-review` in each caller, and `ci-failure` in the 📤 Push
+   caller and in each workflow of the repository's own. Pass `branch-cleanup` the list with
+   `Archived` added, the final branch of a repository no longer maintained, so it never deletes that
+   branch either. Two kinds of repository need more:
+   - **One that tags anywhere but on `Release` and `Preview`** also passes `release-branch` and
+     `prerelease-branch` to `release` and `pull-request-triage`, as
+     [Release's Calling It](Release.md#-calling-it) sets out.
+   - **One that promotes one branch into another** first takes up the four tiers that
+     [The Long-Lived Branches][long-lived] names, with `Development` as its default branch. Branch
+     flow passes a promotion only between them. GitHub deletes any other branch when its pull
+     request merges, since the rulesets guard only them and the default branch.
 9. **Pass** under `with:` only the inputs the repository needs, each named on its workflow's page.
+   Where more than one caller calls a workflow, pass an input in each of them, with the same value.
+   It counts only in the caller that passes it, so the ⏰ Schedule caller's run would undo what the
+   others set. `zizmor-online` is the exception, which only the ⏰ Schedule caller passes.
    `content-checks` must pass `expected-license`, since only the repository can state its license.
    The values this repository passes, such as `shipped-paths`, describe this repository, so read the
    page before you copy one.
@@ -159,7 +190,10 @@ A calling job grants what the jobs of its workflow ask for, and the workflow can
    only what its page lists.
 4. **Check the grants when a pin moves.** A release whose jobs ask for more is a breaking change,
    and its calls fail until each caller grants it, as the breaking-change table in
-   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows.
+   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows. Check the rest
+   of the caller too, such as its `on:` and each job's `if:`, as
+   [Moving A Repository To A Release](Versioning-&-Rollout.md#-moving-a-repository-to-a-release)
+   sets out.
 
 ---
 
@@ -176,20 +210,27 @@ callers have them: the calling job's name is the first half of each check a rule
 | `pull-request-checks` | Sign-off, Conventional commits and Branch flow                   | None                                                   |
 | `dependency-review`   | Dependency review, in a public repository                        | None                                                   |
 | `pull-request-triage` | None                                                             | Size label, Type and semver labels and Release preview |
+| `issue-status`        | None                                                             | Issue status, which sets an issue's status label       |
+| `branch-cleanup`      | None                                                             | Branch cleanup, once the pull request closes           |
 | `ci-failure`          | None                                                             | CI failure, which a pull request skips                 |
 | The repository's own  | `lint`, `test` and `build`, a check for every matrix combination | Any other job of its own                               |
 
 [Required Checks][required-checks] in Branch Protection says why a pull request merges only once
-these pass, and why a check that only labels a change is never required. The settings workflow
-names them from each workflow on the default branch that runs on `pull_request`, reading each
-called job's name from this repository at the release the call pins, as its
-[Required Checks](../operations/Repository-Settings-Workflow.md#required-checks) section sets out.
-So:
+these pass, and why a check that only labels a change is never required. The settings workflow names
+them from each workflow on the default branch that runs on `pull_request`, reading each called job's
+name from this repository at the release the call pins, as
+[Required Checks on the settings workflow's page][settings-checks] sets out. So:
 
-- **A renamed calling job renames its checks.** A ruleset that requires the earlier name waits for
-  a check that never comes, until the settings workflow's next apply removes it.
+- **A renamed calling job renames its checks.** A ruleset that requires the earlier name waits for a
+  check that never comes. An apply of the settings workflow takes the earlier name out only once no
+  caller reports it. So rename the job in every caller that holds it, the 📤 Push caller included.
 - **A filtered trigger drops its checks.** A caller whose `pull_request` trigger filters by branch
-  or path skips some pull requests, so no ruleset requires its checks.
+  or path, or whose `types` leave out `opened` or `synchronize`, skips some pull requests. So a run
+  of the settings workflow requires none of its checks.
+- **A skipped calling job drops its checks.** One whose `if:` is false reports a single skipped
+  check under its own name, such as `content-checks`, and none named `<calling job> / <job name>`.
+  The pull request then waits for the ones a ruleset requires. So give a gate's calling job no `if:`
+  that can be false on an open pull request, such as one that skips drafts or Dependabot.
 - **A pin can rename a check too.** A release that renames or moves a job is a breaking change, as
   [Versioning & Rollout](Versioning-&-Rollout.md#-the-breaking-change-check) shows.
 
@@ -232,6 +273,10 @@ So:
            update-types: ['minor', 'patch']
    ```
 
+   The file also holds an entry for every other kind of pin the repository has, such as an `npm`
+   entry for its packages. Each takes the same schedule, cooldown, commit message and branch name
+   settings, as [Version Updates][version-updates] in Dependency Management sets out.
+
 2. **List** every folder that holds a composite action under `directories`, if the repository has
    one, as [GitHub Actions][dm-actions] in Dependency Management sets out.
 3. **Keep** each pin on a release's tag. Dependabot raises the tag to each later release in a pull
@@ -264,7 +309,12 @@ request that adds the callers, or before it:
   `All rights reserved.` in its README's footer, as [The License][license] sets out and
   [License Check](Content-Checks.md#license-check) reads it.
 - **`.github/dependabot.yml`**, with the `github-actions` entry that
-  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives.
+  [Letting Dependabot Move The Pins](#-letting-dependabot-move-the-pins) gives, and one for every
+  other kind of pin the repository has.
+- **`.github/release.yml`**, where the repository calls Release: a copy of
+  [this repository's `release.yml`](../../.github/release.yml). It sorts the release notes into
+  groups and leaves the promotions out. GitHub never takes it from the account's `.github`
+  repository, as [the Release job](Release.md#release) sets out.
 - **Its own pull request template, if it keeps one.** Conventional commits, in Pull Request Checks,
   fails a description whose Validation section is laid out otherwise than its
   [Conventional Commits](Pull-Request-Checks.md#conventional-commits) section sets out, and GitHub
@@ -279,36 +329,73 @@ request that adds the callers, or before it:
 
 ## 🔍 Checking The Result
 
+An AI agent prepares the callers and opens each pull request. It asks the owner to run the
+⚙️ Settings workflow, with its **Repositories** field filled in, and to merge.
+
+A repository made from the account's template already holds the callers, so its first apply can
+require the checks at once.
+
 1. **Run** the ⚙️ Settings workflow in this repository before the pull request that adds the
    callers, with **Repositories** naming the repository and **Mode** on **Report what differs**, as
-   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out.
-2. **Read** its summary for what it would change. Applying the settings turns on GitHub's rule that
-   every action be pinned to a full commit SHA, so first pin the actions in the repository's own
-   workflows. Then run it again with **Apply the settings**. A report changes nothing, so only this
-   run creates the labels the callers' jobs set, such as the size labels, before the first pull
-   request needs them. Until the callers reach the default branch, it may warn that the rulesets
-   leave the status checks rule out.
-3. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
-   its checks show each check of the 🔀 Pull Request caller, named as the table above shows. Only
-   the `ci-failure / CI failure` check of a workflow of the repository's own shows as skipped.
-4. **Merge** it once every check passes.
-5. **Run** the settings workflow again, on **Report what differs** and then on
+   [Running It](../operations/Repository-Settings-Workflow.md#-running-it) sets out. Name a private
+   repository by the label a run gave it, such as `private repository 2`, since its own name stops
+   the run.
+2. **Read** its summary for what it would change, and make the repository's own workflows ready for
+   it. Applying the settings turns on GitHub's rule that every action be pinned to a full commit
+   SHA, so first pin the actions in them. It also makes the workflow token read-only by default and
+   stops it opening pull requests. So give each job that writes its own `permissions:`, and expect a
+   workflow that opens pull requests with that token to fail.
+3. **Run** it again with **Apply the settings**. A report changes nothing. Only this run creates the
+   labels the callers' jobs set, such as the size labels, and turns on the dependency graph that
+   Dependency Review needs. Until the callers reach the default branch, it may warn that the
+   rulesets leave the status checks rule out.
+4. **Allow** by hand each action or reusable workflow of another owner that the callers' pull
+   request adds. Leave out GitHub's own, and any that a workflow on the default branch uses already.
+   GitHub refuses a workflow that uses one missing from the list of allowed actions. Add it under
+   **Settings > Actions > General**, by its full path and `@*`, such as `pnpm/action-setup@*`. A run
+   adds only those the default branch uses, as [Read From The Repository][outside-actions] sets out.
+5. **Open** a pull request that adds the callers. It runs the workflow files on its own branch, so
+   its checks show each check of the 🔀 Pull Request caller, named as the table above shows. Only the
+   `ci-failure / CI failure` check of a workflow of the repository's own shows as skipped.
+6. **Merge** it once every check passes.
+7. **Run** the settings workflow again, on **Report what differs** and then on
    **Apply the settings**. It reads the callers from the default branch, so after the merge, its
-   rulesets require the checks the table above lists.
-6. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's
-   **Actions** tab, to see its sweeps pass before their first scheduled run.
+   rulesets require the checks the table above lists. A pull request already open then waits on them
+   until a push to it runs them.
+8. **Carry** the callers into each other long-lived branch, with the workflow that runs the
+   repository's own `lint`, `test` and `build`. The rulesets now require their checks there too:
+   - **`Experimental`** gets no promotion, so merge into it a topic branch cut from it that holds
+     those workflows and the files they check.
+   - **`Preview` and `Release`** get them with the next promotions. Until then, a hotfix into
+     `Release` adds them itself. A candidate already on `Preview` waits for another promotion of
+     `Development`, which brings them.
+9. **Run** the ⏰ Schedule caller once by hand, with **Run workflow** on the repository's **Actions**
+   tab, to see its sweeps pass before their first scheduled run.
+10. **Publish** a release for the latest version, if the repository had versions before it called
+    Release. Do it before the next version tag. Tag that version with a `v`, such as `v2.3.0`, on
+    the commit it was released from, and publish a release for that tag.
+    [The Release job](Release.md#release) counts the next version from it.
+
+A `lint`, `test` or `build` job added later is required only after another apply. An apply requires
+it on every long-lived branch at once. So wait until the job is on `Release`, or apply at once where
+nothing has been promoted into `Preview` yet. To require it sooner, add its check to the integration
+ruleset by hand. Either way, carry the job into `Experimental` as in step 8.
+[Running It](../operations/Repository-Settings-Workflow.md#-running-it) says when else to run the
+settings workflow.
 
 ---
 
 ## 🧯 Troubleshooting
 
-| What you see                                                                                                      | Why                                                                                  | What to do                                                                                                 |
-| :---------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
-| ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                      | Merge the pull request that adds them, then run the settings workflow again                                |
-| ⚠️ `… filters its pull_request trigger by …, so no ruleset requires its checks: …`                                | The caller skips some pull requests, so its check could wait forever                 | Run the caller on every pull request                                                                       |
-| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports, …`                        | A calling job was removed, or the run could not name every check, so it removed none | Remove the check from the ruleset                                                                          |
-| A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant                  | Grant what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out |
-| Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag        | Pin a release, as [Pinning A Release][pinning] sets out                                                    |
+| What you see                                                                                                      | Why                                                                                                                                                               | What to do                                                                                                                                                                                    |
+| :---------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ⚠️ `no workflow on the default branch reports a required check, so the rulesets leave the status checks rule out` | The callers have not reached the default branch                                                                                                                   | Merge the pull request that adds them, then run the settings workflow again                                                                                                                   |
+| ⚠️ `… filters its pull_request trigger by …, so …`                                                                | The caller skips some pull requests, so its check could wait forever                                                                                              | Run the caller on every pull request                                                                                                                                                          |
+| ⚠️ `ruleset '<name>' requires <check>, which no workflow on the default branch reports, …`                        | A calling job was removed, or the run could not name every check, so it removed none                                                                              | Remove the check from the ruleset                                                                                                                                                             |
+| A pull request waits on every check                                                                               | The callers reached its base branch after its last push, or have not reached it, or its last commit's message holds `[skip ci]` or another of GitHub's skip words | Rebase a topic branch onto its base and push it, or push a commit without the word. Where the base holds no callers yet, add them, and the files they check, on the pull request's own branch |
+| A checkout step fails with "No url found for submodule path '<path>' in .gitmodules"                              | The repository tracks a folder that is a Git repository of its own                                                                                                | Run `git rm --cached <path>` and add the folder to `.gitignore`, or add it with `git submodule add <url> <path>`                                                                              |
+| A call fails after its pin moves                                                                                  | The release asks the calling job for a permission it does not grant, or no longer takes an input the call passes                                                  | Grant and pass what the workflow's page lists, as [Granting Each Calling Job](#-granting-each-calling-job) sets out                                                                           |
+| Workflow lint fails on a `uses:` of `.github`                                                                     | The call names a branch, or another ref that is not a release's commit or tag                                                                                     | Pin a release, as [Pinning A Release][pinning] sets out                                                                                                                                       |
 
 ---
 
@@ -326,6 +413,8 @@ request that adds the callers, or before it:
   the checks each ruleset requires.
 - [Documentation](../README.md): every page about what this repository provides.
 
+[settings-checks]: ../operations/Repository-Settings-Workflow.md#required-checks
+[outside-actions]: ../operations/Repository-Settings-Workflow.md#read-from-the-repository
 [universal]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md
 [universal-rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
 [calling]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-calling-the-universal-workflows
@@ -334,13 +423,16 @@ request that adds the callers, or before it:
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
 [names]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#names-in-the-actions-list
 [lint-test-build]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#lint-test--build
+[long-lived]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-the-long-lived-branches
 [ci-tracking]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#required-checks
 [actions-pins]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#actions-from-other-repositories
 [tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-required-checks
 [dm-actions]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
+[version-updates]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#version-updates
 [root-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[going-public]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md#going-public
 [license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
 
 ---
