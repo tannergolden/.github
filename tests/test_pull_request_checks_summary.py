@@ -226,6 +226,14 @@ class SignOff(unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("- **Commits checked:** 2 of 2\n", result.summary)
 
+    def test_a_bot_s_address_set_in_capitals_still_matches(self):
+        # The sign-off's address is read in lowercase, so the one set for the bot is too.
+        bot = signed(
+            1, "Signed-off-by: dependabot[bot] <support@github.com>", login="dependabot[bot]"
+        )
+        result = self.check([bot], BOT_SIGN_OFFS="dependabot[bot]=Support@GitHub.com")
+        self.assertEqual(result.code, 0, result.log)
+
     def test_a_long_problem_list_stops_at_50_and_the_log_has_every_one(self):
         result = self.check([signed(n, "") for n in range(1, 56)], COMMITS="55")
         self.assertEqual(result.code, 1)
@@ -316,10 +324,14 @@ class SignOff(unittest.TestCase):
         )
 
     def test_only_a_back_merge_from_this_repository_leaves_out_commits(self):
-        # A fork's branch of the same name, or a topic branch, is compared with nothing, so each
-        # commit it carries is checked.
+        # A fork's branch of the same name, a topic branch, or a branch whose name runs on past the
+        # version is compared with nothing, so each commit it carries is checked.
         release = route(r"/compare/", {"commits": [{"sha": sha(1)}]})
-        for env in ({"HEAD_REPOSITORY": "someone/repo"}, {"HEAD_REF": "fix/auth"}):
+        for env in (
+            {"HEAD_REPOSITORY": "someone/repo"},
+            {"HEAD_REF": "fix/auth"},
+            {"HEAD_REF": "chore/back-merge-1-4-1-more"},
+        ):
             with self.subTest(env=env):
                 result = self.back_merge([signed(1, ""), signed(3, parents=2)], release, **env)
                 self.assertEqual(result.code, 1)
@@ -606,6 +618,22 @@ class ConventionalCommits(unittest.TestCase):
             "is 64\n",
             result.log,
         )
+
+    def test_a_commit_title_may_be_longer_than_a_pull_request_s(self):
+        # A commit's title is held to max-title-length alone, since no squash merge adds a number.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock "
+        for length, code in ((70, 0), (72, 0), (73, 1)):
+            with self.subTest(length=length):
+                result = self.check([commit(1, title.ljust(length, "x"))])
+                self.assertEqual(result.code, code, result.log)
+
+    def test_an_exempt_account_s_title_has_no_length_limit(self):
+        title = "fix(auth): 🐛 accept early tokens ".ljust(85, "x")
+        result = self.check([commit(1)], TITLE=title, PR_AUTHOR="ci-bot", EXEMPT="ci-bot")
+        self.assertEqual(result.code, 0, result.log)
+        result = self.check([commit(1)], TITLE=title, EXEMPT="ci-bot")
+        self.assertEqual(result.code, 1)
+        self.assertIn("| Title | is 85 characters; the most is 65 |\n", result.summary)
 
     def test_a_promotion_checks_only_its_title_and_description(self):
         result = self.check(HEAD_REF="Development", TITLE="chore(promotion): 🚀 promote")
@@ -922,6 +950,22 @@ class BranchFlow(unittest.TestCase):
                 "1 problem, `feat/sign-in` into `Archived`",
                 "- Archived takes no pull requests",
             ),
+            (
+                {"HEAD_REF": "hotfix/token-expiry"},
+                "1 problem, `hotfix/token-expiry` into `Development`",
+                "- a hotfix branch merges into Release, not Development",
+            ),
+            (
+                {"HEAD_REF": "misc/sign-in"},
+                "1 problem, `misc/sign-in` into `Development`",
+                "- 'misc/sign\\-in' starts with 'misc', which is not one of: hotfix, build, feat, "
+                "fix",
+            ),
+            (
+                {"BASE_REF": "development"},
+                "1 problem, `feat/sign-in` into `development`",
+                "- 'development' differs from a long\\-lived branch's name only in letter case",
+            ),
         ]
         for env, outcome, row in cases:
             with self.subTest(outcome=outcome):
@@ -963,6 +1007,7 @@ class BranchFlow(unittest.TestCase):
         for env in (
             {"HEAD_REF": "chore/back-merge-1-4-1", "SAME_REPOSITORY": "false"},
             {"HEAD_REF": "chore/back-merge-1-4"},
+            {"HEAD_REF": "chore/back-merge-1-4-1-more"},
         ):
             with self.subTest(env=env):
                 result = self.check(**env, TYPES="chore, fix")

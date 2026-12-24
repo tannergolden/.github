@@ -341,6 +341,23 @@ class Validation(Described):
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("validation list off", result.summary)
 
+    def test_a_commit_id_may_be_as_long_as_sha_256_makes_it(self):
+        # A repository made with --object-format=sha256 has IDs of 64 characters.
+        for ran_on in (f"`{'a1' * 32}`", f"`6e4e840`, `{'b2' * 32}`"):
+            with self.subTest(ran_on=ran_on):
+                result = self.lint(described(evidence=f"- Pass on {ran_on}: unit tests\n"))
+                self.assertEqual(result.code, 0, result.log)
+
+    def test_an_item_or_a_table_may_be_indented_by_one_space(self):
+        # An indent of two or more puts a line under the item above it; one space does not.
+        self.assert_fails(
+            described(evidence=" - Unit tests pass.\n"), no_item("- Unit tests pass.")
+        )
+        self.assert_fails(
+            described(evidence=GOOD_LIST + "\n | Tag | Bump |\n | --- | --- |\n"),
+            table_problem("| Tag | Bump |"),
+        )
+
     def test_a_section_with_no_item_fails(self):
         self.assert_fails(described(evidence=""), NO_LIST)
         self.assert_fails(described(evidence="Unit tests pass on `6e4e840`.\n"), NO_LIST)
@@ -400,11 +417,13 @@ class Validation(Described):
                 )
 
     def test_an_item_with_nothing_after_its_colon_fails(self):
-        self.assert_fails(
-            described(evidence="- Pass on Head:\n"),
-            "a Validation item names no check after ': '; name it, with any detail after it: "
-            "'- Pass on Head:'",
-        )
+        for evidence in ("- Pass on Head:\n", "- Pass on Head: \n"):
+            with self.subTest(evidence=evidence):
+                self.assert_fails(
+                    described(evidence=evidence),
+                    "a Validation item names no check after ': '; name it, with any detail after "
+                    "it: '- Pass on Head:'",
+                )
         for word in ("Skipped", "Not run"):
             with self.subTest(word=word):
                 self.assert_fails(
@@ -556,6 +575,25 @@ class BreakingChange(unittest.TestCase):
                         "'BREAKING CHANGE:' footer"
                     ],
                 )
+
+    def test_a_footer_below_another_trailer_is_named_as_out_of_place(self):
+        footers = f"Closes: #1\nBREAKING CHANGE: the foo input is renamed to bar\n{TRAILERS}"
+        self.assertEqual(
+            self.errors(
+                message=f"feat(checks)!: ✅ try a spike\n\nTo see if it holds.\n\n{footers}"
+            ),
+            ["Commit eeeeeeeeeeee: the 'BREAKING CHANGE:' footer is not the first footer"],
+        )
+
+    def test_a_key_with_a_hyphen_is_named_as_such(self):
+        footer = "BREAKING-CHANGE: the foo input is renamed to bar"
+        self.assertEqual(
+            self.errors(body=f"Why.\n\n{footer}"),
+            [
+                "Pull request: writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a "
+                "space"
+            ],
+        )
 
     def test_a_wrapped_footer_is_named_as_wrapped(self):
         # It was taken for no footer: named as missing beside a '!', and passed with no '!'.

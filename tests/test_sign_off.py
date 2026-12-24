@@ -88,6 +88,10 @@ class SignOffPlace(unittest.TestCase):
                 message(SIGN_OFF, "", CO_AUTHOR),
                 "a blank line",
             ),
+            "a footer below the last of two sign-offs": (
+                message(SIGN_OFF, "Refs: #2", SIGN_OFF, "Closes: #1"),
+                "'Closes: #1'",
+            ),
         }
         for case, (text, quoted) in cases.items():
             with self.subTest(case):
