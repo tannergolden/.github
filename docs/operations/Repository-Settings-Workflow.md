@@ -26,7 +26,8 @@ _Read what would change, then apply it._
 The **⚙️ Settings** workflow,
 [`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
 [`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
-the account owns. These standards set every value it applies, and the reason for each:
+the account owns. These standards set every value it applies, and the reason for each. A change to
+one takes effect only once the same value changes in that script and is merged here:
 
 - [Repository Settings][repository-settings]: features, merging, Actions and security.
 - [Branch Protection][branch-protection]: the rulesets, and the checks they require.
@@ -62,15 +63,21 @@ To set the token up, or to replace one that has expired:
 2. In this repository, open **Settings > Environments**, and create `repository-settings` if it is
    missing. Set its **Deployment branches and tags** to **Selected branches and tags**, with one
    rule of ref type **Branch** that names the default branch. A tag can share the branch's name,
-   and a rule of ref type Branch never matches a tag.
+   and a rule of ref type Branch never matches a tag. Before anyone else gets write access to this
+   repository, also turn on **Required reviewers** and name yourself. Leave **Prevent self-review**
+   off, so you can approve your own runs.
 3. Save the token in that environment as the secret `REPOSITORY_SETTINGS_TOKEN`.
 
 An environment secret reaches only the jobs that name its environment, and only on the branches the
-environment allows, so no pull request's run can read it.
+environment allows, so no pull request's run can read it. Anyone with write access to this
+repository can still start the workflow, and so change every repository the token reaches. With a
+required reviewer, each run waits for your approval before it gets the token.
 
 ---
 
 ## 🚀 Running It
+
+Only the owner starts a run. An AI agent asks them to.
 
 1. In this repository, open **Actions > ⚙️ Settings > Run workflow**.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
@@ -81,10 +88,10 @@ environment allows, so no pull request's run can read it.
    change, such as its branches or its number of approvals. In a repository set up earlier,
    `do_not_enforce_on_create` turns true once, so that a branch can be created before its checks can
    report. No such line follows a created Experimental or Release tags ruleset, which requires no
-   check, or an update that only takes rules out. A `Would remove` line names the required
-   checks that applying the settings would take out of a ruleset, since no job reports them in a run
-   that counts for a pull request, as [Required Checks](#required-checks) sets out. When the summary
-   says what you expect, run it again with **Apply the settings**.
+   check, or an update that only takes rules out. A `Would remove` line names the required checks
+   that applying the settings would take out of a ruleset. No job reports them in a run that counts
+   for a pull request, as [Required Checks](#required-checks) sets out. When the summary says what
+   you expect, run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                        | Reads             | Changes                                                              |
@@ -106,10 +113,29 @@ The labels follow the order the private repositories were created in, the oldest
 archived ones and forks counted. So a number moves when an older one is deleted or changes
 visibility: take the label from a report made just before.
 
-- **Run it when you create a repository**, before its first pull request, and again whenever one of
-  the standards above changes. In a public repository that uses CodeQL default setup, run it once
-  more after CodeQL's first analysis has finished: until default setup has found a language, the
-  integration ruleset leaves out code scanning, and the summary says so.
+- **Run it when you create a repository**, before its first pull request. Run it again whenever one
+  of the standards above changes, and the script with it. In a public repository that uses CodeQL
+  default setup, run it once more after CodeQL's first analysis has finished: until default setup
+  has found a language, the integration ruleset leaves out code scanning, and the summary says so.
+- **An apply puts back every value the standards set**, a stricter one included. That covers two
+  approvals while one person can push, branches that must be up to date before they merge, and a
+  stricter CodeQL threshold. It also covers Actions turned off, or limited to the repository's own
+  actions. To keep such a value, change the standard and the script with it.
+- **Run it again once a repository gains a required job**, such as its first `lint`, `test` or
+  `build`. No ruleset requires the job until an apply finds it on the default branch, so until then
+  a failing test blocks no merge. That apply requires it in every ruleset at once, so apply right
+  away only where nothing has been promoted into `Preview` yet. Otherwise wait until the job is on
+  `Release`. Before that, a hotfix, or a candidate already on `Preview`, would wait on a check it
+  cannot report. To require the job sooner, add its check to the Integration ruleset by hand. Either
+  way, carry the job into `Experimental` on a topic branch cut from it as soon as the check is
+  required. The Integration ruleset guards that branch too.
+- **Run it again when someone gains or loses write access**, since how many people can push decides
+  whether the rulesets ask for approvals. Before a second maintainer joins, turn on the required
+  reviewer that [The Token](#-the-token) sets out. Once they can push, name them in
+  [`CODEOWNERS`][code-owners] and bring that to `Experimental`, `Preview` and `Release`, then apply.
+  GitHub reads the file from the branch a pull request merges into, and nobody can approve their own
+  pull request. From then on, the other maintainer opens each promotion that changes a path
+  `CODEOWNERS` keeps for the owner.
 - **One run at a time.** A run started while another is going waits for it, and a later start
   replaces any run still waiting.
 - **A removal lasts until the next apply.** The next run that applies the settings to that
@@ -165,7 +191,8 @@ Where a setting depends on the repository, the run reads it from the repository:
   it.
 - **Pinned actions.** The run requires every action to be pinned to a full commit SHA, one that
   another action calls included. A workflow that uses an action by tag stops until it is pinned, or
-  until a [workflow lockfile][lockfiles] locks the action to a commit.
+  until a workflow lockfile locks the action to a commit. GitHub's page _Workflow dependency
+  lockfiles_ explains that file.
 - **Images.** GitHub refuses a `docker://` step under these settings, whatever the list holds. The
   run names each file with one, a workflow or a composite action of the repository's own. Run the
   image with `docker run` in a `run:` step instead.
@@ -208,15 +235,20 @@ The rulesets require each check the default branch's workflows report on a pull 
   after it in brackets, such as `test (3.12, ubuntu-24.04)`. Where the run cannot name a job's
   checks, it requires none of them and says so: for a matrix from an expression, a value other than
   a string, number or boolean, or `include` entries where the job's name holds no matrix value,
-  since GitHub does not say which of their values it writes.
+  since GitHub does not say which of their values it writes. A matrix job that its own `if:` skips
+  reports one check under its plain name, never the names a ruleset requires. So put the condition
+  on its steps.
+
+An apply for any reason requires every such job on the default branch in every ruleset. So wait
+until a job added since the last apply is on `Release`, as [Running It](#-running-it) says.
 
 A check a ruleset requires beyond these, such as one the repository added, stays while a job
 reports it where GitHub counts it: a job of a workflow on the default branch that runs on `push`,
 `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` or `deployment_status`.
 A run on a push to a pull request's branch, say, reports on the pull request's head commit too.
 GitHub counts a job's check for a pull request from a run on no other event, such as `schedule` or
-`workflow_dispatch`, as its [Troubleshooting required status checks][gh-required-checks] page says,
-so the run leaves out a workflow on those alone. A filtered workflow's jobs count as well, and a
+`workflow_dispatch`, as its page _Troubleshooting required status checks_ says, so the run leaves
+out a workflow on those alone. A filtered workflow's jobs count as well, and a
 workflow that only other workflows call reports under their calling jobs' names. Where the run
 cannot know part of a check's name, it lets that part be anything: an expression in a job's name,
 the values in brackets after the name of a matrix job whose checks it cannot name or of a calling
@@ -239,10 +271,10 @@ check, it names the first job whose checks it cannot name. Any other check no jo
 and the run says a pull request waits on it. Of a check a ruleset takes from another app it says
 nothing, since it cannot see whether that app reports it.
 
-After a rename, swap the name in each ruleset right before the pull request that brings the rename
-into its branch merges, as [Branch Protection][branch-protection] sets out. Swapped sooner, it holds
-every other pull request into that branch, a hotfix into `Release` included. Remove a check only
-where its job is gone and no other app reports it.
+After a rename, swap the name as [Branch Protection][branch-protection] sets out: in each ruleset,
+right before the pull request that brings the rename into its branch merges. Swapped sooner, it
+holds every other pull request into that branch, a hotfix into `Release` included. Remove a check
+only where its job is gone and no other app reports it.
 
 GitHub applies every active ruleset of a branch at once, and the stricter rule wins. So the run
 names each other active ruleset that holds a branch its own hold, with any check it requires that no
@@ -254,7 +286,7 @@ worth keeping, such as a required check of the repository's own. Convert it to a
 another branch.
 
 A step can also create a check run through the API, such as a test reporter's. GitHub's
-[troubleshooting page][gh-required-checks] warns that one a step creates with `GITHUB_TOKEN` can
+page _Troubleshooting required status checks_ warns that one a step creates with `GITHUB_TOKEN` can
 stay `Expected`, since a required check counts only each workflow's latest check suite: to require
 such a result, report it as a commit status, create the check run with a GitHub App's token, or
 give it a job of its own. The run counts only jobs, and GitHub Actions is the source of a check run
@@ -364,9 +396,8 @@ This repository's run logs are public, so the summary and the log name a private
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
 [setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
-[gh-required-checks]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
-[lockfiles]: https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
+[code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
 [every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
 
