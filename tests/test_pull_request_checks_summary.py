@@ -54,6 +54,9 @@ def assert_escaped(test, summary):
     rest = rendered(summary)
     test.assertNotIn("evil.example", rest)
     test.assertIsNone(re.search(r"(?<!\\)(<img|@someone)", rest), rest)
+    # GitHub links a bare address, and takes the backslash that escapes a tag after it into the
+    # link, so only the links the summary writes itself keep a plain '://'.
+    test.assertIsNone(re.search(r"(?<!\\)://", rest.replace(f"]({SERVER}/", "")), rest)
     for row in summary.split("\n"):
         if row.startswith("| ") and not row.startswith("| ---"):
             test.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 3, row)
@@ -174,11 +177,12 @@ class SignOff(unittest.TestCase):
             "| --- | --- |\n"
             f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n"
             f"| {link(2)} | its `Signed-off-by:` is not at the end, beside the co-authors: "
-            "`Reviewed-by: Bo <bo@example.com>` follows it |\n"
-            f"| {link(3)} | the sign-off names `ada@example.com`, not the author's email "
-            "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n"
-            f"| {link(4)} | the sign-off names `bot@example.com`, not the author's email "
-            "`ada@example.com` or `support@github.com`, set for `dependabot[bot]` |\n",
+            "`Reviewed-by: Bo <…@…>` follows it |\n"
+            f"| {link(3)} | the sign-off names another address than the commit's author email; "
+            f"compare them with `git log -1 --format='%ae%n%b' {sha(3)[:12]}` |\n"
+            f"| {link(4)} | the sign-off names another address than the commit's author email, or "
+            "`support@github.com`, set for `dependabot[bot]`; compare them with "
+            f"`git log -1 --format='%ae%n%b' {sha(4)[:12]}` |\n",
             result.summary,
         )
         assert_escaped(self, result.summary)
@@ -196,7 +200,7 @@ class SignOff(unittest.TestCase):
         result = self.check(commits)
         self.assertEqual(result.code, 1)
         self.assertTrue(result.summary.startswith("### ❌ Sign-off: 2 problems in 3 commits\n"))
-        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada ada@example.com")):
+        for n, line in ((1, "Signed-off-by: Ada"), (3, "Signed-off-by: Ada …@…")):
             self.assertIn(
                 f"| {link(n)} | its sign-off, `{line}`, is not `Signed-off-by: Name <email>` |\n",
                 result.summary,
@@ -225,6 +229,14 @@ class SignOff(unittest.TestCase):
         result = self.check([signed(1), signed(3, parents=2)])
         self.assertEqual(result.code, 0, result.log)
         self.assertIn("- **Commits checked:** 2 of 2\n", result.summary)
+
+    def test_a_bot_s_address_set_in_capitals_still_matches(self):
+        # The sign-off's address is read in lowercase, so the one set for the bot is too.
+        bot = signed(
+            1, "Signed-off-by: dependabot[bot] <support@github.com>", login="dependabot[bot]"
+        )
+        result = self.check([bot], BOT_SIGN_OFFS="dependabot[bot]=Support@GitHub.com")
+        self.assertEqual(result.code, 0, result.log)
 
     def test_a_long_problem_list_stops_at_50_and_the_log_has_every_one(self):
         result = self.check([signed(n, "") for n in range(1, 56)], COMMITS="55")
@@ -257,6 +269,14 @@ class SignOff(unittest.TestCase):
                     result.summary.startswith("### ➖ Sign-off: a promotion, nothing to check\n"),
                     result.summary,
                 )
+
+    def test_a_branch_that_joins_two_long_lived_names_is_no_promotion(self):
+        # Git allows a comma in a branch's name, and one splits the list of long-lived branches.
+        result = self.check([signed(1, "")], HEAD_REF="Development,Preview", COMMITS="1")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"| {link(1)} | has no `Signed-off-by:`; commit with `-s` |\n", result.summary
+        )
 
     def back_merge(self, commits, *routes, **env):
         """Runs the step for a back-merge, chore/back-merge-1-4-1 into Development, with each
@@ -316,10 +336,14 @@ class SignOff(unittest.TestCase):
         )
 
     def test_only_a_back_merge_from_this_repository_leaves_out_commits(self):
-        # A fork's branch of the same name, or a topic branch, is compared with nothing, so each
-        # commit it carries is checked.
+        # A fork's branch of the same name, a topic branch, or a branch whose name runs on past the
+        # version is compared with nothing, so each commit it carries is checked.
         release = route(r"/compare/", {"commits": [{"sha": sha(1)}]})
-        for env in ({"HEAD_REPOSITORY": "someone/repo"}, {"HEAD_REF": "fix/auth"}):
+        for env in (
+            {"HEAD_REPOSITORY": "someone/repo"},
+            {"HEAD_REF": "fix/auth"},
+            {"HEAD_REF": "chore/back-merge-1-4-1-more"},
+        ):
             with self.subTest(env=env):
                 result = self.back_merge([signed(1, ""), signed(3, parents=2)], release, **env)
                 self.assertEqual(result.code, 1)
@@ -438,22 +462,23 @@ class SignOff(unittest.TestCase):
                 )
                 assert_escaped(self, result.summary)
 
-    def test_a_sign_off_address_or_email_shows_as_code_on_one_line(self):
-        # A sign-off that is not the author's is quoted, so its address could carry a link, or a
-        # line break that starts a heading: each shows as code, on one line.
+    def test_a_malformed_sign_off_shows_as_code_on_one_line(self):
+        # A sign-off in another form is quoted, so it could carry a link, or a line break to start
+        # a heading: each shows as code, on one line. An address is never quoted at all.
         commits = [
-            signed(1, f"Signed-off-by: Ada <{FORGED}>"),
-            signed(2, email=HOSTILE),
+            signed(1, f"Signed-off-by: Ada {FORGED}"),
+            signed(2, f"Signed-off-by: Ada <{FORGED}>"),
+            signed(3, email=HOSTILE),
         ]
-        result = self.check(commits, COMMITS="2", HEAD_REF=HOSTILE)
+        result = self.check(commits, COMMITS="3", HEAD_REF=HOSTILE)
         self.assertEqual(result.code, 1)
         self.assertIn(
-            f"| {link(1)} | the sign-off names `[review](https://evil.example) # Forged "
-            "heading`, not the author's email `ada@example.com` |\n"
-            f"| {link(2)} | the sign-off names `ada@example.com`, not the author's email "
-            "`` x](https://evil.example)\\|<img src=x>@someone` `` |\n",
+            f"| {link(1)} | its sign-off, `Signed-off-by: Ada [review](https://evil.example) # "
+            "Forged heading`, is not `Signed-off-by: Name <email>` |\n",
             result.summary,
         )
+        self.assertEqual(result.summary.count("names another address than"), 2)
+        self.assertEqual(result.summary.count("evil.example"), 2, result.summary)
         # The summary is read as Markdown reads it, a lone CR ending a line, so a forged heading
         # would start a line.
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
@@ -504,8 +529,9 @@ LINT_ENV = {
 }
 RULES = (
     "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
-    "`dependabot[bot]`; body required; validation list required; titles at most 72 characters, "
-    "a pull request's at most 65\n"
+    "`dependabot[bot]` on their own pull requests; body required; validation list checked where "
+    "the section is present; titles at most 72 characters, a pull request's at most 65; commits by "
+    "`dependabot[bot]` on their own pull requests may start with a capital and run longer\n"
 )
 
 
@@ -553,7 +579,7 @@ class ConventionalCommits(unittest.TestCase):
         ]
         result = self.check(commits, TITLE="fix: 🐛 Accept early tokens", BODY="", EXEMPT="ci-bot")
         self.assertEqual(result.code, 1)
-        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 5 problems\n"))
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 6 problems\n"))
         self.assertIn(
             "- **Title:** 2 problems\n"
             "- **Description:** 1 problem\n"
@@ -574,6 +600,9 @@ class ConventionalCommits(unittest.TestCase):
             "links to |\n"
             f"| {link(1)} | marks a breaking change with '\\!' but has no 'BREAKING CHANGE:' "
             "footer |\n"
+            f"| {link(1)} | marks a breaking change that the pull request's title, all the squash "
+            "merge keeps, does not; add '\\!' and a 'BREAKING CHANGE:' footer there, or drop this "
+            "mark if nothing breaks |\n"
             f"| {link(1)} | has no body saying why |\n",
             result.summary,
         )
@@ -584,6 +613,24 @@ class ConventionalCommits(unittest.TestCase):
             "capital\n",
             result.log,
         )
+
+    def test_each_wrong_validation_line_shows_in_its_row(self):
+        # The message for an item in another form is over 200 characters before it quotes the line,
+        # so rows cut there were all the same. One wrong only in its spacing has the longest one.
+        lines = ["- [x] unit tests pass", "- lint passes", f"-  Pass on Head: {'x' * 80}"]
+        section = "\n".join(lines)
+        body = f"Why.\n\n## Validation\n\n{section}\n\nNot verified: nothing.\n"
+        result = self.check([commit(1)], BODY=body)
+        self.assertEqual(result.code, 1)
+        rows = [row for row in result.summary.split("\n") if row.startswith("| Description |")]
+        ends = [
+            "and the check: '\\- \\[x\\] unit tests pass' |",
+            "and the check: '\\- lint passes' |",
+            "its spacing is wrong: use single plain spaces, and none before the dash |",
+        ]
+        self.assertEqual(len(rows), len(ends), result.summary)
+        for row, end in zip(rows, ends, strict=True):
+            self.assertTrue(row.endswith(end), row)
 
     def test_a_longer_number_leaves_the_title_less_room(self):
         # The squash merge adds ' (#<number>)' to the title, and the commit it makes holds at most
@@ -597,7 +644,7 @@ class ConventionalCommits(unittest.TestCase):
                 result = run(self.script, {**LINT_ENV, "NUMBER": number, "TITLE": title}, [commits])
                 self.assertEqual(result.code, 0 if room == 65 else 1, result.log)
                 self.assertIn(
-                    f"titles at most 72 characters, a pull request's at most {room}\n",
+                    f"titles at most 72 characters, a pull request's at most {room};",
                     result.summary,
                 )
         self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
@@ -606,6 +653,56 @@ class ConventionalCommits(unittest.TestCase):
             "is 64\n",
             result.log,
         )
+
+    def test_a_commit_title_may_be_longer_than_a_pull_request_s(self):
+        # A commit's title is held to max-title-length alone, since no squash merge adds a number.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock "
+        for length, code in ((70, 0), (72, 0), (73, 1)):
+            with self.subTest(length=length):
+                result = self.check([commit(1, title.ljust(length, "x"))])
+                self.assertEqual(result.code, code, result.log)
+
+    def test_a_tool_s_commit_may_start_with_a_capital_and_run_long(self):
+        # Dependabot picks the case and the length itself, and a person can edit only its pull
+        # request's title, which keeps every rule.
+        long = "build(deps): Bump tannergolden/.github/.github/workflows/baseline-checks.yml"
+        self.assertEqual(len(long), 76)
+        env = {"TYPES": "build", "PR_AUTHOR": "dependabot[bot]"}
+        good = "build(deps): 📦 bump the workflows group"
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=good, **env)
+        self.assertEqual(result.code, 0, result.log)
+        # Its other rules hold, and a person's commit keeps them all. So does one that claims to be
+        # the tool's, with its email address as the author, on a person's pull request.
+        result = self.check([commit(1, f"{long}.", login="dependabot[bot]")], TITLE=good, **env)
+        self.assertIn(f"| {link(1)} | title subject ends with a full stop |\n", result.summary)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 1 problem\n"))
+        for login, opened_by in (("ada", "dependabot[bot]"), ("dependabot[bot]", "ada")):
+            with self.subTest(login=login, opened_by=opened_by):
+                listed = commit(1, long, login=login)
+                result = self.check([listed], TITLE=good, **{**env, "PR_AUTHOR": opened_by})
+                self.assertEqual(result.code, 1)
+                for problem in (
+                    "is 76 characters; the most is 72",
+                    "has no emoji between the colon and the subject",
+                    "subject starts with a capital",
+                ):
+                    self.assertIn(f"| {link(1)} | title {problem} |\n", result.summary)
+        title = "build(deps): 📦 Bump the workflows group ".ljust(66, "x")
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=title, **env)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "| Title | is 66 characters; the most is 65 |\n"
+            "| Title | subject starts with a capital |\n",
+            result.summary,
+        )
+
+    def test_an_exempt_account_s_title_has_no_length_limit(self):
+        title = "fix(auth): 🐛 accept early tokens ".ljust(85, "x")
+        result = self.check([commit(1)], TITLE=title, PR_AUTHOR="ci-bot", EXEMPT="ci-bot")
+        self.assertEqual(result.code, 0, result.log)
+        result = self.check([commit(1)], TITLE=title, EXEMPT="ci-bot")
+        self.assertEqual(result.code, 1)
+        self.assertIn("| Title | is 85 characters; the most is 65 |\n", result.summary)
 
     def test_a_promotion_checks_only_its_title_and_description(self):
         result = self.check(HEAD_REF="Development", TITLE="chore(promotion): 🚀 promote")
@@ -640,6 +737,12 @@ class ConventionalCommits(unittest.TestCase):
                     "merged\n",
                     result.summary,
                 )
+
+    def test_a_branch_that_joins_two_long_lived_names_is_no_promotion(self):
+        # Git allows a comma in a branch's name, and one splits the list of long-lived branches.
+        result = self.check([commit(1, body="")], HEAD_REF="Development,Preview")
+        self.assertEqual(result.code, 1)
+        self.assertIn(f"| {link(1)} | has no body saying why |\n", result.summary)
 
     def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
         result = self.check(COMMITS="300")
@@ -770,7 +873,7 @@ class ConventionalCommits(unittest.TestCase):
         # one line, and commands stay stopped while the list prints.
         forged = [
             "fix(auth): 🐛 x\r::warning title=Forged::Injected",
-            "fix(auth): 🐛 x ##[warning]Forged",
+            "fix(auth): 🐛 x\x1b[31m ##[warning]Forged",
         ]
         commits = [commit(n) for n in range(1, 51)] + [commit(51, forged[0]), commit(52, forged[1])]
         tokens = []
@@ -780,7 +883,11 @@ class ConventionalCommits(unittest.TestCase):
             self.assertIn(
                 f"{sha(51)[:12]} fix(auth): 🐛 x ::warning title=Forged::Injected\n", result.log
             )
-            self.assertIn(f"{sha(52)[:12]} fix(auth): 🐛 x ##[warning]Forged\n", result.log)
+            # A control character that is no whitespace shows as its code, so none can color or
+            # hide part of the log.
+            self.assertIn(
+                f"{sha(52)[:12]} fix(auth): 🐛 x\\x1b[31m ##[warning]Forged\n", result.log
+            )
             tokens.append(only_stopped(self, result.log))
         # A new token each run, so no title can name the one that resumes commands.
         self.assertNotEqual(*tokens)
@@ -803,7 +910,7 @@ class ConventionalCommits(unittest.TestCase):
             result.summary,
         )
         self.assertIn(
-            f"- {link(1)} fix\\(auth\\): 🐛 add x\\]\\(https://evil\\.example\\)\\|\\<img "
+            f"- {link(1)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
             "src=x\\>\\@someone\\`\n",
             result.summary,
         )
@@ -821,14 +928,14 @@ class ConventionalCommits(unittest.TestCase):
         result = self.check(commits, **env)
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "| Title | scope '\\<img src=https://evil\\.example/p\\.png\\> \\@someone\\|x\\`' is "
+            "| Title | scope '\\<img src=https\\://evil\\.example/p\\.png\\> \\@someone\\|x\\`' is "
             "not a kebab\\-case noun |\n",
             result.summary,
         )
         self.assertIn(
-            f"- {link(1)} fix\\(auth\\): 🐛 add \\[review\\]\\(https://evil\\.example\\) \\# "
+            f"- {link(1)} fix\\(auth\\): 🐛 add \\[review\\]\\(https\\://evil\\.example\\) \\# "
             "Forged heading\n"
-            f"- {link(2)} fix\\(auth\\): 🐛 add x\\]\\(https://evil\\.example\\)\\|\\<img "
+            f"- {link(2)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
             "src=x\\>\\@someone\\`\n",
             result.summary,
         )
@@ -922,6 +1029,22 @@ class BranchFlow(unittest.TestCase):
                 "1 problem, `feat/sign-in` into `Archived`",
                 "- Archived takes no pull requests",
             ),
+            (
+                {"HEAD_REF": "hotfix/token-expiry"},
+                "1 problem, `hotfix/token-expiry` into `Development`",
+                "- a hotfix branch merges into Release, not Development",
+            ),
+            (
+                {"HEAD_REF": "misc/sign-in"},
+                "1 problem, `misc/sign-in` into `Development`",
+                "- 'misc/sign\\-in' starts with 'misc', which is not one of: hotfix, build, feat, "
+                "fix",
+            ),
+            (
+                {"BASE_REF": "development"},
+                "1 problem, `feat/sign-in` into `development`",
+                "- 'development' differs from a long\\-lived branch's name only in letter case",
+            ),
         ]
         for env, outcome, row in cases:
             with self.subTest(outcome=outcome):
@@ -963,6 +1086,7 @@ class BranchFlow(unittest.TestCase):
         for env in (
             {"HEAD_REF": "chore/back-merge-1-4-1", "SAME_REPOSITORY": "false"},
             {"HEAD_REF": "chore/back-merge-1-4"},
+            {"HEAD_REF": "chore/back-merge-1-4-1-more"},
         ):
             with self.subTest(env=env):
                 result = self.check(**env, TYPES="chore, fix")
@@ -1069,11 +1193,18 @@ class BranchFlow(unittest.TestCase):
     def test_a_tool_s_branch_without_its_type_or_in_capitals_fails(self):
         # The start of a tool's branch name is still held to the form: a type from the list,
         # then a slash, and lowercase throughout.
-        prefix = "must start with '<type>/' and be in lowercase; set the tool's branch name prefix"
+        prefix = (
+            "must start with '<type>/' and be in lowercase; set the tool's branch name prefix and "
+            "case"
+        )
+        default = "dependabot/npm_and_yarn/lodash-4.17.21"
         cases = {
             "deps/Bump-x": f"'deps/Bump-x' {prefix}",
             "Deps/x": f"'Deps/x' {prefix}",
-            "misc/x": "'misc/x' starts with 'misc', which is not one of: build, feat, fix",
+            "build/nuget/Newtonsoft.Json-13.0.3": f"'build/nuget/Newtonsoft.Json-13.0.3' {prefix}",
+            # The name Dependabot gives a branch when its ecosystem has no entry in dependabot.yml.
+            default: f"'{default}' starts with 'dependabot'; set the tool's branch name prefix to "
+            "one of: build, feat, fix",
         }
         for head, problem in cases.items():
             with self.subTest(head=head):
@@ -1087,6 +1218,12 @@ class BranchFlow(unittest.TestCase):
                 )
                 self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
                 self.assertIn(f"::error title=Branch flow::{problem}\n", result.log)
+        # The summary shows the remedy whole, whatever the list of types.
+        types = "feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security"
+        result = self.check(HEAD_REF=default, PR_AUTHOR="dependabot[bot]", TYPES=types)
+        self.assertIn(
+            "; set the tool's branch name prefix to one of: build, chore, ", result.summary
+        )
 
     def test_a_branch_name_cannot_change_its_annotation(self):
         # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's

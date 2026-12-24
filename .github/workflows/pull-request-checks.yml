@@ -51,14 +51,18 @@ on:
         default: true
       emoji-exempt-authors:
         description: >-
-          Comma-separated logins whose commits may leave out the emoji, because their tool has no
-          setting for it. Their pull request titles still need one, since the squash merge makes
-          that title the commit. Empty for none.
+          Comma-separated logins whose commits, on their own pull requests, may leave out the emoji,
+          start the subject with a capital and run past max-title-length, because their tool cannot
+          choose an emoji for each title, nor its first word's case or its length. Their pull
+          request titles keep every rule, since the squash merge makes that title the commit. Empty
+          for none.
         type: string
         required: false
         default: dependabot[bot]
       max-title-length:
-        description: The longest a commit title may be, in characters, type, scope and emoji included.
+        description: >-
+          The longest a commit title may be, in characters, type, scope and emoji included: 1 or
+          more. To lift the limit, set a number no title reaches.
         type: number
         required: false
         default: 72
@@ -67,6 +71,7 @@ on:
           The longest a pull request title may be. The squash merge adds ' (#<number>)', so the
           title is also held to max-title-length less that suffix, whichever is lower: with the
           defaults, 65 characters up to pull request 999, and one fewer for each digit past three.
+          Both are 1 or more. To lift the limit, set both to a number no title reaches.
         type: number
         required: false
         default: 65
@@ -86,9 +91,8 @@ on:
       conventional-commits-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
-          longer. Empty, the default, leaves out none: bots follow the same rules as people, and
-          Dependabot's settings give it Conventional Commits titles. Their titles' form is still
-          checked.
+          longer. Empty, the default, leaves out none: bots follow the same rules as people, but
+          for what emoji-exempt-authors lets their commits do. Their titles' form is still checked.
         type: string
         required: false
         default: ''
@@ -155,8 +159,9 @@ jobs:
             done
           }
           # Branch names hold no whitespace, so the list is matched with every space and line break
-          # removed. A fork's branch of the same name is not a promotion.
-          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+          # removed. A fork's branch of the same name is not a promotion, nor is a branch with a comma
+          # in its name, such as Development,Preview, which would match two of the list side by side.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" != *,* ]] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
             echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
             UNREAD=promotion
           # The API lists at most 250 commits of a pull request.
@@ -265,6 +270,16 @@ jobs:
 
           sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
           co_author = re.compile(r"^Co-authored-by: ", re.IGNORECASE)
+          # An email address, or a word close to one, with an @ too many. It is tried only where a word
+          # starts, so a long word is read once.
+          address = re.compile(r"(?<![^\s<>@])[^\s<>@]+@+[^\s<>]+")
+
+          def quoted(line):
+              """LINE of a commit's message for an error, cut to 200 characters, with each email address in
+              it shown as …@…: the log and the summary are as public as the repository, and stay after
+              the commit is mended."""
+              return address.sub("…@…", line)[:200]
+
           problems = []
           # The summary's rows: each problem's commit, and the problem with its text escaped.
           rows = []
@@ -294,8 +309,8 @@ jobs:
                   anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
                   # A sign-off where it belongs but in the wrong form, such as one without its <email>.
                   if last.startswith("Signed-off-by:"):
-                      problems.append(f"{where}: its sign-off, '{last[:200]}', is not 'Signed-off-by: Name <email>'")
-                      rows.append((c["sha"], f"its sign-off, {code(last[:200])}, is not `Signed-off-by: Name <email>`"))
+                      problems.append(f"{where}: its sign-off, '{quoted(last)}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(quoted(last))}, is not `Signed-off-by: Name <email>`"))
                   elif anywhere:
                       # The first line after the last sign-off that is not a co-author's: the one to
                       # move above it, or to remove if it links an agent's session. A sign-off on the
@@ -306,7 +321,7 @@ jobs:
                       if after == "":
                           said = shown = ": a blank line follows it"
                       elif after is not None:
-                          said, shown = f": '{after[:200]}' follows it", f": {code(after[:200])} follows it"
+                          said, shown = f": '{quoted(after)}' follows it", f": {code(quoted(after))} follows it"
                       problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors{said}")
                       rows.append((c["sha"], f"its `Signed-off-by:` is not at the end, beside the co-authors{shown}"))
                   # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
@@ -317,10 +332,12 @@ jobs:
                       problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
                       rows.append((c["sha"], "has no `Signed-off-by:`; commit with `-s`"))
               elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
-                  problems.append(f"{where}: the sign-off names {m.group(1)}, not the author's email {c['email']}")
+                  # Neither address is printed, since either may be private. The command shows both.
+                  compare = f"git log -1 --format='%ae%n%b' {c['sha'][:12]}"
+                  problems.append(f"{where}: the sign-off names another address than the commit's author email; compare them with {compare}")
                   bot = c["login"] in bot_emails
-                  also = f" or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
-                  rows.append((c["sha"], f"the sign-off names {code(m.group(1)[:200])}, not the author's email {code(c['email'][:200])}{also}"))
+                  also = f", or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
+                  rows.append((c["sha"], f"the sign-off names another address than the commit's author email{also}; compare them with {code(compare)}"))
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
@@ -422,8 +439,9 @@ jobs:
             done
           }
           # Branch names hold no whitespace, so the list is matched with every space and line break
-          # removed. A fork's branch of the same name is not a promotion: its commits are checked.
-          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
+          # removed. A fork's branch of the same name, or one with a comma in its name, as in Sign-off,
+          # is not a promotion: its commits are checked.
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ "$HEAD_REF" == *,* ]] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
             # The API lists at most 250 commits of a pull request.
             if [ "$COMMITS" -gt 250 ]; then
               echo "::error title=Conventional commits::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
@@ -479,6 +497,10 @@ jobs:
           scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
           # Conventional Commits (the standard): 'BREAKING CHANGE' is the one key with a space.
           trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
+          # A line close to that footer: its text on the next line or after two spaces, a list mark, bold,
+          # the plural, or the whole line in code marks. The key alone in code marks only names the footer.
+          near_footer = re.compile(r"^ {0,3}(?:[-*+] )?(?:(?:\*\*|__)?BREAKING[ -]CHANGES?(?:\*\*|__)?(?:[ \t]*:.*|[ \t]*$)"
+                                   r"|`BREAKING[ -]CHANGES?: [^`\s].*)", re.M)
           problems = []
           # The summary's rows: where each problem is (Title, Description or a commit) and the
           # problem with its text escaped.
@@ -492,8 +514,9 @@ jobs:
               return f"{fence}{pad}{value}{pad}{fence}"
 
           def text(value):
-              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+              the colon of a web address, which GitHub would make a link."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def plural(count, word):
               return f"{count} {word if count == 1 else word + 's'}"
@@ -502,15 +525,16 @@ jobs:
               return f"[`{sha[:12]}`]({server}/{repo}/pull/{number}/commits/{sha})"
 
           def logged(heading, entries):
-              """Untrusted text for the log, one entry a line with its whitespace collapsed. The
-              runner reads a CR or LF as the start of a new line, a line that starts with :: as a
-              workflow command, and ##[ anywhere in a line too, so commands stay stopped while the
-              entries print, under a random token no entry can hold."""
+              """Untrusted text for the log, one entry a line with its whitespace collapsed and any
+              other control character shown as its code. The runner reads a CR or LF as the start of
+              a new line, a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
               token = secrets.token_hex(16)
               print(heading)
               print(f"::stop-commands::{token}")
               for entry in entries:
-                  print(" ".join(str(entry).split()))
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", " ".join(str(entry).split())))
               print(f"::{token}::")
 
           def summary(icon, outcome, lead, facts=(), checked=(), warnings=()):
@@ -541,9 +565,10 @@ jobs:
 
           def problem(where, place, item, shown=None):
               """A problem: plain in the log as WHERE: ITEM, and in the summary's row at PLACE as
-              SHOWN, or else ITEM, escaped."""
+              SHOWN, or else ITEM, escaped. A problem that quotes a line does so after its own words,
+              which can pass 200 characters, so a row is cut at 400."""
               problems.append(f"{where}: {item}")
-              rows.append((place, text((shown or item)[:200])))
+              rows.append((place, text((shown or item)[:400])))
 
           # The code points Unicode 18.0 marks Emoji or Extended_Pictographic (emoji-data.txt),
           # first to last. Extended_Pictographic takes in the code points Unicode keeps for emoji to
@@ -605,7 +630,9 @@ jobs:
                       i += 1
               return count
 
-          def check_title(title, limit, emoji=True):
+          def check_title(title, limit, tool=False):
+              # A TOOL's own commit may leave out the emoji and start with a capital, since the tool
+              # cannot choose either for each title.
               found = []
               if limit and len(title) > limit:
                   found.append(f"is {len(title)} characters; the most is {limit}")
@@ -626,14 +653,14 @@ jobs:
               count = emoji_count(words[0])
               if count:
                   subject = words[1] if len(words) == 2 else ""
-              if require_emoji and emoji and count > 1:
+              if require_emoji and not tool and count > 1:
                   found.append(f"has {count} emoji between the colon and the subject, not one")
-              elif require_emoji and emoji and not count:
+              elif require_emoji and not tool and not count:
                   found.append("has no emoji between the colon and the subject")
               if not subject.strip():
                   found.append("has no subject")
               else:
-                  if subject[0].isupper():
+                  if subject[0].isupper() and not tool:
                       found.append("subject starts with a capital")
                   if subject.rstrip().endswith("."):
                       found.append("subject ends with a full stop")
@@ -666,9 +693,15 @@ jobs:
               else:
                   # A description is free-form until the squash merge, so its footer is matched loosely.
                   marked = [0] if re.search(r"^BREAKING CHANGE: \S", body, re.M) else []
-              if m.group("bang") and not marked:
+              # Git reads no trailer in 'BREAKING CHANGE', whose key holds a space, so its -s and --signoff
+              # put a blank line between that footer and the sign-off they add.
+              misplaced = strict and not marked and re.search(r"^BREAKING CHANGE: \S", body, re.M)
+              if misplaced:
+                  found.append("the 'BREAKING CHANGE:' footer is not in the last paragraph; put it right above the "
+                               "other trailers, with no blank line between them")
+              elif m.group("bang") and not marked:
                   found.append("marks a breaking change with '!' but has no 'BREAKING CHANGE:' footer")
-              if marked and not m.group("bang"):
+              if (marked or misplaced) and not m.group("bang"):
                   found.append("has a 'BREAKING CHANGE:' footer but no '!' before the colon")
               if strict and marked and marked[0] != 0:
                   found.append("the 'BREAKING CHANGE:' footer is not the first footer")
@@ -826,8 +859,8 @@ jobs:
           # the commits it ran on and the check, in that order, so the check's own words can never
           # be taken for the commits, then a closing 'Not verified:' line.
           item_form = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
-                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.+)$")
-          # An item with nothing after its colon, named as such rather than as no item at all.
+                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.*\S.*)$")
+          # An item with nothing but spaces after its colon, named as such rather than as no item at all.
           bare_item = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
                                  r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?:\s*$")
           # A top-level list item: an indent of two or more puts a line under the item above it.
@@ -854,9 +887,12 @@ jobs:
                               f"such as '- {bare.group(1)}: Prose lint, it needs a live token': {shown}"]
                   if bare:
                       return [f"a Validation item names no check after ': '; name it, with any detail after it: {shown}"]
+                  # The line is quoted with its spaces collapsed, so one wrong only in those looks right.
+                  spacing = ("; its spacing is wrong: use single plain spaces, and none before the dash"
+                             if item_form.match(" ".join(line.split())) else "")
                   return ["a Validation item does not read '- <result> on <commits>: <check>'; start it with Pass, Fail, "
                           "Fixed, Pending, Skipped or Not run, then ' on ' and each commit ID in backticks, comma-separated, "
-                          f"or 'on Head', then ': ' and the check: {shown}"]
+                          f"or 'on Head', then ': ' and the check: {shown}{spacing}"]
               result, ran_on = m.group(1), m.group(2)
               if result in ("Pass", "Fail", "Fixed") and not ran_on:
                   return [f"a Validation item says {result} but not where it ran; write '{result} on `<commit>`:' or "
@@ -923,8 +959,21 @@ jobs:
           found, m = check_title(title, None if pr_exempt else pr_length)
           for item in found:
               problem("Pull request", "Title", f"title {item}", item)
-          for item in check_breaking(m, description_text(body), strict=False):
+          # The squash merge keeps only this title, so a break it does not mark is lost.
+          unmarked = bool(m) and not m.group("bang")
+          shown = description_text(body)
+          for item in check_breaking(m, shown, strict=False):
               problem("Pull request", "Description", item)
+          # A line close to the footer that nothing reads as one would let a break pass unseen. A bot's
+          # description quotes other projects' notes, and a promotion's version comes from the pull
+          # requests it carries, so neither is held to this.
+          near = near_footer.search(shown)
+          if (near and not re.search(r"^BREAKING[ -]CHANGE: \S", shown, re.M)
+                  and unread != "promotion" and not os.environ["PR_AUTHOR"].endswith("[bot]")):
+              problem("Pull request", "Description",
+                      "has a breaking-change line that nothing reads as a footer; write it as one plain line, 'BREAKING CHANGE: "
+                      "<what breaks, and what to do>', with one space after the colon, or reword it if nothing breaks: "
+                      f"{quoted(near.group(0))}")
           # Empty as GitHub shows it: a description of only HTML comments shows nothing.
           if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
@@ -951,11 +1000,18 @@ jobs:
               message = c["message"].replace("\r\n", "\n")
               ctitle, _, cbody = message.partition("\n")
               checked.append((c["sha"], ctitle))
-              found, m = check_title(ctitle, max_length, emoji=c["login"] not in emoji_exempt)
+              # GitHub takes a commit's login from its author email, which anyone can set, so a tool's
+              # commit counts as its own only on a pull request that the tool opened.
+              tool = c["login"] in emoji_exempt and os.environ["PR_AUTHOR"] in emoji_exempt
+              found, m = check_title(ctitle, None if tool else max_length, tool)
               for item in found:
                   problem(where, commit(c["sha"]), f"title {item}")
               for item in check_breaking(m, cbody, strict=True):
                   problem(where, commit(c["sha"]), item)
+              if unmarked and m and m.group("bang"):
+                  problem(where, commit(c["sha"]),
+                          "marks a breaking change that the pull request's title, all the squash merge keeps, does not; add '!' "
+                          "and a 'BREAKING CHANGE:' footer there, or drop this mark if nothing breaks")
               paragraphs, _ = footer_block(cbody)
               if require_body and not paragraphs:
                   problem(where, commit(c["sha"]), "has no body saying why")
@@ -971,13 +1027,16 @@ jobs:
                   [f"{exempted} by exempt accounts"] if exempted else [])
               scope = f"{len(checked)} of {listed}" + (f"; left out: {' and '.join(left)}" if left else "")
           emoji = "required" if require_emoji else "optional"
+          tools = f"commits by {', '.join(code(a) for a in sorted(emoji_exempt))} on their own pull requests"
           if require_emoji and emoji_exempt:
-              emoji += f", not in commits by {', '.join(code(a) for a in sorted(emoji_exempt))}"
+              emoji += f", not in {tools}"
           rules = ["types " + ", ".join(code(t) for t in sorted(types)),
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
-                   f"validation list {'required' if require_validation else 'off'}",
+                   f"validation list {'checked where the section is present' if require_validation else 'off'}",
                    f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
+          if emoji_exempt:
+              rules.append(f"{tools} may start with a capital and run longer")
           exempt_shown = ", ".join(code(a) for a in sorted(exempt))
           facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
                    f"- **Description:** {plural(description_problems, 'problem') if description_problems else 'passes'}",
@@ -1052,8 +1111,9 @@ jobs:
               return f"{fence}{pad}{value}{pad}{fence}"
 
           def text(value):
-              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
-              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&])", r"\\\1", " ".join(str(value).split()))
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+              the colon of a web address, which GitHub would make a link."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
 
           def into(name):
               """Where a topic branch goes, each named once, with the default branch's name shown by
@@ -1096,9 +1156,10 @@ jobs:
               if os.environ["PR_AUTHOR"] in tools:
                   m = re.match(r"^(?P<type>[a-z]+)/", head)
                   if not m or head != head.lower():
-                      problems.append(f"'{head}' must start with '<type>/' and be in lowercase; set the tool's branch name prefix")
+                      problems.append(f"'{head}' must start with '<type>/' and be in lowercase; set the tool's branch name prefix and case")
                   elif m.group("type") not in types:
-                      problems.append(f"'{head}' starts with '{m.group('type')}', which is not one of: {', '.join(sorted(types))}")
+                      # The remedy comes before the list, since the summary cuts a problem at 200 characters.
+                      problems.append(f"'{head}' starts with '{m.group('type')}'; set the tool's branch name prefix to one of: {', '.join(sorted(types))}")
               else:
                   m = topic.match(head)
                   if not m:

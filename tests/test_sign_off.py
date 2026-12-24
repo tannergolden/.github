@@ -88,6 +88,10 @@ class SignOffPlace(unittest.TestCase):
                 message(SIGN_OFF, "", CO_AUTHOR),
                 "a blank line",
             ),
+            "a footer below the last of two sign-offs": (
+                message(SIGN_OFF, "Refs: #2", SIGN_OFF, "Closes: #1"),
+                "'Closes: #1'",
+            ),
         }
         for case, (text, quoted) in cases.items():
             with self.subTest(case):
@@ -107,21 +111,63 @@ class SignOffPlace(unittest.TestCase):
     def test_a_sign_off_above_a_co_author_still_names_the_author(self):
         done = self.check(message(SIGN_OFF, CO_AUTHOR), email="someone@example.com")
         self.assertEqual(done.code, 1, done.log)
-        self.assertIn("not the author's email someone@example.com", done.log)
+        self.assertIn("names another address than the commit's author email", done.log)
+
+    def test_no_email_address_reaches_the_log_or_the_summary(self):
+        # Both are as public as the repository, and stay once the commit is mended, so a private
+        # address in a sign-off, an author or another trailer is never copied there.
+        private = "ada.private@home.example"
+        command = "git log -1 --format='%ae%n%b' aaaaaaaaaaaa"
+        cases = {
+            "the author's": (message(SIGN_OFF), private, command),
+            "the sign-off's": (message(f"Signed-off-by: Ada <{private}>"), "a@b.example", command),
+            "a sign-off's in another form": (
+                message(f"Signed-off-by: Ada {private}"),
+                "ada@example.com",
+                "'Signed-off-by: Ada …@…', is not",
+            ),
+            "a sign-off's with an @ doubled": (
+                message("Signed-off-by: Ada ada@@private.example"),
+                "ada@example.com",
+                "'Signed-off-by: Ada …@…', is not",
+            ),
+            "a sign-off's with a second @": (
+                message("Signed-off-by: Ada <ada@home@private.example>"),
+                "a@b.example",
+                command,
+            ),
+            "one with a second @ below it": (
+                message(SIGN_OFF, "Reviewed-by: Bo <bo@home@private.example>"),
+                "ada@example.com",
+                "<…@…>' follows it",
+            ),
+            "another person's below it": (
+                # Cut at 200 characters before the address is taken out, it would end in part of it.
+                message(SIGN_OFF, f"Reviewed-by: {'Bo ' * 58}<{private}>"),
+                "ada@example.com",
+                "<…@…>' follows it",
+            ),
+        }
+        for case, (text, email, said) in cases.items():
+            with self.subTest(case):
+                done = self.check(text, email=email)
+                self.assertEqual(done.code, 1, done.log)
+                self.assertIn(said, done.log.replace("%25", "%"))
+                for printed in (done.log, done.summary):
+                    self.assertNotIn("private", printed)
+                    self.assertNotIn("ada@example.com", printed)
 
     def test_commit_text_cannot_start_a_workflow_command(self):
         # The runner ends a command at a carriage return as at a line feed, and its message
         # turns %0A back into a line feed.
-        sign_off = "Signed-off-by: Ada <x\r::warning title=Forged::cr%0A>"
-        done = self.check(message(sign_off), email="ada@example.com\n::notice::lf")
+        done = self.check(message(SIGN_OFF, "Refs: x\r::warning title=Forged::cr%0A"))
         self.assertEqual(done.code, 1, done.log)
         commands = [line for line in done.log.splitlines() if line.startswith("::")]
         self.assertEqual(
             commands,
             [
-                "::error title=Sign-off::Commit aaaaaaaaaaaa: the sign-off names "
-                "x%0D::warning title=Forged::cr%250A, not the author's email "
-                "ada@example.com%0A::notice::lf"
+                "::error title=Sign-off::Commit aaaaaaaaaaaa: 'Signed-off-by:' is not at the end, "
+                "beside the co-authors: 'Refs: x%0D::warning title=Forged::cr%250A' follows it"
             ],
         )
 
