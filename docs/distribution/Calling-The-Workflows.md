@@ -87,11 +87,24 @@ Then copy each caller from this repository's caller of the same name:
    skipped check that no ruleset requires.
 6. **Leave out** `dependency-review` in a private repository, as
    [Dependency Review](Dependency-Review.md) explains. Its file holds only that job, so nothing else
-   goes with it.
-7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private
-   repository, whose runs draw on the account's Actions minutes, name one day of the week, such as
-   `41 12 * * 1` for Mondays, as [What A Caller Holds][holds] allows. A weekly cron delays what the
-   caller's jobs do:
+   goes with it. Put it back on every long-lived branch before the repository goes public, as
+   [Going Public][going-public] sets out, since no run says it is missing. A template that public
+   repositories are made from keeps it.
+7. **Choose** how often the ⏰ Schedule caller runs. Keep its daily cron, or in a private repository,
+   name one day of the week, such as `41 12 * * 1` for Mondays, as [What A Caller Holds][holds]
+   allows.
+
+   A private repository's runs draw on the account's Actions minutes, and GitHub bills each job at
+   least one whole minute. So a pull request costs it about 13 minutes when it opens, and 12 for
+   each later push or edit. Each push to a long-lived branch costs 7, and each scheduled run 11. A
+   daily cron alone comes to about 335 minutes a month, and a weekly one to about 48.
+
+   All the account's private repositories share one monthly allowance, which GitHub's page _GitHub
+   Actions billing_ gives, so prefer the weekly cron where there are several. Once it is used up,
+   GitHub bills for more or starts none of their jobs. The payment method and budgets under the
+   account's **Settings > Billing & Licensing** decide which.
+
+   A weekly cron delays what the caller's jobs do:
    - **The monthly summary** in Discussions still posts, since a weekly run always falls in a
      month's first seven days. If that run fails, or GitHub drops it, run the caller by hand by the
      7th, in UTC, or the month before gets no summary.
@@ -102,6 +115,7 @@ Then copy each caller from this repository's caller of the same name:
      much later. A pull request from Dependabot is still labeled at once.
    - **The full-history secret scan and Workflow lint's online audits run weekly.** Only this
      caller turns on `zizmor-online`, so no other run makes those audits.
+
 8. **List** the repository's own long-lived branches under the 📤 Push caller's `branches:`, as this
    repository's caller lists its own. Where they differ from the default,
    `Experimental, Development, Preview, Release`, pass the same list as `long-lived-branches` to
@@ -348,6 +362,7 @@ request that adds the callers, or before it:
 [required-checks]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-required-checks
 [dm-actions]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Dependency-Management.md#github-actions
 [root-files]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#-what-every-repository-holds
+[going-public]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md#going-public
 [license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
 
 ---
