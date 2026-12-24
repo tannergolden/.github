@@ -22,6 +22,7 @@ import html
 import itertools
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -511,6 +512,7 @@ class Repository:
         self.changes, self.notes, self.errors = [], [], []
         self.workflows = None  # the default branch's workflows, once read
         self.workflows_read = False
+        self.composites = []  # the repository's own actions its workflows use, read with them
         self.reported = []  # a pattern for each check a job reports where GitHub counts it
         # The names the run gives checks, for removing those no job reports: each job that calls a
         # shared workflow the run reads, and each shared job a ruleset requires.
@@ -585,7 +587,8 @@ class Repository:
         cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
         to list the folder or to fetch or parse a file in it, is one error, and what the workflows
         decide stays as it is, since the files read so far can leave out an outside action, a check
-        or a CodeQL workflow that the rest hold."""
+        or a CodeQL workflow that the rest hold. The composite actions they use are read with them,
+        and a failure there counts the same."""
         if self.workflows_read:
             return self.workflows
         self.workflows_read = True
@@ -622,8 +625,53 @@ class Repository:
                     return None
                 if isinstance(parsed, dict):
                     found.append((item["path"], parsed))
-        self.workflows = found
+        composites = self.own_actions([wf for _, wf in found], ref, unread)
+        if composites is None:
+            return None
+        self.workflows, self.composites = found, composites
         return self.workflows
+
+    def own_actions(self, workflows, ref, unread):
+        """The composite actions the repository holds that its WORKFLOWS use, at any depth, as
+        (path, what it runs).
+        GitHub checks what one calls against the allowed actions too. A 404 is a folder a run makes
+        or checks out, so it is skipped. Any other failure is one error, and None."""
+        found, seen = [], set()
+        waiting = [uses for wf in workflows for job in jobs_of(wf) for uses in uses_of(job)]
+        while waiting:
+            uses = waiting.pop(0)
+            # A path to a file is a workflow the job calls, whose own steps are read with it.
+            folder = posixpath.normpath(uses[2:].strip("/") or ".")
+            here = uses.startswith(("./", "$/")) and not folder.startswith("..")
+            if not here or folder in seen or folder.endswith((".yml", ".yaml")):
+                continue
+            seen.add(folder)
+            for name in ("action.yml", "action.yaml"):
+                file = posixpath.join(folder, name).removeprefix("./")
+                path = f"{self.path}/contents/{urllib.parse.quote(file)}?ref={ref}"
+                # A private repository's files are its own, so its error names none.
+                action = file if self.public else "an action of its own"
+                try:
+                    parsed = read_yaml(self.api, path)
+                except RuntimeError as error:
+                    if str(error).startswith("404 "):
+                        continue
+                    self.error(
+                        f"could not read {action} on the default branch, {unread}: "
+                        f"{self.redact(str(error))}"
+                    )
+                    return None
+                except ValueError as error:
+                    # yq's error can quote the file, so a private repository's leaves it out.
+                    detail = f": {error}" if self.public else ""
+                    self.error(f"could not read {action} on the default branch, {unread}{detail}")
+                    return None
+                runs = parsed.get("runs") if isinstance(parsed, dict) else None
+                if isinstance(runs, dict):
+                    found.append((file, runs))
+                    waiting += uses_of(runs)
+                break
+        return found
 
     # -- each area -------------------------------------------------------------------------------
 
@@ -950,6 +998,7 @@ class Repository:
         # list leaves out, and the list names those the default branch's workflows use. So while
         # the workflows cannot be read, neither call is made.
         if self.default_branch_workflows() is not None:
+            narrowed = False
             if any(perms.get(k) != v for k, v in want.items()):
                 turn_on = "" if self.actions_on else "turn Actions on, and "
                 # From there, a list of selected actions allows more, not less.
@@ -962,7 +1011,18 @@ class Repository:
                     want,
                 ):
                     self.actions_on = True
-            self.selected_actions(perms.get("allowed_actions") == "selected")
+                    narrowed = APPLY and perms.get("allowed_actions") != "selected"
+            listed = False
+            try:
+                listed = self.selected_actions(perms.get("allowed_actions") == "selected")
+            finally:
+                # The list can only follow the policy, so a failure between the two blocks every
+                # outside action the workflows use, until a run sets the list.
+                if narrowed and not listed:
+                    self.error(
+                        "now allows selected actions only, but the list of them was not set, so "
+                        "its workflows' outside actions are blocked: run Apply the settings again"
+                    )
         status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
         want = {
             "default_workflow_permissions": "read",
@@ -1028,25 +1088,28 @@ class Repository:
             )
             return
         patterns = set(have.get("patterns_allowed") or [])
-        wanted = {f"{OWNER}/*"}
+        wanted, images = {f"{OWNER}/*"}, []
         # Every outside action and reusable workflow the default branch already runs was chosen in
-        # review: name each one.
-        for _, wf in self.default_branch_workflows():
-            for job in (wf.get("jobs") or {}).values():
-                if not isinstance(job, dict):
-                    continue
-                steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
-                # A reusable workflow is listed by its file, OWNER/REPOSITORY/PATH/FILENAME@ref, and
-                # an action by OWNER/REPOSITORY@ref.
-                called = [(str(job.get("uses") or ""), True)]
-                called += [(str(s.get("uses") or ""), False) for s in steps]
-                for uses, workflow in called:
-                    action = uses.split("@", 1)[0]
-                    if "@" in uses and not uses.startswith(("./", "docker://")):
-                        owner = action.split("/", 1)[0].lower()
-                        if owner not in ("actions", "github", OWNER.lower()):
-                            name = action if workflow else "/".join(action.split("/")[:2])
-                            wanted.add(name + "@*")
+        # review: name each one, by its whole path, which GitHub compares.
+        workflows = self.default_branch_workflows()
+        used = [(path, [u for job in jobs_of(wf) for u in uses_of(job)]) for path, wf in workflows]
+        used += [(path, uses_of(runs)) for path, runs in self.composites]
+        called = []
+        for path, uses in used:
+            if any(u.startswith("docker://") for u in uses):
+                images.append(path)
+            called += uses
+        for uses in called:
+            action = uses.split("@", 1)[0]
+            if "@" in uses and not uses.startswith(("./", "$/", "docker://")):
+                if action.split("/", 1)[0].lower() not in ("actions", "github", OWNER.lower()):
+                    wanted.add(action + "@*")
+        if images:
+            self.note(
+                "GitHub refuses a docker:// step under these settings, so a workflow that runs "
+                f"one fails: in {self.named(images, 'file', 'files')}, run the image "
+                "with docker run in a run: step instead (Repository Settings)"
+            )
         missing = sorted(p for p in wanted if p not in patterns)
         want = {
             "github_owned_allowed": True,
@@ -1058,22 +1121,24 @@ class Repository:
             or have.get("github_owned_allowed") is not True
             or have.get("verified_allowed") is not False
         ):
-            plus = ", ".join(missing)
+            # In backticks, or Markdown would take a pattern's asterisk for emphasis.
+            plus = ", ".join(f"`{p}`" for p in missing)
             if not self.public:
                 # A private repository's outside actions and reusable workflows are its own, so its
                 # line counts them. The account's own pattern names nothing private.
                 outside = [p for p in missing if p != f"{OWNER}/*"]
-                parts = [p for p in missing if p not in outside]
+                parts = [f"`{p}`" for p in missing if p not in outside]
                 if outside:
                     parts.append(self.named(outside, "outside action", "outside actions"))
                 plus = " and ".join(parts)
-            self.change(
+            return self.change(
                 f"allow GitHub's actions, plus {plus or 'the list as it is'}"
                 + (", and stop allowing verified creators" if have.get("verified_allowed") else ""),
                 "PUT",
                 f"{self.path}/actions/permissions/selected-actions",
                 want,
             )
+        return True
 
     def event_policies(self):
         # GitHub's default rule blocks pull_request_target; only an active policy can allow it.
@@ -1583,6 +1648,18 @@ class Repository:
 
 # A matrix value in a job's name, which GitHub fills in for each combination of the matrix.
 MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
+def jobs_of(workflow):
+    """The jobs of WORKFLOW."""
+    return [job for job in (workflow.get("jobs") or {}).values() if isinstance(job, dict)]
+
+
+def uses_of(holder):
+    """What a job, or a composite action's runs:, uses: the workflow it calls, or its steps'
+    actions."""
+    steps = [s for s in holder.get("steps") or [] if isinstance(s, dict)]
+    return [str(u["uses"]) for u in (holder, *steps) if u.get("uses")]
 
 
 def matrix_of(job):

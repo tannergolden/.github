@@ -1385,10 +1385,111 @@ jobs:
         self.assertEqual(
             run.changes,
             [
-                "Would allow GitHub's actions, plus other/action@*, "
-                "someone/tools/.github/workflows/build.yml@*"
+                "Would allow GitHub's actions, plus `other/action/sub@*`, "
+                "`someone/tools/.github/workflows/build.yml@*`"
             ],
         )
+
+    COMPOSITES = {
+        ".github/actions/setup/action.yml": """runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@abc
+    - uses: ./.github/actions/deep
+    - uses: ./.github/actions/setup
+""",
+        ".github/actions/deep/action.yaml": """runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun/sub@abc
+    - uses: actions/cache@abc
+    - run: echo done
+""",
+        "action.yml": "runs:\n  using: node24\n  main: index.js\n",
+    }
+    CALLS_THEM = """on: push
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+  step:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: $/.github/actions/setup
+      - uses: ./
+      - uses: ./made/in/the/run
+"""
+
+    def test_outside_actions_the_repository_s_own_actions_call_are_allowed(self):
+        # At any depth. GitHub checks each against the list, and a folder that is missing from the
+        # default branch is one a run makes or checks out.
+        holds = {f"{OWNER}/x/{path}@{DEFAULT_BRANCH}": t for path, t in self.COMPOSITES.items()}
+        fake = Fake(files={**files(ci=self.CALLS_THEM), **holds})
+        run = area(load(), fake, repo(), "actions")
+        self.assertEqual(run.errors, [])
+        self.assertEqual(
+            run.changes,
+            [
+                "Would allow GitHub's actions, plus `astral-sh/setup-uv@*`, "
+                "`oven-sh/setup-bun/sub@*`"
+            ],
+        )
+        asked = [path for _, path, _ in fake.calls if "actions/setup/action.yml" in path]
+        self.assertEqual(len(asked), 1)
+
+    def test_an_action_of_its_own_that_cannot_be_read_leaves_what_the_workflows_decide(self):
+        # Before any write, since a list without its outside actions would block them.
+        routes = base_routes()
+        routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        routes["contents/.github/actions/setup/action.yml"] = (502, {"message": "Server Error"})
+        for public, which in (
+            (True, ".github/actions/setup/action.yml"),
+            (False, "an action of its own"),
+        ):
+            with self.subTest(public=public):
+                fake = Fake(routes, files=files(ci=self.CALLS_THEM))
+                run = area(
+                    load(apply=True), fake, repo(public=public), "actions", "security", "rulesets"
+                )
+                self.assertEqual(fake.writes(), [])
+                self.assertEqual(
+                    run.errors,
+                    [
+                        f"could not read {which} on the default branch, so the allowed actions, "
+                        "CodeQL default setup and the rulesets stay as they are: 502 Server Error"
+                    ],
+                )
+
+    def test_a_workflow_or_composite_action_with_a_docker_step_gets_a_note(self):
+        # GitHub refuses the step whatever the list holds, so an apply stops the workflow.
+        image = (
+            "on: push\njobs:\n  lint:\n    runs-on: x\n    steps:\n"
+            "      - uses: docker://alpine:3\n      - uses: docker://alpine:3\n"
+        )
+        plain = "on: push\njobs:\n  use:\n    steps: [{uses: ./setup}]\n"
+        holds = {
+            f"{OWNER}/x/{folder}/action.yml@{DEFAULT_BRANCH}": (
+                f"runs:\n  using: composite\n  steps: [{{uses: '{uses}'}}]\n"
+            )
+            for folder, uses in (("setup", "./deep"), ("deep", "docker://alpine:3"))
+        }
+        for public, which in (
+            (True, ".github/workflows/a.yml, .github/workflows/b.yml, deep/action.yml"),
+            (False, "3 files"),
+        ):
+            for apply in (False, True):
+                with self.subTest(public=public, apply=apply):
+                    fake = Fake(files={**files(a=image, b=image, plain=plain), **holds})
+                    run = area(load(apply=apply), fake, repo(public=public), "actions")
+                    self.assertEqual(run.changes, [])
+                    self.assertEqual(
+                        run.notes,
+                        [
+                            "GitHub refuses a docker:// step under these settings, so a workflow "
+                            f"that runs one fails: in {which}, run the image with docker run in "
+                            "a run: step instead (Repository Settings)"
+                        ],
+                    )
 
 
 @needs_yq

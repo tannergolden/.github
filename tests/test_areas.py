@@ -738,6 +738,39 @@ class Actions(unittest.TestCase):
             run.changes,
         )
 
+    def test_a_policy_set_without_its_list_says_what_that_blocks(self):
+        # GitHub takes the list only once the policy allows selected actions, so a failure between
+        # the two calls blocks every outside action the workflows use.
+        said = (
+            "now allows selected actions only, but the list of them was not set, so its workflows' "
+            "outside actions are blocked: run Apply the settings again"
+        )
+
+        class Dropped(Fake):
+            def call(self, method, path, body=None, accept=None):
+                if method == "PUT" and path.endswith("/selected-actions"):
+                    raise RuntimeError("unexpected EOF")
+                return super().call(method, path, body, accept)
+
+        refused = {("PUT", "selected-actions"): (502, {"message": "Server Error"})}
+        for why, before, fakes, errors in (
+            ("refused", "all", lambda r: Fake(r, write_failures=refused), 2),
+            ("no answer", "all", Dropped, 2),
+            # The list there before still holds.
+            ("selected already", "selected", lambda r: Fake(r, write_failures=refused), 1),
+            ("both set", "all", Fake, 0),
+        ):
+            with self.subTest(why=why):
+                routes = base_routes()
+                routes["actions/permissions"][1]["allowed_actions"] = before
+                routes["actions/permissions/selected-actions"][1]["patterns_allowed"] = []
+                run = load(apply=True).Repository(fakes(routes), repo(), "x")
+                run.run()
+                self.assertEqual(run.errors.count(said), 1 if errors == 2 else 0)
+                self.assertEqual(len(run.errors), errors, run.errors)
+        routes["actions/permissions"][1]["allowed_actions"] = "all"
+        self.assertEqual(area(load(), Fake(routes), repo(), "actions").errors, [])
+
     def test_a_private_repository_skips_fork_approval_and_policies(self):
         m = load()
         fake = Fake()
@@ -1251,7 +1284,7 @@ class PrivateNames(unittest.TestCase):
             "      - uses: other/action@abc\n"
         )
         for have, said in (
-            ([], f"{OWNER}/* and 1 outside action"),
+            ([], f"`{OWNER}/*` and 1 outside action"),
             ([f"{OWNER}/*", "other/action@*"], "the list as it is"),
         ):
             with self.subTest(have=have):

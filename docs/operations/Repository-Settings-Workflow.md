@@ -137,10 +137,18 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **Who may open issues and pull requests.** The first run on a repository limits both to
   collaborators. Once a run has set the repository up, which its rulesets show, the run takes an
   opening to everyone as the owner's, made by hand, and leaves it with a note.
-- **Outside actions** that the default branch's workflows already use are allowed by name, so the
-  list of allowed actions blocks no workflow the repository already runs. The run also requires
-  every action to be pinned to a full commit SHA, so a workflow that uses an action by tag stops
-  until it is pinned, or until a [workflow lockfile][lockfiles] locks the action to a commit.
+- **Outside actions** that the default branch's workflows already use are allowed, each by its full
+  path and `@*`, such as `gradle/actions/setup-gradle@*`. So are those that the repository's own
+  composite actions call, at any depth. The run cannot see an action that an outside action or
+  reusable workflow calls, or one a pull request brings in. GitHub refuses each until it is on the
+  list, so add it by hand under **Settings > Actions > General**, by the same pattern. A run keeps
+  it.
+- **Pinned actions.** The run requires every action to be pinned to a full commit SHA, one that
+  another action calls included. A workflow that uses an action by tag stops until it is pinned, or
+  until a [workflow lockfile][lockfiles] locks the action to a commit.
+- **Images.** GitHub refuses a `docker://` step under these settings, whatever the list holds. The
+  run names each file with one, a workflow or a composite action of the repository's own. Run the
+  image with `docker run` in a `run:` step instead.
 - **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
   the two never run side by side, and the workflow is the choice someone made.
 
@@ -148,7 +156,8 @@ Only a 404 for the default branch's `.github/workflows` folder means the branch 
 Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
 file, the run reports an error and leaves the allowed actions, CodeQL default setup and the
 rulesets as they are: the files it did read could leave out an action, a check or a CodeQL workflow
-the rest hold.
+the rest hold. The same goes for the file of a composite action of the repository's own. A missing
+folder is skipped, since a run can make it.
 
 ### Required Checks
 
@@ -254,8 +263,8 @@ This repository's run logs are public, so the summary and the log name a private
   branches, checks or the outside actions and reusable workflows it allows, a private repository's
   says `a workflow`, `2 branches`, `1 check` or `2 outside actions`.
 - **Its number stands in for its name** wherever GitHub's words in a note or an error hold it, alone
-  or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since it
-  can hold a file's or a branch's name.
+  or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since
+  it can hold a file's or a branch's name.
 - **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
   value wherever it appears, even inside other words, so a short name masked alone would leave gaps
   all through the log that show what it is.
@@ -277,7 +286,10 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ could not read …, so it stays as it is`                                        | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                         |
 | `⚠️ projects stay on, since the token cannot see …`                                | A fine-grained token cannot see the projects a personal account owns   | Turn projects off by hand if no project is linked to the repository                     |
 | `⚠️ the wiki stays on, since git answers 'not found' both for …`                   | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                            |
-| `❌ could not read …, so the allowed actions, CodeQL default setup and …`          | GitHub refused a read of the workflows, or `yq` could not parse one    | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ could not read …, so the allowed actions, CodeQL default setup and …`          | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ now allows selected actions only, but the list of them was not set, …`         | GitHub took the policy, not the list, so it blocks each outside action | Run **Apply the settings** again: until then, workflows that use one fail               |
+| `⚠️ GitHub refuses a docker:// step under these settings, …`                       | No list allows an image, so a workflow that runs such a step fails     | Run the image with `docker run` in a `run:` step                                        |
+| A run fails, as GitHub says an action 'is not allowed in' the repository           | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
 | `❌ could not read … from <repository> at …`                                       | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to the tag of a `.github` release that holds the workflow |
 | `❌ could not read rulesets, so they stay as they are`                             | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
 | `❌ could not count maintainers, so the rulesets stay as they are`                 | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |

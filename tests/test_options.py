@@ -317,7 +317,7 @@ jobs:
                             "github_owned_allowed": True,
                             "verified_allowed": False,
                             "patterns_allowed": [
-                                "other/action@*",
+                                "other/action/sub@*",
                                 "someone/tools/.github/workflows/build.yml@*",
                                 f"{OWNER}/*",
                             ],
