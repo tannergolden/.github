@@ -73,21 +73,25 @@ the same commands before you push, from the repository's root.
 1. **Install the tools** at the versions the workflow files pin, and check each download's SHA-256
    as the step that installs it does:
 
-   | Tool              | Checks                                                              | Pinned in                                                                         |
-   | :---------------- | :------------------------------------------------------------------ | :-------------------------------------------------------------------------------- |
-   | yq                | Nothing: it parses the workflow files                               | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
-   | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it | Not pinned: the tests use the jq GitHub's runners carry                           |
-   | ruff              | The Python in `.github/scripts/` and `tests/`                       | `RUFF_REQUIREMENT`, in the `lint` job of `.github-integration.yml`                |
-   | actionlint        | Workflow syntax and expressions                                     | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
-   | zizmor            | Workflow security flaws                                             | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
-   | markdownlint-cli2 | Markdown structure                                                  | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
-   | Prettier          | Markdown formatting                                                 | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
-   | typos             | Spelling                                                            | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
-   | lychee            | Links and anchors                                                   | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
+   | Tool              | Checks                                                                      | Pinned in                                                                         |
+   | :---------------- | :-------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
+   | yq                | Nothing: it parses the workflow files                                       | Not pinned: the tests and `tests/doc_blocks.py` use the yq GitHub's runners carry |
+   | jq                | Nothing: the fake `gh` in the tests runs each `--jq` filter with it         | Not pinned: the tests use the jq GitHub's runners carry                           |
+   | Bash              | Nothing: the tests run each step's script with it                           | Not pinned: 5.1 or later, as GitHub's runners carry and macOS does not            |
+   | GNU find and wc   | Nothing: steps the tests run call them                                      | Not pinned: the tests use the ones GitHub's runners carry                         |
+   | ruff              | The Python in `.github/scripts/` and `tests/`                               | `RUFF_REQUIREMENT`, in the `lint` job of `.github-integration.yml`                |
+   | actionlint        | Workflow syntax and expressions                                             | `ACTIONLINT_VERSION`, in the Workflow lint job of `baseline-checks.yml`           |
+   | shellcheck        | Each `run:` script: actionlint runs it, and says nothing when it is missing | Not pinned: Workflow lint uses the shellcheck GitHub's runners carry              |
+   | zizmor            | Workflow security flaws                                                     | `ZIZMOR_REQUIREMENT`, in the Workflow lint job of `baseline-checks.yml`           |
+   | markdownlint-cli2 | Markdown structure                                                          | `IMAGE`, in the Run markdownlint step of `content-checks.yml`                     |
+   | Prettier          | Markdown formatting                                                         | `PRETTIER_VERSION`, in the Run Prettier step of `content-checks.yml`              |
+   | typos             | Spelling                                                                    | `TYPOS_REQUIREMENT`, in the Check spelling step of `content-checks.yml`           |
+   | lychee            | Links and anchors                                                           | `LYCHEE_VERSION`, in the Check links step of `content-checks.yml`                 |
 
-   The runners' yq is mikefarah's, the Go one, so install that. The `yq` that pip installs is
-   kislyuk's, a different tool that hands the YAML to jq as JSON. Away from CI, a test that parses
-   workflow files skips when yq is missing, so a run without it passes without checking them.
+   The [README](../../README.md#-checks) says how to get Bash, `find` and `wc` on macOS. The
+   runners' yq is mikefarah's, the Go one, so install that. The `yq` that pip installs is kislyuk's,
+   a different tool that hands the YAML to jq as JSON. Away from CI, a test that parses workflow
+   files skips when yq is missing, so a run without it passes without checking them.
 
 2. **Run the tests** for the workflow you change first, then all of them as the `test` job does:
 

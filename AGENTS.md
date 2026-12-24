@@ -59,8 +59,10 @@ Read the page for each kind of change before you make it. Each page links the st
 ## ✅ Checks
 
 The scripts need only Python's standard library, `git` and mikefarah's `yq`, the Go one GitHub's
-runners carry, and the tests need `jq` too: the fake `gh` runs each `--jq` filter with it. Install
-each linter at the version a workflow file pins, as
+runners carry. The tests need `jq` too, since the fake `gh` runs each `--jq` filter with it. They
+also need the Bash, `find` and `wc` the README names under [Checks](README.md#-checks), which macOS
+does not carry. `actionlint` needs `shellcheck` to check each `run:` script, and skips that silently
+without it. Install each linter at the version a workflow file pins, as
 [Running The Checks Locally](docs/distribution/Changing-A-Universal-Workflow.md#-running-the-checks-locally)
 lists. Run every command from the root, before every push.
 

@@ -112,8 +112,8 @@ is mikefarah's, the Go one, so install that: the one pip installs is kislyuk's, 
 
 ## 💻 Running One Locally
 
-Run every command from the root of a clone, with `python3`, `git`, mikefarah's `yq` and `jq` on
-your `PATH`.
+Run every command from the root of a clone, with the tools the README names under
+[Checks](../../README.md#-checks) on your `PATH`.
 
 1. Run a script's tests, by the module names in the table above:
 

@@ -72,10 +72,14 @@ ruff format --check --line-length 100 .github/scripts tests
 BASE="$(git merge-base origin/Development HEAD)" python3 -I .github/scripts/workflow-interface.py
 ```
 
-They need Python 3.11 or later, `git`, `jq`, `ruff` at the version the `lint` job pins, and `yq`.
-The runners' `yq` is mikefarah's, the Go one, so install that: the one pip installs is kislyuk's, a
-different tool. Away from CI, each test that parses a workflow file skips without `yq`, so the run
-passes without checking the workflows.
+They need Python 3.11 or later, Bash 5.1 or later, GNU's `find` and `wc`, `git`, `jq`, `yq`, and
+`ruff` at the `lint` job's version. The runners' `yq` is mikefarah's, the Go one, so install
+that: the one pip installs is kislyuk's, a different tool. Away from CI, each test that parses a
+workflow file skips without `yq`, so the run passes without checking the workflows.
+
+macOS carries Bash 3.2 and its own `find` and `wc`, and dozens of tests fail with them. There,
+install Homebrew's `bash`, `findutils` and `coreutils`, and put the `gnubin` folder of the last two
+first on your `PATH`.
 
 The last command compares each shared workflow on `BASE` with your working tree. `BASE` is the
 commit where your branch left `Development`, so a change merged there since does not count as yours.
