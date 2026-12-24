@@ -160,6 +160,8 @@ as [Coping With Every Repository][coping] sets out.
    rulesets require its check. Leave out a job that only labels. `test_workflows.py` fails when a
    job `CHECK_JOBS` names is missing from its workflow, unless its `RENAMED_JOBS` lists the ID: a
    renamed job's old ID stays in `CHECK_JOBS` while a repository still pins a release that has it.
+   The rulesets require the check only after a settings run, whose timing step 5 of
+   [Opening The Pull Request](#-opening-the-pull-request) sets.
 5. **Write its tests** in the workflow's test file, covering each case it passes, warns on and fails
    on.
 
@@ -374,10 +376,18 @@ Follow the [contributing guide](../../.github/CONTRIBUTING.md) and
    run the workflows as your branch changes them. Pull Request Triage gives a change to a shipped
    file at least `semver: patch`, as
    [Choosing The Version](Versioning-&-Rollout.md#-choosing-the-version) sets out.
-5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** once a change to
-   `CHECK_JOBS` reaches the default branch. A run sets the checks each ruleset requires, reading
-   each job's name from this repository at the commit or tag the call pins. A renamed required job
-   takes the steps in [Renaming A Required Job](#renaming-a-required-job).
+5. **Run the [settings workflow](../operations/Repository-Settings-Workflow.md)** only once a change
+   to `CHECK_JOBS` is on Release, or at once where nothing has been promoted into Preview yet. A
+   run sets the checks each ruleset requires, reading each job's name from this repository at the
+   commit or tag the call pins. A renamed required job takes the steps in
+   [Renaming A Required Job](#renaming-a-required-job). For an added one:
+   - **An earlier run blocks other pull requests.** It requires the default branch's checks in every
+     ruleset. A hotfix into Release, or a promotion of a candidate cut before the job, then waits
+     on a check it cannot report.
+   - **An apply covers every repository unless it names some**, so name only those whose Release
+     holds the job.
+   - **To require the check sooner, add it to the Integration ruleset by hand**, then carry the job
+     into Experimental, which that ruleset guards too.
 
 Other repositories take the change only when their pins move to a release that holds it.
 [Cutting A Release](Versioning-&-Rollout.md#-cutting-a-release) sets out how this repository cuts
