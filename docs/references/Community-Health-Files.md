@@ -162,12 +162,20 @@ repository, so each repository that wants one holds its own:
   it merges into the default branch, as
   [Versioning & Rollout](../distribution/Versioning-&-Rollout.md) sets out.
 - **Undo it with a revert.** A default has no release to go back to, so a revert that reaches the
-  default branch puts the previous version back everywhere.
+  default branch puts the previous version back everywhere, as
+  [Rolling Back](../distribution/Versioning-&-Rollout.md#-rolling-back) sets out.
 - **Keep each file's name and place.** The files, and the contact links in
   [`config.yml`](../../.github/ISSUE_TEMPLATE/config.yml), link each other by full address, so a
   renamed or moved file leaves those links broken in every repository.
+- **Release the check before you change what it judges.** The template's Validation list and the
+  contributing guide's title, commit and branch rules change everywhere on merge.
+  [Pull Request Checks](../distribution/Pull-Request-Checks.md) judges them at each repository's
+  pin. So first release a check that takes both forms, and move every repository's pins to it. Only
+  then change the file. Dropping the earlier form later is a breaking change, since a repository's
+  own template may still use it.
 - **Add a label before a form sets it.** Change the shared labels first, as
-  [Adding & Changing Labels][labels-changing] sets out, then run the settings workflow.
+  [Adding & Changing Labels][labels-changing] sets out, then have the owner run the settings
+  workflow.
 
 ---
 
