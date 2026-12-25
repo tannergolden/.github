@@ -205,7 +205,16 @@ the value on a later line or split by a lone carriage return, fails on zizmor's 
 passes where an ignore comment or a policy in the repository's zizmor configuration lets zizmor pass
 it.
 
-Another owner's `.github`, like any other repository, gets zizmor's findings as they are.
+For the owner's other repositories, such as `tannergolden/<repository>`, the step only drops
+zizmor's `unpinned-uses` finding, and adds no error of its own:
+
+- **A reusable workflow** passes at a release's version tag or a full commit ID, by the rules above.
+- **An action** passes at a full commit ID alone, of 40 or 64 characters, since the Actions setting
+  that requires pinned actions refuses one at a tag.
+- **At any other ref**, zizmor's finding stays, unless an ignore comment or the repository's zizmor
+  configuration lets it pass.
+
+Another owner's repository, its `.github` included, gets zizmor's findings as they are.
 
 Each finding becomes an annotation at its file and line. actionlint's are errors. zizmor's are
 errors at high severity, warnings at medium or low, and notices otherwise. A finding zizmor marks as
