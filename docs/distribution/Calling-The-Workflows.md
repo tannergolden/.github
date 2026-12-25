@@ -147,10 +147,10 @@ Then copy each caller from this repository's caller of the same name:
 
 Each call names the version tag of a published release of this repository, such as `v1.0.0`, as
 [Pinning A Release][pinning] sets out. [Actions From Other Repositories][actions-pins] requires a
-full commit SHA, and the tag is an exception to it that only the account's owner grants, and only
-for this repository. This repository is a SHA-256 repository, so its commit IDs are 64 characters,
-and Dependabot moves a commit pin of at most 40 characters, so it cannot move one of them. A
-release's tag never moves, so the pin still names one release.
+full commit SHA, and the tag is an exception to it that only the account's owner grants, for the
+reusable workflows of the account's own repositories alone. This repository is a SHA-256 repository,
+so its commit IDs are 64 characters, and Dependabot moves a commit pin of at most 40 characters, so
+it cannot move one of them. A release's tag never moves, so the pin still names one release.
 
 1. **Choose** a published release on this repository's **Releases** page, and take its tag, such as
    `v1.0.0`, or a candidate's, such as `v1.0.0-rc.4`, to try a version before its release. Never

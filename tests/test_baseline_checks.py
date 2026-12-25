@@ -1,6 +1,6 @@
 """Baseline Checks: the secret scan's choice of commits, run as the workflow runs it on SHA-256
 fixture repositories and a SHA-1 one, with a stand-in for Gitleaks that runs the git log Gitleaks
-runs, and the refs of the owner's .github that Workflow lint passes, with a stand-in for zizmor."""
+runs, and the refs of the owner's repositories Workflow lint passes, with a stand-in for zizmor."""
 
 import ast
 import contextlib
@@ -417,8 +417,9 @@ DENIED = """
 
 @needs_yq
 class WorkflowLintPins(unittest.TestCase):
-    """The zizmor step of Workflow lint on each uses: of the owner's .github, run as the workflow
-    runs it, with a stand-in for zizmor that gives zizmor 1.33.1's findings and exit code."""
+    """The zizmor step of Workflow lint on each uses: of the owner's repositories, run as the
+    workflow runs it, with a stand-in for zizmor that gives zizmor 1.33.1's findings and exit
+    code."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -495,6 +496,47 @@ class WorkflowLintPins(unittest.TestCase):
         result, kept = self.lint(flagged=lines)
         self.assertEqual(result.code, 0, result.log)
         self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_a_workflow_in_another_repository_of_the_owner_s_passes_at_a_release(self):
+        # The owner's other repositories offer workflows too, and only the owner moves their tags.
+        workflow = "owner/tools/.github/workflows"
+        lines = self.calls(
+            f"{workflow}/draw.yml@v1.2.0",
+            f"{workflow}/draw.yaml@v1.2.0-rc.1",
+            "'Owner/Tools/.github/workflows/draw.yml@v1.2.0' # drawn nightly",
+            f"{workflow}/draw.yml@{SHA256}",
+            f"owner/tools/draw@{SHA256}",
+        )
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::error", result.log)
+        self.assertEqual(kept, [])
+
+    def test_any_other_ref_or_owner_keeps_zizmor_s_finding(self):
+        # A moving tag, a branch or a short ID of the owner's can move, the Actions settings refuse
+        # an action at a tag, and only the owner's own tags are the owner's to move.
+        lines = self.calls(
+            "owner/tools/.github/workflows/draw.yml@v1",
+            "owner/tools/.github/workflows/draw.yml@Development",
+            f"owner/tools/.github/workflows/draw.yml@{SHA256[:63]}",
+            "owner/tools/draw@v1.2.0",
+            "owner/tools@v1.2.0",
+            "owner/tools/.github/workflows/nested/draw.yml@v1.2.0",
+            "another/tools/.github/workflows/draw.yml@v1.2.0",
+            "owner-two/tools/.github/workflows/draw.yml@v1.2.0",
+            f"another/tools/draw@{SHA256}",
+        )
+        result, kept = self.lint(flagged=lines)
+        self.assertEqual(result.code, 14, result.log)
+        self.assertEqual([f["line"] for f in kept], lines)
+        self.assertEqual({f["message"] for f in kept}, {f"unpinned action reference: {UNPINNED}"})
+
+    def test_what_zizmor_lets_through_in_another_repository_of_the_owner_s_passes(self):
+        # Only the owner's .github is refused at a branch whatever zizmor's configuration allows.
+        self.calls("owner/tools/.github/workflows/draw.yml@Development")
+        result, kept = self.lint()
+        self.assertEqual(result.code, 0, result.log)
         self.assertEqual(kept, [])
 
     def test_a_tag_that_is_not_a_release_still_fails(self):
