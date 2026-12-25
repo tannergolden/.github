@@ -138,7 +138,7 @@ or as a breaking change where it breaks something.
 
 A change taken back before the release counts too, until its pull request is edited as
 [Choosing The Version](../distribution/Versioning-&-Rollout.md#-choosing-the-version) sets out. If
-the post is out by then, run the job again, and it fills the post in anew.
+the post is out by then, edit it, or delete it and run the job again, which posts it anew.
 
 The post fills each field of the form by its id:
 
@@ -161,9 +161,9 @@ fix and 🚀 otherwise. A release whose changes are all upkeep reads `upkeep onl
 one that holds no change ends at `released`.
 
 A person who publishes a release can link a discussion to it. The job then fills in that
-discussion, its title included, rather than start a second. Where the job's token can't edit it,
-the job posts the release post as a reply under it, without the form's checkboxes, and only once:
-a run that repeats finds the reply among the discussion's 100 oldest or 100 newest comments.
+discussion, its title included, rather than start a second. Where GitHub refuses the job's token the
+edit, the job posts the release post as a reply under it, without the form's checkboxes, and only
+once: a run that repeats finds the reply among the discussion's 100 oldest or 100 newest comments.
 
 **On a pushed tag**, the job posts the tag's release the same way, when the
 [Release](../distribution/Release.md) workflow published it at once. A release that run's
@@ -178,11 +178,16 @@ it fails the run, so a published release is never left unannounced.
 Each post, reply and question comment ends with a hidden marker,
 `<!-- discussion-posts: <kind> <key> -->`, whose key is the tag, the issue's number or the month. A
 run that repeats finds it among the category's discussions, which it reads 100 at a time from the
-newest until it finds the marker or reaches the oldest, so nothing is posted twice. It fills in a
-release post again, and leaves a summary, a reply or a comment as it is. A marker counts only in
-what the job's own account wrote, or in the discussion a release links to. So a copy someone else
-pastes stands in for nothing, and never closes as an automated post. One in text the post copies is
-broken, so it names no post either.
+newest until it finds the marker or reaches the oldest, so nothing is posted twice. It leaves a
+summary, a reply or a comment as it is, and a release post that is up to date. Publishing a full
+release starts two runs, so the second finds the first one's post and changes nothing. A box someone
+ticked in the post since counts as no change. Where the release holds something else by then, the
+job tries to edit its post. GitHub can refuse the workflow's token that edit, even of its own post.
+The run then warns, and the post stays as it was.
+
+A marker counts only in what the job's own account wrote, or in the discussion a release links to.
+So a copy someone else pastes stands in for nothing, and never closes as an automated post. One in
+text the post copies is broken, so it names no post either.
 
 **On an issue that takes the label `question-label` names**, in any letter case, the job points it
 to Q&A, which `questions-category` names, and closes it as not planned. It reads the issue again
@@ -284,11 +289,11 @@ the gist of a pull request, never a copy of its description, its diff or the rel
 
 A post warns rather than fails when the repository lacks its category, its form or a label the form
 names. So does a post whose form lacks a dropdown option it wants, or asks for what the job can't
-give. The run fails when a call it needs fails, or the script stops on an error. A call for a
-detail, such as a count or the open pull requests in the monthly summary, leaves that detail out
-instead. It also fails when the script can't start, such as on an unknown post in `posts`. Its
-summary then says what the run did before it stopped. When a close fails after its note or comment,
-the summary says the item is still open.
+give, and a release post GitHub refuses to edit. The run fails when a call it needs fails, or the
+script stops on an error. A call for a detail, such as a count or the open pull requests in the
+monthly summary, leaves that detail out instead. It also fails when the script can't start, such as
+on an unknown post in `posts`. Its summary then says what the run did before it stopped. When a
+close fails after its note or comment, the summary says the item is still open.
 
 Its run summary's heading gives the outcome:
 
@@ -397,6 +402,7 @@ jobs:
 | `Skipped the <post> post <key>: the <slug> form requires <fields>.`, or `form requires fields the workflow has nothing for: <fields>` in the summary                      | The form requires a field the job has nothing for, or a dropdown option it can't pick                                                                                                                                                                                                          | Make the field optional, or give it a value the post can keep: prefilled text, or a default option in a dropdown the repository added. In a dropdown the post fills, put back the option it wants. Then re-run the job. A fix in the owner's `.github` works only from the release the caller's pin moves to                     |
 | `No <label> option matches <value>; using <option>.`, or `The field <label> of the <slug> form has no option <value>, so the post chose <option>.` in the summary         | A dropdown lacks the option the post wants, such as `A release`, so the post took `Something else`                                                                                                                                                                                             | Put the option back in the form's dropdown, worded as the summary quotes it                                                                                                                                                                                                                                                      |
 | `The form's label <label> does not exist, so the post goes without it.`, or `The form's label <label> does not exist here, so the post went without it.` in the summary   | The form's `labels` names a label the repository lacks                                                                                                                                                                                                                                         | Create the label in the repository, and put it on this post by hand, since a re-run adds no label. Or take it out of the form                                                                                                                                                                                                    |
+| `GitHub refused to edit the release post <tag>, so it stays as it was.`                                                                                                   | The release changed after its post went up, such as when a pull request it holds took another title or label, and GitHub refused the workflow's token the edit                                                                                                                                 | Edit the post by hand, or delete it and re-run the job, which posts it anew                                                                                                                                                                                                                                                      |
 | `Commented on <issue> to point it to <category>, but it is still open.`                                                                                                   | The comment went up, then closing the issue failed, and the run stopped                                                                                                                                                                                                                        | Re-run the job: it finds its comment, and closes the issue without a second one                                                                                                                                                                                                                                                  |
 | `Commented on <post> that it closes as <reason>, but it is still open: <why>.`                                                                                            | The note went up, then closing the post failed. The note counts as activity, so the post waits `close-after-days` days again                                                                                                                                                                   | Close the post by hand, or leave it for a later run                                                                                                                                                                                                                                                                              |
 | `More than 1,000 discussions are open, and the run reads only 1,000, so any of its posts among the rest stays open.`, or the same with `read` and `stayed` in the summary | The job reads up to 1,000 open discussions, 100 at a time, to find its release posts and summaries, and more are open. One of them among the rest is not closed when it goes quiet, nor when a later summary takes over from it                                                                | Close the discussions that are done until 1,000 or fewer are open. Until then, close a quiet release post or summary by hand                                                                                                                                                                                                     |
