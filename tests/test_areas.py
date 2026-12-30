@@ -295,23 +295,91 @@ class FeaturesAndMerging(unittest.TestCase):
         self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
 
 
-class WhoMayOpen(unittest.TestCase):
-    """Only collaborators open issues and pull requests."""
+def ruleset_listing(*names):
+    return (200, [{"id": n, "name": name} for n, name in enumerate(names, 1)])
 
-    def test_pull_requests_are_limited_to_collaborators(self):
-        data = repo(pull_request_creation_policy="all")
-        run = area(load(), Fake(), data, "features_and_merging")
+
+def first_run():
+    """The answers for a repository no run has set up, which holds no rulesets."""
+    return {**base_routes(), "rulesets": (200, [])}
+
+
+class WhoMayOpen(unittest.TestCase):
+    """The first run limits issues and pull requests to collaborators; later runs keep what the
+    owner opened by hand."""
+
+    def issues_open_to_all(self):
+        return {
+            "issueCreationPolicy": (200, {"data": {"repository": {"issueCreationPolicy": "ALL"}}})
+        }
+
+    def test_the_first_run_limits_pull_requests_to_collaborators(self):
+        m = load()
+        run = area(m, Fake(first_run()), repo(open_pull_requests=True), "features_and_merging")
         self.assertEqual(
             run.changes, ['Would set pull_request_creation_policy = "collaborators_only"']
         )
+        self.assertFalse(run.open_pull_requests)
 
-    def test_issues_are_limited_to_collaborators(self):
-        open_to_all = {"data": {"repository": {"issueCreationPolicy": "ALL"}}}
-        fake = Fake(graphql={"issueCreationPolicy": (200, open_to_all)})
-        run = area(load(apply=True), fake, repo(), "features_and_merging")
+    def test_once_set_up_pull_requests_opened_by_hand_stay_open(self):
+        m = load()
+        routes = base_routes()
+        routes["rulesets"] = ruleset_listing("Integration", "Release tags")
+        run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
+        self.assertEqual(run.changes, [])
+        self.assertIn(
+            "lets everyone open pull requests, which the run takes as set by hand and leaves: "
+            "limit it by hand if it was not (Repository Settings)",
+            run.notes,
+        )
+
+    def test_unreadable_rulesets_keep_an_opening_with_a_note(self):
+        m = load()
+        routes = base_routes()
+        routes["rulesets"] = (403, {"message": "Forbidden"})
+        run = area(m, Fake(routes), repo(open_pull_requests=True), "features_and_merging")
+        self.assertEqual(run.changes, [])
+        self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
+
+    def test_a_failed_list_of_rulesets_keeps_an_opening_and_fails_the_run_once(self):
+        m = load(apply=True)
+        routes = base_routes()
+        routes["rulesets"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(open_pull_requests=True))
+        self.assertEqual(fake.writes(), [])
+        self.assertTrue(any("cannot tell whether that was set by hand" in n for n in run.notes))
+        self.assertEqual(
+            run.errors, ["could not read rulesets, so they stay as they are: 502 Server Error"]
+        )
+
+    def test_the_first_run_limits_issues_to_collaborators(self):
+        m = load(apply=True)
+        fake = Fake(first_run(), graphql=self.issues_open_to_all())
+        run = area(m, fake, repo(), "features_and_merging")
         self.assertEqual(run.changes, ["Did let only collaborators open issues"])
         self.assertEqual(len(fake.mutations()), 1)
         self.assertIn("issueCreationPolicy: COLLABORATORS_ONLY", fake.mutations()[0])
+
+    def test_once_set_up_issues_opened_by_hand_stay_open(self):
+        m = load()
+        routes = base_routes()
+        routes["rulesets"] = ruleset_listing("Mine", "Release tags")
+        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
+        self.assertEqual(run.changes, [])
+        self.assertIn(
+            "lets everyone open issues, which the run takes as set by hand and leaves: limit it by "
+            "hand if it was not (Repository Settings)",
+            run.notes,
+        )
+
+    def test_a_ruleset_of_the_repository_s_own_does_not_count_as_set_up(self):
+        # Nor does one under a name the run gives its own, but for the last one it makes.
+        m = load()
+        routes = base_routes()
+        routes["rulesets"] = ruleset_listing("Mine", "Release")
+        run = area(m, Fake(routes, graphql=self.issues_open_to_all()), repo(), "issue_creation")
+        self.assertEqual(run.changes, ["Would let only collaborators open issues"])
 
     def test_an_unreadable_issue_policy_is_left_with_a_note(self):
         m = load()
@@ -592,6 +660,7 @@ class PrivateNames(unittest.TestCase):
                 f"actions: {lost}",
                 f"security: {lost}",
                 f"could not read the labels: {lost}",
+                f"rulesets: {lost}",
             ],
         )
 

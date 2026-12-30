@@ -1,12 +1,12 @@
 """Bring every repository the account owns in line with the settings standards.
 
-Repository Settings and Repository Labels in tannergolden/standards set what every repository
-carries; this script reads each repository's settings, reports what differs, and, when APPLY is
-true, changes it. The workflow's repositories input limits a run to the repositories it names. Run
-by the Settings workflow.
+Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
+every repository carries; this script reads each repository's settings, rulesets and labels, reports
+what differs, and, when APPLY is true, changes it. The workflow's repositories input limits a run to
+the repositories it names. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
-public, and their lines count the workflows and outside actions they would name. A private
+public, and their lines count the workflows, branches and outside actions they would name. A private
 repository's number takes the place of its name wherever GitHub's words in a note or an error repeat
 it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides a masked
 value wherever it appears, even inside other words, so a short name masked alone would leave gaps
@@ -40,6 +40,7 @@ def dispatch_input(name):
 
 OWNER = os.environ["OWNER"]
 APPLY = os.environ.get("APPLY") == "true"
+ADMIN_ROLE = 5  # the repository admin role, the bypass of the integration and tag rulesets
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 # Only these repositories: a public one by its name, alone or after its owner's, and a private one
 # only by the summary's "private repository N", since the log is public. Empty is every one.
@@ -47,6 +48,23 @@ REPOSITORIES = [
     entry.strip() for entry in re.split(r"[,\n]", dispatch_input("repositories")) if entry.strip()
 ]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
+
+# Rules Branch Protection rules out, which a run removes even where a repository added them:
+# linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
+# hotfix, and the experimental ruleset only guards against deletion, since Integration holds the
+# branch to pull requests.
+RULED_OUT = {
+    "Integration": {"required_linear_history"},
+    "Preview": {"required_linear_history", "code_scanning"},
+    "Release": {"required_linear_history", "code_scanning"},
+    "Experimental": None,  # deletion is its one rule
+}
+# The rulesets the owner disables before archiving, which a run leaves as they are once Archived
+# is the default branch.
+ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
+# The last ruleset a run makes. It shows a later run that an earlier one set the repository up, so
+# that run keeps an opening the owner made by hand.
+SET_UP_MARKER = "Release tags"
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
@@ -459,7 +477,12 @@ class Repository:
         self.workflows = None  # the default branch's workflows, once read
         self.workflows_read = False
         self.composites = []  # the repository's own actions its workflows use, read with them
+        self.set_up = None  # whether an earlier run set the repository up
+        self.ruleset_answer = None  # GitHub's answer to the list of rulesets, once asked
+        self.reviews_unknown = False  # whether the maintainers could not be counted
         self.actions_on = None  # whether Actions is on, once the Actions area has run
+        # Pull requests open to everyone take them from anyone's fork.
+        self.open_pull_requests = repo.get("pull_request_creation_policy") == "all"
 
     # -- reporting -------------------------------------------------------------------------------
 
@@ -497,8 +520,8 @@ class Repository:
         return shown + self.own_name.sub(lambda _: self.label, text[start:])
 
     def named(self, names, one, many):
-        """NAMES joined for a public repository. A private repository's file and outside action
-        names are its own, so for one only how many there are, as '1 file' or '2 files'."""
+        """NAMES joined for a public repository. A private repository's file, branch and outside
+        action names are its own, so for one only how many there are, as '1 file' or '2 files'."""
         if self.public:
             return ", ".join(names)
         return f"{len(names)} {one if len(names) == 1 else many}"
@@ -613,7 +636,10 @@ class Repository:
         repo, want = self.repo, dict(MERGE)
         want["has_issues"] = True
         want["has_pull_requests"] = True
-        want["pull_request_creation_policy"] = "collaborators_only"
+        # Only collaborators open pull requests, unless the owner opened them to everyone by hand.
+        if not (self.open_pull_requests and self.keep_open("pull requests")):
+            want["pull_request_creation_policy"] = "collaborators_only"
+            self.open_pull_requests = False
         uses = self.uses_features()
         if uses.get("wiki") is not None:
             want["has_wiki"] = uses["wiki"]
@@ -664,6 +690,45 @@ class Repository:
                 self.change(f"set {shown}", "PATCH", self.path, body)
         self.discussions()
         self.issue_creation()
+
+    def listed_rulesets(self):
+        """GitHub's answer to the list of the repository's own rulesets, as status and body, asked
+        once, so set_up_before() and rulesets() decide from the same answer."""
+        if self.ruleset_answer is None:
+            self.ruleset_answer = self.api.get(
+                f"{self.path}/rulesets?includes_parents=false&per_page=100"
+            )
+        return self.ruleset_answer
+
+    def set_up_before(self):
+        """Whether an earlier run set the repository up, told by the last ruleset it makes, Release
+        tags, which a removal leaves; None when the list cannot be read, which rulesets() reports.
+        The other names are ones a repository can have given a ruleset of its own."""
+        if self.set_up is None:
+            status, listed = self.listed_rulesets()
+            if status != 200 or not isinstance(listed, list):
+                return None
+            self.set_up = any(item.get("name") == SET_UP_MARKER for item in listed)
+        return self.set_up
+
+    def keep_open(self, what):
+        """Whether to leave WHAT open to everyone. The first run on a repository limits it to
+        collaborators; once a run has set the repository up, an opening is the owner's, made by
+        hand."""
+        set_up = self.set_up_before()
+        if set_up is False:
+            return False
+        if set_up:
+            self.note(
+                f"lets everyone open {what}, which the run takes as set by hand and leaves: limit "
+                "it by hand if it was not (Repository Settings)"
+            )
+        else:
+            self.note(
+                f"lets everyone open {what}, and without its rulesets the run cannot tell whether "
+                "that was set by hand, so it stays"
+            )
+        return True
 
     def uses_features(self):
         """Whether the repository uses its wiki and projects; None where unknown. Projects read
@@ -759,6 +824,7 @@ class Repository:
             self.error(f"{what}: {self.redact(str(error))}")
 
     def issue_creation(self):
+        # Only collaborators open issues, unless the owner opened them to everyone by hand.
         owner, name = self.repo["full_name"].split("/", 1)
         try:
             data = self.api.graphql(
@@ -774,7 +840,7 @@ class Repository:
             )
             return
         policy = data["repository"]["issueCreationPolicy"]
-        if policy == "COLLABORATORS_ONLY":
+        if policy == "COLLABORATORS_ONLY" or (policy == "ALL" and self.keep_open("issues")):
             return
         what = "let only collaborators open issues"
         if not APPLY:
@@ -1064,6 +1130,11 @@ class Repository:
                     {"state": "not-configured"},
                 )
             return
+        if self.open_pull_requests:
+            self.note(
+                "accepts pull requests from forks, which CodeQL default setup skips: add a CodeQL "
+                "workflow (advanced setup), as Security & Secrets sets out"
+            )
         if not configured:
             self.change(
                 "turn on CodeQL default setup",
@@ -1104,9 +1175,169 @@ class Repository:
                     {"new_name": name, "color": color, "description": description},
                 )
 
+    def maintainers(self):
+        """How many people can push, and so review each other's changes. Where GitHub refuses the
+        list with 403 or 404, the count is unknown: a ruleset the run creates gets one maintainer's
+        reviews, an existing one keeps its own, and a note says so. Any other failure is an error,
+        and None, so the rulesets stay as they are."""
+        people, page = [], 1
+        while True:
+            status, data = self.api.get(
+                f"{self.path}/collaborators?affiliation=all&per_page=100&page={page}"
+            )
+            if status in (403, 404):
+                self.reviews_unknown = True
+                self.note(
+                    f"could not count maintainers ({status} {self.redact(message(data))}), so a "
+                    "ruleset the run creates gets one maintainer's reviews and the existing ones "
+                    "keep theirs"
+                )
+                return 1
+            if status != 200 or not isinstance(data, list):
+                self.error(
+                    "could not count maintainers, so the rulesets stay as they are: "
+                    f"{status} {self.redact(message(data))}"
+                )
+                return None
+            people += data
+            if len(data) < 100:
+                break
+            page += 1
+        return sum(
+            1
+            for p in people
+            if p.get("type") == "User" and (p.get("permissions") or {}).get("push")
+        )
+
+    def rulesets(self):
+        # A failed read is never taken for a missing ruleset, which the run would create again.
+        # Only two answers mean something here, a private repository's 403 for the list and a 404
+        # for one ruleset, and any other failure leaves every ruleset as it is.
+        status, listed = self.listed_rulesets()
+        if status == 403 and not self.public:
+            # GitHub Free gives a personal account's private repository no rulesets.
+            self.note(
+                f"could not read rulesets ({status} {self.redact(message(listed))}); a private "
+                "repository needs GitHub Pro for them, and follows Branch Protection without "
+                "enforcement, so GitHub deletes Preview or Experimental when a promotion from it "
+                "merges: restore the branch from its pull request"
+            )
+            return
+        unread = "could not read rulesets, so they stay as they are"
+        if status != 200 or not isinstance(listed, list):
+            self.error(f"{unread}: {status} {self.redact(message(listed))}")
+            return
+        existing = {}
+        for item in listed:
+            status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
+            if status == 200:
+                existing[full["name"]] = full
+            elif status != 404:  # a 404 is one deleted since the list, so missing
+                # A private repository's own rulesets are its own, so its error names none.
+                which = f"'{item.get('name')}'" if self.public else "one of them"
+                self.error(f"{unread}: {status} {self.redact(message(full))} for {which}")
+                return
+        maintainers = self.maintainers()
+        if maintainers is None:
+            return  # an error says the maintainers could not be counted
+        archiving = self.repo["default_branch"] == "Archived"
+        signatures_noted = False
+        for want in desired_rulesets(maintainers):
+            have = existing.get(want["name"])
+            if archiving and want["name"] in ARCHIVE_DISABLED:
+                # Branch Protection's archive steps disable these before the default moves.
+                if have is not None and have.get("enforcement") != "active":
+                    self.note(
+                        f"ruleset '{want['name']}' stays disabled while Archived is the default "
+                        "branch"
+                    )
+                    continue
+                if have is None:
+                    continue
+            if have is None:
+                if not signatures_noted and any(
+                    r["type"] == "required_signatures" for r in want["rules"]
+                ):
+                    signatures_noted = True
+                    self.note(
+                        "the new rulesets require signed commits: check that every bot opening "
+                        "pull requests here makes Verified commits (Branch Protection)"
+                    )
+                self.change(
+                    f"create ruleset '{want['name']}'",
+                    "POST",
+                    f"{self.path}/rulesets",
+                    want,
+                )
+                continue
+            merged = merge_ruleset(have, want, keep_reviews=self.reviews_unknown)
+            removed = sorted(
+                {r["type"] for r in have.get("rules", [])} - {r["type"] for r in merged["rules"]}
+            )
+            if removed:
+                self.note(
+                    f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection "
+                    "rules out, so the run removes it"
+                )
+            extra = sorted(
+                {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
+            )
+            if extra:
+                self.note(
+                    f"ruleset '{want['name']}' also holds {', '.join(extra)}, which the repository "
+                    "added and the run keeps"
+                )
+            if normalize(have) != normalize(merged) and self.change(
+                f"update ruleset '{want['name']}'",
+                "PUT",
+                f"{self.path}/rulesets/{have['id']}",
+                merged,
+            ):
+                self.set_in(want["name"], have, merged)
+
+    def set_in(self, name, have, merged):
+        """Add a line for what a write sets in the ruleset NAME, a phrase for each part normalize()
+        compares. A private repository's branches are its own, so its line counts them. A rule the
+        write removes has a line of its own."""
+        old, now = normalize(have), normalize(merged)
+        said = [
+            f"{part} {b}, not {a}"
+            for part, a, b in zip(("target", "enforcement"), old, now, strict=False)
+            if a != b
+        ]
+        ref = ("tag", "tags") if merged["target"] == "tag" else ("branch", "branches")
+        for part, a, b in zip(("targets", "excludes"), old[2:], now[2:], strict=False):
+            for sign, refs in (("no longer ", set(a) - set(b)), ("also ", set(b) - set(a))):
+                if refs:
+                    said.append(f"{sign}{part} {self.named(sorted(refs), *ref)}")
+        if more := set(now[4]) - set(old[4]):
+            said.append(f"adds {len(more)} to the bypass list")
+        if less := set(old[4]) - set(now[4]):
+            said.append(f"takes {len(less)} off the bypass list")
+        held, wanted = ({k: json.loads(v) for k, v in rules} for rules in (old[5], now[5]))
+        for kind, params in wanted.items():
+            was = held.get(kind) or {}
+            if kind in held:
+                said += [
+                    f"{k} {json.dumps(v)}, not {json.dumps(was.get(k))}"
+                    for k, v in params.items()
+                    if was.get(k) != v
+                ]
+            else:
+                said.append(f"adds {kind}")
+        if said:
+            did = "Did" if APPLY else "Would"
+            self.changes.append(f"{did} set in ruleset '{name}': {'; '.join(said)}")
+
     def run(self):
         # Actions comes before security, since CodeQL default setup needs Actions on.
-        for area in (self.features_and_merging, self.actions, self.security, self.labels):
+        for area in (
+            self.features_and_merging,
+            self.actions,
+            self.security,
+            self.labels,
+            self.rulesets,
+        ):
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest
@@ -1146,6 +1377,150 @@ def read_yaml(api, path):
         said = " ".join(r.stderr.split())[:300]
         raise ValueError(f"yq exited with {r.returncode}" + (f": {said}" if said else ""))
     return json.loads(r.stdout)  # a ValueError too, where yq gives more than one document
+
+
+def pull_request_rule(methods, maintainers):
+    many = maintainers > 1
+    return {
+        "type": "pull_request",
+        "parameters": {
+            "allowed_merge_methods": methods,
+            "dismiss_stale_reviews_on_push": True,
+            "require_code_owner_review": many,
+            "require_last_push_approval": many,
+            "required_approving_review_count": 1 if many else 0,
+            "required_review_thread_resolution": False,
+        },
+    }
+
+
+def desired_rulesets(maintainers):
+    """Branch Protection's five rulesets for this repository."""
+
+    def branch(name, include, rules, bypass=()):
+        return {
+            "name": name,
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": list(bypass),
+            "conditions": {"ref_name": {"include": include, "exclude": []}},
+            "rules": rules,
+        }
+
+    def held(methods):
+        return [
+            pull_request_rule(methods, maintainers),
+            {"type": "required_signatures"},
+            {"type": "non_fast_forward"},
+            {"type": "deletion"},
+        ]
+
+    admin = {
+        "actor_id": ADMIN_ROLE,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always",
+    }
+    return [
+        branch(
+            "Integration",
+            # Every branch topic branches merge into: Experimental takes spikes by pull request too.
+            ["~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"],
+            held(["squash", "merge"]),
+            [admin],
+        ),
+        branch("Preview", ["refs/heads/Preview"], held(["merge"])),
+        branch("Release", ["refs/heads/Release"], held(["merge", "squash"])),
+        branch("Experimental", ["refs/heads/Experimental"], [{"type": "deletion"}]),
+        {
+            "name": "Release tags",
+            "target": "tag",
+            "enforcement": "active",
+            # Only an admin can move or delete a version tag. With release immutability off, that
+            # includes a published release's tag, so deleting a release and its tag frees the
+            # number to be used again.
+            "bypass_actors": [admin],
+            "conditions": {"ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}},
+            "rules": [
+                # GitHub saves this rule without its one parameter, which is false by default, so
+                # sending it would differ from every saved copy.
+                {"type": "update"},
+                {"type": "deletion"},
+                {"type": "non_fast_forward"},
+            ],
+        },
+    ]
+
+
+def merge_ruleset(have, want, keep_reviews=False):
+    """The wanted ruleset, keeping what the repository added: a higher approval count where
+    approvals are required, and rules Branch Protection does not rule out. With
+    KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
+    review settings the count decides as they are."""
+    merged = json.loads(json.dumps(want))
+    have_rules = {r["type"]: r for r in have.get("rules", [])}
+    rules = []
+    for rule in merged["rules"]:
+        old = have_rules.get(rule["type"])
+        if rule["type"] == "pull_request" and old and keep_reviews:
+            kept = old.get("parameters") or {}
+            for key in (
+                "required_approving_review_count",
+                "require_code_owner_review",
+                "require_last_push_approval",
+            ):
+                if key in kept:
+                    rule["parameters"][key] = kept[key]
+        elif rule["type"] == "pull_request" and old:
+            count = (old.get("parameters") or {}).get("required_approving_review_count") or 0
+            if (
+                rule["parameters"]["required_approving_review_count"]
+                and count > rule["parameters"]["required_approving_review_count"]
+            ):
+                rule["parameters"]["required_approving_review_count"] = count
+        rules.append(rule)
+    wanted_types = {r["type"] for r in rules}
+    ruled_out = RULED_OUT.get(want["name"], set())
+    rules += [
+        r
+        for r in have.get("rules", [])
+        if r["type"] not in wanted_types and ruled_out is not None and r["type"] not in ruled_out
+    ]
+    merged["rules"] = rules
+    return merged
+
+
+def normalize(ruleset):
+    """The parts of a ruleset this script sets, in a stable order, for comparing."""
+
+    def rule(r):
+        params = dict(r.get("parameters") or {})
+        if r["type"] == "pull_request":
+            params["allowed_merge_methods"] = sorted(params.get("allowed_merge_methods") or [])
+            params = {
+                k: params.get(k)
+                for k in (
+                    "allowed_merge_methods",
+                    "dismiss_stale_reviews_on_push",
+                    "require_code_owner_review",
+                    "require_last_push_approval",
+                    "required_approving_review_count",
+                    "required_review_thread_resolution",
+                )
+            }
+        return r["type"], json.dumps(params, sort_keys=True)
+
+    ref = (ruleset.get("conditions") or {}).get("ref_name") or {}
+    return (
+        ruleset.get("target"),
+        ruleset.get("enforcement"),
+        sorted(ref.get("include") or []),
+        sorted(ref.get("exclude") or []),
+        sorted(
+            (a.get("actor_id"), a.get("actor_type"), a.get("bypass_mode"))
+            for a in ruleset.get("bypass_actors") or []
+        ),
+        sorted(rule(r) for r in ruleset.get("rules", [])),
+    )
 
 
 def main():

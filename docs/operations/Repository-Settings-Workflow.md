@@ -2,7 +2,7 @@
 title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
 description: 'How the Settings workflow brings every repository the account owns in line with the settings standards: the token it reads, how to start it, what a run reads, reports and changes, and what to do when one fails. Read it before you run the workflow or change its script.'
 type: guide
-keywords: [repository settings, merge settings, labels, workflow_dispatch, fine-grained token, dry run]
+keywords: [repository settings, rulesets, merge settings, labels, workflow_dispatch, fine-grained token, dry run]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,7 +13,7 @@ keywords: [repository settings, merge settings, labels, workflow_dispatch, fine-
 
 <a name="top"></a>
 
-**How one run brings the settings and labels of every repository in line.**
+**How one run brings the settings, labels and rulesets of every repository in line.**
 
 _Read what would change, then apply it._
 
@@ -26,9 +26,12 @@ _Read what would change, then apply it._
 The **⚙️ Settings** workflow,
 [`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
 [`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
-the account owns. [Repository Settings][repository-settings] and
-[Repository Labels][repository-labels] set every value it applies, and the reason for each. A change
-to one takes effect only once the same value changes in that script and is merged here.
+the account owns. These standards set every value it applies, and the reason for each. A change to
+one takes effect only once the same value changes in that script and is merged here:
+
+- [Repository Settings][repository-settings]: features, merging, Actions and security.
+- [Branch Protection][branch-protection]: the rulesets.
+- [Repository Labels][repository-labels]: the labels every repository shares.
 
 A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
 no other repository holds a caller for it. A run reports what differs, and changes it only when its
@@ -48,7 +51,7 @@ branch may use.
 | Resource owner    | The account                                                               |
 | Expiration        | A date, as [Security & Secrets][security] sets for every token            |
 | Repository access | All repositories, so a repository created later needs no other token      |
-| Administration    | Read and write: features, merging, Actions and security                   |
+| Administration    | Read and write: features, merging, Actions, security and rulesets         |
 | Contents          | Read and write: GitHub returns a repository's merge settings only with it |
 | Issues            | Read and write: the labels                                                |
 | Metadata          | Read-only, which GitHub adds to every token                               |
@@ -80,7 +83,10 @@ Only the owner starts a run. An AI agent asks them to.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
    is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
-4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
+4. Read the run's summary. For a ruleset that exists, a `Would set in ruleset …` line gives each
+   part that would change, such as its branches or its number of approvals. No such line follows a
+   created ruleset, or an update that only takes rules out. When the summary says what you expect,
+   run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                | Changes                                              |
@@ -103,9 +109,19 @@ visibility: take the label from a report made just before.
 - **Run it when you create a repository**, before its first issue or pull request. A form or a
   workflow adds only a label the repository already has. Run it again whenever one of the standards
   above changes, and the script with it.
-- **An apply puts back every value the standards set**, a stricter one included, such as Actions
-  turned off or limited to the repository's own actions. To keep such a value, change the standard
-  and the script with it.
+- **An apply puts back every value the standards set**, a stricter one included, such as two
+  approvals while one person can push, or Actions limited to the repository's own actions. To keep
+  such a value, change the standard and the script with it.
+- **Run it again when someone gains or loses write access**, since how many people can push decides
+  whether the rulesets ask for approvals. Before a second maintainer joins, turn on the required
+  reviewer that [The Token](#-the-token) sets out. Once they can push, name them in
+  [`CODEOWNERS`][code-owners] and bring that to `Experimental`, `Preview` and `Release`, then apply.
+  GitHub reads the file from the branch a pull request merges into, and nobody can approve their own
+  pull request. From then on, the other maintainer opens each promotion that changes a path
+  `CODEOWNERS` keeps for the owner.
+- **Rename a ruleset of the repository's own that has one of the run's names** before the first run:
+  `Integration`, `Preview`, `Release`, `Experimental` or `Release tags`. The run takes a ruleset
+  with one of those names as its own, and brings it in line.
 - **One run at a time.** A run started while another is going waits for it, and a later start
   replaces any run still waiting.
 
@@ -125,6 +141,7 @@ and the rest still run, and a repository that fails never stops the others.
 | Actions              | Its Actions permissions, and the actions its default branch's workflows use | [Repository Settings][repository-settings] |
 | Security             | Each security feature, and whether a workflow of its own runs CodeQL        | [Repository Settings][repository-settings] |
 | Labels               | Its labels, matched by name whatever their capitals                         | [Repository Labels][repository-labels]     |
+| Rulesets             | Its rulesets, and how many people can push to it                            | [Branch Protection][branch-protection]     |
 
 ### Read From The Repository
 
@@ -135,6 +152,9 @@ Where a setting depends on the repository, the run reads it from the repository:
   the account owns, so the run turns projects on where it sees one linked, but never off. `git`
   answers the same for a private wiki with no pages as for one the token cannot read, so the run
   turns a private wiki off only once it has read another private wiki earlier in the run.
+- **Who may open issues and pull requests.** The first run on a repository limits both to
+  collaborators. Its Release tags ruleset shows that a run has set the repository up. From then on,
+  the run takes an opening to everyone as the owner's, made by hand, and leaves it with a note.
 - **Outside actions** that the default branch's workflows already use are allowed, each by its full
   path and `@*`, such as `gradle/actions/setup-gradle@*`. So are those that the repository's own
   composite actions call, at any depth. The run cannot see an action that an outside action or
@@ -161,14 +181,33 @@ the files it did read could leave out an action or a CodeQL workflow the rest ho
 for the file of a composite action of the repository's own. A missing folder is skipped, since a
 run can make it.
 
-Every other feature takes one value. Issues, pull requests and discussions are on, and only
-collaborators may open an issue or a pull request.
+Every other feature takes one value. Issues, pull requests and discussions are on.
 
 ### Labels
 
 The `LABELS` list in the script holds the shared labels, each with a name, a color and a
 description. The run creates each one a repository lacks, and updates one that differs. It never
 deletes a label, so any label of the repository's own stays.
+
+### Rulesets
+
+The run makes five rulesets, as [Branch Protection][branch-protection] sets them: `Integration`,
+`Preview`, `Release` and `Experimental` for the branches, and `Release tags` for the version tags.
+How many people can push decides whether a pull request needs an approval. The run keeps a rule the
+repository added, unless Branch Protection rules it out, and a line names each one it keeps or
+removes.
+
+While `Archived` is the default branch, the rulesets that Branch Protection's archive steps disable
+stay disabled.
+
+Where GitHub answers the list of rulesets, one of them, or the list of collaborators with an error,
+the run reports it and leaves the rulesets as they are. These failures are notes instead:
+
+- A private repository's 403 for its rulesets, since GitHub Free gives it none. GitHub then deletes
+  `Preview` or `Experimental` when a promotion from it merges: restore the branch from its pull
+  request.
+- A 403 or 404 for the collaborators, which leaves the count unknown: a ruleset the run creates gets
+  one maintainer's reviews, and an existing one keeps its own.
 
 ---
 
@@ -192,8 +231,9 @@ for most of it, and the default branch moves only with the repository's phase.
 This repository's run logs are public, so the summary and the log name a private repository only as
 `private repository` and a number, such as `private repository 2`:
 
-- **Its lines count what they would name.** Where a public repository's line names a workflow file
-  or the outside actions it allows, a private repository's says `a workflow` or `2 outside actions`.
+- **Its lines count what they would name.** Where a public repository's line names a workflow file,
+  branches or the outside actions it allows, a private repository's says `a workflow`, `2 branches`
+  or `2 outside actions`.
 - **Its number stands in for its name** wherever GitHub's words in a note or an error hold it, alone
   or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since
   it can hold a file's or a branch's name too.
@@ -223,11 +263,16 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ GitHub refuses a docker:// step under these settings, …`                     | No list allows an image, so a workflow that runs such a step fails     | Run the image with `docker run` in a `run:` step                                        |
 | A run fails, as GitHub says an action 'is not allowed in' the repository         | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
 | `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`              | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
+| `❌ could not read rulesets, so they stay as they are`                           | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
+| `❌ could not count maintainers, so the rulesets stay as they are`               | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |
+| `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`        | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |
 
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
+[branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
+[code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
 [every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause

@@ -104,6 +104,20 @@ class CodeScanning(unittest.TestCase):
         run = area(m, Fake(routes), repo(), "code_scanning")
         self.assertEqual(run.changes, ["Would turn on CodeQL default setup"])
 
+    def test_open_pull_requests_get_the_fork_note(self):
+        m = load()
+        run = area(m, Fake(), repo(open_pull_requests=True), "code_scanning")
+        self.assertEqual(len(run.notes), 1)
+        self.assertTrue(
+            run.notes[0].startswith(
+                "accepts pull requests from forks, which CodeQL default setup skips"
+            )
+        )
+
+    def test_collaborator_only_pull_requests_get_no_fork_note(self):
+        m = load()
+        self.assertEqual(area(m, Fake(), repo(), "code_scanning").notes, [])
+
     def test_actions_turned_on_comes_before_default_setup(self):
         m = load(apply=True)
         routes = base_routes()
@@ -237,7 +251,7 @@ class CodeQLWorkflow(unittest.TestCase):
         routes = base_routes()
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         fake = Fake(routes, files=files(codeql=CODEQL))
-        run = area(self.m, fake, repo(), "code_scanning")
+        run = area(self.m, fake, repo(open_pull_requests=True), "code_scanning")
         self.assertEqual((run.changes, run.notes), ([], []))
 
     def test_uploading_another_tool_s_results_is_not_codeql(self):
