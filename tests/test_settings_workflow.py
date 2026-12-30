@@ -50,20 +50,29 @@ class SettingsGuard(unittest.TestCase):
 
 @needs_yq
 class SettingsModes(unittest.TestCase):
-    def test_only_the_apply_mode_changes_anything(self):
-        """A mode's name stands in the options and again in the expression that tells the script
+    def test_only_the_apply_and_remove_modes_change_anything(self):
+        """A mode's name stands in the options and again in the expressions that tell the script
         what to do, so a name changed in one place alone would run another mode."""
         workflow = read(WORKFLOWS / ".github-settings.yml")
         mode = workflow["on"]["workflow_dispatch"]["inputs"]["mode"]
         env = next(
             step["env"] for step in workflow["jobs"]["settings"]["steps"] if "APPLY" in str(step)
         )
-        modes = {"Report what differs": False, "Apply the settings": True}
+        modes = {
+            "Report what differs": (False, False),
+            "Apply the settings": (True, False),
+            "List the rulesets to remove": (False, True),
+            "Remove the rulesets": (True, True),
+        }
         self.assertEqual(mode["options"], list(modes))
         self.assertEqual(mode["default"], "Report what differs")
         for name, expected in modes.items():
             with self.subTest(mode=name):
-                self.assertIs(runs(env["APPLY"], Context(), Context(mode=name)), expected)
+                told = (env["APPLY"], env["REMOVE_RULESETS"])
+                self.assertEqual(
+                    tuple(runs(expression, Context(), Context(mode=name)) for expression in told),
+                    expected,
+                )
 
 
 if __name__ == "__main__":
