@@ -87,7 +87,7 @@ class Applying(unittest.TestCase):
 
     def test_one_area_failing_leaves_the_others_running(self):
         m = load()
-        fake = Fake({"labels": (200, in_line_labels()[1:])})
+        fake = Fake({**base_routes(), "labels": (200, in_line_labels()[1:])})
         run = m.Repository(fake, repo(), "x")
         with mock.patch.object(run, "features_and_merging", side_effect=KeyError("boom")):
             run.features_and_merging.__name__ = "features_and_merging"
@@ -537,6 +537,7 @@ class PrivateNames(unittest.TestCase):
         )
 
     def test_a_name_among_the_words_the_script_adds_to_an_error_is_not_cleaned_there(self):
+        missing = "yq is missing from the runner, so the workflows cannot be read"
         for name, error, shown in (
             ("address", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
             ("GitHub", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
@@ -546,6 +547,8 @@ class PrivateNames(unittest.TestCase):
             ("my-listing", "my-listing failed with 5", "{} failed with 5"),
             ("graphql", "GraphQL failed with 502: Bad", "GraphQL failed with 502: Bad"),
             ("response", "gh failed with no response", "gh failed with no response"),
+            ("yq", "yq exited with 1: yq", "yq exited with 1: {}"),
+            ("runner", missing, missing),
             # GitHub's own words lose it before an address as after one.
             ("x", 'x: "https://api.github.com/x": x', "{}: an address on GitHub: {}"),
         ):
@@ -567,7 +570,12 @@ class PrivateNames(unittest.TestCase):
         run.run()
         lost = "Patch an address on GitHub: unexpected EOF"
         self.assertEqual(
-            run.errors, [f"features_and_merging: {lost}", f"could not read the labels: {lost}"]
+            run.errors,
+            [
+                f"features_and_merging: {lost}",
+                f"actions: {lost}",
+                f"could not read the labels: {lost}",
+            ],
         )
 
     def test_only_its_name_as_a_whole_word_is_replaced(self):
