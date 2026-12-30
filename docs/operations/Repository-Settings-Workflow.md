@@ -207,6 +207,9 @@ The `LABELS` list in the script holds the shared labels, each with a name, a col
 description. The run creates each one a repository lacks, and updates one that differs. It never
 deletes a label, so any label of the repository's own stays.
 
+The darker a `priority:`, `risk:`, `semver:` or `size:` label is, the more it weighs. Everywhere
+else, a color only tells labels apart.
+
 ### Rulesets
 
 The run makes five rulesets, as [Branch Protection][branch-protection] sets them: `Integration`,
