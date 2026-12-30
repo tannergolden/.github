@@ -1,7 +1,8 @@
 """Content Checks: the summary Prose Lint writes for each outcome. Its steps run in a scratch
 repository: List the files, the configuration check and the phrase check run for real, markdownlint
-runs through a fake docker, and Prettier, which a runner downloads, is stood in for by what its
-step leaves. Each tool's output is taken from what the pinned tool prints."""
+runs through a fake docker and the spelling step through a fake typos, and Prettier, which a runner
+downloads, is stood in for by what its step leaves. Each tool's output is taken from what the
+pinned tool prints."""
 
 import json
 import os
@@ -16,7 +17,8 @@ from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, needs_yq, run, step
 
 WORKFLOW = "content-checks.yml"
 
-# What the pinned tools print, captured from markdownlint-cli2 v0.24.2 and Prettier 3.10.2. Prettier
+# What the pinned tools print, captured from markdownlint-cli2 v0.24.2, Prettier 3.10.2 and typos
+# 1.53.0 (with its locale set to en-us). Prettier
 # colors its output where CI is set, as it is on a runner.
 MARKDOWNLINT_PASS = (
     "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n"
@@ -43,6 +45,25 @@ PRETTIER_FINDINGS = (
     "[\x1b[31merror\x1b[39m] > 2 | b: 1\n"
     "[\x1b[33mwarn\x1b[39m] README.md\n"
     "Error occurred when checking code style in the above file.\n"
+)
+
+TYPOS_FINDINGS = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"colour",'
+    '"corrections":["color"]}\n'
+    '{"type":"typo","path":"docs/colour-name.md","byte_offset":0,"typo":"colour",'
+    '"corrections":["color"]}\n'
+)
+
+TYPOS_NO_SUGGESTION = (
+    '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"zorp",'
+    '"corrections":null}\n'
+    '{"type":"typo","path":"docs/zorp-name.md","byte_offset":0,"typo":"zorp",'
+    '"corrections":null}\n'
+)
+
+TYPOS_BROKEN = (
+    "TOML parse error at line 1, column 5\n  |\n1 | [bad\n  |     ^\n"
+    "unclosed table, expected `]`\n\n"
 )
 
 # An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
@@ -72,6 +93,15 @@ sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
 sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
 sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
 """
+
+# The spelling step's tools: a python3 whose venv module does nothing, and the venv's pip and
+# typos, which print what the test gives and exit as it says. typos keeps the arguments it got.
+FAKE_PYTHON = f'[ "$1 $2 $3" = "-I -m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
+
+FAKE_TYPOS = (
+    'printf "%s\\n" "$@" > "$FAKE_TYPOS/args"\n'
+    'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
+)
 
 # The Prettier step's downloads, stood in for: curl and tar do nothing, and sha256sum reads the sum
 # it is given and passes.
@@ -141,8 +171,8 @@ class ProseLintJob:
         self.folder = tempfile.TemporaryDirectory()
         root = Path(self.folder.name)
         self.repo, self.temp, self.bin = root / "repo", root / "temp", root / "bin"
-        self.docker = root / "docker.log"
-        for folder in (self.repo, self.temp, self.bin):
+        self.typos, self.docker = root / "typos", root / "docker.log"
+        for folder in (self.repo, self.temp, self.bin, self.typos):
             folder.mkdir()
         for name, body in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +183,10 @@ class ProseLintJob:
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
         tools = {
             self.bin / "docker": f"#!{sys.executable}\n{FAKE_DOCKER}",
+            self.bin / "python3": f"#!/bin/bash\n{FAKE_PYTHON}",
             self.bin / "sleep": f"#!{sys.executable}\n{FAKE_SLEEP}",
+            self.temp / "typos" / "bin" / "pip": "#!/bin/bash\nexit 0\n",
+            self.temp / "typos" / "bin" / "typos": f"#!/bin/bash\n{FAKE_TYPOS}",
         }
         for path, body in tools.items():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,6 +196,7 @@ class ProseLintJob:
             "INCLUDE": "**/*.md\n**/*.mdx",
             "EXCLUDE": "",
             "CONFIG": "",
+            "CHECK_SPELLING": "true",
             "SINGLE_QUOTE": "true",
             "FORBIDDEN": "\u2014",
             "BANNED": "delve\nrobust",
@@ -206,6 +240,7 @@ class ProseLintJob:
         self,
         markdownlint=(0, MARKDOWNLINT_PASS, ""),
         prettier=(0, PRETTIER_PASS),
+        spelling=(0, "", ""),
         pull=(0, ""),
     ):
         """Runs the job; each tool's part is its exit code and what it printed, and the image
@@ -233,6 +268,14 @@ class ProseLintJob:
         )
         status, log = prettier
         self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, read)
+        status, out, err = spelling
+        (self.typos / "out").write_text(out, encoding="utf-8")
+        (self.typos / "err").write_text(err, encoding="utf-8")
+        _, env = step(WORKFLOW, "prose-lint", "Check spelling")
+        spell = found and self.inputs["CHECK_SPELLING"] == "true"
+        self.real(
+            "spelling", "Check spelling", spell, FAKE_TYPOS=self.typos, TYPOS_STATUS=status, **env
+        )
         self.real(
             "phrases",
             "Check characters and phrases",
@@ -277,6 +320,7 @@ class ProseLint(unittest.TestCase):
             "Styling sets, MD041 off for every file, and MD007 off, since Prettier sets the indent",
             "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
             "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
+            "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",
             "#### ✅ Characters and phrases: no problems\n\n"
             "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2\n"
             "- **Allowed phrases:** none\n",
@@ -289,6 +333,7 @@ class ProseLint(unittest.TestCase):
             **FILES,
             ".markdownlint.yaml": "MD013: false\n",
             ".prettierrc.yaml": "proseWrap: always\n",
+            "_typos.toml": "[default]\n",
             "package.json": '{"prettier": {"semi": false}}\n',
         }
         summary = self.job(files, SINGLE_QUOTE="false").run().summary
@@ -300,6 +345,29 @@ class ProseLint(unittest.TestCase):
         self.assertIn(
             "- **Configuration:** `.prettierrc.yaml`, `package.json` at the root", summary
         )
+        self.assertIn("- **Configuration:** `_typos.toml` at the root", summary)
+
+    def test_a_project_file_that_holds_a_tool_s_settings_is_named(self):
+        # typos reads one configuration: its own file, or else the first of Cargo.toml and
+        # pyproject.toml that holds a table for it.
+        python = "[tool.typos]\n"
+        rust = '[package]\nname = "x"\n[package.metadata.typos]\n'
+        cases = (
+            ({"pyproject.toml": python}, "`pyproject.toml`"),
+            ({"pyproject.toml": python, "Cargo.toml": rust}, "`Cargo.toml`"),
+            ({"Cargo.toml": "[workspace.metadata.typos]\n"}, "`Cargo.toml`"),
+            ({"package.json": '{"typos": {}}\n'}, None),
+            ({"pyproject.toml": "tool = 3\n"}, None),
+            ({"Cargo.toml": "[broken\n", "pyproject.toml": python}, "`pyproject.toml`"),
+            ({"typos.toml": "", "Cargo.toml": rust}, "`typos.toml`"),
+        )
+        for files, name in cases:
+            with self.subTest(files):
+                summary = self.job({**FILES, **files}).run().summary
+                section = summary.split("#### ✅ Spelling: no misspellings\n", 1)[1]
+                section = section.split("\n#### ", 1)[0]
+                where = f"{name} at the root" if name else "none at the root"
+                self.assertIn(f"- **Configuration:** {where}\n", section)
 
     def test_a_markdownlint_file_the_tool_does_not_read_leaves_the_default_on(self):
         read = [".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml"]
@@ -377,10 +445,14 @@ class ProseLint(unittest.TestCase):
             ".prettierrc.js": "module.exports = {};\n",
             "docs/words.md": "# Words\n\nWe delve in.\n",
         }
-        summary = self.job(files).run().summary
-        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        out = (
+            '{"type":"typo","path":"docs/words.md","line_num":3,"typo":"colour",'
+            '"corrections":["color"]}'
+        )
+        summary = self.job(files).run(spelling=(2, out + "\n", "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 3 problems in 2 files\n"), summary)
         self.assertIn(
-            "Configuration and Characters and phrases found problems. markdownlint and "
+            "Configuration, Spelling and Characters and phrases found problems. markdownlint and "
             "Prettier did not run, since the Configuration check did not pass.\n",
             summary,
         )
@@ -393,6 +465,7 @@ class ProseLint(unittest.TestCase):
         for check, condition in (
             ("markdownlint", accepted),
             ("prettier", accepted),
+            ("spelling", f"{listed} && inputs.check-spelling }}}}"),
             ("phrases", f"{listed} }}}}"),
         ):
             with self.subTest(check):
@@ -424,15 +497,17 @@ class ProseLint(unittest.TestCase):
         rules = json.loads((job.temp / "markdownlint" / ".markdownlint.jsonc").read_text())
         self.assertEqual(rules, dict.fromkeys(("MD007", "MD013", "MD033", "MD041"), False))
 
-    def test_markdownlint_runs_with_the_options_that_hold_it(self):
+    def test_each_tool_runs_with_the_options_that_hold_it(self):
         # markdownlint's container sees the checkout read-only and has no network, and the globs
-        # of the repository's configuration add no file.
+        # of the repository's configuration add no file. typos leaves out what its configuration
+        # excludes, though the job names each file.
         job = self.job()
         job.run()
         docker = Path(f"{job.docker}.args").read_text().split("\n")
         self.assertEqual(docker[docker.index("--network") + 1], "none")
         self.assertIn(f"{job.repo.resolve()}:/workdir:ro", docker)
         self.assertIn("--no-globs", docker)
+        self.assertIn("--force-exclude", (job.typos / "args").read_text().split("\n"))
 
     def test_a_refused_image_pull_is_tried_again(self):
         # Docker Hub refuses the first two pulls and lets the third through.
@@ -485,12 +560,44 @@ class ProseLint(unittest.TestCase):
         )
         self.assertIn("| `README.md` | Not formatted as Prettier formats it |", summary)
 
-    def test_an_empty_phrase_list_turns_the_phrase_check_off(self):
-        summary = self.job(BANNED="").run().summary
-        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+    def test_a_misspelling_with_no_suggestion_says_so(self):
+        # A word the typos configuration marks as never valid comes with no corrections.
+        summary = self.job().run(spelling=(2, TYPOS_NO_SUGGESTION, "")).summary
         self.assertIn(
-            "- **Banned phrases:** none, since the banned-phrases input is empty", summary
+            "| `README.md` | 3 | `zorp` | Misspelled, and typos has no suggestion |", summary
         )
+        self.assertIn(
+            "| `docs/zorp-name.md` |  | `zorp` | Misspelled in the file name, and typos has no "
+            "suggestion |",
+            summary,
+        )
+
+    def test_misspellings_list_a_misspelled_file_name_without_a_line(self):
+        files = {**FILES, "_typos.toml": '[default]\nlocale = "en-us"\n'}
+        job = self.job(files)
+        summary = job.run(spelling=(2, TYPOS_FINDINGS, "")).summary
+        spelling = job.results["spelling"]
+        self.assertEqual(spelling.code, 1, spelling.log)
+        self.assertIn(
+            "::error file=docs/colour-name.md,title=Spelling::'colour' in the file name should be "
+            "color.",
+            spelling.log,
+        )
+        self.assertEqual(spelling.summary, "")
+        self.assertTrue(
+            summary.startswith("### ❌ Prose lint: 2 misspellings in 2 files\n"), summary
+        )
+        self.assertIn(
+            "#### ❌ Spelling: 2 misspellings in 2 files\n\n- **Version:** typos 1.53.0\n"
+            "- **Configuration:** `_typos.toml` at the root",
+            summary,
+        )
+        self.assertIn("| File | Line | Word | Message |", summary)
+        self.assertIn("| `README.md` | 3 | `colour` | Should be color |", summary)
+        self.assertIn(
+            "| `docs/colour-name.md` |  | `colour` | Should be color, in the file name |", summary
+        )
+        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
 
     def test_forbidden_characters_and_banned_phrases_are_listed(self):
         files = {**FILES, "docs/words.md": "# Words\n\nWe delve in \u2014 a `robust` plan.\n"}
@@ -577,6 +684,19 @@ class ProseLint(unittest.TestCase):
         self.assertIn("#### ➖ Prettier: not run", summary)
 
     def test_a_tool_that_cannot_run_says_why(self):
+        job = self.job()
+        summary = job.run(spelling=(78, "", TYPOS_BROKEN)).summary
+        spelling = job.results["spelling"]
+        self.assertEqual(spelling.code, 78, spelling.log)
+        self.assertIn("::error title=Spelling::typos failed with exit code 78.", spelling.log)
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn("\n\nSpelling could not finish.\n", summary)
+        self.assertIn(
+            "#### ❌ Spelling: could not finish\n\nIts step, Check spelling, stopped with exit "
+            "code 78: `` TOML parse error at line 1, column 5 | 1 | [bad | ^ unclosed table, "
+            "expected `]` ``.",
+            summary,
+        )
         error = "docker: Error response from daemon: pull access denied.\n"
         summary = self.job().run(markdownlint=(125, "", error)).summary
         self.assertIn(
@@ -592,6 +712,15 @@ class ProseLint(unittest.TestCase):
             "#### ❌ Prettier: could not finish\n\nIts step, Run Prettier, failed before it "
             "finished; the step's log says why.\n\n- **Version:** Prettier 3.10.2",
             summary,
+        )
+
+    def test_a_check_turned_off_says_so(self):
+        summary = self.job(CHECK_SPELLING="false", BANNED="").run().summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+        self.assertIn("Spelling is off by input.", summary)
+        self.assertIn("#### ➖ Spelling: off\n\nThe check-spelling input turns it off.", summary)
+        self.assertIn(
+            "- **Banned phrases:** none, since the banned-phrases input is empty", summary
         )
 
     def test_globs_are_read_without_the_space_around_them(self):
