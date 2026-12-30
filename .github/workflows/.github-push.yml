@@ -23,3 +23,9 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
+
+  content-checks:
+    name: content-checks
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/content-checks.yml

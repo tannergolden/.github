@@ -1,0 +1,405 @@
+name: Content Checks
+
+# The shared job a caller runs on every pull request and push: Prose lint checks the Markdown.
+# docs/distribution/Content-Checks.md sets out how it works.
+
+on:
+  workflow_call:
+    inputs:
+      include:
+        description: Newline-separated globs of the Markdown files to check. Empty checks none.
+        type: string
+        required: false
+        default: '**/*.md'
+      exclude:
+        description: >-
+          Newline-separated globs to leave out, such as vendored or generated files. Empty for
+          none. node_modules is always left out.
+        type: string
+        required: false
+        default: ''
+      forbidden-characters:
+        description: >-
+          Characters that may not appear anywhere in the checked files, written together: a comma
+          or space between them is forbidden too. In YAML, "\u2014\u2013" forbids the em and en
+          dashes. Empty for none. The default is the em dash (U+2014), which Document Styling
+          forbids.
+        type: string
+        required: false
+        default: "\u2014"
+      banned-phrases:
+        description: >-
+          Newline-separated words and phrases that may not appear outside code and link targets,
+          matched whole and in any case. Empty turns the check off. The default is Document
+          Styling's Plain Words and Inclusive Words lists. 'Leverage' as a noun, and 'simple',
+          'easy' and 'quick', need a reader's judgment, so review checks them.
+        type: string
+        required: false
+        default: |-
+          delve
+          delves
+          delved
+          delving
+          leverages
+          leveraged
+          leveraging
+          utilize
+          utilizes
+          utilized
+          utilizing
+          utilization
+          robust
+          comprehensive
+          streamlined
+          cutting-edge
+          synergy
+          paradigm
+          holistic
+          actionable
+          empower
+          empowers
+          empowered
+          empowering
+          foster
+          fosters
+          fostered
+          fostering
+          harness
+          harnesses
+          harnessed
+          harnessing
+          elevate
+          elevates
+          elevated
+          elevating
+          underscore
+          underscores
+          underscored
+          underscoring
+          crucial
+          vital
+          notable
+          importantly
+          furthermore
+          moreover
+          additionally
+          in conclusion
+          it's worth noting
+          it is worth noting
+          it's important to remember
+          it is important to remember
+          great question
+          certainly
+          absolutely
+          of course
+          i'd be happy to
+          whitelist
+          whitelists
+          whitelisted
+          whitelisting
+          blacklist
+          blacklists
+          blacklisted
+          blacklisting
+          master
+          slave
+          slaves
+          dummy
+          sanity check
+          sanity checks
+          guys
+          simply
+          easily
+          quickly
+      allowed-phrases:
+        description: >-
+          Newline-separated entries to take out of banned-phrases, in any case, so a caller that
+          allows one keeps the rest of the default list without a copy of it. Empty for none.
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+jobs:
+  prose-lint:
+    name: Prose lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the files
+        id: files
+        env:
+          INCLUDE: ${{ inputs.include }}
+          EXCLUDE: ${{ inputs.exclude }}
+        run: |
+          set -euo pipefail
+          # Each line is one glob, read without the space around it, as the summary reads it, so a
+          # stray space cannot leave a glob that matches nothing.
+          shopt -s extglob
+          include=() exclude=(":(glob,exclude)**/node_modules/**")
+          # A comma most likely joins two globs, which as one line match nothing. A workflow
+          # command's message turns %25 and %0D back into characters, so the line is escaped.
+          comma() {
+            if [[ "$2" == *,* ]]; then
+              local shown="${2//%/%25}"
+              echo "::warning title=Prose lint::The $1 line '${shown//$'\r'/%0D}' holds a comma, but each line is one glob. Write one glob a line."
+            fi
+          }
+          while IFS= read -r line; do
+            line="${line##+([[:space:]])}"
+            line="${line%%+([[:space:]])}"
+            comma include "$line"
+            if [ -n "$line" ]; then
+              include+=(":(glob)${line}")
+            fi
+          done <<< "$INCLUDE"
+          while IFS= read -r line; do
+            line="${line##+([[:space:]])}"
+            line="${line%%+([[:space:]])}"
+            comma exclude "$line"
+            if [ -n "$line" ]; then
+              exclude+=(":(glob,exclude)${line}")
+            fi
+          done <<< "$EXCLUDE"
+          # Git applies exclusions given alone to every file it tracks, so an include with no glob
+          # lists none. Globs that match no tracked file at all are most likely mistyped.
+          matched=0
+          : > "${RUNNER_TEMP}/files.bin"
+          if [ "${#include[@]}" -gt 0 ]; then
+            matched="$(git ls-files -z -- "${include[@]}" | tr -cd '\0' | wc -c)"
+            # A symbolic link, mode 120000, is left out: the file it leads to is listed under its own
+            # name.
+            git ls-files -z -s -- "${include[@]}" "${exclude[@]}" \
+              | sed -z '/^120000 /d; s/^[^\t]*\t//' > "${RUNNER_TEMP}/files.bin"
+            if [ "$matched" = 0 ]; then
+              echo "::warning title=Prose lint::No tracked file matches the include globs, so no file was checked."
+            fi
+          fi
+          count="$(tr -cd '\0' < "${RUNNER_TEMP}/files.bin" | wc -c)"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          echo "matched=${matched}" >> "$GITHUB_OUTPUT"
+          echo "Checking ${count} files."
+
+      - name: Check characters and phrases
+        id: phrases
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 }}
+        env:
+          FORBIDDEN: ${{ inputs.forbidden-characters }}
+          BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
+        run: |
+          set -euo pipefail
+          python3 -I - "${RUNNER_TEMP}/files.bin" <<'PY'
+          import json, os, re, sys
+          sys.stdout.reconfigure(errors="replace")
+          files = [f for f in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0") if f]
+          forbidden = os.environ.get("FORBIDDEN", "")
+          def entries(name):
+              """An input's phrases, one to a line, in lower case and without the space around them.
+              A curly apostrophe counts as the plain one, as it does in the text."""
+              return [p.strip().lower().replace("’", "'") for p in os.environ.get(name, "").splitlines() if p.strip()]
+          allowed = entries("ALLOWED")
+          phrases = [p for p in entries("BANNED") if p not in allowed]
+          patterns = [(p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])")) for p in phrases]
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          # Each finding as file, line, what was found and why, for the summary step.
+          problems = []
+          for path in files:
+              try:
+                  lines = open(path, encoding="utf-8").read().split("\n")
+              except (UnicodeDecodeError, FileNotFoundError):
+                  continue
+              fence = None
+              for number, line in enumerate(lines, 1):
+                  for ch in sorted(set(line) & set(forbidden)):
+                      problems.append((path, number, f"U+{ord(ch):04X}", "Not allowed; use a comma, colon, parentheses or a spaced hyphen"))
+                      print(f"::error file={esc(path)},line={number},title=Forbidden character::U+{ord(ch):04X} is not allowed; use a comma, colon, parentheses or a spaced hyphen.")
+                  # A fence can stand in a quote, and open on a list item's own line. The line that
+                  # closes it holds nothing but its marker.
+                  bare = re.sub(r"^[\s>]+", "", line)
+                  if fence is not None:
+                      if re.fullmatch(re.escape(fence) + re.escape(fence[0]) + r"*\s*", bare):
+                          fence = None
+                      continue
+                  opened = re.match(r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})", bare)
+                  if opened:
+                      fence = opened[1]
+                      continue
+                  # A code span ends at as many backticks as it starts with. A link's target, in the
+                  # text or in a definition, can hold parentheses, or stand in angle brackets. Only a
+                  # title can follow a definition's target, so [Note]: with a sentence is prose.
+                  text = re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", "", line)
+                  text = re.sub(r"^[\s>]*\[(?!\^)[^\]]+\]:\s*(?:<[^<>]*>|\S+)(?=\s*$|\s+[\"'(])", "", text)
+                  text = re.sub(r"\]\(\s*+(?:<[^<>]*>)?(?:[^()]|\([^()]*\))*+\)", "]", text)
+                  text = re.sub(r"<[^>]+>", "", text)
+                  text = re.sub(r"https?://\S+", "", text).lower().replace("’", "'")
+                  for phrase, pattern in patterns:
+                      if pattern.search(text):
+                          problems.append((path, number, phrase, "Banned phrase; say it plainly"))
+                          print(f"::error file={esc(path)},line={number},title=Banned phrase::'{phrase}': say it plainly.")
+          part = os.path.join(os.environ["RUNNER_TEMP"], "prose-lint")
+          os.makedirs(part, exist_ok=True)
+          with open(os.path.join(part, "phrases.json"), "w", encoding="utf-8") as out:
+              json.dump(problems, out)
+          sys.exit(1 if problems else 0)
+          PY
+
+      # One summary for the job: the files checked, then what the check found. It runs after a failed
+      # check too, and a fault in it leaves the job's result as the check set it.
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          INCLUDE: ${{ inputs.include }}
+          EXCLUDE: ${{ inputs.exclude }}
+          FORBIDDEN: ${{ inputs.forbidden-characters }}
+          BANNED: ${{ inputs.banned-phrases }}
+          ALLOWED: ${{ inputs.allowed-phrases }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import collections, json, os, re, secrets, sys
+
+          temp = os.environ["RUNNER_TEMP"]
+          part = os.path.join(temp, "prose-lint")
+          steps = json.loads(os.environ["STEPS"])
+          names = {"phrases": "Check characters and phrases"}
+          sys.stdout.reconfigure(errors="replace")
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def read(name, folder=part):
+              """A file a step left, or None when the step never got that far."""
+              try:
+                  with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                      return f.read()
+              except FileNotFoundError:
+                  return None
+
+          def plural(count, noun):
+              return f"{count} {noun}{'' if count == 1 else 's'}"
+
+          def listing(values):
+              """Untrusted names as code, cut at 50."""
+              shown = ", ".join(code(v) for v in values[:50])
+              return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
+
+          sections = []
+
+          def add(title, step, result, rows=(), columns=(), noun="problem", facts=()):
+              """One check's part. The result comes from what its step left: pass or fail, or None when it
+              left nothing. How the step ended decides the rest."""
+              rows = list(rows) if result == "fail" else []
+              if result == "fail":
+                  icon, lead = "❌", ""
+                  words = f"{plural(len(rows), noun)} in {plural(len({row[0] for row in rows}), 'file')}"
+              elif steps.get(step, {}).get("outcome", "skipped") == "success":
+                  icon, words, lead = "✅", f"no {noun}s", ""
+              else:
+                  icon, words = "❌", "could not finish"
+                  lead = f"Its step, {names[step]}, failed before it finished; the step's log says why."
+              sections.append((icon, title, words, lead, facts, columns, rows))
+
+          files = [f for f in (read("files.bin", temp) or "").split("\0") if f]
+
+          # The writing rules no linter knows.
+          found = read("phrases.json")
+          rows = [tuple(map(str, row)) for row in json.loads(found)] if found else []
+          forbidden = sorted(set(os.environ["FORBIDDEN"]))
+          # The entries of both inputs, compared as Check characters and phrases compares them.
+          given, allowed = ([p.strip().lower().replace("’", "'") for p in os.environ[name].splitlines() if p.strip()]
+                            for name in ("BANNED", "ALLOWED"))
+          banned = [p for p in given if p not in allowed]
+          # An entry that matches nothing in the list allows nothing, most likely by a typing mistake.
+          unknown = [p for p in allowed if p not in given]
+          none = "none, since the allowed-phrases input takes out each one" if given else "none, since the banned-phrases input is empty"
+          add("Characters and phrases", "phrases", None if found is None else "fail" if rows else "pass",
+              rows, (("File", "code"), ("Line", "text"), ("Found", "code"), ("Message", "text")),
+              facts=[f"- **Forbidden characters:** {', '.join(f'U+{ord(c):04X}' for c in forbidden[:50]) or 'none'}",
+                     f"- **Banned phrases:** {len(banned) or none}",
+                     f"- **Allowed phrases:** {listing(allowed) or 'none'}" + (f"; not on the list: {listing(unknown)}" if unknown else "")])
+
+          # Each line is one glob without the space around it, as List the files reads it.
+          include = [g.strip() for g in os.environ["INCLUDE"].splitlines() if g.strip()]
+          exclude = [g.strip() for g in os.environ["EXCLUDE"].splitlines() if g.strip()] + ["**/node_modules/**"]
+          scope = [f"- **Include:** {listing(include) or 'nothing'}", f"- **Exclude:** {listing(exclude)}"]
+          setup = next((name for step, name in (("checkout", "Check out"), ("files", "List the files"))
+                        if steps.get(step, {}).get("outcome") != "success"), None)
+          if setup:
+              lines = ["### ❌ Prose lint: could not finish", "", f"{setup} failed, so no check ran; its log says why.", "", *scope]
+          elif not files and include and steps["files"].get("outputs", {}).get("matched") == "0":
+              lines = ["### ⚠️ Prose lint: include matches no file", "",
+                       "No tracked file matches the include globs, so no file was checked.", "", *scope]
+          elif not files:
+              lines = ["### ➖ Prose lint: no files to check", "",
+                       "No tracked file matches these globs, so there is nothing to check.", "", *scope]
+          else:
+              checked = f"Checked {plural(len(files), 'file')} against Document Styling & Formatting."
+              failed = next((s for s in sections if s[0] == "❌"), None)
+              if failed and failed[2] == "could not finish":
+                  icon, outcome, lead = "❌", failed[2], f"{failed[1]} could not finish."
+              elif failed:
+                  icon, outcome, lead = "❌", failed[2], f"{checked} {failed[1]} found problems."
+              else:
+                  icon, outcome, lead = "✅", f"no problems in {plural(len(files), 'file')}", checked
+              kinds = collections.Counter(os.path.splitext(f)[1].lower() for f in files)
+              counted = [f"{n} {code(k) if k else 'without an extension'}" for k, n in sorted(kinds.items(), key=lambda k: (-k[1], k[0]))]
+              lines = [f"### {icon} Prose lint: {outcome}", "", lead, "",
+                       f"- **Files:** {plural(len(files), 'file')}: {', '.join(counted[:50])}"
+                       + (f", and {len(counted) - 50} more kinds" if len(counted) > 50 else ""),
+                       *scope, "", f"<details><summary>{plural(len(files), 'file')}</summary>", ""]
+              lines += [f"- {code(f[:200])}" for f in files[:50]]
+              if len(files) > 50:
+                  lines += ["", f"…and {len(files) - 50} more, listed in the log."]
+                  logged(f"The {len(files)} files checked:", files)
+              lines += ["", "</details>"]
+              for mark, title, words, note, details, columns, found in sections:
+                  lines += ["", f"#### {mark} {title}: {words}"] + (["", note] if note else []) + (["", *details] if details else [])
+                  if found:
+                      lines += ["", "| " + " | ".join(name for name, _ in columns) + " |", "|" + " --- |" * len(columns)]
+                      for row in found[:50]:
+                          shown = [cell(code(v[:200])) if kind == "code" and v else text(v[:200])
+                                   for (_, kind), v in zip(columns, row, strict=True)]
+                          lines.append("| " + " | ".join(shown) + " |")
+                      if len(found) > 50:
+                          lines += ["", f"…and {len(found) - 50} more, listed in the log."]
+                          logged(f"{title}: all {len(found)} findings", (" ".join(v for v in row if v) for row in found))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="replace") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
