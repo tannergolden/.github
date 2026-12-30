@@ -135,8 +135,11 @@ visibility: take the label from a report made just before.
   pull request. From then on, the other maintainer opens each promotion that changes a path
   `CODEOWNERS` keeps for the owner.
 - **Rename a ruleset of the repository's own that has one of the run's names** before the first run:
-  `Integration`, `Preview`, `Release`, `Experimental` or `Release tags`. The run takes a ruleset
-  with one of those names as its own, and brings it in line.
+  `Integration`, `Preview`, `Release`, `Experimental` or `Release tags`. Where it names one of the
+  branches or tags the run's own does, the run takes it as its own. The default branch counts by
+  its own name too. Where it names only others, the run leaves it, says so, and makes none by that
+  name until it is renamed. It does the same where the ruleset holds the branches by `~ALL` or a
+  pattern such as `refs/heads/Re*`.
 - **One run at a time.** A run started while another is going waits for it, and a later start
   replaces any run still waiting.
 
@@ -226,6 +229,7 @@ notes instead:
   request.
 - A 403 or 404 for the collaborators, which leaves the count unknown: a ruleset the run creates gets
   one maintainer's reviews, and an existing one keeps its own.
+- A failed check for classic branch protection, since the run only reports what that check finds.
 
 ### Required Checks
 
@@ -263,6 +267,10 @@ whose `types` leave out `opened` or `synchronize`. Some pull requests never star
 could wait for good. The run says so where the workflow holds a `lint`, `test` or `build` job, or a
 call to one of the shared workflows above.
 
+Where none of the repository's own jobs is a `lint`, `test` or `build`, the run requires only the
+shared checks. It names the other checks its jobs report on pull requests, until a ruleset requires
+one of them.
+
 An apply for any reason requires every such job on the default branch in every ruleset. So wait
 until a job added since the last apply is on `Release`, as [Running It](#-running-it) says.
 
@@ -278,7 +286,11 @@ expression in a job's name, the values in brackets after the name of a matrix jo
 cannot name or of a calling job with a matrix, and the job after `<calling job> /` for a workflow it
 does not read.
 
-A filtered workflow's jobs count as well, though some pull requests never get their checks.
+A filtered workflow's jobs count as well, though some pull requests never get their checks. A push
+limited to the long-lived branches, say, reports on a promotion's head commit, never on a topic
+branch's. So the run names each check a ruleset still requires that only filtered workflows report.
+It leaves out one whose workflow lists, under its `pull_request` trigger's `branches:`, every branch
+the ruleset holds.
 
 Where no job reports a required check, a pull request waits on it. An apply removes the check when
 GitHub Actions is its source and its name is one the run gives:
@@ -304,6 +316,15 @@ After a rename, swap the name as [Branch Protection][branch-protection] sets out
 right before the pull request that brings the rename into its branch merges. Swapped sooner, it
 holds every other pull request into that branch, a hotfix into `Release` included. Remove a check
 only where its job is gone and no other app reports it.
+
+GitHub applies every active ruleset of a branch at once, and the stricter rule wins. So the run
+names each other active ruleset that holds a branch its own hold, with any check it requires that no
+job reports. It never changes one: delete it where the run's own replace it.
+
+The run also names each branch that keeps classic branch protection. Once an apply has made the
+rulesets, delete that protection on each branch they hold. First add to the run's ruleset any demand
+worth keeping, such as a required check of the repository's own. Convert it to a ruleset only on
+another branch.
 
 A step can also create a check run through the API, such as a test reporter's. GitHub's page
 _Troubleshooting required status checks_ warns that one a step creates with `GITHUB_TOKEN` can stay
@@ -379,6 +400,12 @@ This repository's run logs are public, so the summary and the log name a private
 | `❌ could not read CodeQL default setup, so the rulesets stay as they are`       | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                                   |
 | `⚠️ CodeQL default setup has found no language yet, …`                           | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning                 |
 | `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                      | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request                     |
+| `⚠️ the rulesets require …, which some pull requests never get, …`               | Each workflow that reports it now filters its trigger                  | Run it on every pull request, or take the check out of each ruleset                     |
+| `⚠️ the rulesets require no check of the repository's own, such as …`            | None of its own jobs that run on pull requests is lint, test or build  | Name one that runs on every pull request so, or add its check to the rulesets by hand   |
+| `⚠️ could not check … for classic branch protection (…)`                         | GitHub refused the protected branch list, or a branch's protection     | Run it again to check: nothing was changed from that read                               |
+| `⚠️ classic branch protection still holds …`                                     | A branch keeps its classic protection beside the rulesets              | Delete it where the rulesets hold the branch, as [set out above](#required-checks)      |
+| `⚠️ ruleset '…' names none of the branches or tags the run's own …`              | It has one of the run's names, but guards other branches or tags       | Rename it, as [Running It](#-running-it) says, then run again                           |
+| `⚠️ … applies beside the run's own on each branch both hold, …`                  | Another active ruleset holds a branch the run's own hold               | Delete it where the run's own replace it, or keep both                                  |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |

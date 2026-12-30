@@ -81,6 +81,7 @@ def base_routes():
         "immutable-releases": (200, {"enabled": False}),
         "private-vulnerability-reporting": (200, {"enabled": True}),
         "rulesets": (200, in_line_rulesets()),
+        "branches": (200, []),
         "collaborators": (200, [{"type": "User", "permissions": {"push": True}}]),
         "labels": (200, in_line_labels()),
         "contents/.github/workflows": (404, {"message": "Not Found"}),
@@ -295,6 +296,14 @@ def in_line_labels():
 # The repository admin role, set to always allow: the whole bypass list of the integration and
 # release tags rulesets.
 ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+
+
+# What the run says to do about classic branch protection, after the branches it holds.
+CLASSIC = (
+    "once an apply has made the rulesets, move any demand of the repository's own into them and "
+    "delete it on each branch they hold, and convert it to a ruleset only on another branch "
+    "(Branch Protection)"
+)
 
 
 def branch_protection(checks=(), maintainers=1, codeql=True):
