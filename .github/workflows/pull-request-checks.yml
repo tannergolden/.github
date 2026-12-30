@@ -1,8 +1,9 @@
 name: Pull Request Checks
 
-# The shared jobs a caller runs on every pull request. Sign-off checks each commit's sign-off. A job
-# added for the same events goes in this file too, so the Actions list stays short, and each asks for
-# its own permissions. docs/distribution/Pull-Request-Checks.md sets out how each one works.
+# The shared jobs a caller runs on every pull request: Sign-off checks each commit's sign-off, and
+# Conventional commits checks the title, description and commits. They share one file so the Actions
+# list stays short, and each asks for its own permissions. docs/distribution/Pull-Request-Checks.md
+# sets out how each one works.
 
 on:
   workflow_call:
@@ -24,11 +25,67 @@ on:
       long-lived-branches:
         description: >-
           Comma-separated branches whose pull requests are promotions. Empty for none. A promotion's
-          commits were checked when they merged, so Sign-off passes it. On a back-merge, it leaves
-          out any commit already on one of these branches.
+          commits were checked when they merged, so Sign-off passes it and Conventional commits
+          checks only its title and description. Conventional commits also leaves out any commit
+          already on one of these branches, and so does Sign-off on a back-merge.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
+      types:
+        description: >-
+          Comma-separated commit types a title may use. Empty allows none, so every title fails.
+        type: string
+        required: false
+        default: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security
+      require-scope:
+        description: Every title names a scope.
+        type: boolean
+        required: false
+        default: true
+      require-emoji:
+        description: Every title puts one emoji between the colon and the subject.
+        type: boolean
+        required: false
+        default: true
+      emoji-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits, on their own pull requests, may leave out the emoji,
+          start the subject with a capital and run past max-title-length, because their tool cannot
+          choose an emoji for each title, nor its first word's case or its length. Their pull
+          request titles keep every rule, since the squash merge makes that title the commit. Empty
+          for none.
+        type: string
+        required: false
+        default: dependabot[bot]
+      max-title-length:
+        description: >-
+          The longest a commit title may be, in characters, type, scope and emoji included: 1 or
+          more. To lift the limit, set a number no title reaches.
+        type: number
+        required: false
+        default: 72
+      max-pull-request-title-length:
+        description: >-
+          The longest a pull request title may be. The squash merge adds ' (#<number>)', so the
+          title is also held to max-title-length less that suffix, whichever is lower: with the
+          defaults, 65 characters up to pull request 999, and one fewer for each digit past three.
+          Both are 1 or more. To lift the limit, set both to a number no title reaches.
+        type: number
+        required: false
+        default: 65
+      require-body:
+        description: Every commit, and the pull request's description, has a body.
+        type: boolean
+        required: false
+        default: true
+      conventional-commits-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits are left out, and whose pull request titles may be
+          longer. Empty, the default, leaves out none: bots follow the same rules as people, but
+          for what emoji-exempt-authors lets their commits do. Their titles' form is still checked.
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -104,8 +161,8 @@ jobs:
             UNREAD=failed
           # A back-merge, from a branch of this repository named after the hotfix it brings back,
           # such as chore/back-merge-1-4-1, carries commits already on Release, checked when they
-          # merged there. The commits on each other long-lived branch that the base lacks are left
-          # out below: a branch the repository lacks holds none, and
+          # merged there. As in Conventional commits, the commits on each other long-lived branch
+          # that the base lacks are left out below: a branch the repository lacks holds none, and
           # one that cannot be compared leaves its commits to be checked. The branch's own commits,
           # its merge commit included, are still checked, so a branch named so skips no check.
           elif [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" =~ ^chore/back-merge-[0-9]+-[0-9]+-[0-9]+$ ]]; then
@@ -305,5 +362,398 @@ jobs:
               summary("➖", "every commit exempt", f"Every commit {pull} adds is by an exempt account, so none was checked.", facts)
           else:
               summary("⚠️", "no commits checked", f"The API listed no commits for {pull}, so none was checked.", facts)
+          sys.exit(1 if problems else 0)
+          PY
+
+  conventional-commits:
+    name: Conventional commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    steps:
+      - name: Check the title, description and commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          TYPES: ${{ inputs.types }}
+          REQUIRE_SCOPE: ${{ inputs.require-scope }}
+          REQUIRE_EMOJI: ${{ inputs.require-emoji }}
+          EMOJI_EXEMPT: ${{ inputs.emoji-exempt-authors }}
+          MAX_LENGTH: ${{ inputs.max-title-length }}
+          MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
+          REQUIRE_BODY: ${{ inputs.require-body }}
+          EXEMPT: ${{ inputs.conventional-commits-exempt-authors }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          : > "${RUNNER_TEMP}/commits.jsonl"
+          : > "${RUNNER_TEMP}/merged.txt"
+          : > "${RUNNER_TEMP}/uncompared.txt"
+          # Why no commit is read, if none is, for the summary to say: a promotion, more commits
+          # than the API lists, or a listing that failed.
+          export UNREAD=""
+          # As in Sign-off: lists the commits through the jq filter in $1, and tries a failure
+          # again after 10 and then 30 seconds, unless it is a 4xx.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A fork's branch of the same name, or one with a comma in its name, as in Sign-off,
+          # is not a promotion: its commits are checked.
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [[ "$HEAD_REF" == *,* ]] || [[ ",${LONG_LIVED//[[:space:]]/}," != *",${HEAD_REF},"* ]]; then
+            # The API lists at most 250 commits of a pull request.
+            if [ "$COMMITS" -gt 250 ]; then
+              echo "::error title=Conventional commits::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+              UNREAD=too-many
+            elif ! list_commits '.[] | {sha, message: .commit.message, login: (.author.login // "")}'; then
+              # As in Sign-off: gh's message prints with workflow commands stopped, under a
+              # random token it cannot hold, each command on its own line.
+              printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+              printf '\n::stop-commands::%s\n' "$token"
+              cat "${RUNNER_TEMP}/listing.err"
+              printf '\n::%s::\n' "$token"
+              UNREAD=failed
+            fi
+            # The commits on each other long-lived branch that the base lacks, so the ones this
+            # pull request carries from it are left out below. A branch the repository lacks
+            # holds none. One that cannot be compared leaves its commits to be checked.
+            for branch in ${LONG_LIVED//,/ }; do
+              if [ -n "$UNREAD" ] || [ "$branch" = "$BASE_REF" ]; then
+                continue
+              fi
+              if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
+                --jq '.commits[].sha' > "${RUNNER_TEMP}/branch.txt" 2> "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
+              elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.err" >&2
+                echo "::warning title=Conventional commits::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+                echo "$branch" >> "${RUNNER_TEMP}/uncompared.txt"
+              fi
+            done
+          else
+            UNREAD=promotion
+          fi
+          python3 -I - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
+          import json, os, re, sys, unicodedata
+          import secrets
+
+          repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
+          # Every runner sets the server's address; a step run outside one links to github.com.
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          pull = f"[#{number}]({server}/{repo}/pull/{number})"
+          types = {t.strip() for t in os.environ["TYPES"].split(",") if t.strip()}
+          require_scope = os.environ["REQUIRE_SCOPE"] == "true"
+          require_emoji = os.environ["REQUIRE_EMOJI"] == "true"
+          emoji_exempt = {a.strip() for a in os.environ["EMOJI_EXEMPT"].split(",") if a.strip()}
+          max_length = int(float(os.environ["MAX_LENGTH"]))
+          # The squash merge adds ' (#<number>)' to the title, and the commit it makes is held to
+          # max_length, so each digit the number gains takes one more character from the title.
+          pr_length = min(int(float(os.environ["MAX_PR_LENGTH"])), max_length - len(f" (#{number})"))
+          require_body = os.environ["REQUIRE_BODY"] == "true"
+          exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
+          header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
+          scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+          # Conventional Commits (the standard): 'BREAKING CHANGE' is the one key with a space.
+          trailer = re.compile(r"^(?:BREAKING CHANGE|[A-Za-z0-9-]+): \S")
+          problems = []
+          # The summary's rows: where each problem is (Title, Description or a commit) and the
+          # problem with its text escaped.
+          rows = []
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped, and
+              the colon of a web address, which GitHub would make a link."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def plural(count, word):
+              return f"{count} {word if count == 1 else word + 's'}"
+
+          def commit(sha):
+              return f"[`{sha[:7]}`]({server}/{repo}/pull/{number}/commits/{sha})"
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its whitespace collapsed and any
+              other control character shown as its code. The runner reads a CR or LF as the start of
+              a new line, a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", " ".join(str(entry).split())))
+              print(f"::{token}::")
+
+          def summary(icon, outcome, lead, facts=(), checked=(), warnings=()):
+              # The pull request and its branches on every outcome, then what was checked and
+              # found, then each commit checked, by its title.
+              fork = os.environ["HEAD_REPOSITORY"]
+              where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
+              lines = [f"### {icon} Conventional commits: {outcome}", "", lead, "",
+                       f"- **Pull request:** {pull}, from {code(head)}{where} into {code(os.environ['BASE_REF'])}", *facts]
+              for heading, found in (("Problems", rows), ("Warnings", warnings)):
+                  if found:
+                      lines += ["", f"#### {heading} ({len(found)})", ""]
+                      if heading == "Problems":
+                          lines += ["| Where | Problem |", "| --- | --- |"] + [f"| {place} | {problem} |" for place, problem in found[:50]]
+                      else:
+                          lines += [f"- {warning}" for warning in found[:50]]
+                      if len(found) > 50:
+                          lines += ["", f"…and {len(found) - 50} more, listed in the log."]
+              if checked:
+                  lines += ["", f"<details><summary>{plural(len(checked), 'commit')} checked</summary>", ""]
+                  lines += [f"- {commit(sha)} {text(ctitle[:200])}" for sha, ctitle in checked[:50]]
+                  if len(checked) > 50:
+                      lines += ["", f"…and {len(checked) - 50} more, listed in the log."]
+                      logged("Commits checked:", (f"{sha[:7]} {ctitle}" for sha, ctitle in checked))
+                  lines += ["", "</details>"]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def problem(where, place, item, shown=None):
+              """A problem: plain in the log as WHERE: ITEM, and in the summary's row at PLACE as
+              SHOWN, or else ITEM, escaped. A problem that quotes a line does so after its own words,
+              which can pass 200 characters, so a row is cut at 400."""
+              problems.append(f"{where}: {item}")
+              rows.append((place, text((shown or item)[:400])))
+
+          # The code points Unicode 18.0 marks Emoji or Extended_Pictographic (emoji-data.txt),
+          # first to last. Extended_Pictographic takes in the code points Unicode keeps for emoji to
+          # come, so an emoji newer than the runner's Python counts, and a symbol that is no emoji,
+          # such as ° or ─, does not. Emoji takes in a lone regional indicator and a skin tone.
+          EMOJI_BASES = [
+              (int(first, 16), int(last or first, 16))
+              for first, _, last in (entry.partition("..") for entry in """
+              0023 002A 0030..0039 00A9 00AE 203C 2049 2122 2139 2194..2199 21A9..21AA 231A..231B
+              2328 23CF 23E9..23F3 23F8..23FA 24C2 25AA..25AB 25B6 25C0 25FB..25FE 2600..2604 260E
+              2611 2614..2615 2618 261D 2620 2622..2623 2626 262A 262E..262F 2638..263A 2640 2642
+              2648..2653 265F..2660 2663 2665..2666 2668 267B 267E..267F 2692..2697 2699 269B..269C
+              26A0..26A1 26A7 26AA..26AB 26B0..26B1 26BD..26BE 26C4..26C5 26C8 26CE..26CF 26D1
+              26D3..26D4 26E9..26EA 26F0..26F5 26F7..26FA 26FD 2702 2705 2708..270D 270F 2712 2714
+              2716 271D 2721 2728 2733..2734 2744 2747 274C 274E 2753..2755 2757 2763..2764
+              2795..2797 27A1 27B0 27BF 2934..2935 2B05..2B07 2B1B..2B1C 2B50 2B55 3030 303D 3297
+              3299 1F004 1F02C..1F02F 1F094..1F09F 1F0AF..1F0B0 1F0C0 1F0CF..1F0D0 1F0F6..1F0FF
+              1F170..1F171 1F17E..1F17F 1F18E 1F191..1F19A 1F1AF..1F1FF 1F201..1F20F 1F21A 1F22F
+              1F232..1F23A 1F23C..1F23F 1F249..1F25F 1F266..1F321 1F324..1F393 1F396..1F397
+              1F399..1F39B 1F39E..1F3F0 1F3F3..1F3F5 1F3F7..1F4FD 1F4FF..1F53D 1F549..1F54E
+              1F550..1F567 1F56F..1F570 1F573..1F57A 1F587 1F58A..1F58D 1F590 1F595..1F596
+              1F5A4..1F5A5 1F5A8 1F5B1..1F5B2 1F5BC 1F5C2..1F5C4 1F5D1..1F5D3 1F5DC..1F5DE 1F5E1
+              1F5E3 1F5E8 1F5EF 1F5F3 1F5FA..1F64F 1F680..1F6C5 1F6CB..1F6D2 1F6D5..1F6E5 1F6E9
+              1F6EB..1F6F0 1F6F3..1F6FF 1F7DC..1F7F0 1F80C..1F80F 1F848..1F84F 1F85A..1F85F
+              1F888..1F88F 1F8AE..1F8AF 1F8BC..1F8BF 1F8C2..1F8CF 1F8D9..1F8FF 1F90C..1F93A
+              1F93C..1F945 1F947..1F9FF 1FA58..1FA5F 1FA6E..1FAFF 1FC00..1FFFD
+              """.split())
+          ]
+          # A keycap's base needs U+20E3 after it, since alone it is a digit, "#" or "*".
+          KEYCAP_BASES = set("#*0123456789")
+
+          def is_emoji_base(c):
+              return any(first <= ord(c) <= last for first, last in EMOJI_BASES)
+
+          def is_flag_letter(c):
+              return "\U0001f1e6" <= c <= "\U0001f1ff"
+
+          def emoji_count(word):
+              """How many emoji WORD is, or 0 when it holds anything else. One emoji may be several
+              code points: a keycap, a flag's two letters, or symbols joined by U+200D, each with
+              any U+FE0F variation selector, skin tone or tag characters after it."""
+              count, i = 0, 0
+              while i < len(word):
+                  count += 1
+                  while True:
+                      c, start = word[i], i
+                      if not is_emoji_base(c):
+                          return 0
+                      i += 2 if is_flag_letter(c) and is_flag_letter(word[i + 1 : i + 2]) else 1
+                      while i < len(word) and word[i] != "\u200d":
+                          if unicodedata.category(word[i]) not in ("Sk", "Mn", "Me", "Cf"):
+                              break
+                          i += 1
+                      if c in KEYCAP_BASES and "\u20e3" not in word[start:i]:
+                          return 0
+                      # U+200D joins the next symbol on; any other symbol starts another emoji.
+                      if word[i : i + 1] != "\u200d" or i + 1 == len(word):
+                          break
+                      i += 1
+              return count
+
+          def check_title(title, limit, tool=False):
+              # A TOOL's own commit may leave out the emoji and start with a capital, since the tool
+              # cannot choose either for each title.
+              found = []
+              if limit and len(title) > limit:
+                  found.append(f"is {len(title)} characters; the most is {limit}")
+              m = header.match(title)
+              if not m:
+                  return found + ["is not '<type>(<scope>): <subject>'"], None
+              if m.group("type") not in types:
+                  found.append(f"type '{m.group('type')}' is not one of: {', '.join(sorted(types))}")
+              scope = m.group("scope")
+              if scope is None and require_scope:
+                  found.append("has no scope")
+              elif scope is not None and not scope_form.match(scope):
+                  found.append(f"scope '{scope}' is not a kebab-case noun")
+              subject = m.group("subject")
+              # GitHub trims a pull request's title, so an emoji with no subject after it comes
+              # without its space, as the only word.
+              words = subject.split(" ", 1)
+              count = emoji_count(words[0])
+              if count:
+                  subject = words[1] if len(words) == 2 else ""
+              if require_emoji and not tool and count > 1:
+                  found.append(f"has {count} emoji between the colon and the subject, not one")
+              elif require_emoji and not tool and not count:
+                  found.append("has no emoji between the colon and the subject")
+              if not subject.strip():
+                  found.append("has no subject")
+              else:
+                  if subject[0].isupper() and not tool:
+                      found.append("subject starts with a capital")
+                  if subject.rstrip().endswith("."):
+                      found.append("subject ends with a full stop")
+              return found, m
+
+          def footer_block(body):
+              # The trailers are the last paragraph, when every line in it is 'Key: value', or when it
+              # holds a 'BREAKING CHANGE:' footer, so a footer wrapped onto a second line is not
+              # taken for a body.
+              paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
+              last = paragraphs[-1].splitlines() if paragraphs else []
+              if last and (all(trailer.match(line) for line in last)
+                           or any(line.startswith("BREAKING CHANGE: ") for line in last)):
+                  return paragraphs[:-1], last
+              return paragraphs, []
+
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          unread = os.environ["UNREAD"]
+          if unread == "too-many":
+              count = int(os.environ["COMMITS"])
+              summary("❌", f"{count} commits, more than can be checked",
+                      f"{pull} has {count} commits, and the API lists at most 250 of a pull request's commits, so none was "
+                      "checked, and neither were its title and description. Split it into smaller pull requests.")
+              sys.exit(1)
+          if unread == "failed":
+              error = open(os.path.join(os.environ["RUNNER_TEMP"], "listing.err"), encoding="utf-8").read().strip()
+              summary("❌", "could not finish",
+                      f"Listing the commits of {pull} failed, so nothing was checked, its title and description included: "
+                      f"{code(error or 'gh gave no message')}")
+              sys.exit(1)
+
+          title = os.environ["TITLE"]
+          body = (os.environ.get("BODY") or "").replace("\r\n", "\n")
+          pr_exempt = os.environ["PR_AUTHOR"] in exempt
+          found, _ = check_title(title, None if pr_exempt else pr_length)
+          for item in found:
+              problem("Pull request", "Title", f"title {item}", item)
+          if require_body and not body.strip():
+              problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
+          title_problems, description_problems = len(found), len(problems) - len(found)
+
+          # A commit already on another long-lived branch was checked when it merged there, as a
+          # promotion's commits were, and changes only if that branch is rewritten.
+          merged = set(open(sys.argv[2], encoding="utf-8").read().split())
+          carried = listed = exempted = 0
+          checked = []
+          for line in open(sys.argv[1], encoding="utf-8"):
+              c = json.loads(line)
+              listed += 1
+              if c["sha"] in merged:
+                  carried += 1
+                  continue
+              if c["login"] in exempt:
+                  exempted += 1
+                  continue
+              where = f"Commit {c['sha'][:7]}"
+              message = c["message"].replace("\r\n", "\n")
+              ctitle, _, cbody = message.partition("\n")
+              checked.append((c["sha"], ctitle))
+              # GitHub takes a commit's login from its author email, which anyone can set, so a tool's
+              # commit counts as its own only on a pull request that the tool opened.
+              tool = c["login"] in emoji_exempt and os.environ["PR_AUTHOR"] in emoji_exempt
+              found, _ = check_title(ctitle, None if tool else max_length, tool)
+              for item in found:
+                  problem(where, commit(c["sha"]), f"title {item}")
+              paragraphs, _ = footer_block(cbody)
+              if require_body and not paragraphs:
+                  problem(where, commit(c["sha"]), "has no body saying why")
+          if carried:
+              print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
+
+          for p in problems:
+              print(f"::error title=Conventional commits::{escaped(p)}")
+          if unread == "promotion":
+              scope = "none: a promotion's commits were checked when they merged"
+          else:
+              left = ([f"{carried} already on another long-lived branch"] if carried else []) + (
+                  [f"{exempted} by exempt accounts"] if exempted else [])
+              scope = f"{len(checked)} of {listed}" + (f"; left out: {' and '.join(left)}" if left else "")
+          emoji = "required" if require_emoji else "optional"
+          tools = f"commits by {', '.join(code(a) for a in sorted(emoji_exempt))} on their own pull requests"
+          if require_emoji and emoji_exempt:
+              emoji += f", not in {tools}"
+          rules = ["types " + ", ".join(code(t) for t in sorted(types)),
+                   f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
+                   f"body {'required' if require_body else 'optional'}",
+                   f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
+          if emoji_exempt:
+              rules.append(f"{tools} may start with a capital and run longer")
+          exempt_shown = ", ".join(code(a) for a in sorted(exempt))
+          facts = [f"- **Title:** {plural(title_problems, 'problem') if title_problems else 'passes'}",
+                   f"- **Description:** {plural(description_problems, 'problem') if description_problems else 'passes'}",
+                   f"- **Commits checked:** {scope}",
+                   f"- **Rules:** {'; '.join(rules)}",
+                   f"- **Exempt accounts:** {exempt_shown}: their commits are left out and their pull request titles have no length limit"
+                   if exempt else "- **Exempt accounts:** none"]
+          # A branch that could not be compared with the base leaves the commits it carries checked.
+          uncompared = open(os.path.join(os.environ["RUNNER_TEMP"], "uncompared.txt"), encoding="utf-8").read().split()
+          warnings = [f"Could not compare the base with {code(b)}, so the commits this pull request carries from it were checked too."
+                      for b in uncompared]
+          if unread == "promotion":
+              lead = (f"{code(head)} is a long-lived branch, so {pull} is a promotion: its commits were checked when they "
+                      "merged, and only its title and description were checked here.")
+          else:
+              lead = f"Checked the title, description and commits of {pull} against Conventional Commits, as the account's standard narrows it."
+              if carried:
+                  lead += " A commit already on another long-lived branch was checked when it merged there, so it is left out."
+          passed = f"title, description and {plural(len(checked), 'commit')} pass" if checked else "title and description pass"
+          if problems:
+              summary("❌", plural(len(problems), "problem"), lead, facts, checked, warnings)
+          elif warnings:
+              branches = f"{len(warnings)} {'branch' if len(warnings) == 1 else 'branches'}"
+              summary("⚠️", f"{passed}, {branches} not compared", lead, facts, checked, warnings)
+          else:
+              summary("✅", passed, lead, facts, checked)
           sys.exit(1 if problems else 0)
           PY
