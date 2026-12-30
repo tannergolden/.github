@@ -28,6 +28,14 @@ on:
         type: string
         required: false
         default: ''
+      check-spelling:
+        description: >-
+          Check spelling with typos. A _typos.toml, typos.toml or .typos.toml in the repository
+          adds words and paths to leave alone, or else typos' table in Cargo.toml or
+          pyproject.toml.
+        type: boolean
+        required: false
+        default: true
       prettier-single-quote:
         description: >-
           Check with Prettier's --single-quote, which wants single quotes in front matter, link
@@ -511,6 +519,59 @@ jobs:
           echo "$status" > "${part}/prettier.status"
           exit "$status"
 
+      - name: Check spelling
+        id: spelling
+        if: ${{ !cancelled() && steps.files.outputs.count > 0 && inputs.check-spelling }}
+        env:
+          TYPOS_REQUIREMENT: >-
+            typos==1.53.0
+            --hash=sha256:c4bb011a3f73e7dcea6d5a8e753e5922219ac965df8a92973689c7c5644dcd74
+        run: |
+          set -euo pipefail
+          # The summary step reads what this check leaves here.
+          part="${RUNNER_TEMP}/prose-lint"
+          mkdir -p "$part"
+          requirement="${TYPOS_REQUIREMENT%% *}"
+          echo "${requirement/==/ }" > "${part}/spelling.version"
+          python3 -I -m venv "${RUNNER_TEMP}/typos"
+          echo "$TYPOS_REQUIREMENT" > "${RUNNER_TEMP}/typos-requirements.txt"
+          "${RUNNER_TEMP}/typos/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+            --requirement "${RUNNER_TEMP}/typos-requirements.txt"
+          mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
+          # The log shows what typos says when it cannot run, and the summary step reads the copy.
+          status=0
+          { "${RUNNER_TEMP}/typos/bin/typos" --format json --force-exclude -- "${files[@]}" \
+            > "${RUNNER_TEMP}/typos.jsonl"; } 2>&1 | tee "${part}/spelling.log" || status=$?
+          echo "$status" > "${part}/spelling.status"
+          # typos exits 2 when it finds a misspelling; any other failure, such as a broken
+          # configuration, fails the step.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            echo "::error title=Spelling::typos failed with exit code ${status}."
+            exit "$status"
+          fi
+          python3 -I - "${RUNNER_TEMP}/typos.jsonl" <<'PY'
+          import json, sys
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          found = 0
+          for line in open(sys.argv[1], encoding="utf-8"):
+              item = json.loads(line)
+              if item.get("type") != "typo":
+                  continue
+              found += 1
+              # A word the configuration marks as never valid comes with no corrections.
+              fixes = ", ".join(item.get("corrections") or [])
+              # A misspelling in a file's name comes with no line. The repository's typos
+              # configuration can set any correction, so the message is escaped too.
+              line_num = item.get("line_num")
+              where = f"file={esc(item['path'])}" + (f",line={line_num}" if line_num else "")
+              typo = f"'{item['typo']}'" + ("" if line_num else " in the file name")
+              message = f"{typo} should be {fixes}." if fixes else f"{typo} is misspelled, and typos has no suggestion."
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error {where},title=Spelling::{message}")
+          sys.exit(1 if found else 0)
+          PY
+
       - name: Check characters and phrases
         id: phrases
         if: ${{ !cancelled() && steps.files.outputs.count > 0 }}
@@ -586,6 +647,7 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
           INCLUDE: ${{ inputs.include }}
           EXCLUDE: ${{ inputs.exclude }}
+          CHECK_SPELLING: ${{ inputs.check-spelling }}
           SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
@@ -593,13 +655,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          import collections, json, os, re, secrets, sys
+          import collections, json, os, re, secrets, sys, tomllib
 
           temp = os.environ["RUNNER_TEMP"]
           part = os.path.join(temp, "prose-lint")
           steps = json.loads(os.environ["STEPS"])
           names = {"config": "Refuse configuration that runs code", "markdownlint": "Run markdownlint",
-                   "prettier": "Run Prettier", "phrases": "Check characters and phrases"}
+                   "prettier": "Run Prettier", "spelling": "Check spelling",
+                   "phrases": "Check characters and phrases"}
           sys.stdout.reconfigure(errors="replace")
 
           def code(value):
@@ -648,6 +711,31 @@ jobs:
               shown = ", ".join(code(v) for v in values[:50])
               return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
 
+          # Where a project file holds a tool's settings, by the keys that lead to its table.
+          tables = {"Cargo.toml": (("workspace", "metadata"), ("package", "metadata")),
+                    "pyproject.toml": (("tool",),)}
+
+          def holds(name, tool):
+              """Whether a project file at the root holds a table for this tool."""
+              try:
+                  with open(name, "rb") as f:
+                      whole = tomllib.load(f)
+              except (OSError, ValueError, RecursionError):
+                  return False
+              for keys in tables[name]:
+                  held = whole
+                  for key in keys:
+                      held = held.get(key) if isinstance(held, dict) else None
+                  if isinstance(held, dict) and tool in held:
+                      return True
+              return False
+
+          def at_root(tool, own, projects):
+              """The configuration a tool reads: its own files, or else the first project file that
+              holds a table for it."""
+              found = [n for n in own if os.path.isfile(n)] or [n for n in projects if holds(n, tool)][:1]
+              return f"{listing(found)} at the root" if found else "none at the root"
+
           def stopped(step, log, status, why=None):
               """Why a tool could not finish: its exit code, or WHY when the step says what went wrong,
               and what it said, without the banners and stack frames around it."""
@@ -658,12 +746,14 @@ jobs:
 
           sections = []
 
-          def add(title, step, result, rows=(), columns=(), noun="problem", facts=(), error=None):
+          def add(title, step, result, rows=(), columns=(), noun="problem", facts=(), off=None, error=None):
               """One check's part. The result comes from what its step left: pass, warn, fail or error,
               or None when it left nothing. How the step ended decides the rest."""
               state = steps.get(step, {}).get("outcome", "skipped")
               rows = list(rows) if result in ("fail", "warn") else []
-              if state == "skipped":
+              if off:
+                  icon, words, lead, facts = "➖", "off", f"The {off} input turns it off.", ()
+              elif state == "skipped":
                   icon, words, lead, facts = "➖", "not run", "The Configuration check did not pass, so this one did not run.", ()
               elif result in ("fail", "warn"):
                   icon, noun = ("❌", noun) if result == "fail" else ("⚠️", "warning")
@@ -732,6 +822,30 @@ jobs:
                                                     f"- **Configuration:** {listing(prettier) + ' at the root' if prettier else 'none at the root'}"],
               error=stopped("prettier", log, status))
 
+          # typos writes one JSON object per finding; a misspelled file name has no line.
+          status, rows = (read("spelling.status") or "").strip(), []
+          for line in (read("typos.jsonl", temp) or "").splitlines():
+              try:
+                  item = json.loads(line)
+              except ValueError:
+                  continue
+              if isinstance(item, dict) and item.get("type") == "typo":
+                  number = item.get("line_num")
+                  # A word the configuration marks as never valid comes with no corrections.
+                  fixes = ", ".join(map(str, item.get("corrections") or []))
+                  where = str(number) if isinstance(number, int) else ""
+                  if fixes:
+                      message = f"Should be {fixes}" + ("" if where else ", in the file name")
+                  else:
+                      message = "Misspelled" + ("" if where else " in the file name") + ", and typos has no suggestion"
+                  rows.append((str(item.get("path", "")), where, str(item.get("typo", "")), message))
+          settings = at_root("typos", ("_typos.toml", "typos.toml", ".typos.toml"), ("Cargo.toml", "pyproject.toml"))
+          add("Spelling", "spelling", {"": None, "0": "pass", "2": "fail"}.get(status, "error"),
+              rows, (("File", "code"), ("Line", "text"), ("Word", "code"), ("Message", "text")), noun="misspelling",
+              facts=version("spelling.version") + [f"- **Configuration:** {settings}"],
+              off=None if os.environ["CHECK_SPELLING"] == "true" else "check-spelling",
+              error=stopped("spelling", read("spelling.log"), status))
+
           # The writing rules no linter knows.
           found = read("phrases.json")
           rows = [tuple(map(str, row)) for row in json.loads(found)] if found else []
@@ -785,6 +899,9 @@ jobs:
               held = [s[1] for s in sections if s[2] == "not run"]
               if held:
                   lead += f" {both(held)} did not run, since the Configuration check did not pass."
+              off = [s[1] for s in sections if s[2] == "off"]
+              if off:
+                  lead += f" {' and '.join(off)} {'is' if len(off) == 1 else 'are'} off by input."
               kinds = collections.Counter(os.path.splitext(f)[1].lower() for f in files)
               counted = [f"{n} {code(k) if k else 'without an extension'}" for k, n in sorted(kinds.items(), key=lambda k: (-k[1], k[0]))]
               lines = [f"### {icon} Prose lint: {outcome}", "", lead, "",
