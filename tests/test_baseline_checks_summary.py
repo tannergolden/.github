@@ -14,16 +14,14 @@ from pathlib import Path
 from fake_gh import HOSTILE, WORKFLOWS as WORKFLOW_FOLDER, needs_yq, run, step
 
 SERVER = "https://github.com"
-
 # HOSTILE as a code span, alone and in a table cell, where a pipe would end the cell.
 SHOWN = "`` x](https://evil.example)|<img src=x>@someone` ``"
-
 SHOWN_CELL = SHOWN.replace("|", "\\|")
+
 
 # Names that would run a warning from the log: a line break ends the line and the rest starts a
 # workflow command, and the runner reads ##[ anywhere in a line as one.
 INJECTED = "y\n::warning title=Injected::x"
-
 FORGED = "y ##[warning]Injected"
 
 
@@ -1499,6 +1497,505 @@ class WorkflowLint(unittest.TestCase):
             summary,
         )
         self.assertTrue(only_as_code(summary), summary)
+
+
+HYGIENE = {
+    "REQUIRED": "README.md\n.gitignore",
+    "NEVER": "**/node_modules/**\n**/.env",
+    "ALLOWED": "**/.env.example",
+    "MAX_BYTES": "1000",
+    "EVENT": "push",
+    "NUMBER": "",
+    "BASE_REF": "",
+    "REF_NAME": "Development",
+    "REPOSITORY": "owner/repo",
+    "SERVER": SERVER,
+}
+
+GOOD = {
+    "README.md": "# Repository\n",
+    ".gitignore": "*.log\n",
+    ".gitattributes": "* text=auto eol=lf\n",
+    ".editorconfig": "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\n"
+    "insert_final_newline = true\ntrim_trailing_whitespace = true\n",
+}
+
+
+@needs_yq
+class RepositoryHygiene(unittest.TestCase):
+    """The one step that checks the repository and writes the job's summary."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = Repo(self.folder / "repo")
+        self.script, _ = step("baseline-checks.yml", "hygiene", "Check the repository")
+
+    def check(self, cwd=None, **env):
+        return run(self.script, {**HYGIENE, **env}, cwd=cwd or self.repo.path)
+
+    def store_as_is(self, files):
+        """Commits files with their bytes as they are, as Git holds a file committed before the
+        attributes that would convert it, until it is renormalized."""
+        for name, content in files.items():
+            (self.repo.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo.path / name).write_bytes(content)
+            blob = self.repo.git("hash-object", "-w", "--no-filters", name)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+
+    def problems(self, result):
+        """The problems a run annotated, as (file, message), in the order it found them."""
+        return re.findall(
+            r"^::error file=([^,]+)(?:,line=\d+)?,title=Repository hygiene::(.*)$",
+            result.log,
+            re.MULTILINE,
+        )
+
+    def test_a_clean_commit_passes_and_names_the_commit_and_the_limits(self):
+        head = self.repo.commit(GOOD)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ Repository hygiene: no problems in 4 files\n\n"
+            f"Checked the files Git tracks in commit [`{head[:7]}`]({SERVER}/owner/repo/commit/"
+            f"{head}) on `Development` against the Repository Hygiene rules.\n\n"
+            "- **Files tracked:** 4\n"
+            "- **Required at the root:** `README.md`, `.gitignore`\n"
+            "- **Never committed:** `**/node_modules/**`, `**/.env`, except `**/.env.example`\n"
+            "- **Size limit:** 1,000 bytes a file, unless Git LFS holds it\n",
+        )
+
+    def test_a_line_with_a_comma_is_warned_about(self):
+        # Each line is one entry, so a comma most likely joins two, which as one match nothing.
+        self.repo.commit(GOOD)
+        result = self.check(
+            REQUIRED="README.md, .gitignore",
+            NEVER="**/node_modules/**\n**/.env,**/50%.log",
+            ALLOWED="**/.env.example, **/.env.sample",
+        )
+        for name, line, noun in (
+            ("required-files", "README.md, .gitignore", "file"),
+            ("never-committed", "**/.env,**/50%25.log", "glob"),
+            ("allowed-committed", "**/.env.example, **/.env.sample", "glob"),
+        ):
+            self.assertIn(
+                f"::warning title=Repository hygiene::The {name} line '{line}' holds a comma, "
+                f"but each line is one {noun}. Write one {noun} a line.\n",
+                result.log,
+            )
+        self.assertEqual(result.log.count("holds a comma"), 3, result.log)
+
+    def test_on_a_pull_request_it_names_the_merge_commit_it_checked(self):
+        head = self.repo.commit(GOOD)
+        result = self.check(EVENT="pull_request", NUMBER="12", BASE_REF="Development")
+        self.assertIn(
+            f"Checked the files Git tracks in the merge commit `{head[:7]}` of pull request "
+            f"[#12]({SERVER}/owner/repo/pull/12) into `Development` against the Repository "
+            "Hygiene rules.",
+            result.summary,
+        )
+
+    def test_problems_fail_with_their_annotations_and_a_table(self):
+        files = {**GOOD, ".gitattributes": "# Shell scripts\n*.sh text eol=lf\n"}
+        del files["README.md"]
+        files["node_modules/pkg/index.js"] = "x\n"
+        files["big.txt"] = "x" * 2000
+        files["notes.txt"] = "a\r\nb\r\n"
+        self.repo.commit(files)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(
+            "::error file=.gitattributes,line=2,title=Repository hygiene::"
+            "the first rule must be '* text=auto eol=lf'",
+            result.log,
+        )
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 5 problems in 5 files\n")
+        )
+        self.assertIn(
+            "#### Problems (5)\n\n| File | Line | Problem |\n| --- | ---: | --- |\n"
+            "| `README.md` |  | README\\.md is missing from the repository's root |\n"
+            "| `.gitattributes` | 2 | the first rule must be '\\* text=auto eol=lf' |\n"
+            "| `node_modules/pkg/index.js` |  | is never committed: dependency folders, local "
+            "environment and OS files stay out of Git |\n"
+            "| `big.txt` |  | is 2,000 bytes, over 1,000: a release asset, Git LFS or storage "
+            "outside Git holds it\\. For text the source needs, such as a lockfile, raise "
+            "max\\-file\\-bytes |\n"
+            "| `notes.txt` |  | is stored with CRLF line endings; text files are stored with "
+            "LF |\n",
+            result.summary,
+        )
+
+    def test_a_file_whose_attributes_unset_text_keeps_its_line_endings(self):
+        # binary unsets text, as -text does, so Git stores the file's bytes as they are, CRLF or
+        # mixed, and renormalizing would change nothing. A text file stored with CRLF still fails.
+        attributes = "* text=auto eol=lf\n*.svg binary\n*.csv -text\n"
+        self.repo.commit(
+            {
+                **GOOD,
+                ".gitattributes": attributes,
+                "logo.svg": "<svg>\r\n</svg>\r\n",
+                "data.csv": "a,b\r\nc,d\n",
+            }
+        )
+        self.store_as_is({"notes.txt": b"a\r\nb\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        crlf = "is stored with CRLF line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", crlf)])
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 1 problem in 1 file\n")
+        )
+
+    def test_a_file_whose_attributes_set_eol_crlf_may_be_stored_with_crlf(self):
+        # A file that must keep CRLF takes text eol=crlf, which Git stores with LF. One that Git
+        # still stores with CRLF, from before its rule came, passes too.
+        attributes = "* text=auto eol=lf\n*.bat text eol=crlf\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "run.bat": "@echo off\r\n"})
+        self.store_as_is({"old.bat": b"@echo off\r\n"})
+        stored = self.repo.git("ls-files", "--eol", "run.bat", "old.bat").splitlines()
+        self.assertEqual([line.split()[0] for line in stored], ["i/crlf", "i/lf"], stored)
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Repository hygiene: no problems in 6 files\n")
+        )
+
+    def test_a_readme_directly_in_dot_github_fails(self):
+        # GitHub shows the first README it finds in .github/, the root, then docs/, in any case and
+        # with any extension or none, so one directly in .github/ shows in place of the root's. One
+        # in docs/ shows only when the root has none, and one deeper in .github/ never shows.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".github/README.md": "# Repository\n",
+                ".github/readme": "Repository\n",
+                ".github/ISSUE_TEMPLATE/README.md": "# Forms\n",
+                "docs/README.md": "# Documentation\n",
+            }
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        readme = "a README belongs at the root; GitHub would show this one in place of the root's"
+        self.assertEqual(
+            self.problems(result), [(".github/README.md", readme), (".github/readme", readme)]
+        )
+        self.assertIn(
+            "| `.github/README.md` |  | a README belongs at the root; GitHub would show this one "
+            "in place of the root's |\n",
+            result.summary,
+        )
+
+    def test_a_codeowners_in_dot_github_or_docs_fails(self):
+        # GitHub reads the first CODEOWNERS it finds in .github/, the root, then docs/, so one in
+        # .github/ takes the root's place, and one in docs/ is never read.
+        owners = "* @owner\n"
+        self.repo.commit(
+            {**GOOD, "CODEOWNERS": owners, ".github/CODEOWNERS": owners, "docs/CODEOWNERS": owners}
+        )
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        placed = (
+            "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"
+        )
+        self.assertEqual(
+            self.problems(result), [(".github/CODEOWNERS", placed), ("docs/CODEOWNERS", placed)]
+        )
+
+    def test_a_tracked_file_an_ignore_rule_matches_fails(self):
+        # Git keeps tracking a file added before its ignore rule, or added with --force. A file a
+        # ! rule takes back out of the ignore rules passes.
+        self.repo.commit({**GOOD, ".gitignore": "*.log\n!keep.log\n", "keep.log": "kept\n"})
+        (self.repo.path / "debug.log").write_text("debug\n", encoding="utf-8")
+        self.repo.git("add", "--force", "debug.log")
+        self.repo.git("commit", "-q", "-m", "chore: change")
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.problems(result), [("debug.log", "is tracked although an ignore rule matches it")]
+        )
+
+    def test_an_allowed_committed_glob_keeps_a_file_never_committed_matches(self):
+        # A never-committed glob that starts with **/ matches at any depth, and an allowed-committed
+        # glob takes a file back out, such as the committed .env.example that names each variable.
+        self.repo.commit(
+            {
+                **GOOD,
+                ".env": "TOKEN=x\n",
+                ".env.example": "TOKEN=\n",
+                "app/.env.local": "TOKEN=x\n",
+                "app/.env.example": "TOKEN=\n",
+            }
+        )
+        result = self.check(NEVER="**/.env*", ALLOWED="**/.env.example")
+        self.assertEqual(result.code, 1, result.log)
+        never = (
+            "is never committed: dependency folders, local environment and OS files stay out of Git"
+        )
+        self.assertEqual(self.problems(result), [(".env", never), ("app/.env.local", never)])
+
+    def test_a_file_git_lfs_holds_is_measured_by_its_pointer(self):
+        # Git LFS keeps a file's content outside Git, which holds a small pointer in its place, so
+        # the size limit reads the pointer, even where the checkout fetched the content. A file Git
+        # holds itself over the limit still fails.
+        attributes = "* text=auto eol=lf\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+        self.repo.commit({**GOOD, ".gitattributes": attributes, "big.txt": "x" * 2000})
+        pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 5000\n"
+        self.store_as_is({"video.bin": pointer.encode()})
+        (self.repo.path / "video.bin").write_bytes(b"\0" * 5000)
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        over = (
+            "is 2,000 bytes, over 1,000: a release asset, Git LFS or storage outside Git holds it. "
+            "For text the source needs, such as a lockfile, raise max-file-bytes"
+        )
+        self.assertEqual(self.problems(result), [("big.txt", over)])
+
+    def test_a_text_file_stored_with_mixed_line_endings_fails(self):
+        # A text file committed before it was renormalized can hold CRLF on some lines and LF on
+        # others.
+        self.repo.commit(GOOD)
+        self.store_as_is({"notes.txt": b"a\r\nb\nc\r\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        mixed = "is stored with MIXED line endings; text files are stored with LF"
+        self.assertEqual(self.problems(result), [("notes.txt", mixed)])
+
+    def test_editorconfig_problems_point_at_the_line_to_change(self):
+        # A wrong value is shown at its own line, a missing root at the section it goes before,
+        # and a missing [*] key at that section, or at no line when the file has none.
+        root = "it needs 'root = true' before its first section"
+        star = [
+            f"its [*] section needs '{rule}'"
+            for rule in (
+                "charset = utf-8",
+                "end_of_line = lf",
+                "insert_final_newline = true",
+                "trim_trailing_whitespace = true",
+            )
+        ]
+        cases = {
+            "wrong and missing values": (
+                "# EditorConfig\nroot = false\n\n[*]\ncharset = latin1\nend_of_line = lf\n"
+                "insert_final_newline = true\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(2, root), (5, star[0]), (4, star[3])],
+            ),
+            "no root and no [*] section": (
+                "# EditorConfig\n\n[*.md]\ntrim_trailing_whitespace = false\n",
+                [(3, root), *((0, message) for message in star)],
+            ),
+            "no sections at all": (
+                "# EditorConfig\n",
+                [(0, root), *((0, message) for message in star)],
+            ),
+        }
+        for case, (config, expected) in cases.items():
+            with self.subTest(case):
+                self.repo.commit({**GOOD, ".editorconfig": config})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                found = re.findall(
+                    r"^::error file=\.editorconfig(?:,line=(\d+))?,title=Repository hygiene::(.*)$",
+                    result.log,
+                    re.MULTILINE,
+                )
+                self.assertEqual(found, [(str(n or ""), m) for n, m in expected])
+                self.assertIn(
+                    f"| `.editorconfig` | {expected[0][0] or ''} | {root} |\n", result.summary
+                )
+
+    def test_a_settings_file_that_starts_with_a_byte_order_mark_fails_for_the_mark_alone(self):
+        # The rest of each file is right, so the mark is the only problem named.
+        marked = "starts with a byte order mark; save it as UTF-8 without one"
+        for name in (".gitattributes", ".editorconfig"):
+            with self.subTest(name):
+                self.repo.commit({**GOOD, name: "\ufeff" + GOOD[name]})
+                result = self.check()
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(self.problems(result), [(name, marked)])
+                self.assertIn(f"| `{name}` | 1 | {marked} |\n", result.summary.replace("\\-", "-"))
+
+    def test_a_file_name_that_is_not_utf_8_is_read_and_its_problems_named(self):
+        # Git tracks a name as bytes, such as this one in Latin-1.
+        name = os.fsdecode(b"\xe9.txt")
+        self.repo.commit({**GOOD, name: "x\n"})
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.repo.commit({name: "x" * 2000})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual([path for path, _ in self.problems(result)], ["\ufffd.txt"])
+
+    def test_problems_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
+        self.repo.commit({**GOOD, **{f"node_modules/f{n}.js": "x\n" for n in range(60)}})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Repository hygiene: 60 problems in 60 files\n")
+        )
+        self.assertIn("#### Problems (60)", result.summary)
+        self.assertEqual(result.summary.count("| `node_modules/"), 50)
+        self.assertIn("\n…and 10 more, listed in the log.\n", result.summary)
+        self.assertIn("Problems:\n", result.log)
+        self.assertIn("- node_modules/f9.js: is never committed:", result.log)
+
+    def test_the_problems_in_the_log_cannot_run_a_workflow_command(self):
+        # A name can hold a line break, which the list escapes, and the runner also reads ##[
+        # anywhere in a line as a command, so commands stay stopped while the list prints.
+        files = {f"node_modules/f{n}.js": "x\n" for n in range(49)}
+        files.update({f"node_modules/{INJECTED}": "x\n", f"node_modules/{FORGED}": "x\n"})
+        self.repo.commit({**GOOD, **files})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        for shown in ("y\\x0a::warning title=Injected::x", FORGED):
+            self.assertIn(f"\n- node_modules/{shown}: is never committed:", result.log)
+        # The annotations run, then the list prints with commands stopped under a random token.
+        ran = commands(result.log)
+        self.assertEqual(ran[:-1], [*["error"] * 51, "stop-commands"], ran)
+        self.assertRegex(ran[-1], r"^[0-9a-f]{32}$")
+
+    def test_a_failed_checkout_leaves_a_summary(self):
+        summarize = job_steps("hygiene")["Summarize a check that did not run"]
+        # Without a status function in its condition, a step does not run after a failed one.
+        self.assertEqual(summarize["if"], "${{ !cancelled() }}")
+        result = run(summarize["run"], {"CHECK": "skipped"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ Repository hygiene: could not finish\n\n"
+            "Check out failed, so nothing was checked; its log says why.\n",
+        )
+        # A check that ran wrote the summary itself.
+        for check in ("success", "failure"):
+            with self.subTest(check):
+                self.assertEqual(run(summarize["run"], {"CHECK": check}).summary, "")
+
+    def test_a_failed_git_command_leaves_a_summary(self):
+        outside = self.folder / "not-a-repository"
+        outside.mkdir()
+        result = self.check(cwd=outside, GIT_CEILING_DIRECTORIES=str(self.folder))
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("git ls-files -z failed: fatal: not a git repository", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Repository hygiene: could not finish\n"))
+        self.assertIn(
+            "Could not finish checking the files Git tracks in the checked-out commit on "
+            "`Development` against the Repository Hygiene rules: the command `git ls-files -z` "
+            "failed with `fatal: not a git repository",
+            result.summary,
+        )
+
+    def test_a_failed_git_command_s_error_cannot_run_a_workflow_command(self):
+        # Git quotes the path it could not use, as it may quote a path from the repository.
+        for name, shown in ((INJECTED, "y\\x0a::warning title=Injected::x"), (FORGED, FORGED)):
+            with self.subTest(name=name):
+                result = self.check(GIT_DIR=str(self.folder / name))
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(f"/{shown}'\n", result.log)
+                self.assertTrue(
+                    result.summary.startswith("### ❌ Repository hygiene: could not finish\n")
+                )
+                # Only stop-commands and the token that resumes them run.
+                ran = commands(result.log)
+                self.assertEqual(len(ran), 2, ran)
+                self.assertEqual(ran[0], "stop-commands", ran)
+                self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+
+    def test_an_unexpected_error_leaves_a_summary(self):
+        self.repo.commit({**GOOD, ".editorconfig": b"\xffroot = true\n"})
+        result = self.check()
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("Traceback", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Repository hygiene: could not finish\n"))
+        self.assertIn(
+            "against the Repository Hygiene rules: it stopped with `UnicodeDecodeError: 'utf-8' "
+            "codec can't decode byte 0xff in position 0: invalid start byte`.",
+            result.summary,
+        )
+
+    # A page in the layout, and a repository whose docs/ keeps the index.
+    PAGE = (
+        "<!--\ntitle: '🧪 IT''S {0}'\ndescription: 'What it covers.'\ntype: guide\n-->\n\n"
+        '<div align="center">\n\n# 🧪 IT\'S {0}\n\n**What it does.**\n\n</div>\n\n---\n\n'
+        "## 🧭 Steps\n\n```sh\n# a comment\n```\n\n---\n\n"
+        '<div align="center">\n\n[↑ Back to Top](#top)\n\n</div>\n'
+    )
+    INDEX = "\n<!-- documentation index: written from the pages, so change a page -->\n"
+
+    def pages(self, **more):
+        kept = {
+            "docs/README.md": self.PAGE.format("DOCS") + self.INDEX,
+            "docs/guides/README.md": self.PAGE.format("GUIDES"),
+            "docs/guides/Start.md": self.PAGE.format("START"),
+            "src/README.md": "# Source\n",
+            "src/deep/a.py": "",
+            ".github/workflows/a.yml": "on: push\n",
+        }
+        return {**GOOD, **kept, **more}
+
+    def test_pages_in_the_layout_pass(self):
+        marked = "\ufeff" + self.PAGE.format("W")
+        self.repo.commit(self.pages(**{"docs/guides/Windows.md": marked}))
+        result = self.check(MAX_BYTES="5000")
+        self.assertEqual((result.code, self.problems(result)), (0, []), result.log)
+
+    def test_each_folder_but_github_needs_a_readme_and_each_below_docs(self):
+        found = self.pages(**{"docs/a/b/x.png": "x", "tools/x.py": "", ".agents/skills/s": ""})
+        for path in ("docs/guides/README.md", "src/README.md"):
+            del found[path]
+        self.repo.commit(found)
+        result = self.check(MAX_BYTES="5000")
+        lacking = (".agents", "docs/a", "docs/a/b", "docs/guides", "src", "tools")
+        self.assertEqual(
+            [path for path, _ in self.problems(result)], [f"{f}/README.md" for f in lacking]
+        )
+        self.assertIn("src/ needs a README.md that says what goes in it", result.log)
+
+    def test_each_part_a_page_lacks_is_a_problem_of_its_own(self):
+        page, center = self.PAGE.format("X"), '<div align="center">'
+        below = page.split("\n-->\n", 1)[1]
+        title, footer = "# 🧪 IT'S X\n", "needs its footer: a centered block at the end"
+        for text, line, said in (
+            (below, ",line=1", "needs its metadata first, in an HTML comment"),
+            (page.replace("title: '🧪 IT''S X'\n", ""), ",line=1", "its metadata needs a title"),
+            (page.replace("'What it covers.'", "''"), ",line=1", "its metadata needs a desc"),
+            (page.replace("type: guide\n", ""), ",line=1", "its metadata needs a type"),
+            (page.replace(title, "\n"), "", "needs a title, as its one '# ' heading"),
+            (page.replace(title, "# X\n"), ",line=9", "its heading and the title in its metadata"),
+            (page.replace(center, "", 1), ",line=9", "its title goes in a centered header"),
+            (page.replace("(#top)", "(#up)"), "", footer),
+            (page.replace("(#top)", "(#up)").replace("## 🧭", "[a](#top)\n\n## 🧭"), "", footer),
+            (page[: page.rindex(center)], "", footer),
+        ):
+            with self.subTest(said):
+                self.repo.commit(self.pages(**{"docs/guides/X.md": text}))
+                result = self.check(MAX_BYTES="5000")
+                self.assertEqual(result.code, 1)
+                [annotation] = re.findall("^::error .*$", result.log, re.M)
+                start = f"::error file=docs/guides/X.md{line},title=Repository hygiene::{said}"
+                self.assertTrue(annotation.startswith(start), annotation)
+
+    def test_without_the_index_no_page_is_checked(self):
+        for text in ("# Docs\n", f"`{self.INDEX.strip()}`\n"):
+            with self.subTest(text):
+                self.repo.commit({**GOOD, "docs/README.md": text, "docs/a/x.md": "x\n"})
+                self.assertEqual(self.check().code, 0)
+
+    def test_hostile_names_come_out_as_code(self):
+        self.repo.commit({**GOOD, "node_modules/x](evil.example)|<img src=x>@someone`": "x\n"})
+        result = self.check(REF_NAME=HOSTILE, REQUIRED=f"README.md\n{HOSTILE}")
+        self.assertIn(f"on {SHOWN} against the Repository Hygiene rules.", result.summary)
+        self.assertIn(f"- **Required at the root:** `README.md`, {SHOWN}\n", result.summary)
+        self.assertIn(f"| {SHOWN_CELL} |  | x\\]\\(https\\://evil\\.example\\)", result.summary)
+        tracked = "`` node_modules/x](evil.example)\\|<img src=x>@someone` ``"
+        self.assertIn(f"| {tracked} |  |", result.summary)
+        # Only ever inside a code span, which renders no link, tag or mention.
+        spans = result.summary.count(SHOWN) + result.summary.count(SHOWN_CELL)
+        self.assertEqual(
+            result.summary.count("evil.example"), spans + result.summary.count(tracked)
+        )
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 fixture repositories and a SHA-1 one, with a stand-in for Gitleaks that runs the git log Gitleaks
 runs, and the refs of the owner's repositories Workflow lint passes, with a stand-in for zizmor."""
 
+import ast
 import contextlib
 import json
 import os
@@ -17,7 +18,6 @@ from fake_gh import needs_yq, run, step
 from test_baseline_checks_summary import FAKE_ZIZMOR, finding, tools
 
 ZERO = "0" * 64
-
 MARKER = "LEAK-FOR-TEST"
 
 # Runs the git log Gitleaks 8.30.1 runs: its --log-opts split on spaces, or else its defaults. Like
@@ -354,15 +354,26 @@ class SecretScanRange(unittest.TestCase):
         self.assertIn(f"::test in commit {live[:7]}.", result.log)
 
 
+@needs_yq
+class HygieneStep(unittest.TestCase):
+    def test_its_python_imports_only_what_it_uses(self):
+        script, _ = step("baseline-checks.yml", "hygiene", "Check the repository")
+        tree = ast.parse(re.search(r"<<'PY'\n(.*?)\nPY$", script, re.S).group(1))
+        imported = {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        self.assertEqual(imported - used, set())
+
+
 # A commit ID of 64 characters, as .github's are, and one of 40.
 SHA256 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d9418e8b3a2c8566f34aa3b30c8"
-
 SHA1 = "0e4662a3a529f90f808ede38dd0fc7dc47e41d94"
-
 CALLER = ".github/workflows/caller.yml"
-
 CALLED = "owner/.github/.github/workflows/baseline-checks.yml"
-
 # What zizmor 1.33.1 says of a uses: not at a 40-character ID, with no configuration.
 UNPINNED = "action is not pinned to a hash (required by blanket policy)"
 

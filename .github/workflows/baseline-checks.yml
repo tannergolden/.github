@@ -1,9 +1,10 @@
 name: Baseline Checks
 
 # The shared jobs a caller runs on every pull request, push and the daily schedule: Secret scan runs
-# Gitleaks over the commits to find credentials, and Workflow lint checks the workflows. They share
-# one file so the Actions list stays short, and each keeps its own permissions and inputs.
-# docs/distribution/Baseline-Checks.md sets out how each one works.
+# Gitleaks over the commits to find credentials, Workflow lint checks the workflows, and Repository
+# hygiene checks the files every repository holds. They share one file so the Actions list stays
+# short, and each keeps its own permissions and inputs. docs/distribution/Baseline-Checks.md sets
+# out how each one works.
 
 on:
   workflow_call:
@@ -49,6 +50,48 @@ on:
         type: boolean
         required: false
         default: false
+      required-files:
+        description: >-
+          Newline-separated files every repository holds at its root. LICENSE is left to License
+          Check, since a repository without a license holds none. Empty requires none.
+        type: string
+        required: false
+        default: |-
+          README.md
+          .gitignore
+          .gitattributes
+          .editorconfig
+          CODEOWNERS
+      never-committed:
+        description: >-
+          Newline-separated Git pathspec globs of files that are never committed, such as dependency
+          folders, local environment files and personal OS files. A glob matches from the root and
+          its * stays within one folder: start one with **/ to match in any folder, and end a
+          folder's with /**. Empty for none.
+        type: string
+        required: false
+        default: |-
+          **/node_modules/**
+          **/.venv/**
+          **/.env
+          **/.env.*
+          **/.DS_Store
+      allowed-committed:
+        description: >-
+          Newline-separated Git pathspec globs that never-committed leaves alone, such as the
+          committed .env.example that names each variable. Each matches as a never-committed one
+          does. Empty for none.
+        type: string
+        required: false
+        default: |-
+          **/.env.example
+      max-file-bytes:
+        description: >-
+          The largest a tracked file may be, in bytes, unless Git LFS holds it. The default is
+          GitHub's recommended 1 MB.
+        type: number
+        required: false
+        default: 1000000
     outputs:
       leaks-found:
         description: >-
@@ -1086,3 +1129,284 @@ jobs:
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n".join(out) + "\n")
           PY
+
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the repository
+        id: check
+        env:
+          REQUIRED: ${{ inputs.required-files }}
+          NEVER: ${{ inputs.never-committed }}
+          ALLOWED: ${{ inputs.allowed-committed }}
+          MAX_BYTES: ${{ inputs.max-file-bytes }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import os, re, secrets, subprocess, sys
+
+          server, repo = os.environ["SERVER"], os.environ["REPOSITORY"]
+          tracked = None
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
+
+          def lines(name):
+              return [l.strip() for l in os.environ[name].splitlines() if l.strip()]
+
+          def summary(icon, outcome, stopped="", problems=()):
+              # Every outcome names the commit checked and the limits the rules ran with. On a pull
+              # request the checkout holds the merge GitHub tests, not the pull request's head.
+              head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+              sha = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head)
+              if os.environ["EVENT"] == "pull_request":
+                  number = os.environ["NUMBER"]
+                  commit = f"the merge commit `{head[:7]}`" if sha else "the merge commit"
+                  commit += f" of pull request [#{number}]({server}/{repo}/pull/{number}) into {code(os.environ['BASE_REF'])}"
+              else:
+                  commit = f"commit [`{head[:7]}`]({server}/{repo}/commit/{head})" if sha else "the checked-out commit"
+                  commit += f" on {code(os.environ['REF_NAME'])}"
+              never = ", ".join(code(g) for g in lines("NEVER")) or "nothing"
+              if lines("ALLOWED"):
+                  never += f", except {', '.join(code(g) for g in lines('ALLOWED'))}"
+              scope = f"the files Git tracks in {commit} against the Repository Hygiene rules"
+              lead = f"Could not finish checking {scope}: {stopped}" if stopped else f"Checked {scope}."
+              out = [f"### {icon} Repository hygiene: {outcome}", "", lead, ""]
+              if tracked is not None:
+                  out.append(f"- **Files tracked:** {len(tracked):,}")
+              out += [f"- **Required at the root:** {', '.join(code(name) for name in lines('REQUIRED')) or 'nothing'}",
+                      f"- **Never committed:** {never}",
+                      f"- **Size limit:** {int(float(os.environ['MAX_BYTES'])):,} bytes a file, unless Git LFS holds it"]
+              if problems:
+                  out += ["", f"#### Problems ({len(problems)})", "", "| File | Line | Problem |", "| --- | ---: | --- |"]
+                  out += [f"| {cell(code(path))} | {line or ''} | {text(message[:200])} |" for path, line, message in problems[:50]]
+                  if len(problems) > 50:
+                      # The annotations' log lines leave the path out, so the log lists them all here.
+                      out += ["", f"…and {len(problems) - 50} more, listed in the log."]
+                      logged("Problems:", (f"{path}: {message}" for path, _, message in problems))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write("\n".join(out) + "\n")
+
+          def git(*args):
+              # A tracked file's name can hold bytes that are not UTF-8, which show as U+FFFD.
+              r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
+              if r.returncode:
+                  command, error = " ".join(("git",) + args), r.stderr.strip() or f"exit code {r.returncode}"
+                  summary("❌", "could not finish", f"the command {code(command)} failed with {code(error[:300])}.")
+                  # Git's error can quote a path from the repository.
+                  logged("Could not finish:", [f"{command} failed: {error}"])
+                  sys.exit(1)
+              return r.stdout
+
+          def crashed(kind, error, trace):
+              # An error no check expects still leaves a summary; the traceback follows in the log.
+              summary("❌", "could not finish", f"it stopped with {code(f'{kind.__name__}: {error}'[:300])}.")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
+          # Each line is one entry, so a comma most likely joins two, which as one line match
+          # nothing. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for name, key, noun in (("required-files", "REQUIRED", "file"), ("never-committed", "NEVER", "glob"),
+                                  ("allowed-committed", "ALLOWED", "glob")):
+              for line in lines(key):
+                  if "," in line:
+                      shown = line.replace("%", "%25")
+                      print(f"::warning title=Repository hygiene::The {name} line '{shown}' holds a comma, but each line is one {noun}. Write one {noun} a line.")
+          problems = []  # (path, line, message)
+
+          def numbered(path):
+              """A settings file's lines with their numbers, past a byte order mark. The mark is a
+              problem of its own: a checkout reads .gitattributes from Git's index, where the mark
+              becomes part of the first line, so a rule there covers nothing."""
+              with open(path, "rb") as f:
+                  if f.read(3) == b"\xef\xbb\xbf":
+                      problems.append((path, 1, "starts with a byte order mark; save it as UTF-8 without one"))
+              return enumerate(open(path, encoding="utf-8-sig"), 1)
+
+          tracked = set(git("ls-files", "-z").split("\0")) - {""}
+
+          for name in lines("REQUIRED"):
+              if name not in tracked:
+                  problems.append((name, 0, f"{name} is missing from the repository's root"))
+
+          # CODEOWNERS: GitHub uses the first of .github/, the root and docs/, so only the root's.
+          for path in (".github/CODEOWNERS", "docs/CODEOWNERS"):
+              if path in tracked:
+                  problems.append((path, 0, "CODEOWNERS belongs at the root alone; GitHub would read this copy first or ignore it"))
+
+          # README: GitHub shows the first it finds in .github/, the root, then docs/, named README in
+          # any case, with any extension or none. So one directly in .github/ shows in place of the
+          # root's, while one in docs/ shows only when the root has none.
+          for path in sorted(tracked):
+              folder, _, name = path.rpartition("/")
+              if folder == ".github" and os.path.splitext(name)[0].lower() == "readme":
+                  problems.append((path, 0, "a README belongs at the root; GitHub would show this one in place of the root's"))
+
+          if ".gitattributes" in tracked:
+              rules = [(n, l.strip()) for n, l in numbered(".gitattributes")
+                       if l.strip() and not l.lstrip().startswith("#")]
+              if not rules or rules[0][1].split() != ["*", "text=auto", "eol=lf"]:
+                  problems.append((".gitattributes", rules[0][0] if rules else 1, "the first rule must be '* text=auto eol=lf'"))
+
+          if ".editorconfig" in tracked:
+              # Each problem points at the line to change: a wrong value's own line, else the first
+              # section, which a missing root goes before, or the first [*] section, which a missing
+              # key goes in. With no such line, the problem is the file's (line 0).
+              section, first, star_at, root, star = None, 0, 0, None, {}
+              for number, raw in numbered(".editorconfig"):
+                  line = raw.strip()
+                  if not line or line[0] in "#;":
+                      continue
+                  if line.startswith("[") and line.endswith("]"):
+                      section = line[1:-1]
+                      first = first or number
+                      if section == "*":
+                          star_at = star_at or number
+                      continue
+                  key, _, value = (part.strip().lower() for part in line.partition("="))
+                  if section is None and key == "root":
+                      root = value, number
+                  elif section == "*":
+                      star[key] = value, number
+              if not root or root[0] != "true":
+                  problems.append((".editorconfig", root[1] if root else first, "it needs 'root = true' before its first section"))
+              for key, value in (("charset", "utf-8"), ("end_of_line", "lf"),
+                                 ("insert_final_newline", "true"), ("trim_trailing_whitespace", "true")):
+                  found, at = star.get(key, (None, star_at))
+                  if found != value:
+                      problems.append((".editorconfig", at, f"its [*] section needs '{key} = {value}'"))
+
+          for path in filter(None, git("ls-files", "-z", "--cached", "--ignored", "--exclude-standard").split("\0")):
+              problems.append((path, 0, "is tracked although an ignore rule matches it"))
+
+          specs = [f":(glob){g}" for g in lines("NEVER")] + [f":(glob,exclude){g}" for g in lines("ALLOWED")]
+          if lines("NEVER"):
+              for path in filter(None, git("ls-files", "-z", "--", *specs).split("\0")):
+                  problems.append((path, 0, "is never committed: dependency folders, local environment and OS files stay out of Git"))
+
+          limit = int(float(os.environ["MAX_BYTES"]))
+          for entry in filter(None, git("ls-tree", "-r", "-l", "-z", "HEAD").split("\0")):
+              meta, path = entry.split("\t", 1)
+              size = meta.split()[3]
+              if size != "-" and int(size) > limit:
+                  problems.append((path, 0, f"is {int(size):,} bytes, over {limit:,}: a release asset, Git LFS or storage outside Git holds it. For text the source needs, such as a lockfile, raise max-file-bytes"))
+
+          # 'git ls-files --eol' prints the index's line endings, the working tree's, the attributes, then the path.
+          # The rule is for text files: attributes that unset text, as binary does, list as -text,
+          # and Git then stores the file's bytes as they are, so renormalizing would change nothing.
+          for entry in filter(None, git("ls-files", "-z", "--eol").split("\0")):
+              info, path = entry.split("\t", 1)
+              index_eol, _, attrs = info.split()[0], None, info.partition("attr/")[2]
+              if index_eol in ("i/crlf", "i/mixed") and "eol=crlf" not in attrs and attrs.split() != ["-text"]:
+                  problems.append((path, 0, f"is stored with {index_eol[2:].upper()} line endings; text files are stored with LF"))
+
+          # Pages: where docs/README.md holds the lines Weekly Upkeep writes its index between,
+          # each folder says what goes in it, and each page has the parts the index and its readers use.
+          def page(path):
+              return open(path, encoding="utf-8-sig", errors="replace").read() if os.path.isfile(path) else ""
+
+          if "docs/README.md" in tracked and re.search("^<!-- documentation index:", page("docs/README.md"), re.M):
+              folders = {path.split("/")[0] for path in tracked if "/" in path} - {".github"}
+              for path in tracked:
+                  parts = path.split("/")[:-1]
+                  if parts[:1] == ["docs"]:
+                      folders |= {"/".join(parts[:n]) for n in range(1, len(parts) + 1)}
+              for folder in sorted(folders):
+                  if f"{folder}/README.md" not in tracked:
+                      problems.append((f"{folder}/README.md", 0, f"{folder}/ needs a README.md that says what goes in it"))
+              for path in sorted(p for p in tracked if p.startswith("docs/") and p.endswith(".md") and page(p)):
+                  body = page(path)
+                  opening = re.match(r"\s*<!--\n(.*?)\n-->", body, re.S)
+                  if not opening:
+                      problems.append((path, 1, "needs its metadata first, in an HTML comment: title, description and type"))
+                  fields = {}
+                  for key, value in re.findall(r"^(\w+):[ \t]*(\S.*)$", opening[1] if opening else "", re.M):
+                      quoted = re.fullmatch(r"'(.*)'|\"(.*)\"", value.strip())
+                      fields[key] = " ".join((quoted[1] or quoted[2] or "").replace("''", "'").split()) if quoted else value.strip()
+                  for key in ("title", "description", "type") if opening else ():
+                      if not fields.get(key):
+                          problems.append((path, 1, f"its metadata needs a {key}"))
+                  # The heading, past the metadata and any code, whose lines can start with a # too.
+                  plain = re.sub(r"^(`{3,}|~{3,}).*?^\1|<!--.*?-->", lambda m: re.sub(r"[^\n]", " ", m[0]), body, flags=re.M | re.S)
+                  heading = re.search(r"^# +(.+?)\s*$", plain, re.M)
+                  if not heading:
+                      problems.append((path, 0, "needs a title, as its one '# ' heading"))
+                      continue
+                  at = plain.count("\n", 0, heading.start()) + 1
+                  if fields.get("title") and fields["title"] != " ".join(heading[1].split()):
+                      problems.append((path, at, "its heading and the title in its metadata differ"))
+                  center = '<div align="center">'
+                  if plain.rfind(center, 0, heading.start()) <= plain.rfind("</div>", 0, heading.start()):
+                      problems.append((path, at, f"its title goes in a centered header, in {center}"))
+                  if "](#top)" not in plain[max(plain.rfind(center), heading.end()):]:
+                      problems.append((path, 0, "needs its footer: a centered block at the end that links back to #top"))
+
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          for path, line, message in problems:
+              where = f"file={esc(path)}" + (f",line={line}" if line else "")
+              print(f"::error {where},title=Repository hygiene::{message}")
+          if problems:
+              files = len({path for path, _, _ in problems})
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(files, 'file')}", problems=problems)
+          else:
+              summary("✅", f"no problems in {plural(len(tracked), 'file')}")
+          sys.exit(1 if problems else 0)
+          PY
+
+      # The check step writes the summary. When the checkout fails, the check does not run, so
+      # this one says so.
+      - name: Summarize a check that did not run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECK" = skipped ]; then
+            printf '### ❌ Repository hygiene: could not finish\n\nCheck out failed, so nothing was checked; its log says why.\n' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
