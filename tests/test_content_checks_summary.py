@@ -1,8 +1,9 @@
 """Content Checks: the summary Prose Lint writes for each outcome. Its steps run in a scratch
 repository: List the files, the configuration check and the phrase check run for real, markdownlint
-runs through a fake docker and the spelling step through a fake typos, and Prettier, which a runner
-downloads, is stood in for by what its step leaves. Each tool's output is taken from what the
-pinned tool prints."""
+runs through a fake docker and the spelling step through a fake typos, and Prettier and lychee,
+which a runner downloads, are stood in for by what their steps leave, except where a test runs
+lychee's step with stand-ins for its download. Each tool's output is taken from what the pinned
+tool prints."""
 
 import json
 import os
@@ -17,9 +18,9 @@ from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, needs_yq, run, step
 
 WORKFLOW = "content-checks.yml"
 
-# What the pinned tools print, captured from markdownlint-cli2 v0.24.2, Prettier 3.10.2 and typos
-# 1.53.0 (with its locale set to en-us). Prettier
-# colors its output where CI is set, as it is on a runner.
+# What the pinned tools print, captured from markdownlint-cli2 v0.24.2, Prettier 3.10.2, typos
+# 1.53.0 (with its locale set to en-us) and lychee 0.24.2. Prettier colors its output where CI is
+# set, as it is on a runner.
 MARKDOWNLINT_PASS = (
     "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n"
     "Finding: :README.md :docs/guide.md\n"
@@ -66,6 +67,30 @@ TYPOS_BROKEN = (
     "unclosed table, expected `]`\n\n"
 )
 
+LYCHEE_COUNTS = """# Summary
+
+| Status         | Count |
+|----------------|-------|
+| 🔍 Total       | {total}     |
+| 🔗 Unique      | {total}     |
+| ✅ Successful  | {passed}     |
+| ⏳ Timeouts    | 0     |
+| 🔀 Redirected  | 0     |
+| 👻 Excluded    | 0     |
+| ❓ Unknown     | 0     |
+| 🚫 Errors      | {failed}     |
+| ⛔ Unsupported | 0     |
+"""
+
+LYCHEE_ERRORS = (
+    "\n## Errors per input\n\n### Errors in README.md\n\n"
+    "* [ERROR] <file://{root}/docs/missing.md> (at 5:24) | File not found. Check if file exists"
+    " and path is correct\n"
+    "* [404] <https://example.com/gone> (at 7:1) | Rejected status code: 404 Not Found\n"
+)
+
+LYCHEE_BROKEN = "[ERROR] Error while loading config: Cannot load configuration file: lychee.toml\n"
+
 # An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
 PULL_REFUSED = (
     'Error response from daemon: Get "https://registry-1.docker.io/v2/": denied: Just a moment...\n'
@@ -103,9 +128,15 @@ FAKE_TYPOS = (
     'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
 )
 
-# The Prettier step's downloads, stood in for: curl and tar do nothing, and sha256sum reads the sum
-# it is given and passes.
+# The links step's downloads, stood in for: curl and tar do nothing, sha256sum reads the sum it is
+# given and passes, and the lychee already in place copies the report the test gives to where
+# --output says, then exits as the test says.
 FAKE_DOWNLOADS = {"curl": "exit 0\n", "sha256sum": "cat > /dev/null\n", "tar": "exit 0\n"}
+
+FAKE_LYCHEE = (
+    'while [ $# -gt 0 ]; do [ "$1" = --output ] && cp "$FAKE_REPORT" "$2"; shift; done\n'
+    'exit "$LYCHEE_STATUS"\n'
+)
 
 # The Prettier step's node, which prints what the test gives and exits as it says.
 FAKE_NODE = 'printf "%s" "$NODE_OUT"\nexit "$NODE_STATUS"\n'
@@ -197,6 +228,8 @@ class ProseLintJob:
             "EXCLUDE": "",
             "CONFIG": "",
             "CHECK_SPELLING": "true",
+            "CHECK_LINKS": "true",
+            "EXTERNAL": "false",
             "SINGLE_QUOTE": "true",
             "FORBIDDEN": "\u2014",
             "BANNED": "delve\nrobust",
@@ -234,6 +267,7 @@ class ProseLintJob:
             (self.temp / name).write_text(body, encoding="utf-8")
         if status is not None:
             (self.temp / "prose-lint" / f"{step_id}.status").write_text(f"{status}\n")
+        # lychee's step fails on a broken link, which lychee exits 2 on.
         self.steps[step_id] = done("success" if status == 0 else "failure")
 
     def run(
@@ -241,6 +275,7 @@ class ProseLintJob:
         markdownlint=(0, MARKDOWNLINT_PASS, ""),
         prettier=(0, PRETTIER_PASS),
         spelling=(0, "", ""),
+        links=(0, None, ""),
         pull=(0, ""),
     ):
         """Runs the job; each tool's part is its exit code and what it printed, and the image
@@ -276,6 +311,15 @@ class ProseLintJob:
         self.real(
             "spelling", "Check spelling", spell, FAKE_TYPOS=self.typos, TYPOS_STATUS=status, **env
         )
+        status, report, log = links
+        if report is None:
+            report = LYCHEE_COUNTS.format(total=1, passed=1, failed=0)
+        parts = {
+            "links.md": report.replace("{root}", str(self.repo.resolve())),
+            "prose-lint/links.log": log,
+        }
+        check = found and self.inputs["CHECK_LINKS"] == "true"
+        self.left("links", "lychee 0.24.2", parts, status, check)
         self.real(
             "phrases",
             "Check characters and phrases",
@@ -321,6 +365,9 @@ class ProseLint(unittest.TestCase):
             "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
             "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
             "#### ✅ Spelling: no misspellings\n\n- **Version:** typos 1.53.0",
+            "#### ✅ Links: no broken links\n\n- **Version:** lychee 0.24.2\n"
+            "- **Scope:** links within the repository only, since check-external-links is false\n"
+            "- **Configuration:** none at the root\n- **Links:** 1 checked, 1 passed, 0 failed",
             "#### ✅ Characters and phrases: no problems\n\n"
             "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2\n"
             "- **Allowed phrases:** none\n",
@@ -334,9 +381,10 @@ class ProseLint(unittest.TestCase):
             ".markdownlint.yaml": "MD013: false\n",
             ".prettierrc.yaml": "proseWrap: always\n",
             "_typos.toml": "[default]\n",
+            "lychee.toml": "max_redirects = 3\n",
             "package.json": '{"prettier": {"semi": false}}\n',
         }
-        summary = self.job(files, SINGLE_QUOTE="false").run().summary
+        summary = self.job(files, EXTERNAL="true", SINGLE_QUOTE="false").run().summary
         self.assertIn(
             "- **Read:** `.markdownlint.yaml`, `.prettierrc.yaml`, `package.json`", summary
         )
@@ -346,28 +394,41 @@ class ProseLint(unittest.TestCase):
             "- **Configuration:** `.prettierrc.yaml`, `package.json` at the root", summary
         )
         self.assertIn("- **Configuration:** `_typos.toml` at the root", summary)
+        self.assertIn("- **Scope:** every link, fetching other sites too", summary)
+        self.assertIn("- **Configuration:** `lychee.toml` at the root", summary)
 
     def test_a_project_file_that_holds_a_tool_s_settings_is_named(self):
-        # typos reads one configuration: its own file, or else the first of Cargo.toml and
-        # pyproject.toml that holds a table for it.
-        python = "[tool.typos]\n"
-        rust = '[package]\nname = "x"\n[package.metadata.typos]\n'
+        # Each tool reads one configuration: its own file, or else the first of Cargo.toml and
+        # pyproject.toml, then package.json for lychee, that holds a table for it. lychee reads
+        # .lycheeignore as well.
+        typos, lychee = "Spelling: no misspellings", "Links: no broken links"
+        python = "[tool.typos]\n[tool.lychee]\nmax_redirects = 3\n"
+        rust = '[package]\nname = "x"\n[package.metadata.typos]\n[package.metadata.lychee]\n'
         cases = (
-            ({"pyproject.toml": python}, "`pyproject.toml`"),
-            ({"pyproject.toml": python, "Cargo.toml": rust}, "`Cargo.toml`"),
-            ({"Cargo.toml": "[workspace.metadata.typos]\n"}, "`Cargo.toml`"),
-            ({"package.json": '{"typos": {}}\n'}, None),
-            ({"pyproject.toml": "tool = 3\n"}, None),
-            ({"Cargo.toml": "[broken\n", "pyproject.toml": python}, "`pyproject.toml`"),
-            ({"typos.toml": "", "Cargo.toml": rust}, "`typos.toml`"),
+            ({"pyproject.toml": python}, "`pyproject.toml`", "`pyproject.toml`"),
+            ({"pyproject.toml": python, "Cargo.toml": rust}, "`Cargo.toml`", "`Cargo.toml`"),
+            ({"Cargo.toml": "[workspace.metadata.typos]\n"}, "`Cargo.toml`", None),
+            ({"package.json": '{"lychee": {}, "typos": {}}\n'}, None, "`package.json`"),
+            ({"package.json": "[]\n", "pyproject.toml": "tool = 3\n"}, None, None),
+            ({"Cargo.toml": "[broken\n", "pyproject.toml": python}, *["`pyproject.toml`"] * 2),
+            (
+                {"typos.toml": "", "lychee.toml": "", ".lycheeignore": "", "Cargo.toml": rust},
+                "`typos.toml`",
+                "`lychee.toml`, `.lycheeignore`",
+            ),
+            (
+                {".lycheeignore": "", "pyproject.toml": python},
+                "`pyproject.toml`",
+                "`pyproject.toml`, `.lycheeignore`",
+            ),
         )
-        for files, name in cases:
+        for files, *expected in cases:
             with self.subTest(files):
                 summary = self.job({**FILES, **files}).run().summary
-                section = summary.split("#### ✅ Spelling: no misspellings\n", 1)[1]
-                section = section.split("\n#### ", 1)[0]
-                where = f"{name} at the root" if name else "none at the root"
-                self.assertIn(f"- **Configuration:** {where}\n", section)
+                for heading, name in zip((typos, lychee), expected, strict=True):
+                    section = summary.split(f"#### ✅ {heading}\n", 1)[1].split("\n#### ", 1)[0]
+                    where = f"{name} at the root" if name else "none at the root"
+                    self.assertIn(f"- **Configuration:** {where}\n", section)
 
     def test_a_markdownlint_file_the_tool_does_not_read_leaves_the_default_on(self):
         read = [".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml"]
@@ -466,6 +527,7 @@ class ProseLint(unittest.TestCase):
             ("markdownlint", accepted),
             ("prettier", accepted),
             ("spelling", f"{listed} && inputs.check-spelling }}}}"),
+            ("links", f"{listed} && inputs.check-links }}}}"),
             ("phrases", f"{listed} }}}}"),
         ):
             with self.subTest(check):
@@ -597,7 +659,25 @@ class ProseLint(unittest.TestCase):
         self.assertIn(
             "| `docs/colour-name.md` |  | `colour` | Should be color, in the file name |", summary
         )
-        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
+        self.assertIn("#### ✅ Links: no broken links", summary)
+
+    def test_broken_links_show_where_each_is(self):
+        report = LYCHEE_COUNTS.format(total=3, passed=1, failed=2) + LYCHEE_ERRORS
+        summary = self.job().run(links=(2, report, "")).summary
+        self.assertTrue(
+            summary.startswith("### ❌ Prose lint: 2 broken links in 1 file\n"), summary
+        )
+        self.assertIn("- **Links:** 3 checked, 1 passed, 2 failed", summary)
+        self.assertIn(
+            "| `README.md` | 5 | `docs/missing.md` | File not found\\. Check if file exists and "
+            "path is correct |",
+            summary,
+        )
+        self.assertIn(
+            "| `README.md` | 7 | `https://example.com/gone` | Rejected status code: 404 Not "
+            "Found |",
+            summary,
+        )
 
     def test_forbidden_characters_and_banned_phrases_are_listed(self):
         files = {**FILES, "docs/words.md": "# Words\n\nWe delve in \u2014 a `robust` plan.\n"}
@@ -648,7 +728,7 @@ class ProseLint(unittest.TestCase):
         )
         self.assertIn("| `.prettierrc` | names a shared configuration package |", summary)
         self.assertIn("#### ➖ markdownlint: not run", summary)
-        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
+        self.assertIn("#### ✅ Links: no broken links", summary)
 
     def test_a_prettier_configuration_naming_a_package_is_refused_in_any_format(self):
         files = {
@@ -697,6 +777,12 @@ class ProseLint(unittest.TestCase):
             "expected `]` ``.",
             summary,
         )
+        summary = self.job().run(links=(3, "", LYCHEE_BROKEN)).summary
+        self.assertIn(
+            "Its step, Check links, stopped with exit code 3: `[ERROR] Error while loading config: "
+            "Cannot load configuration file: lychee.toml`.",
+            summary,
+        )
         error = "docker: Error response from daemon: pull access denied.\n"
         summary = self.job().run(markdownlint=(125, "", error)).summary
         self.assertIn(
@@ -714,11 +800,12 @@ class ProseLint(unittest.TestCase):
             summary,
         )
 
-    def test_a_check_turned_off_says_so(self):
-        summary = self.job(CHECK_SPELLING="false", BANNED="").run().summary
+    def test_checks_turned_off_say_so(self):
+        summary = self.job(CHECK_SPELLING="false", CHECK_LINKS="false", BANNED="").run().summary
         self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
-        self.assertIn("Spelling is off by input.", summary)
+        self.assertIn("Spelling and Links are off by input.", summary)
         self.assertIn("#### ➖ Spelling: off\n\nThe check-spelling input turns it off.", summary)
+        self.assertIn("#### ➖ Links: off\n\nThe check-links input turns it off.", summary)
         self.assertIn(
             "- **Banned phrases:** none, since the banned-phrases input is empty", summary
         )
@@ -826,6 +913,48 @@ class ProseLint(unittest.TestCase):
         for token in ran[1::2]:
             self.assertRegex(token, r"^[0-9a-f]{32}$")
         self.assertNotEqual(ran[1], ran[3])
+
+    def test_the_link_report_in_the_log_cannot_run_a_workflow_command(self):
+        # lychee's report quotes a file's name as it is, line breaks and all, and the step prints
+        # it to the log, so commands stay stopped while it prints.
+        job = self.job()
+        job.real("files", "List the files", INCLUDE=job.inputs["INCLUDE"], EXCLUDE="")
+        for name, body in FAKE_DOWNLOADS.items():
+            (job.bin / name).write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+            (job.bin / name).chmod(0o755)
+        lychee = job.temp / "lychee" / "lychee"
+        lychee.parent.mkdir()
+        lychee.write_text(f"#!/bin/bash\n{FAKE_LYCHEE}", encoding="utf-8")
+        lychee.chmod(0o755)
+        report = job.temp / "report.md"
+        report.write_text(
+            LYCHEE_COUNTS.format(total=1, passed=0, failed=1)
+            + "\n## Errors per input\n\n### Errors in x\n::warning title=Injected::pwned.md\n\n"
+            "* [ERROR] <file:///repo/nope.md> (at 3:3) | File not found ##[warning]pwned\n",
+            encoding="utf-8",
+        )
+        script, env = step(WORKFLOW, "prose-lint", "Check links")
+        given = {
+            "RUNNER_TEMP": job.temp,
+            "PATH": f"{job.bin}{os.pathsep}{os.environ['PATH']}",
+            "EXTERNAL": "false",
+            "LYCHEE_VERSION": env["LYCHEE_VERSION"],
+            "LYCHEE_SHA256": env["LYCHEE_SHA256"],
+            "FAKE_REPORT": report,
+            "LYCHEE_STATUS": 2,
+        }
+        tokens = []
+        for _ in range(2):
+            result = run(script, given, cwd=job.repo)
+            self.assertEqual(result.code, 2, result.log)
+            self.assertIn("* [ERROR] <file:///repo/nope.md> (at 3:3) | File not found", result.log)
+            # Only stop-commands, the token that resumes them, and the step's own error run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 3, ran)
+            self.assertEqual([ran[0], ran[2]], ["stop-commands", "error"], ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
 
     def test_a_refused_file_name_cannot_run_a_workflow_command(self):
         # A tracked file's name can hold a line break and colons, which the configuration step's
