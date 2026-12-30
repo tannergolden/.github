@@ -1,8 +1,9 @@
 name: Baseline Checks
 
 # The shared jobs a caller runs on every pull request, push and the daily schedule: Secret scan runs
-# Gitleaks over the commits to find credentials. docs/distribution/Baseline-Checks.md sets out how
-# it works.
+# Gitleaks over the commits to find credentials, and Workflow lint checks the workflows. They share
+# one file so the Actions list stays short, and each keeps its own permissions and inputs.
+# docs/distribution/Baseline-Checks.md sets out how each one works.
 
 on:
   workflow_call:
@@ -511,3 +512,267 @@ jobs:
             printf '### ❌ Gitleaks: could not finish\n\n%s failed, so no commit was scanned; its log says why.\n' \
               "$failed" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        id: install
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/bin" actionlint
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        id: actionlint
+        run: |
+          set -euo pipefail
+          # The step leaves its results here for the summary step.
+          part="${RUNNER_TEMP}/workflow-lint"
+          mkdir -p "$part"
+          # Given no files, actionlint lints every .yml and .yaml under .github/workflows, so the
+          # check looks as far: globstar for subfolders, dotglob for names that start with a dot,
+          # such as .github-push.yml.
+          shopt -s nullglob dotglob globstar
+          files=(.github/workflows/**/*.yml .github/workflows/**/*.yaml)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No workflow files, so there is nothing to lint."
+            echo '{"files": [], "findings": []}' > "$part/actionlint.json"
+            exit 0
+          fi
+          # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
+          # 2026-09-03, job.workflow_repository and job.workflow_sha, which name the file a job
+          # comes from, the cache-mode key, which candidate and release builds set to none, and a
+          # call to the repository's own action or workflow as $/. So those are let through; drop each -ignore once a release knows what it lets through. A
+          # repository lets any other syntax through in its own .github/actionlint.yaml.
+          # Its errors come as JSON, for the summary, and become annotations below. As in the secret
+          # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
+          # its log can start one.
+          status=0
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          actionlint -ignore 'unknown permission scope "vulnerability-alerts"' \
+            -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id:' \
+            -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' \
+            -ignore 'specifying action "\$/[^"]+" in invalid format because ref is missing' \
+            -ignore 'reusable workflow call "\$/[^"]+" at "uses" is not following the format' \
+            -format '{{json .}}' \
+            2>&1 > "$part/actionlint.out" | tee "$part/actionlint.log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          # The lines below fail the step on a wrong cache-mode, and if they stop on an error.
+          checked=0
+          python3 -I - "$part" "$status" <<'PY' || checked=$?
+          import json, pathlib, re, subprocess, sys
+
+          part, status = sys.argv[1], int(sys.argv[2])
+
+          def esc(value):
+              """A workflow command property: its separators and line breaks escaped."""
+              return data(value).replace(":", "%3A").replace(",", "%2C")
+
+          def data(value):
+              """A workflow command message: its line breaks escaped, so it stays one command."""
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def cache_modes(path):
+              """The line and value of each cache-mode of a workflow and of its jobs. yq reads the
+              YAML as data, without its lines, so each cache-mode in the text first gets its line
+              number, as in cache-mode-7, and the key yq then gives says which line it is on."""
+              lines = pathlib.Path(path).read_bytes().split(b"\n")
+              text = b"\n".join(line.replace(b"cache-mode", b"cache-mode-%d" % n) for n, line in enumerate(lines, 1))
+              r = subprocess.run(["yq", "--output-format=json", "."], input=text, capture_output=True)
+              if r.returncode:
+                  raise ValueError(r.stderr.decode(errors="replace").strip() or f"yq exited with {r.returncode}")
+              workflow = json.loads(r.stdout or b"null")
+              jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+              for keys in (workflow, *(jobs.values() if isinstance(jobs, dict) else ())):
+                  for key, value in keys.items() if isinstance(keys, dict) else ():
+                      # A key written with an escape, as "cache\x2dmode", has no number.
+                      named = re.fullmatch(r"cache-mode(?:-([0-9]+))?", key)
+                      if named:
+                          yield int(named[1] or 1), value
+
+          found = {
+              "version": subprocess.run(["actionlint", "-version"], capture_output=True, text=True).stdout.partition("\n")[0],
+              "status": status,
+              # Given no files, actionlint lints every .yml and .yaml under .github/workflows, hidden and nested ones too.
+              "files": sorted(str(p) for p in pathlib.Path(".github/workflows").rglob("*") if p.suffix in (".yml", ".yaml") and p.is_file()),
+              "findings": [],
+          }
+          try:
+              errors = json.loads(pathlib.Path(part, "actionlint.out").read_text(encoding="utf-8") or "[]")
+          except ValueError:
+              errors = None
+          for e in errors or []:
+              title = esc(f"actionlint ({e['kind']})")
+              print(f"::error file={esc(e['filepath'])},line={e['line']},col={e['column']},title={title}::{data(e['message'])}")
+              found["findings"].append({"file": e["filepath"], "line": e["line"], "rule": e["kind"], "message": e["message"]})
+          # actionlint does not know the key, so it cannot tell a wrong value. So the step reads each
+          # value itself.
+          wrong, refused = set(), {f["file"] for f in found["findings"]}
+          for path in found["files"]:
+              try:
+                  for line, value in cache_modes(path):
+                      if not isinstance(value, str) or value not in ("none", "read", "write", "write-only"):
+                          given = "empty" if value in (None, "") else value if isinstance(value, str) else json.dumps(value)
+                          wrong.add((path, line, f"cache-mode is {given[:100]}, and GitHub takes only none, read, write or write-only"))
+              except ValueError as error:
+                  # yq refuses some YAML that GitHub reads, so this fails only a workflow that may
+                  # hold the key, and only where actionlint has not failed it.
+                  if path not in refused and b"cache-mode" in pathlib.Path(path).read_bytes():
+                      wrong.add((path, 1, f"yq cannot read this workflow, so its cache-mode is not checked: {str(error)[:300]}"))
+          for path, line, message in sorted(wrong):
+              print(f"::error file={esc(path)},line={line},title=cache-mode::{data(message)}")
+              found["findings"].append({"file": path, "line": line, "rule": "cache-mode", "message": message})
+          if errors is None or status not in (0, 1):
+              said = [line.strip() for line in pathlib.Path(part, "actionlint.log").read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+              found["error"] = (said[-1:] or [f"exit code {status}"])[0]
+          pathlib.Path(part, "actionlint.json").write_text(json.dumps(found), encoding="utf-8")
+          sys.exit(1 if wrong else 0)
+          PY
+          if [ "$status" -eq 1 ]; then
+            echo "actionlint found errors; see the annotations."
+            exit 1
+          elif [ "$status" -ne 0 ]; then
+            echo "actionlint failed with exit code ${status}."
+            exit 1
+          fi
+          exit "$checked"
+
+      - name: Summarize the lint
+        if: ${{ !cancelled() }}
+        # The summary reports the result; it never changes it.
+        continue-on-error: true
+        env:
+          INSTALL: ${{ steps.install.outcome }}
+          ACTIONLINT: ${{ steps.actionlint.outcome }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, secrets
+
+          env = os.environ
+          folder = os.path.join(env["RUNNER_TEMP"], "workflow-lint")
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def logged(heading, entries):
+              """Untrusted text for the log, one entry a line with its control characters escaped. The
+              runner reads a line that starts with :: as a workflow command, and ##[ anywhere in a
+              line too, so commands stay stopped while the entries print, under a random token no
+              entry can hold."""
+              token = secrets.token_hex(16)
+              print(heading)
+              print(f"::stop-commands::{token}")
+              for entry in entries:
+                  print("- " + re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(entry)))
+              print(f"::{token}::")
+
+          def plural(number, word):
+              return f"{number} {word}{'' if number == 1 else 's'}"
+
+          def part(tool):
+              """What a tool's step saved, or None when it stopped before saving anything."""
+              try:
+                  with open(os.path.join(folder, f"{tool}.json"), encoding="utf-8") as f:
+                      return json.load(f)
+              except (OSError, ValueError):
+                  return None
+
+          def table(tool, findings):
+              """The findings, cut at 50 rows; the log then lists every one."""
+              rows = ["| File | Line | Rule | Message |", "| --- | ---: | --- | --- |"]
+              for f in findings[:50]:
+                  rows.append(f"| {cell(code(f['file']))} | {int(f['line'])} | {cell(code(f['rule']))} | {text(f['message'][:200])} |")
+              if len(findings) > 50:
+                  rows += ["", f"…and {len(findings) - 50} more, listed in the log."]
+                  logged(f"{tool} found:", (f"{f['file']}:{f['line']}: {f['rule']}: {f['message']}" for f in findings))
+              return rows
+
+          def stopped(name, found, outcome):
+              """A tool's part when it did not run or did not finish, else None."""
+              if outcome == "skipped":
+                  return "➖", "not run", []
+              if found is None:
+                  return "❌", "could not finish", [f"Its step stopped before it saved what {name} found; the step's log says why."]
+              return ("❌", "could not finish", [f"{name} stopped: {code(found['error'][:300])}"]) if "error" in found else None
+
+          actionlint = part("actionlint")
+          linted = (actionlint or {}).get("files", [])
+          found = []
+
+          a = stopped("actionlint", actionlint, env["ACTIONLINT"])
+          if a is None and not linted:
+              a = "➖", "no workflow files", ["There are no workflow files, so there was nothing to lint."]
+          elif a is None and actionlint["findings"]:
+              found += actionlint["findings"]
+              files = len({f["file"] for f in actionlint["findings"]})
+              a = "❌", f"{plural(len(actionlint['findings']), 'problem')} in {plural(files, 'file')}", table("actionlint", actionlint["findings"])
+          elif a is None:
+              a = "✅", f"no problems in {plural(len(linted), 'workflow')}", []
+
+          # actionlint also runs the shellcheck on the runner's PATH, which no step here pins, on each
+          # run: script.
+          lead = ("Checked the workflows with actionlint, for syntax and expression errors. It also checks each `run:` script"
+                  " with the runner's shellcheck, whose findings a repository can ignore in `.github/actionlint.yaml`.")
+          if env["INSTALL"] != "success":
+              icon, words = "❌", "could not finish"
+              lead += (" Installing it failed, so it did not run; the log of that step says why." if env["INSTALL"] == "failure"
+                       else " A step before it failed, so it did not run.")
+          elif a[1] == "could not finish":
+              icon, words = "❌", "could not finish"
+              lead += " actionlint could not finish, so the check is not complete."
+          elif found:
+              icon, words = "❌", f"{plural(len(found), 'problem')} in {plural(len({f['file'] for f in found}), 'file')}"
+          else:
+              icon, words = ("✅", f"no problems in {plural(len(linted), 'file')}") if linted else ("➖", "no workflow files")
+
+          def version(found):
+              value = (found or {}).get("version", "")
+              return [value if re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", value) else code(value)] if value else []
+
+          files = sorted(linted)
+          out = [f"### {icon} Workflow lint: {words}", "", lead, "",
+                 f"- **Files checked:** {len(files)}",
+                 f"- **actionlint:** {(version(actionlint) or ['not run'])[0]}"]
+          if files:
+              out += ["", f"<details><summary>{plural(len(files), 'file')}</summary>", "", *(f"- {code(f)}" for f in files[:50])]
+              if len(files) > 50:
+                  out += ["", f"…and {len(files) - 50} more, listed in the log."]
+                  logged("Files checked:", files)
+              out += ["", "</details>"]
+          mark, said, body = a
+          out += ["", f"#### {mark} actionlint: {said}"] + ([""] + body if body else [])
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(out) + "\n")
+          PY
