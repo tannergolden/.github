@@ -47,25 +47,27 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
-          if grep -qE '^(\.github/workflows/|\.github/pull_request_template\.md$|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/workflows/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|tests/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "No file the tests read changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # The tests of Pull Request Checks read the pull request template. The list names folders only:
-      # checkout runs the sparse checkout in cone mode, which takes folders, and there git refuses a
-      # file with "is not a directory" when the workspace already holds a checkout. The template
-      # comes in all the same, since cone mode takes the files directly in each listed folder's
-      # parents, .github/ among them.
-      - name: Check out the workflows and their tests
+      # The forms tests read the real forms, so a form change is checked against them, and the tests
+      # of Pull Request Checks read the pull request template. The list names folders only: checkout
+      # runs the sparse checkout in cone mode, which takes folders, and there git refuses a file
+      # with "is not a directory" when the workspace already holds a checkout. The template comes in
+      # all the same, since cone mode takes the files directly in each listed folder's parents,
+      # .github/ among them.
+      - name: Check out the workflows, their tests and the forms
         if: github.event_name == 'push' || steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
             .github/workflows
+            .github/ISSUE_TEMPLATE
             tests
 
       - name: Run the tests
