@@ -297,11 +297,11 @@ def in_line_labels():
 ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 
 
-def branch_protection(checks=(), maintainers=1):
+def branch_protection(checks=(), maintainers=1, codeql=True):
     """Branch Protection's five rulesets, as the run sends them to a repository whose workflows
-    report CHECKS on pull requests, and where MAINTAINERS people can push. They are written out
-    here, not taken from the script, so a change to what the run writes to every repository fails a
-    test."""
+    report CHECKS on pull requests, where MAINTAINERS people can push, and, where CODEQL, CodeQL
+    analyses each pull request. They are written out here, not taken from the script, so a change
+    to what the run writes to every repository fails a test."""
     many = maintainers > 1
 
     def pull_request(*methods):
@@ -337,6 +337,25 @@ def branch_protection(checks=(), maintainers=1):
             }
         ]
 
+    def code_scanning():
+        # CodeQL's security alerts of high or higher, and no other alert.
+        if not codeql:
+            return []
+        return [
+            {
+                "type": "code_scanning",
+                "parameters": {
+                    "code_scanning_tools": [
+                        {
+                            "tool": "CodeQL",
+                            "security_alerts_threshold": "high_or_higher",
+                            "alerts_threshold": "none",
+                        }
+                    ]
+                },
+            }
+        ]
+
     def held():
         # Signed commits, and no force push or deletion.
         return [{"type": "required_signatures"}, {"type": "non_fast_forward"}, {"type": "deletion"}]
@@ -356,6 +375,7 @@ def branch_protection(checks=(), maintainers=1):
             "rules": [
                 pull_request("squash", "merge"),
                 *status_checks(),
+                *code_scanning(),
                 *held(),
             ],
         },
@@ -394,11 +414,11 @@ def branch_protection(checks=(), maintainers=1):
     ]
 
 
-def in_line_rulesets(checks=(), maintainers=1):
+def in_line_rulesets(checks=(), maintainers=1, codeql=True):
     """Branch Protection's five rulesets as GitHub returns them once saved: with ids, and with a
     parameter GitHub adds that the script does not set, which a comparison must ignore."""
     saved = []
-    for number, ruleset in enumerate(branch_protection(checks, maintainers), start=1):
+    for number, ruleset in enumerate(branch_protection(checks, maintainers, codeql), start=1):
         ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
         for rule in ruleset["rules"]:
             if rule["type"] == "pull_request":

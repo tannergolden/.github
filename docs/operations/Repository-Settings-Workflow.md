@@ -112,11 +112,13 @@ visibility: take the label from a report made just before.
 
 - **Run it when you create a repository**, before its first issue or pull request. A form or a
   workflow adds only a label the repository already has. Run it again whenever one of the standards
-  above changes, and the script with it.
+  above changes, and the script with it. In a public repository that uses CodeQL default setup, run
+  it once more after CodeQL's first analysis has finished: until default setup has found a language,
+  the Integration ruleset leaves out code scanning, and the summary says so.
 - **An apply puts back every value the standards set**, a stricter one included. That covers two
-  approvals while one person can push, and branches that must be up to date before they merge. It
-  also covers Actions limited to the repository's own actions. To keep such a value, change the
-  standard and the script with it.
+  approvals while one person can push, branches that must be up to date before they merge, and a
+  stricter CodeQL threshold. It also covers Actions limited to the repository's own actions. To keep
+  such a value, change the standard and the script with it.
 - **Run it again once a repository gains a required job**, such as its first `lint`, `test` or
   `build`. No ruleset requires the job until an apply finds it on the default branch, so until then
   a failing test blocks no merge. That apply requires it in every ruleset at once, so apply right
@@ -148,13 +150,13 @@ and each fork, as [Repository Settings][repository-settings] sets out, and says 
 Within each repository, it works through the areas below in order. An area that fails is reported
 and the rest still run, and a repository that fails never stops the others.
 
-| Area                 | What the run reads                                                          | Values from                                |
-| :------------------- | :-------------------------------------------------------------------------- | :----------------------------------------- |
-| Features and merging | The repository, whether its wiki has pages, and whether it has projects     | [Repository Settings][repository-settings] |
-| Actions              | Its Actions permissions, and the actions its default branch's workflows use | [Repository Settings][repository-settings] |
-| Security             | Each security feature, and whether a workflow of its own runs CodeQL        | [Repository Settings][repository-settings] |
-| Labels               | Its labels, matched by name whatever their capitals                         | [Repository Labels][repository-labels]     |
-| Rulesets             | Its rulesets, its default branch's workflows, and how many people can push  | [Branch Protection][branch-protection]     |
+| Area                 | What the run reads                                                                | Values from                                |
+| :------------------- | :-------------------------------------------------------------------------------- | :----------------------------------------- |
+| Features and merging | The repository, whether its wiki has pages, and whether it has projects           | [Repository Settings][repository-settings] |
+| Actions              | Its Actions permissions, and the actions its default branch's workflows use       | [Repository Settings][repository-settings] |
+| Security             | Each security feature, and whether a workflow of its own runs CodeQL              | [Repository Settings][repository-settings] |
+| Labels               | Its labels, matched by name whatever their capitals                               | [Repository Labels][repository-labels]     |
+| Rulesets             | Its rulesets, its default branch's workflows, its maintainers, and CodeQL's setup | [Branch Protection][branch-protection]     |
 
 ### Read From The Repository
 
@@ -207,14 +209,17 @@ deletes a label, so any label of the repository's own stays.
 The run makes five rulesets, as [Branch Protection][branch-protection] sets them: `Integration`,
 `Preview`, `Release` and `Experimental` for the branches, and `Release tags` for the version tags.
 How many people can push decides whether a pull request needs an approval, and the default branch's
-workflows decide which [checks it requires](#required-checks). The run keeps a rule the repository
+workflows decide which [checks it requires](#required-checks). In a public repository, `Integration`
+also requires code scanning once CodeQL checks each pull request: through a workflow that runs on
+them, or through default setup once it has found a language. The run keeps a rule the repository
 added, unless Branch Protection rules it out, and a line names each one it keeps or removes.
 
 While `Archived` is the default branch, the rulesets that Branch Protection's archive steps disable
 stay disabled.
 
-Where GitHub answers the list of rulesets, one of them, or the list of collaborators with an error,
-the run reports it and leaves the rulesets as they are. These failures are notes instead:
+Where GitHub answers the list of rulesets, one of them, the list of collaborators or CodeQL default
+setup with an error, the run reports it and leaves the rulesets as they are. These failures are
+notes instead:
 
 - A private repository's 403 for its rulesets, since GitHub Free gives it none. GitHub then deletes
   `Preview` or `Experimental` when a promotion from it merges: restore the branch from its pull
@@ -371,6 +376,9 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ …, so the run requires none of its checks: …`                                | A lint, test or build job reports under a name no ruleset requires     | Do what the note says: rename the job, or list its checks in the rulesets               |
 | `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`  | Its job is renamed or gone, or another app reports it                  | After a rename, swap it as Required Checks says. Remove it only if its job is gone      |
 | `⚠️ … reports a check under a name the run cannot work out, …`                   | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
+| `❌ could not read CodeQL default setup, so the rulesets stay as they are`       | GitHub answered a public repository's default setup with an error      | Run it again. If it repeats, check the token's access                                   |
+| `⚠️ CodeQL default setup has found no language yet, …`                           | The rule needs results, and CodeQL's first analysis has not finished   | Start another run once that analysis has finished, to add code scanning                 |
+| `⚠️ ruleset 'Integration' held code_scanning for CodeQL, …`                      | CodeQL analyses none of its pull requests, so the rule would hold each | Nothing: a run adds it again once CodeQL analyses each pull request                     |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |

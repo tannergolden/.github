@@ -274,11 +274,11 @@ jobs:
             ),
         }
 
-    def saved(self, more=()):
+    def saved(self, codeql=True, more=()):
         """The rulesets as an earlier run saved them, requiring the checks REPORTED, REMOVED, KEPT
         and MORE from GitHub Actions, and build from any source, which a person added."""
         checks = self.REPORTED + self.REMOVED + self.KEPT + list(more)
-        saved = in_line_rulesets(checks=checks)
+        saved = in_line_rulesets(checks=checks, codeql=codeql)
         for ruleset in saved:
             for rule in ruleset["rules"]:
                 if rule["type"] == "required_status_checks":
@@ -386,7 +386,7 @@ jobs:
 
     def test_a_private_repository_s_line_counts_the_checks(self):
         m = load()
-        fake = Fake(routes_with(self.saved()), files=self.files)
+        fake = Fake(routes_with(self.saved(codeql=False)), files=self.files)
         run = area(m, fake, repo(public=False), "rulesets")
         self.assertIn(
             "Would remove 4 checks from ruleset 'Integration', since no job on the default "
@@ -416,7 +416,7 @@ jobs:
         # A private repository's workflow files and jobs are its own.
         m = load()
         _, key, text = self.UNNAMED["an expression in a job's name"]
-        fake = Fake(routes_with(self.saved()), files={**self.files, key: text})
+        fake = Fake(routes_with(self.saved(codeql=False)), files={**self.files, key: text})
         run = area(m, fake, repo(public=False), "rulesets")
         self.assertEqual([n for n in run.notes if why_not in n], [f"a job {why_not}"])
 
@@ -433,7 +433,7 @@ jobs:
         for public, others in ((True, []), (True, ["lint"]), (False, [])):
             with self.subTest(public=public, others=others):
                 m = load(apply=True)
-                saved = in_line_rulesets(checks=[raw, "chk-1 / Secret scan"])
+                saved = in_line_rulesets(checks=[raw, "chk-1 / Secret scan"], codeql=public)
                 for ruleset in saved:
                     for rule in ruleset["rules"]:
                         if rule["type"] == "required_status_checks":
