@@ -1,16 +1,93 @@
-"""Content Checks: the summary Prose Lint writes for each outcome. Its steps run for real, in a
-scratch repository."""
+"""Content Checks: the summary Prose Lint writes for each outcome. Its steps run in a scratch
+repository: List the files, the configuration check and the phrase check run for real, markdownlint
+runs through a fake docker, and Prettier, which a runner downloads, is stood in for by what its
+step leaves. Each tool's output is taken from what the pinned tool prints."""
 
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from fake_gh import HOSTILE, needs_yq, run, step
+from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, needs_yq, run, step
 
 WORKFLOW = "content-checks.yml"
+
+# What the pinned tools print, captured from markdownlint-cli2 v0.24.2 and Prettier 3.10.2. Prettier
+# colors its output where CI is set, as it is on a runner.
+MARKDOWNLINT_PASS = (
+    "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\n"
+    "Finding: :README.md :docs/guide.md\n"
+    "Linting: 2 files\n"
+    "Summary: 0 issues in 0 files\n"
+)
+
+MARKDOWNLINT_FINDINGS = (
+    "docs/guide.md:3 error MD032/blanks-around-lists Lists should be surrounded by blank lines"
+    ' [Context: "* list item"]\n'
+    "docs/guide.md:4:1 error MD004/ul-style Unordered list style"
+    " [Expected: asterisk; Actual: dash]\n"
+    "README.md:3:31 error MD009/no-trailing-spaces Trailing spaces [Expected: 0 or 2; Actual: 3]\n"
+)
+
+PRETTIER_PASS = "Checking formatting...\nAll matched files use Prettier code style!\n"
+
+PRETTIER_FINDINGS = (
+    "Checking formatting...\n"
+    "[\x1b[31merror\x1b[39m] docs/bad.yml: SyntaxError: Flow sequence in block collection must be"
+    " sufficiently indented and end with a ] (2:1)\n"
+    "[\x1b[31merror\x1b[39m]   1 | a: [\n"
+    "[\x1b[31merror\x1b[39m] > 2 | b: 1\n"
+    "[\x1b[33mwarn\x1b[39m] README.md\n"
+    "Error occurred when checking code style in the above file.\n"
+)
+
+# An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
+PULL_REFUSED = (
+    'Error response from daemon: Get "https://registry-1.docker.io/v2/": denied: Just a moment...\n'
+)
+
+FAKE_DOCKER = """
+import os, sys
+# Each call's command, pull or run, goes to DOCKER_LOG when the test names one, and a run's
+# arguments to a file beside it.
+log = os.environ.get("DOCKER_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as out:
+        out.write(sys.argv[1] + "\\n")
+if sys.argv[1] == "pull":
+    # The first DOCKER_PULL_FAILURES pulls fail, as when Docker Hub refuses them for a while.
+    pulls = open(log, encoding="utf-8").read().split().count("pull") if log else 1
+    if pulls <= int(os.environ.get("DOCKER_PULL_FAILURES", "0")):
+        sys.stderr.write(os.environ.get("DOCKER_PULL_ERR", ""))
+        sys.exit(1)
+    sys.exit(0)
+if log:
+    with open(log + ".args", "w", encoding="utf-8") as out:
+        out.write("\\n".join(sys.argv[1:]))
+sys.stdout.write(os.environ.get("DOCKER_OUT", ""))
+sys.stderr.write(os.environ.get("DOCKER_ERR", ""))
+sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
+"""
+
+# The Prettier step's downloads, stood in for: curl and tar do nothing, and sha256sum reads the sum
+# it is given and passes.
+FAKE_DOWNLOADS = {"curl": "exit 0\n", "sha256sum": "cat > /dev/null\n", "tar": "exit 0\n"}
+
+# The Prettier step's node, which prints what the test gives and exits as it says.
+FAKE_NODE = 'printf "%s" "$NODE_OUT"\nexit "$NODE_STATUS"\n'
+
+# The configuration step's reason for refusing a package.yaml, after what it found, as the summary
+# escapes it.
+UNREAD = (
+    "\\. Without a YAML parser this check cannot read a package\\.yaml as Prettier does, so it"
+    " refuses any that mentions prettier or holds a backslash, even one that lists prettier only as"
+    " a dependency\\. Move Prettier's settings to \\.prettierrc\\.json, and a manifest that lists"
+    " prettier to package\\.json"
+)
 
 FILES = {
     "README.md": "# Title\n\nText.\n",
@@ -40,18 +117,32 @@ def commands(log):
     return ran
 
 
+def job_steps(job):
+    """A job's steps as data, read with mikefarah's yq, the Go one GitHub's runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / WORKFLOW)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return json.loads(out)["jobs"][job]["steps"]
+
+
 def done(outcome, **outputs):
     return {"outputs": outputs, "outcome": outcome, "conclusion": outcome}
 
 
 class ProseLintJob:
-    """One run of the Prose lint job in a scratch repository, its steps in order, as on a runner."""
+    """One run of the Prose lint job in a scratch repository, its steps in order: each check runs
+    whatever the others found, and markdownlint and Prettier only once their configuration passed,
+    as on a runner."""
 
     def __init__(self, files, **inputs):
         self.folder = tempfile.TemporaryDirectory()
         root = Path(self.folder.name)
-        self.repo, self.temp = root / "repo", root / "temp"
-        for folder in (self.repo, self.temp):
+        self.repo, self.temp, self.bin = root / "repo", root / "temp", root / "bin"
+        self.docker = root / "docker.log"
+        for folder in (self.repo, self.temp, self.bin):
             folder.mkdir()
         for name, body in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -60,15 +151,25 @@ class ProseLintJob:
             ["git", "init", "-q", "--object-format=sha256", "."], cwd=self.repo, check=True
         )
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        tools = {
+            self.bin / "docker": f"#!{sys.executable}\n{FAKE_DOCKER}",
+            self.bin / "sleep": f"#!{sys.executable}\n{FAKE_SLEEP}",
+        }
+        for path, body in tools.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
         self.inputs = {
             "INCLUDE": "**/*.md\n**/*.mdx",
             "EXCLUDE": "",
+            "CONFIG": "",
+            "SINGLE_QUOTE": "true",
             "FORBIDDEN": "\u2014",
             "BANNED": "delve\nrobust",
             "ALLOWED": "",
             **inputs,
         }
-        self.steps = {"checkout": done("success")}
+        self.steps = {"checkout": done("success"), "node": done("success")}
         self.results = {}
 
     def close(self):
@@ -80,16 +181,58 @@ class ProseLintJob:
             self.steps[step_id] = done("skipped")
             return None
         script, _ = step(WORKFLOW, "prose-lint", name)
-        result = run(script, {"RUNNER_TEMP": self.temp, **env}, cwd=self.repo)
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        result = run(script, {"RUNNER_TEMP": self.temp, "PATH": path, **env}, cwd=self.repo)
         outputs = dict(line.split("=", 1) for line in result.outputs.splitlines() if "=" in line)
         self.steps[step_id] = done("success" if result.code == 0 else "failure", **outputs)
         self.results[step_id] = result
         return result
 
-    def run(self):
-        """Runs the job, and returns the summary step's run."""
+    def left(self, step_id, version, parts, status, when=True):
+        """What a step that downloads its tool leaves: the tool's version, its output and its exit
+        code, which its step exits with. A status of None is a step that failed before the tool
+        ran."""
+        if not when:
+            self.steps[step_id] = done("skipped")
+            return
+        (self.temp / "prose-lint" / f"{step_id}.version").write_text(version + "\n")
+        for name, body in parts.items():
+            (self.temp / name).write_text(body, encoding="utf-8")
+        if status is not None:
+            (self.temp / "prose-lint" / f"{step_id}.status").write_text(f"{status}\n")
+        self.steps[step_id] = done("success" if status == 0 else "failure")
+
+    def run(
+        self,
+        markdownlint=(0, MARKDOWNLINT_PASS, ""),
+        prettier=(0, PRETTIER_PASS),
+        pull=(0, ""),
+    ):
+        """Runs the job; each tool's part is its exit code and what it printed, and the image
+        pull's is how many pulls fail before one works and what each failure printed. Returns the
+        summary step's run."""
         self.real("files", "List the files", INCLUDE=self.inputs["INCLUDE"], **self.only("EXCLUDE"))
         found = self.steps["files"]["outputs"].get("count", "0") != "0"
+        self.real("config", "Refuse configuration that runs code", found, **self.only("CONFIG"))
+        read = self.steps["config"]["outcome"] == "success"
+        _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
+        status, out, err = markdownlint
+        failures, refused = pull
+        self.real(
+            "markdownlint",
+            "Run markdownlint",
+            read,
+            CONFIG=self.inputs["CONFIG"],
+            IMAGE=env["IMAGE"],
+            DOCKER_STATUS=status,
+            DOCKER_OUT=out,
+            DOCKER_ERR=err,
+            DOCKER_LOG=self.docker,
+            DOCKER_PULL_FAILURES=failures,
+            DOCKER_PULL_ERR=refused,
+        )
+        status, log = prettier
+        self.left("prettier", "Prettier 3.10.2", {"prose-lint/prettier.log": log}, status, read)
         self.real(
             "phrases",
             "Check characters and phrases",
@@ -97,9 +240,9 @@ class ProseLintJob:
             **self.only("FORBIDDEN", "BANNED", "ALLOWED"),
         )
         script, _ = step(WORKFLOW, "prose-lint", "Summarize")
+        env = {k: v for k, v in self.inputs.items() if k != "CONFIG"}
         steps = json.dumps(self.steps)
-        env = {"RUNNER_TEMP": self.temp, "STEPS": steps, **self.inputs}
-        return run(script, env, cwd=self.repo)
+        return run(script, {"RUNNER_TEMP": self.temp, "STEPS": steps, **env}, cwd=self.repo)
 
     def only(self, *names):
         return {name: self.inputs[name] for name in names}
@@ -112,7 +255,7 @@ class ProseLint(unittest.TestCase):
         self.addCleanup(job.close)
         return job
 
-    def test_a_clean_run_shows_the_files_and_the_check(self):
+    def test_a_clean_run_shows_the_files_and_each_check(self):
         result = self.job().run()
         self.assertEqual(result.code, 0, result.log)
         summary = result.summary
@@ -126,13 +269,228 @@ class ProseLint(unittest.TestCase):
             "- `docs/notes.mdx`\n\n</details>",
             summary,
         )
-        self.assertIn(
+        for section in (
+            "#### ✅ Configuration: no problems\n\n"
+            "- **Read:** no markdownlint or Prettier configuration",
+            "#### ✅ markdownlint: no problems\n\n- **Version:** markdownlint-cli2 v0.24.2\n"
+            "- **Configuration:** markdownlint's rules, with MD013 and MD033 off, as Document "
+            "Styling sets, MD041 off for every file, and MD007 off, since Prettier sets the indent",
+            "#### ✅ Prettier: no problems\n\n- **Version:** Prettier 3.10.2\n"
+            "- **Options:** `--check --single-quote`\n- **Configuration:** none at the root",
             "#### ✅ Characters and phrases: no problems\n\n"
             "- **Forbidden characters:** U+2014\n- **Banned phrases:** 2\n"
             "- **Allowed phrases:** none\n",
+        ):
+            self.assertIn(section, summary)
+        self.assertEqual(summary.count("\n### "), 0, "one heading for the job")
+
+    def test_the_repository_configuration_is_named(self):
+        files = {
+            **FILES,
+            ".markdownlint.yaml": "MD013: false\n",
+            ".prettierrc.yaml": "proseWrap: always\n",
+            "package.json": '{"prettier": {"semi": false}}\n',
+        }
+        summary = self.job(files, SINGLE_QUOTE="false").run().summary
+        self.assertIn(
+            "- **Read:** `.markdownlint.yaml`, `.prettierrc.yaml`, `package.json`", summary
+        )
+        self.assertIn("- **Configuration:** `.markdownlint.yaml` at the root", summary)
+        self.assertIn("- **Options:** `--check`\n", summary)
+        self.assertIn(
+            "- **Configuration:** `.prettierrc.yaml`, `package.json` at the root", summary
+        )
+
+    def test_a_markdownlint_file_the_tool_does_not_read_leaves_the_default_on(self):
+        read = [".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml"]
+        read += [f".markdownlint.{end}" for end in ("jsonc", "json", "yaml", "yml")]
+        unread = [".markdownlint-cli2.json", ".markdownlint-cli2.yml", ".markdownlint.toml"]
+        for name in read:
+            with self.subTest(name):
+                summary = self.job({**FILES, name: "{}\n"}).run().summary
+                self.assertIn(f"- **Configuration:** `{name}` at the root", summary)
+        summary = self.job({**FILES, **dict.fromkeys(unread, "{}\n")}).run().summary
+        self.assertIn("- **Configuration:** markdownlint's rules, with MD013", summary)
+
+    def test_the_markdownlint_config_input_is_named(self):
+        files = {**FILES, "lint/strict.markdownlint.yaml": "default: true\n"}
+        summary = self.job(files, CONFIG="lint/strict.markdownlint.yaml").run().summary
+        self.assertIn(
+            "- **Configuration:** `lint/strict.markdownlint.yaml`, from the markdownlint-config "
+            "input",
             summary,
         )
-        self.assertEqual(summary.count("\n### "), 0, "one heading for the job")
+
+    def test_markdownlint_problems_are_listed_and_the_checks_after_it_still_run(self):
+        result = self.job().run(markdownlint=(1, MARKDOWNLINT_PASS, MARKDOWNLINT_FINDINGS))
+        self.assertEqual(result.code, 0, result.log)
+        summary = result.summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 3 problems in 2 files\n"), summary)
+        self.assertIn("Formatting. markdownlint found problems.\n", summary)
+        self.assertIn(
+            "#### ❌ markdownlint: 3 problems in 2 files\n\n"
+            "- **Version:** markdownlint-cli2 v0.24.2",
+            summary,
+        )
+        self.assertIn("| File | Line | Rule | Message |\n| --- | --- | --- | --- |", summary)
+        self.assertIn(
+            "| `docs/guide.md` | 3 | `MD032/blanks-around-lists` | Lists should be surrounded by "
+            'blank lines \\[Context: "\\* list item"\\] |',
+            summary,
+        )
+        self.assertIn(
+            "| `README.md` | 3 | `MD009/no-trailing-spaces` | Trailing spaces \\[Expected: 0 or 2; "
+            "Actual: 3\\] |",
+            summary,
+        )
+        self.assertNotIn("not run", summary)
+        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
+
+    def test_one_run_lists_what_every_check_found(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nWe delve in.\n"}
+        result = self.job(files).run(
+            markdownlint=(1, MARKDOWNLINT_PASS, MARKDOWNLINT_FINDINGS),
+            prettier=(1, "Checking formatting...\n[warn] docs/guide.md\n"),
+        )
+        summary = result.summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 5 problems in 3 files\n"), summary)
+        self.assertIn(
+            "markdownlint, Prettier and Characters and phrases found problems.\n", summary
+        )
+        for heading in ("markdownlint: 3 problems", "Prettier: 1 problem", "phrases: 1 problem"):
+            self.assertIn(heading, summary)
+
+    def test_a_check_that_cannot_finish_leaves_the_others_findings(self):
+        files = {**FILES, "docs/words.md": "# Words\n\nWe delve in.\n"}
+        summary = self.job(files).run(prettier=(None, "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "\n\nPrettier could not finish. Characters and phrases found problems.\n", summary
+        )
+        # A check whose findings only its log holds leaves no total to give.
+        summary = self.job(files).run(markdownlint=(1, "", "No line it reads.\n")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: problems found\n"), summary)
+
+    def test_a_refused_configuration_leaves_the_checks_that_do_not_read_it(self):
+        files = {
+            **FILES,
+            ".prettierrc.js": "module.exports = {};\n",
+            "docs/words.md": "# Words\n\nWe delve in.\n",
+        }
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn(
+            "Configuration and Characters and phrases found problems. markdownlint and "
+            "Prettier did not run, since the Configuration check did not pass.\n",
+            summary,
+        )
+
+    def test_each_check_runs_after_another_fails_and_the_job_still_fails(self):
+        listed = "${{ !cancelled() && steps.files.outputs.count > 0"
+        accepted = "${{ !cancelled() && steps.config.outcome == 'success' }}"
+        steps = job_steps("prose-lint")
+        conditions = {s.get("id"): s.get("if") for s in steps}
+        for check, condition in (
+            ("markdownlint", accepted),
+            ("prettier", accepted),
+            ("phrases", f"{listed} }}}}"),
+        ):
+            with self.subTest(check):
+                self.assertEqual(conditions[check], condition)
+        # A step that may fail without failing the job would let a problem through.
+        self.assertEqual([s["name"] for s in steps if "continue-on-error" in s], ["Summarize"])
+
+    def test_the_markdownlint_step_keeps_its_exit_code_and_log(self):
+        job = self.job()
+        job.real("files", "List the files", INCLUDE="**/*.md", EXCLUDE="")
+        _, env = step(WORKFLOW, "prose-lint", "Run markdownlint")
+        result = job.real(
+            "markdownlint",
+            "Run markdownlint",
+            CONFIG="",
+            IMAGE=env["IMAGE"],
+            DOCKER_STATUS=1,
+            DOCKER_OUT=MARKDOWNLINT_PASS,
+            DOCKER_ERR=MARKDOWNLINT_FINDINGS,
+        )
+        self.assertEqual(result.code, 1)
+        self.assertIn(MARKDOWNLINT_FINDINGS, result.log)
+        self.assertEqual(result.summary, "")
+        part = job.temp / "prose-lint"
+        self.assertEqual((part / "markdownlint.status").read_text(), "1\n")
+        self.assertEqual((part / "markdownlint.version").read_text(), "markdownlint-cli2 v0.24.2\n")
+        self.assertEqual((part / "markdownlint.config").read_text(), "default\n")
+        # Prettier sets the indent of a list from .editorconfig, so MD007 would refuse its output.
+        rules = json.loads((job.temp / "markdownlint" / ".markdownlint.jsonc").read_text())
+        self.assertEqual(rules, dict.fromkeys(("MD007", "MD013", "MD033", "MD041"), False))
+
+    def test_markdownlint_runs_with_the_options_that_hold_it(self):
+        # markdownlint's container sees the checkout read-only and has no network, and the globs
+        # of the repository's configuration add no file.
+        job = self.job()
+        job.run()
+        docker = Path(f"{job.docker}.args").read_text().split("\n")
+        self.assertEqual(docker[docker.index("--network") + 1], "none")
+        self.assertIn(f"{job.repo.resolve()}:/workdir:ro", docker)
+        self.assertIn("--no-globs", docker)
+
+    def test_a_refused_image_pull_is_tried_again(self):
+        # Docker Hub refuses the first two pulls and lets the third through.
+        job = self.job()
+        summary = job.run(pull=(2, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 0, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull", "run"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertIn(f"Pull 2 of 3 failed:\n{PULL_REFUSED}", markdownlint.log)
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+
+    def test_an_image_that_cannot_be_pulled_fails_its_check_and_says_so(self):
+        job = self.job()
+        summary = job.run(pull=(3, PULL_REFUSED)).summary
+        markdownlint = job.results["markdownlint"]
+        self.assertEqual(markdownlint.code, 1, markdownlint.log)
+        self.assertEqual(job.docker.read_text().split(), ["pull", "pull", "pull"])
+        self.assertEqual(markdownlint.waits, ["30", "30"])
+        self.assertEqual((job.temp / "prose-lint" / "markdownlint.status").read_text(), "pull\n")
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "#### ❌ markdownlint: could not finish\n\nIts step, Run markdownlint, could not pull "
+            "markdownlint-cli2's image in three tries: `Error response from daemon: Get "
+            '"https://registry-1.docker.io/v2/": denied: Just a moment...`.',
+            summary,
+        )
+        self.assertIn("#### ✅ Prettier: no problems", summary)
+
+    def test_markdownlint_warnings_alone_pass_with_a_warning(self):
+        warning = "README.md:3 warning MD009/no-trailing-spaces Trailing spaces\n"
+        summary = self.job().run(markdownlint=(0, MARKDOWNLINT_PASS, warning)).summary
+        self.assertTrue(summary.startswith("### ⚠️ Prose lint: 1 warning in 1 file\n"), summary)
+        self.assertIn("markdownlint found warnings, and no problems.", summary)
+        self.assertIn(
+            "| `README.md` | 3 | `MD009/no-trailing-spaces` | Warning: Trailing spaces |", summary
+        )
+
+    def test_prettier_lists_unformatted_files_and_files_it_cannot_parse(self):
+        files = {**FILES, "docs/bad.yml": "a: [\nb: 1\n"}
+        job = self.job(files, INCLUDE="**/*.md\n**/*.mdx\n**/*.yml")
+        summary = job.run(prettier=(123, PRETTIER_FINDINGS)).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Files:** 4 files: 2 `.md`, 1 `.mdx`, 1 `.yml`", summary)
+        self.assertIn("#### ❌ Prettier: 2 problems in 2 files", summary)
+        self.assertIn(
+            "| `docs/bad.yml` | SyntaxError: Flow sequence in block collection must be "
+            "sufficiently indented and end with a \\] \\(2:1\\) |",
+            summary,
+        )
+        self.assertIn("| `README.md` | Not formatted as Prettier formats it |", summary)
+
+    def test_an_empty_phrase_list_turns_the_phrase_check_off(self):
+        summary = self.job(BANNED="").run().summary
+        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
+        self.assertIn(
+            "- **Banned phrases:** none, since the banned-phrases input is empty", summary
+        )
 
     def test_forbidden_characters_and_banned_phrases_are_listed(self):
         files = {**FILES, "docs/words.md": "# Words\n\nWe delve in \u2014 a `robust` plan.\n"}
@@ -165,6 +523,74 @@ class ProseLint(unittest.TestCase):
         summary = self.job(files, ALLOWED="Robust\ndelve").run().summary
         self.assertIn(
             "- **Banned phrases:** none, since the allowed-phrases input takes out each one\n",
+            summary,
+        )
+
+    def test_configuration_that_runs_code_is_refused_and_listed(self):
+        files = {**FILES, ".markdownlint.cjs": "module.exports = {};\n", ".prettierrc": '"x"\n'}
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn(
+            "Configuration found problems. markdownlint and Prettier did not run, since the "
+            "Configuration check did not pass.\n",
+            summary,
+        )
+        self.assertIn("- **Read:** `.markdownlint.cjs`, `.prettierrc`", summary)
+        self.assertIn(
+            "| `.markdownlint.cjs` | is a JavaScript or TypeScript configuration |", summary
+        )
+        self.assertIn("| `.prettierrc` | names a shared configuration package |", summary)
+        self.assertIn("#### ➖ markdownlint: not run", summary)
+        self.assertIn("#### ✅ Characters and phrases: no problems", summary)
+
+    def test_a_prettier_configuration_naming_a_package_is_refused_in_any_format(self):
+        files = {
+            **FILES,
+            ".prettierrc.yaml": '"@acme/prettier-config"\n',
+            "package.yaml": "name: demo\nprettier: '@acme/prettier-config'\n",
+        }
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Read:** `.prettierrc.yaml`, `package.yaml`", summary)
+        self.assertIn("| `.prettierrc.yaml` | names a shared configuration package |", summary)
+        self.assertIn(f"| `package.yaml` | mentions prettier{UNREAD} |", summary)
+        self.assertIn("#### ➖ Prettier: not run", summary)
+
+    def test_a_package_yaml_that_could_set_prettier_is_refused_with_the_whole_reason(self):
+        # The step cannot read a package.yaml as Prettier does, so it refuses one that mentions
+        # prettier, here only as a dependency, or holds a backslash. Its reason runs past the 200
+        # characters a tool's message is cut at, and the summary shows it whole.
+        files = {
+            **FILES,
+            "package.yaml": "name: demo\ndevDependencies:\n  prettier: 3.10.2\n",
+            "docs/package.yaml": 'name: docs\nscripts:\n  lint: "markdownlint-cli2 \\"*.md\\""\n',
+        }
+        summary = self.job(files).run().summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: 2 problems in 2 files\n"), summary)
+        self.assertIn("- **Read:** `docs/package.yaml`, `package.yaml`", summary)
+        self.assertIn(f"| `package.yaml` | mentions prettier{UNREAD} |", summary)
+        self.assertIn(
+            "| `docs/package.yaml` | holds a backslash, which YAML can use to spell prettier"
+            f"{UNREAD} |",
+            summary,
+        )
+        self.assertIn("#### ➖ Prettier: not run", summary)
+
+    def test_a_tool_that_cannot_run_says_why(self):
+        error = "docker: Error response from daemon: pull access denied.\n"
+        summary = self.job().run(markdownlint=(125, "", error)).summary
+        self.assertIn(
+            "Its step, Run markdownlint, stopped with exit code 125: `docker: Error response from "
+            "daemon: pull access denied.`.",
+            summary,
+        )
+
+    def test_a_step_that_fails_before_its_tool_runs_says_so(self):
+        summary = self.job().run(prettier=(None, "")).summary
+        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
+        self.assertIn(
+            "#### ❌ Prettier: could not finish\n\nIts step, Run Prettier, failed before it "
+            "finished; the step's log says why.\n\n- **Version:** Prettier 3.10.2",
             summary,
         )
 
@@ -232,38 +658,16 @@ class ProseLint(unittest.TestCase):
 
     def test_a_failed_setup_step_means_no_check_ran(self):
         script, _ = step(WORKFLOW, "prose-lint", "Summarize")
-        steps = {"checkout": done("failure"), "files": done("skipped")}
+        steps = {"checkout": done("success"), "node": done("failure"), "files": done("skipped")}
         job = self.job()
-        env = {"RUNNER_TEMP": job.temp, "STEPS": json.dumps(steps), **job.inputs}
-        summary = run(script, env, cwd=job.repo).summary
+        env = {k: v for k, v in job.inputs.items() if k != "CONFIG"}
+        result = run(script, {"STEPS": json.dumps(steps), **env}, cwd=job.repo)
         self.assertTrue(
-            summary.startswith(
+            result.summary.startswith(
                 "### ❌ Prose lint: could not finish\n\n"
-                "Check out failed, so no check ran; its log says why.\n"
+                "Set up Node.js failed, so no check ran; its log says why.\n"
             ),
-            summary,
-        )
-
-    def test_a_check_that_fails_before_it_reads_the_files_says_so(self):
-        job = self.job()
-        job.real("files", "List the files", **job.only("INCLUDE", "EXCLUDE"))
-        script, _ = step(WORKFLOW, "prose-lint", "Summarize")
-        steps = json.dumps({**job.steps, "phrases": done("failure")})
-        env = {"RUNNER_TEMP": job.temp, "STEPS": steps, **job.inputs}
-        summary = run(script, env, cwd=job.repo).summary
-        self.assertTrue(summary.startswith("### ❌ Prose lint: could not finish\n"), summary)
-        self.assertIn("\n\nCharacters and phrases could not finish.\n", summary)
-        self.assertIn(
-            "Its step, Check characters and phrases, failed before it finished; the step's log "
-            "says why.\n",
-            summary,
-        )
-
-    def test_an_empty_phrase_list_turns_the_phrase_check_off(self):
-        summary = self.job(BANNED="").run().summary
-        self.assertTrue(summary.startswith("### ✅ Prose lint: no problems in 3 files\n"), summary)
-        self.assertIn(
-            "- **Banned phrases:** none, since the banned-phrases input is empty", summary
+            result.summary,
         )
 
     def test_long_lists_are_cut_and_the_log_lists_them_all(self):
@@ -294,9 +698,88 @@ class ProseLint(unittest.TestCase):
             self.assertRegex(token, r"^[0-9a-f]{32}$")
         self.assertNotEqual(ran[1], ran[3])
 
-    def test_a_hostile_file_name_is_escaped(self):
+    def test_a_refused_file_name_cannot_run_a_workflow_command(self):
+        # A tracked file's name can hold a line break and colons, which the configuration step's
+        # annotation escapes, so only its error runs.
+        name = "x\n::warning title=Injected::pwned/.prettierrc.js"
+        job = self.job({**FILES, name: "module.exports = {};\n"})
+        job.run()
+        result = job.results["config"]
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(commands(result.log), ["error"], result.log)
+        self.assertIn(
+            "::error file=x%0A%3A%3Awarning title=Injected%3A%3Apwned/.prettierrc.js,"
+            "title=Prose lint::x%0A::warning title=Injected::pwned/.prettierrc.js is a JavaScript "
+            "or TypeScript configuration. This check runs none of the repository's code",
+            result.log,
+        )
+
+    def test_markdownlint_output_in_the_log_cannot_run_a_workflow_command(self):
+        # markdownlint quotes a file's name as it is, line breaks and all, and the step prints
+        # what it says, so commands stay stopped while it prints.
+        found = (
+            "x\n::warning title=Injected::pwned.md:1 error MD041/first-line-heading Heading "
+            '[Context: "##[warning]pwned"]\n'
+        )
+        tokens = []
+        for _ in range(2):
+            job = self.job()
+            job.run(markdownlint=(1, MARKDOWNLINT_PASS, found))
+            result = job.results["markdownlint"]
+            self.assertEqual(result.code, 1, result.log)
+            self.assertIn(found, result.log)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_prettier_output_in_the_log_cannot_run_a_workflow_command(self):
+        # Prettier names each file it would change as it is, line breaks and all, and the step
+        # prints what it says, so commands stay stopped while it prints.
+        job = self.job()
+        job.real("files", "List the files", INCLUDE=job.inputs["INCLUDE"], EXCLUDE="")
+        for name, body in {**FAKE_DOWNLOADS, "node": FAKE_NODE}.items():
+            (job.bin / name).write_text(f"#!/bin/bash\n{body}", encoding="utf-8")
+            (job.bin / name).chmod(0o755)
+        said = "[warn] x\n::warning title=Injected::pwned.md\n[warn] ##[warning]pwned.md\n"
+        script, env = step(WORKFLOW, "prose-lint", "Run Prettier")
+        given = {
+            "RUNNER_TEMP": job.temp,
+            "PATH": f"{job.bin}{os.pathsep}{os.environ['PATH']}",
+            "SINGLE_QUOTE": "true",
+            "PRETTIER_VERSION": env["PRETTIER_VERSION"],
+            "PRETTIER_SHA256": env["PRETTIER_SHA256"],
+            "NODE_OUT": said,
+            "NODE_STATUS": 1,
+        }
+        tokens = []
+        for _ in range(2):
+            result = run(script, given, cwd=job.repo)
+            # xargs exits 123 when the command it runs exits 1, as Prettier does on a problem.
+            self.assertEqual(result.code, 123, result.log)
+            self.assertIn(said, result.log)
+            self.assertEqual((job.temp / "prose-lint" / "prettier.log").read_text(), said)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(result.log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_hostile_names_and_messages_are_escaped(self):
         name = HOSTILE.replace("/", "") + ".md"
-        summary = self.job({**FILES, name: "# Words\n\nWe delve.\n"}).run().summary
+        files = {**FILES, name: "# Words\n\nWe delve.\n"}
+        found = f'{name}:1 error MD041/first-line-heading Heading [Context: "{HOSTILE}"]\n'
+        result = self.job(files).run(markdownlint=(1, MARKDOWNLINT_PASS, found))
+        summary = result.summary
         shown = "``x](https:evil.example)\\|<img src=x>@someone`.md``"
-        self.assertIn(f"| {shown} | 3 | `delve` | Banned phrase; say it plainly |", summary)
+        self.assertIn(f"| {shown} | 1 | `MD041/first-line-heading` |", summary)
+        self.assertIn(
+            '\\[Context: "x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\`"\\] |',
+            summary,
+        )
         self.assertIn("- ``x](https:evil.example)|<img src=x>@someone`.md``", summary)

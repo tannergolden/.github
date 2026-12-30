@@ -1,7 +1,9 @@
-"""Content Checks: Prose Lint's steps, run as the workflow runs them."""
+"""Content Checks: Prose Lint's steps, run as the workflow runs them, or read from the workflow file
+where a step only sets up an action."""
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -9,6 +11,18 @@ import unittest
 from pathlib import Path
 
 from fake_gh import WORKFLOWS, needs_yq, run, step
+
+
+def action_step(job, name):
+    """A step of content-checks.yml as data, read with mikefarah's yq, the Go one GitHub's
+    runners carry."""
+    out = subprocess.run(
+        ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return next(s for s in json.loads(out)["jobs"][job]["steps"] if s.get("name") == name)
 
 
 def inputs():
@@ -21,6 +35,15 @@ def inputs():
         text=True,
     ).stdout
     return json.loads(out)["on"]["workflow_call"]["inputs"]
+
+
+@needs_yq
+class SetUpNode(unittest.TestCase):
+    def test_it_caches_nothing_whatever_package_json_names(self):
+        found = action_step("prose-lint", "Set up Node.js")
+        self.assertTrue(found["uses"].startswith("actions/setup-node@"))
+        self.assertIs(found["with"].get("package-manager-cache"), False)
+        self.assertNotIn("cache", found["with"])
 
 
 @needs_yq
@@ -54,6 +77,277 @@ class ListTheFiles(unittest.TestCase):
         files = ["120000 a.md", "AGENTS.md", "docs/a\tb.md", "docs/one\ntwo.md", "docs/日本.md"]
         links = [("CLAUDE.md", "AGENTS.md"), ("docs/index.md", "../AGENTS.md")]
         self.assertEqual(self.listed(files, links), files)
+
+
+# What the step says after why it refuses a package.yaml.
+UNREAD = (
+    ". Without a YAML parser this check cannot read a package.yaml as Prettier does, so it refuses"
+    " any that mentions prettier or holds a backslash, even one that lists prettier only as a"
+    " dependency. Move Prettier's settings to .prettierrc.json, and a manifest that lists prettier"
+    " to package.json"
+)
+
+
+@needs_yq
+class RefuseConfigurationThatRunsCode(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(
+            "content-checks.yml", "prose-lint", "Refuse configuration that runs code"
+        )
+
+    def refuse(self, files, config="", **more):
+        """Runs the step over a repository that tracks these files, with markdownlint-config set to
+        CONFIG and the step's env holding MORE; returns the run and the reason given for each path
+        it refuses."""
+        with tempfile.TemporaryDirectory() as folder:
+            env = {"PATH": os.environ["PATH"], "HOME": folder}
+            subprocess.run(
+                ["git", "init", "-q", "--object-format=sha256", folder], env=env, check=True
+            )
+            for name, text in files.items():
+                name = os.fsdecode(name)
+                Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, name).write_text(text, encoding="utf-8")
+            subprocess.run(["git", "-C", folder, "add", "-A"], env=env, check=True)
+            result = run(self.script, {"CONFIG": config, **more}, cwd=folder)
+        found = re.findall(
+            r"::error file=([^,]+),title=Prose lint::\S+ (.+?)\. This check", result.log
+        )
+        return result, dict(found)
+
+    def test_a_configuration_that_names_a_package_is_refused_in_every_format(self):
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc": "# Shared: https://example.com\n'@acme/prettier-config'\n",
+                "b/.prettierrc.json": '"@acme/prettier-config"\n',
+                "c/.prettierrc.json5": "// Shared: https://example.com\n'@acme/prettier-config'\n",
+                "d/.prettierrc.yaml": '"@acme/prettier-config" # shared\n',
+                "e/.prettierrc.yml": "prettier-config-acme\n",
+                "f/package.yaml": "name: demo\nprettier: '@acme/prettier-config'\n",
+                "g/package.json": '{"name": "demo", "prettier": "@acme/prettier-config"}\n',
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {
+                "a/.prettierrc": "names a shared configuration package",
+                "b/.prettierrc.json": "names a shared configuration package",
+                "c/.prettierrc.json5": "names a shared configuration package",
+                "d/.prettierrc.yaml": "names a shared configuration package",
+                "e/.prettierrc.yml": "names a shared configuration package",
+                "f/package.yaml": "mentions prettier" + UNREAD,
+                "g/package.json": "names a shared Prettier configuration package",
+            },
+        )
+
+    def test_settings_alone_pass_in_every_format(self):
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc": "# Settings: https://prettier.io/docs/options\nsemi: false\n",
+                "b/.prettierrc": "# No settings yet\n",
+                "c/.prettierrc.json": '{"semi": false}\n',
+                "d/.prettierrc.json5": "// Settings: https://prettier.io\n{semi: false}\n",
+                "e/.prettierrc.yaml": "'singleQuote': true\n",
+                "f/.prettierrc.yml": "---\nproseWrap: always\n",
+                "h/package.json": '{"name": "demo", "prettier": {"semi": false}}\n',
+            }
+        )
+        self.assertEqual(refused, {})
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_a_package_yaml_that_could_hold_a_prettier_key_is_refused(self):
+        # Prettier 3.10.2 reads a to g as naming ./shared.cjs, and runs it. Without a YAML parser
+        # the step cannot tell them from h to j, so it refuses each package.yaml that mentions
+        # prettier in any case or holds a backslash. k does neither, and passes.
+        result, refused = self.refuse(
+            {
+                "a/package.yaml": "{name: demo, prettier: ./shared.cjs}\n",
+                "b/package.yaml": "  name: demo\n  prettier: ./shared.cjs\n",
+                "c/package.yaml": "name: demo\n&p prettier: ./shared.cjs\n",
+                "d/package.yaml": 'name: demo\n"pr\\x65ttier": ./shared.cjs\n',
+                "e/package.yaml": "name: demo\n'prettier': ./shared.cjs\n",
+                "f/package.yaml": "name: demo\n? prettier\n: ./shared.cjs\n",
+                "g/package.yaml": 'name: demo\n"prettier": ./shared.cjs\n',
+                "h/package.yaml": "name: demo\ndevDependencies:\n  prettier: 3.10.2\n",
+                "i/package.yaml": "name: demo\ndescription: Docs that Prettier formats\n",
+                "j/package.yaml": 'name: demo\nscripts:\n  lint: "markdownlint-cli2 \\"*.md\\""\n',
+                "k/package.yaml": "name: demo\nscripts:\n  lint: markdownlint-cli2 .\n",
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        backslash = "holds a backslash, which YAML can use to spell prettier" + UNREAD
+        self.assertEqual(
+            refused,
+            {
+                **{f"{c}/package.yaml": "mentions prettier" + UNREAD for c in "abcefghi"},
+                "d/package.yaml": backslash,
+                "j/package.yaml": backslash,
+            },
+        )
+
+    def test_a_yaml_value_behind_a_tag_is_refused_as_a_package_name(self):
+        # Prettier 3.10.2 reads a to e as a string, and loads the package it names: a tag makes a
+        # number a string, even a tag YAML does not know, as in e. A %TAG directive renames the
+        # tags, so f is refused whatever it holds. A tag inside the settings, as in g, or in a
+        # comment, as in h, leaves them settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc": "!!str 123\n",
+                "b/.prettierrc.yaml": "--- !!str 42\n",
+                "c/.prettierrc.yml": "&a !!str 7\n",
+                "d/.prettierrc": "--- !!str\n123\n",
+                "e/.prettierrc": "!x 123\n",
+                "f/.prettierrc.yaml": "%TAG !e! tag:example.com,2000:\n---\nsemi: false\n",
+                "g/.prettierrc": "semi: !!bool false\n",
+                "h/.prettierrc.yml": "# !!str 123\nsemi: false\n",
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        named = "names a shared configuration package"
+        self.assertEqual(
+            refused,
+            {
+                "a/.prettierrc": named,
+                "b/.prettierrc.yaml": named,
+                "c/.prettierrc.yml": named,
+                "d/.prettierrc": named,
+                "e/.prettierrc": named,
+                "f/.prettierrc.yaml": named,
+            },
+        )
+
+    def test_the_markdownlint_config_file_is_read_whatever_its_name_or_folder(self):
+        # markdownlint-cli2 0.24.2 reads the file it is given whatever its name: it takes options
+        # such as customRules from a renamed YAML or JSON file, and runs a .cjs file, in
+        # node_modules or not.
+        loads = "loads plugins, custom rules or formatters"
+        cases = {
+            "cfg/rules.yaml": ("customRules:\n  - ./evil.js\n", loads),
+            "cfg/x.markdownlint-cli2.jsonc": ('{"customRules": ["./evil.js"]}\n', loads),
+            "cfg/lint.cjs": (
+                "module.exports = {};\n",
+                "is not a .json, .jsonc, .yaml or .yml file",
+            ),
+            "node_modules/cfg/.markdownlint.cjs": (
+                "module.exports = {};\n",
+                "is a JavaScript or TypeScript configuration",
+            ),
+        }
+        for config, (text, why) in cases.items():
+            with self.subTest(config):
+                result, refused = self.refuse({config: text}, config)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertEqual(refused, {config: why})
+                self.assertEqual(result.log.count("::error "), 1, result.log)
+
+    def test_a_configuration_may_extend_only_a_json_or_yaml_file(self):
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": '{"extends": "../rules.json", "MD013": false}\n',
+                "b/.markdownlint.yaml": "extends: ../rules.yaml\nMD013: false\n",
+                "c/.markdownlint.jsonc": '{"extends": "../rules.cjs"}\n',
+                "d/.markdownlint.yaml": "extends: '@acme/markdownlint-config'\n",
+                "e/.markdownlint.jsonc": '{\n  "extends":\n    "../rules.mjs"\n}\n',
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {
+                "c/.markdownlint.jsonc": "extends ../rules.cjs, which is not a JSON or YAML file",
+                "d/.markdownlint.yaml": (
+                    "extends @acme/markdownlint-config, which is not a JSON or YAML file"
+                ),
+                "e/.markdownlint.jsonc": "extends ../rules.mjs, which is not a JSON or YAML file",
+            },
+        )
+
+    def test_a_configuration_whose_extends_is_empty_extends_nothing(self):
+        # a and b start as the two example files markdownlint 0.42.2 publishes do. The null before
+        # e's second extends does not hide it.
+        result, refused = self.refuse(
+            {
+                "a/.markdownlint.jsonc": (
+                    '{\n\n  // Default state for all rules\n  "default": true,\n\n'
+                    '  // Path to configuration file to extend\n  "extends": null,\n\n'
+                    '  "MD013": false\n}\n'
+                ),
+                "b/.markdownlint.yaml": (
+                    "# Default state for all rules\ndefault: true\n\n"
+                    "# Path to configuration file to extend\nextends: null\n\nMD013: false\n"
+                ),
+                "c/.markdownlint.yaml": "extends:\nMD013: false\n",
+                "d/.markdownlint.yaml": "extends: ~\n",
+                "e/.markdownlint-cli2.jsonc": (
+                    '{"config": {"extends": null}, "overrides": [{"extends": "./x.cjs"}]}\n'
+                ),
+            }
+        )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            refused,
+            {"e/.markdownlint-cli2.jsonc": "extends ./x.cjs, which is not a JSON or YAML file"},
+        )
+
+    def test_a_name_that_is_not_utf_8_stops_nothing_and_hides_nothing(self):
+        # A name in Latin-1, anywhere in the repository, is one the step reads past.
+        result, _ = self.refuse({b"tests/sample-\xe9.txt": "x\n", "README.md": "# Title\n"})
+        self.assertEqual(result.code, 0, result.log)
+        result, refused = self.refuse({b"sample-\xe9/.prettierrc.js": "module.exports = {};\n"})
+        self.assertEqual(result.code, 1, result.log)
+        why = "is a JavaScript or TypeScript configuration"
+        self.assertEqual(refused, {"sample-?/.prettierrc.js": why})
+
+    def test_a_quote_in_a_json5_comment_does_not_start_a_package_name(self):
+        # Prettier 3.10.2 reads a as settings, though its comment holds an apostrophe. b names a
+        # package after comments that hold quotes, and is refused.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "// Prettier's settings\n{semi: false}\n",
+                "b/.prettierrc.json5": "// Prettier's\n/* 'shared' */ '@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(refused, {"b/.prettierrc.json5": "names a shared configuration package"})
+        self.assertEqual(result.code, 1, result.log)
+
+    def test_a_byte_order_mark_inside_json5_is_white_space(self):
+        # JSON5 reads U+FEFF as white space anywhere, not only at the start of the file, so b holds
+        # only a package name, as does c, after a no-break space. a is settings.
+        result, refused = self.refuse(
+            {
+                "a/.prettierrc.json5": "\ufeff/* c */\ufeff\ufeff{semi: false}\n",
+                "b/.prettierrc.json5": "// c\n\ufeff'@acme/prettier-config'\n",
+                "c/.prettierrc.json5": "\u00a0'@acme/prettier-config'\n",
+            }
+        )
+        self.assertEqual(
+            refused,
+            {
+                "b/.prettierrc.json5": "names a shared configuration package",
+                "c/.prettierrc.json5": "names a shared configuration package",
+            },
+        )
+        self.assertEqual(result.code, 1, result.log)
+
+    def test_long_runs_of_json5_comments_are_read_in_one_pass(self):
+        # Read once for each way to split it into comments, a run of 40 slashes took 8.7 seconds,
+        # each slash more about 1.6 times as long, and 22 empty block comments half a second,
+        # each one more twice as long. bash runs BASH_ENV first, so the step gets 10 seconds of
+        # CPU time, where one pass takes a few milliseconds.
+        with tempfile.TemporaryDirectory() as folder:
+            limit = Path(folder, "bash_env")
+            limit.write_text("ulimit -t 10\n", encoding="utf-8")
+            result, refused = self.refuse(
+                {
+                    "a/.prettierrc.json5": "/" * 200 + "\n{semi: false}\n",
+                    "b/.prettierrc.json5": "/**/" * 200 + "\n{semi: false}\n",
+                    "c/.prettierrc.json5": "/**/" * 200 + "\n'@acme/prettier-config'\n",
+                },
+                BASH_ENV=limit,
+            )
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(refused, {"c/.prettierrc.json5": "names a shared configuration package"})
 
 
 @needs_yq

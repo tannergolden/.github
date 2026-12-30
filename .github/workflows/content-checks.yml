@@ -18,6 +18,23 @@ on:
         type: string
         required: false
         default: ''
+      markdownlint-config:
+        description: >-
+          Path to a JSON or YAML markdownlint configuration file. Empty uses the repository's own
+          when it has one at its root, and otherwise markdownlint's rules with line length (MD013)
+          and inline HTML (MD033) off, as Document Styling sets, and first-line heading (MD041) off
+          for every file, which Document Styling allows in place of each page's suppression. The
+          indent of a nested list (MD007) is off too, since Prettier sets it.
+        type: string
+        required: false
+        default: ''
+      prettier-single-quote:
+        description: >-
+          Check with Prettier's --single-quote, which wants single quotes in front matter, link
+          titles and the code blocks Prettier formats.
+        type: boolean
+        required: false
+        default: true
       forbidden-characters:
         description: >-
           Characters that may not appear anywhere in the checked files, written together: a comma
@@ -135,6 +152,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Node.js
+        id: node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          # setup-node caches npm by itself when the caller's package.json names npm as its package
+          # manager, and then fails without a lock file at the root. This job installs nothing with
+          # npm, so it caches nothing.
+          package-manager-cache: false
+
       - name: List the files
         id: files
         env:
@@ -177,7 +204,7 @@ jobs:
           if [ "${#include[@]}" -gt 0 ]; then
             matched="$(git ls-files -z -- "${include[@]}" | tr -cd '\0' | wc -c)"
             # A symbolic link, mode 120000, is left out: the file it leads to is listed under its own
-            # name.
+            # name, and Prettier refuses a link it is given.
             git ls-files -z -s -- "${include[@]}" "${exclude[@]}" \
               | sed -z '/^120000 /d; s/^[^\t]*\t//' > "${RUNNER_TEMP}/files.bin"
             if [ "$matched" = 0 ]; then
@@ -188,6 +215,301 @@ jobs:
           echo "count=${count}" >> "$GITHUB_OUTPUT"
           echo "matched=${matched}" >> "$GITHUB_OUTPUT"
           echo "Checking ${count} files."
+
+      # Each check runs whatever the others find, so one run reports every problem. Only markdownlint
+      # and Prettier wait on this step, since they would read the configuration it refuses.
+      - name: Refuse configuration that runs code
+        id: config
+        if: steps.files.outputs.count != '0'
+        env:
+          CONFIG: ${{ inputs.markdownlint-config }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys
+
+          # markdownlint-cli2 and Prettier read configuration from any folder, and some of it loads
+          # code: a JavaScript or TypeScript file, a plugin, a custom rule, a formatter, or a shared
+          # package or file it extends.
+          code_file = re.compile(r"(^|/)(\.markdownlint(-cli2)?\.(c|m)js"
+                                 r"|(\.prettierrc|prettier\.config)\.(js|cjs|mjs|ts|cts|mts))$")
+          data_file = re.compile(r"(^|/)(\.markdownlint(-cli2)?\.(jsonc?|ya?ml)|\.prettierrc(\.(json5?|ya?ml|toml))?)$")
+          module_keys = re.compile(r"customRules|markdownItPlugins|outputFormatters|plugins")
+          extends = re.compile(r"""extends["']?\s*[:=]\s*["']?([^"'\s,}]+)""")
+          data_target = re.compile(r"\.(jsonc?|ya?ml)$")
+
+          def loads_code(text):
+              if module_keys.search(text):
+                  return "loads plugins, custom rules or formatters"
+              for target in extends.findall(text):
+                  # null extends nothing, nor does a key with no value, where this is the next key.
+                  if target in ("null", "Null", "NULL", "~") or target.endswith(":"):
+                      continue
+                  if not data_target.search(target):
+                      return f"extends {target}, which is not a JSON or YAML file"
+              return None
+
+          # Prettier loads a configuration that holds only a string as a shared package, whatever
+          # its format: JSON, JSON5 or YAML, which a .prettierrc without an extension is read as. A
+          # TOML file always holds a table. It also reads the prettier key of package.json and of
+          # package.yaml. No YAML or JSON5 parser comes with Python, so the start of the value
+          # decides: a string starts with a quote, a block scalar, or a plain word that YAML does
+          # not read as null, a boolean or a number. In JSON5, each comment before the value is read
+          # to its end and never given back, so a quote inside one counts for nothing, and a long
+          # run of slashes or comments is read once rather than once for each way to split it.
+          # JSON5 reads U+FEFF as white space anywhere in the file, where Python's \s does not.
+          json5_string = re.compile(r"""(?:[\s\ufeff]+|//[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+["']""")
+          yaml_plain = re.compile(r"~|null|Null|NULL|true|True|TRUE|false|False|FALSE|[-+]?[0-9]+|0o[0-7]+"
+                                  r"|0x[0-9a-fA-F]+|[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?"
+                                  r"|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN)")
+
+          def yaml_kind(text):
+              """Whether a YAML document holds a mapping, a string or something else, read from where
+              its value starts, past comments, the document marker and anchors. A tag makes a number
+              or a boolean a string, as !!str 123 and even an unknown !x 123 do, and a %TAG directive
+              renames the tags, so a value with a tag before it, or any value in a file with a %TAG
+              directive, counts as a string. So does a value that starts as no mapping does, such as
+              an alias."""
+              lines = text.lstrip("\ufeff").splitlines()
+              if any(line.startswith("%TAG") for line in lines):
+                  return "string"
+              tagged = False
+              for number, line in enumerate(lines):
+                  start = re.match(r"(---(?=\s|$))?\s*((?:[!&]\S*\s*)*)", line.strip())
+                  tagged = tagged or any(token[0] == "!" for token in start[2].split())
+                  rest = line.strip()[start.end():]
+                  if not rest or rest[0] in "#%" or rest == "...":
+                      continue
+                  if tagged:
+                      return "string"
+                  if rest[0] == "{" or re.match(r"\?(\s|$)", rest):
+                      return "mapping"
+                  if rest[0] == "[" or re.match(r"-(\s|$)", rest):
+                      return "other"
+                  quoted = re.match(r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""", rest)
+                  if quoted:
+                      return "mapping" if re.match(r"\s*:(\s|$)", rest[quoted.end():]) else "string"
+                  if rest[0] in "\"'|>*":
+                      return "string"
+                  plain = re.sub(r"\s#.*", "", rest)
+                  if re.search(r":(\s|$)", plain):
+                      return "mapping"
+                  more = [l.strip() for l in lines[number + 1:] if l.strip() and l.strip()[0] != "#"]
+                  return "other" if yaml_plain.fullmatch(" ".join([plain] + more)) else "string"
+              return "string" if tagged else "other"
+
+          def prettier_string(name, text):
+              """Whether a .prettierrc file holds only a string, read in the format its name gives."""
+              text = text.lstrip("\ufeff")
+              if name.endswith(".json"):
+                  try:
+                      return isinstance(json.loads(text), str)
+                  except ValueError:
+                      return False
+              if name.endswith(".json5"):
+                  return json5_string.match(text) is not None
+              return not name.endswith(".toml") and yaml_kind(text) == "string"
+
+          def package_prettier(name, text):
+              """What a package.json or package.yaml sets under its prettier key: the kind yaml_kind
+              names, or None when the key is not there, and the value's text. A package.yaml is not
+              read, since only a YAML parser finds every way to write the key: in flow style,
+              indented, behind an anchor, as an explicit ? key, or spelled with escapes. So one that
+              mentions prettier in any case, or holds a backslash, counts as unread, with which of
+              the two as its text."""
+              if name == "package.yaml":
+                  if re.search("prettier", text, re.I):
+                      return "unread", "mentions prettier"
+                  if "\\" in text:
+                      return "unread", "holds a backslash, which YAML can use to spell prettier"
+                  return None, ""
+              try:
+                  value = json.loads(text)["prettier"]
+              except (ValueError, KeyError, TypeError):
+                  return None, ""
+              kind = "string" if isinstance(value, str) else "mapping" if isinstance(value, dict) else "other"
+              return kind, json.dumps(value)
+
+          # markdownlint reads the file markdownlint-config names whatever its name or folder, and
+          # runs it when it is JavaScript, so that file is always read, and refused unless it is
+          # JSON or YAML.
+          given = os.environ["CONFIG"]
+          # Git tracks names that are not UTF-8 too: each such byte is kept, and prints as a ?.
+          sys.stdout.reconfigure(errors="replace")
+          files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, encoding="utf-8",
+                                 errors="surrogateescape", check=True).stdout.split("\0")
+          if given and given not in files:
+              files.append(given)
+          checked, problems = [], []
+          for path in filter(None, files):
+              name = path.rsplit("/", 1)[-1]
+              if ("node_modules/" in path and path != given) or not os.path.isfile(path):
+                  continue
+              if code_file.search(path):
+                  checked.append(path)
+                  problems.append((path, "is a JavaScript or TypeScript configuration"))
+                  continue
+              if path == given and not data_target.search(path):
+                  checked.append(path)
+                  problems.append((path, "is not a .json, .jsonc, .yaml or .yml file"))
+              elif path == given or data_file.search(path):
+                  checked.append(path)
+                  text = open(path, encoding="utf-8", errors="replace").read()
+                  why = loads_code(text)
+                  if not why and name.startswith(".prettierrc") and prettier_string(name, text):
+                      why = "names a shared configuration package"
+                  if why:
+                      problems.append((path, why))
+              elif name in ("package.json", "package.yaml"):
+                  text = open(path, encoding="utf-8", errors="replace").read().lstrip("\ufeff")
+                  kind, value = package_prettier(name, text)
+                  if kind is not None:
+                      checked.append(path)
+                  if kind == "string":
+                      problems.append((path, "names a shared Prettier configuration package"))
+                  elif kind == "mapping" and loads_code(value):
+                      problems.append((path, "sets a Prettier configuration that loads plugins"))
+                  elif kind == "unread":
+                      problems.append((path, (
+                          f"{value}. Without a YAML parser this check cannot read a package.yaml as "
+                          "Prettier does, so it refuses any that mentions prettier or holds a "
+                          "backslash, even one that lists prettier only as a dependency. Move "
+                          "Prettier's settings to .prettierrc.json, and a manifest that lists "
+                          "prettier to package.json")))
+          # A path can hold a line break or a colon, so each annotation escapes it, as the other
+          # steps do: its message, and its file property, which also escapes commas.
+          def esc(value):
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+          for path, why in problems:
+              message = (f"{path} {why}. This check runs none of the repository's code, so use a JSON or "
+                         "YAML configuration that sets rules only.")
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={esc(path)},title=Prose lint::{message}")
+          # The summary step lists what this read and what it refused. The input's path can also be
+          # tracked, so each is kept once.
+          part = os.path.join(os.environ["RUNNER_TEMP"], "prose-lint")
+          os.makedirs(part, exist_ok=True)
+          with open(os.path.join(part, "config.json"), "w", encoding="utf-8") as out:
+              json.dump({"checked": list(dict.fromkeys(checked)), "problems": list(dict.fromkeys(problems))}, out)
+          sys.exit(1 if problems else 0)
+          PY
+
+      - name: Run markdownlint
+        id: markdownlint
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
+        env:
+          CONFIG: ${{ inputs.markdownlint-config }}
+          # markdownlint-cli2 v0.24.2, pinned by the digest of its multi-platform image.
+          IMAGE: davidanson/markdownlint-cli2:v0.24.2@sha256:c768e94d8bb161c449bde28f60656929ca1f02c3010a405f65c9cac71563a889
+        run: |
+          set -euo pipefail
+          # The summary step reads what this check leaves here.
+          part="${RUNNER_TEMP}/prose-lint"
+          mkdir -p "$part"
+          tool="${IMAGE%%@*}"
+          tool="${tool##*/}"
+          echo "${tool/:/ }" > "${part}/markdownlint.version"
+          mapfile -d '' files < "${RUNNER_TEMP}/files.bin"
+          # The inputs say which files are checked, not the globs of the repository's configuration.
+          args=(--no-globs)
+          # The image runs as an unprivileged user, sees the checkout read-only, and has no network.
+          docker_args=(--rm --network none --volume "${PWD}:/workdir:ro")
+          # The configuration used, for the summary: where it came from, then its files.
+          if [ -n "$CONFIG" ]; then
+            args+=(--config "$CONFIG")
+            printf 'input\n%s\n' "$CONFIG" > "${part}/markdownlint.config"
+          else
+            # Only the names markdownlint-cli2 reads count: the configuration check refuses the
+            # JavaScript ones it also reads, and it passes over any other, such as a .json.
+            own=()
+            for name in .markdownlint-cli2.{jsonc,yaml} .markdownlint.{jsonc,json,yaml,yml}; do
+              if [ -f "$name" ]; then
+                own+=("$name")
+              fi
+            done
+            if [ "${#own[@]}" -eq 0 ]; then
+              mkdir -p "${RUNNER_TEMP}/markdownlint"
+              printf '{\n  "MD007": false,\n  "MD013": false,\n  "MD033": false,\n  "MD041": false\n}\n' \
+                > "${RUNNER_TEMP}/markdownlint/.markdownlint.jsonc"
+              docker_args+=(--volume "${RUNNER_TEMP}/markdownlint:/config:ro")
+              args+=(--config /config/.markdownlint.jsonc)
+              echo default > "${part}/markdownlint.config"
+            else
+              printf 'own\n' > "${part}/markdownlint.config"
+              printf '%s\n' "${own[@]}" >> "${part}/markdownlint.config"
+            fi
+          fi
+          # Each path is passed as a literal glob, so a bracket or star in a file name is escaped.
+          for file in "${files[@]}"; do
+            args+=(":${file}")
+          done
+          # Docker Hub can refuse a pull for a while, so the image is pulled before markdownlint
+          # runs, up to three times, 30 seconds apart. The log's copy keeps the last failure for the
+          # summary step, and a status of pull tells it the image never arrived.
+          pulled=false
+          for try in 1 2 3; do
+            if docker pull --quiet "$IMAGE" > "${part}/markdownlint.log" 2>&1; then
+              pulled=true
+              break
+            fi
+            echo "Pull ${try} of 3 failed:"
+            cat "${part}/markdownlint.log"
+            if [ "$try" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          if [ "$pulled" = false ]; then
+            echo pull > "${part}/markdownlint.status"
+            exit 1
+          fi
+          # The log shows what markdownlint prints, and the summary step reads it from the copy.
+          # markdownlint quotes file names and lines as they are, and a name can hold a line break,
+          # so workflow commands stay stopped while it prints, under a token its output cannot
+          # hold: SRANDOM draws from the kernel's random source. Each command starts its own line,
+          # whatever came before it.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          status=0
+          docker run "${docker_args[@]}" "$IMAGE" "${args[@]}" 2>&1 | tee "${part}/markdownlint.log" || status=$?
+          printf '\n::%s::\n' "$token"
+          echo "$status" > "${part}/markdownlint.status"
+          exit "$status"
+
+      - name: Run Prettier
+        id: prettier
+        if: ${{ !cancelled() && steps.config.outcome == 'success' }}
+        env:
+          SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
+          PRETTIER_VERSION: 3.10.2
+          PRETTIER_SHA256: 1b5f00bec9340b1f41217c4a094f418c6a1401f1549b640f15404fab6a1953bb
+        run: |
+          set -euo pipefail
+          # The summary step reads what this check leaves here.
+          part="${RUNNER_TEMP}/prose-lint"
+          mkdir -p "$part"
+          echo "Prettier ${PRETTIER_VERSION}" > "${part}/prettier.version"
+          # Prettier has no dependencies, so its one package is all there is to check.
+          archive="${RUNNER_TEMP}/prettier.tgz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://registry.npmjs.org/prettier/-/prettier-${PRETTIER_VERSION}.tgz"
+          echo "${PRETTIER_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/prettier"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/prettier" --strip-components 1
+          args=(--check)
+          if [ "$SINGLE_QUOTE" = true ]; then
+            args+=(--single-quote)
+          fi
+          # The log shows what Prettier prints, and the summary step reads it from the copy. Prettier
+          # names files as they are, and quotes a line it cannot parse, so workflow commands stay
+          # stopped while it prints, under a random token, as for markdownlint.
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          status=0
+          xargs -0 node "${RUNNER_TEMP}/prettier/bin/prettier.cjs" "${args[@]}" -- < "${RUNNER_TEMP}/files.bin" 2>&1 \
+            | tee "${part}/prettier.log" || status=$?
+          printf '\n::%s::\n' "$token"
+          echo "$status" > "${part}/prettier.status"
+          exit "$status"
 
       - name: Check characters and phrases
         id: phrases
@@ -254,8 +576,9 @@ jobs:
           sys.exit(1 if problems else 0)
           PY
 
-      # One summary for the job: the files checked, then what the check found. It runs after a failed
-      # check too, and a fault in it leaves the job's result as the check set it.
+      # One summary for the job: the files checked, then each check with its version, its
+      # configuration and what it found, or why it did not run. It runs after a failed check too,
+      # and a fault in it leaves the job's result as the checks set it.
       - name: Summarize
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -263,6 +586,7 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
           INCLUDE: ${{ inputs.include }}
           EXCLUDE: ${{ inputs.exclude }}
+          SINGLE_QUOTE: ${{ inputs.prettier-single-quote }}
           FORBIDDEN: ${{ inputs.forbidden-characters }}
           BANNED: ${{ inputs.banned-phrases }}
           ALLOWED: ${{ inputs.allowed-phrases }}
@@ -274,7 +598,8 @@ jobs:
           temp = os.environ["RUNNER_TEMP"]
           part = os.path.join(temp, "prose-lint")
           steps = json.loads(os.environ["STEPS"])
-          names = {"phrases": "Check characters and phrases"}
+          names = {"config": "Refuse configuration that runs code", "markdownlint": "Run markdownlint",
+                   "prettier": "Run Prettier", "phrases": "Check characters and phrases"}
           sys.stdout.reconfigure(errors="replace")
 
           def code(value):
@@ -315,28 +640,97 @@ jobs:
           def plural(count, noun):
               return f"{count} {noun}{'' if count == 1 else 's'}"
 
+          def both(names):
+              return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
           def listing(values):
               """Untrusted names as code, cut at 50."""
               shown = ", ".join(code(v) for v in values[:50])
               return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
 
+          def stopped(step, log, status, why=None):
+              """Why a tool could not finish: its exit code, or WHY when the step says what went wrong,
+              and what it said, without the banners and stack frames around it."""
+              said = " ".join(line.strip() for line in (log or "").splitlines() if line.strip() and not
+                              re.match(r"\s+at |markdownlint-cli2 v|(Finding|Linting|Summary): |Checking formatting", line))
+              where = f"Its step, {names[step]}, {why or f'stopped with exit code {status}'}"
+              return f"{where}: {code(said[:300])}." if said else f"{where}; the step's log says why."
+
           sections = []
 
-          def add(title, step, result, rows=(), columns=(), noun="problem", facts=()):
-              """One check's part. The result comes from what its step left: pass or fail, or None when it
-              left nothing. How the step ended decides the rest."""
-              rows = list(rows) if result == "fail" else []
-              if result == "fail":
-                  icon, lead = "❌", ""
-                  words = f"{plural(len(rows), noun)} in {plural(len({row[0] for row in rows}), 'file')}"
-              elif steps.get(step, {}).get("outcome", "skipped") == "success":
+          def add(title, step, result, rows=(), columns=(), noun="problem", facts=(), error=None):
+              """One check's part. The result comes from what its step left: pass, warn, fail or error,
+              or None when it left nothing. How the step ended decides the rest."""
+              state = steps.get(step, {}).get("outcome", "skipped")
+              rows = list(rows) if result in ("fail", "warn") else []
+              if state == "skipped":
+                  icon, words, lead, facts = "➖", "not run", "The Configuration check did not pass, so this one did not run.", ()
+              elif result in ("fail", "warn"):
+                  icon, noun = ("❌", noun) if result == "fail" else ("⚠️", "warning")
+                  found = len({row[0] for row in rows})
+                  words = f"{plural(len(rows), noun)} in {plural(found, 'file')}" if rows else f"{noun}s found"
+                  lead = "" if rows else "Its step's log lists them, in a form this summary does not read."
+              elif state == "success":
                   icon, words, lead = "✅", f"no {noun}s", ""
               else:
                   icon, words = "❌", "could not finish"
-                  lead = f"Its step, {names[step]}, failed before it finished; the step's log says why."
+                  lead = error if result == "error" and error else (
+                      f"Its step, {names[step]}, failed before it finished; the step's log says why.")
               sections.append((icon, title, words, lead, facts, columns, rows))
 
+          def version(name):
+              found = (read(name) or "").strip()
+              return [f"- **Version:** {found}"] if found else []
+
           files = [f for f in (read("files.bin", temp) or "").split("\0") if f]
+
+          # Configuration that would load code, which the job refuses. Each problem is the step's own
+          # words, so it is cut at 400 characters rather than 200: the longest, on a package.yaml, is
+          # 345.
+          config = json.loads(read("config.json") or "null") or {}
+          add("Configuration", "config", ("fail" if config["problems"] else "pass") if config else None,
+              config.get("problems", []), (("File", "code"), ("Problem", "reason")),
+              facts=[f"- **Read:** {listing(config['checked']) or 'no markdownlint or Prettier configuration'}"]
+              if config else ())
+
+          # markdownlint's default formatter: path:line[:column] [severity] rule description [detail].
+          log, status, rows = read("markdownlint.log"), (read("markdownlint.status") or "").strip(), []
+          for line in (log or "").splitlines():
+              m = re.fullmatch(r"(.+?):(\d+)(?::\d+)? (?:(error|warning) )?(MD\d{3}\S*) (.*)", line)
+              if m:
+                  rows.append((m[1], m[2], m[4], m[5] if m[3] != "warning" else f"Warning: {m[5]}"))
+          source = (read("markdownlint.config") or "").splitlines() or [""]
+          used = {"input": f"{listing(source[1:])}, from the markdownlint-config input",
+                  "own": f"{listing(source[1:])} at the root",
+                  "default": "markdownlint's rules, with MD013 and MD033 off, as Document Styling sets, MD041 off for every file, "
+                             "and MD007 off, since Prettier sets the indent"}.get(source[0])
+          # The step leaves pull as its status when Docker could not pull markdownlint's image.
+          why = "could not pull markdownlint-cli2's image in three tries" if status == "pull" else None
+          add("markdownlint", "markdownlint", {"": None, "0": "warn" if rows else "pass", "1": "fail"}.get(status, "error"),
+              rows, (("File", "code"), ("Line", "text"), ("Rule", "code"), ("Message", "text")),
+              facts=version("markdownlint.version") + ([f"- **Configuration:** {used}"] if used else []),
+              error=stopped("markdownlint", log, status, why))
+
+          # Prettier names each file it would change, and each it cannot parse with the reason. It
+          # colors its output on a runner, where CI is set, so the color codes come out first.
+          log = re.sub(r"\x1b\[[0-9;]*m", "", read("prettier.log") or "")
+          status, rows, known = (read("prettier.status") or "").strip(), [], set(files)
+          for line in log.splitlines():
+              if line.startswith("[warn] ") and line[7:] in known:
+                  rows.append((line[7:], "Not formatted as Prettier formats it"))
+              elif line.startswith("[error] "):
+                  rest = line[8:]
+                  path = next((rest[:m.start()] for m in re.finditer(": ", rest) if rest[:m.start()] in known), None)
+                  if path is not None:
+                      rows.append((path, rest[len(path) + 2:]))
+          prettier = [p for p in config.get("checked", []) if p == "package.json" or p.startswith(".prettierrc")]
+          prettier += [p for p in (".editorconfig", ".prettierignore") if os.path.isfile(p)]
+          options = "--check --single-quote" if os.environ["SINGLE_QUOTE"] == "true" else "--check"
+          add("Prettier", "prettier", None if not status else "pass" if status == "0" else "fail" if rows else "error",
+              rows, (("File", "code"), ("Problem", "text")),
+              facts=version("prettier.version") + [f"- **Options:** `{options}`",
+                                                    f"- **Configuration:** {listing(prettier) + ' at the root' if prettier else 'none at the root'}"],
+              error=stopped("prettier", log, status))
 
           # The writing rules no linter knows.
           found = read("phrases.json")
@@ -359,7 +753,7 @@ jobs:
           include = [g.strip() for g in os.environ["INCLUDE"].splitlines() if g.strip()]
           exclude = [g.strip() for g in os.environ["EXCLUDE"].splitlines() if g.strip()] + ["**/node_modules/**"]
           scope = [f"- **Include:** {listing(include) or 'nothing'}", f"- **Exclude:** {listing(exclude)}"]
-          setup = next((name for step, name in (("checkout", "Check out"), ("files", "List the files"))
+          setup = next((name for step, name in (("checkout", "Check out"), ("node", "Set up Node.js"), ("files", "List the files"))
                         if steps.get(step, {}).get("outcome") != "success"), None)
           if setup:
               lines = ["### ❌ Prose lint: could not finish", "", f"{setup} failed, so no check ran; its log says why.", "", *scope]
@@ -370,14 +764,27 @@ jobs:
               lines = ["### ➖ Prose lint: no files to check", "",
                        "No tracked file matches these globs, so there is nothing to check.", "", *scope]
           else:
+              failed = [s for s in sections if s[0] == "❌" and s[2] != "could not finish"]
+              broken = [s[1] for s in sections if s[2] == "could not finish"]
+              warned = next((s for s in sections if s[0] == "⚠️"), None)
               checked = f"Checked {plural(len(files), 'file')} against Document Styling & Formatting."
-              failed = next((s for s in sections if s[0] == "❌"), None)
-              if failed and failed[2] == "could not finish":
-                  icon, outcome, lead = "❌", failed[2], f"{failed[1]} could not finish."
+              found = f" {both([s[1] for s in failed])} found problems." if failed else ""
+              if broken:
+                  icon, outcome, lead = "❌", "could not finish", f"{both(broken)} could not finish.{found}"
               elif failed:
-                  icon, outcome, lead = "❌", failed[2], f"{checked} {failed[1]} found problems."
+                  # One check's own words, or the total of several, whose tables follow.
+                  rows = [row for s in failed for row in s[6]]
+                  total = f"{plural(len(rows), 'problem')} in {plural(len({row[0] for row in rows}), 'file')}"
+                  if not all(s[6] for s in failed):
+                      total = "problems found"  # a check whose findings only its log holds
+                  icon, outcome, lead = "❌", failed[0][2] if len(failed) == 1 else total, checked + found
+              elif warned:
+                  icon, outcome, lead = "⚠️", warned[2], f"{checked} {warned[1]} found warnings, and no problems."
               else:
                   icon, outcome, lead = "✅", f"no problems in {plural(len(files), 'file')}", checked
+              held = [s[1] for s in sections if s[2] == "not run"]
+              if held:
+                  lead += f" {both(held)} did not run, since the Configuration check did not pass."
               kinds = collections.Counter(os.path.splitext(f)[1].lower() for f in files)
               counted = [f"{n} {code(k) if k else 'without an extension'}" for k, n in sorted(kinds.items(), key=lambda k: (-k[1], k[0]))]
               lines = [f"### {icon} Prose lint: {outcome}", "", lead, "",
@@ -394,7 +801,7 @@ jobs:
                   if found:
                       lines += ["", "| " + " | ".join(name for name, _ in columns) + " |", "|" + " --- |" * len(columns)]
                       for row in found[:50]:
-                          shown = [cell(code(v[:200])) if kind == "code" and v else text(v[:200])
+                          shown = [cell(code(v[:200])) if kind == "code" and v else text(v[:400 if kind == "reason" else 200])
                                    for (_, kind), v in zip(columns, row, strict=True)]
                           lines.append("| " + " | ".join(shown) + " |")
                       if len(found) > 50:
