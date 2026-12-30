@@ -87,7 +87,10 @@ Only the owner starts a run. An AI agent asks them to.
    applying would start to require there. For an existing ruleset it also gives each part that would
    change, such as its branches or its number of approvals. No such line follows a created
    Experimental or Release tags ruleset, which requires no check, or an update that only takes rules
-   out. When the summary says what you expect, run it again with **Apply the settings**.
+   out. A `Would remove` line names the required checks that applying the settings would take out of
+   a ruleset. No job reports them in a run that counts for a pull request, as
+   [Required Checks](#required-checks) sets out. When the summary says what you expect, run it again
+   with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                | Changes                                              |
@@ -258,8 +261,39 @@ call to one of the shared workflows above.
 An apply for any reason requires every such job on the default branch in every ruleset. So wait
 until a job added since the last apply is on `Release`, as [Running It](#-running-it) says.
 
-A check a ruleset requires beyond these stays, whether the repository added it or its job has gone
-since. Where no job reports one, a pull request waits on it, so take it out of each ruleset by hand.
+A check a ruleset requires beyond these, such as one the repository added, stays while a job reports
+it where GitHub counts it: a job of a workflow on the default branch that runs on `push`,
+`pull_request`, `pull_request_review`, `pull_request_target`, `deployment` or `deployment_status`. A
+run on a push to a pull request's branch, say, reports on the pull request's head commit too. GitHub
+counts a job's check for a pull request from a run on no other event, such as `schedule` or
+`workflow_dispatch`, as its page _Troubleshooting required status checks_ says, so the run leaves
+out a workflow on those alone. A workflow that only other workflows call reports under their calling
+jobs' names. Where the run cannot know part of a check's name, it lets that part be anything: an
+expression in a job's name, the values in brackets after the name of a matrix job whose checks it
+cannot name or of a calling job with a matrix, and the job after `<calling job> /` for a workflow it
+does not read.
+
+A filtered workflow's jobs count as well, though some pull requests never get their checks.
+
+Where no job reports a required check, a pull request waits on it. An apply removes the check when
+GitHub Actions is its source and its name is one the run gives:
+
+- **`lint`, `test` or `build`**, alone or with values in brackets after it, such as `test (3.12)`
+  once the matrix drops 3.12.
+- **`<calling job> / <job>`, where that calling job, in a workflow that runs on pull requests, calls
+  a shared workflow the run reads**, such as `baseline-checks / Gitleaks` once the call pins a
+  release that renames that job.
+- **`<calling job> / <job>`, where the job is one a ruleset requires from a shared workflow the run
+  reads**, such as `checks / Prose lint` once the calling job is renamed `content-checks`.
+- **Any name that holds an expression as a workflow writes it**, such as
+  `Checks on ${{ github.base_ref }} / Secret scan`. GitHub fills the expression in, so no job that
+  runs reports that name.
+
+It removes only the last kind while it cannot know part of a check's name, as above. An exception is
+the job after `<calling job> /` for a workflow it does not read, which holds nothing back. Where an
+unknown part keeps it from removing a check, it names the first job whose checks it cannot name. Any
+other check no job reports stays, and the run says a pull request waits on it. Of a check a ruleset
+takes from another app it says nothing, since it cannot see whether that app reports it.
 
 After a rename, swap the name as [Branch Protection][branch-protection] sets out: in each ruleset,
 right before the pull request that brings the rename into its branch merges. Swapped sooner, it
@@ -270,7 +304,9 @@ A step can also create a check run through the API, such as a test reporter's. G
 _Troubleshooting required status checks_ warns that one a step creates with `GITHUB_TOKEN` can stay
 `Expected`, since a required check counts only each workflow's latest check suite: to require such a
 result, report it as a commit status, create the check run with a GitHub App's token, or give it a
-job of its own. The run counts only jobs.
+job of its own. The run counts only jobs, and GitHub Actions is the source of a check run made with
+`GITHUB_TOKEN`, so where one takes a name the run gives, such as `test`, and no job reports that
+name, an apply removes it.
 
 ---
 
@@ -333,6 +369,8 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ … filters its pull_request trigger by …, so the run requires none …`         | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
 | `⚠️ …, so the run cannot name its checks and requires none of them…: …`          | The run cannot tell how GitHub names them, as Required Checks sets out | List them by hand, as pull requests name them, and change the list with the job         |
 | `⚠️ …, so the run requires none of its checks: …`                                | A lint, test or build job reports under a name no ruleset requires     | Do what the note says: rename the job, or list its checks in the rulesets               |
+| `⚠️ ruleset '…' requires …, which no workflow on the default branch reports, …`  | Its job is renamed or gone, or another app reports it                  | After a rename, swap it as Required Checks says. Remove it only if its job is gone      |
+| `⚠️ … reports a check under a name the run cannot work out, …`                   | The run cannot know part of that job's check names, so it removes none | Remove each check the `requires …` line names, only if no other app reports it          |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |

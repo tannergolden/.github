@@ -505,12 +505,6 @@ class MergeRuleset(unittest.TestCase):
         )
         self.assertEqual(self.checks(self.m.merge_ruleset(have, want)), ["lint", "e2e"])
 
-    def test_a_check_no_workflow_reports_stays_without_a_line(self):
-        # The repository added it, or its job has gone since: the run cannot tell which, so it
-        # leaves the check to the owner.
-        run = area(self.m, Fake(routes_with(in_line_rulesets(["e2e"]))), repo(), "rulesets")
-        self.assertEqual((run.changes, run.notes), ([], []))
-
     def test_a_higher_approval_count_is_kept_where_approvals_are_required(self):
         want = by_name(self.m.desired_rulesets([], 2))["Integration"]
         have = copy.deepcopy(want)
