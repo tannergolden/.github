@@ -2,7 +2,7 @@
 title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
 description: 'How the Settings workflow brings every repository the account owns in line with the settings standards: the token it reads, how to start it, what a run reads, reports and changes, and what to do when one fails. Read it before you run the workflow or change its script.'
 type: guide
-keywords: [repository settings, rulesets, merge settings, labels, workflow_dispatch, fine-grained token, dry run]
+keywords: [repository settings, rulesets, required checks, labels, workflow_dispatch, fine-grained token, dry run]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -30,7 +30,7 @@ the account owns. These standards set every value it applies, and the reason for
 one takes effect only once the same value changes in that script and is merged here:
 
 - [Repository Settings][repository-settings]: features, merging, Actions and security.
-- [Branch Protection][branch-protection]: the rulesets.
+- [Branch Protection][branch-protection]: the rulesets, and the checks they require.
 - [Repository Labels][repository-labels]: the labels every repository shares.
 
 A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
@@ -83,10 +83,11 @@ Only the owner starts a run. An AI agent asks them to.
 2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
    is skipped.
 3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
-4. Read the run's summary. For a ruleset that exists, a `Would set in ruleset …` line gives each
-   part that would change, such as its branches or its number of approvals. No such line follows a
-   created ruleset, or an update that only takes rules out. When the summary says what you expect,
-   run it again with **Apply the settings**.
+4. Read the run's summary. Under a ruleset, a `Would set in ruleset …` line says which checks
+   applying would start to require there. For an existing ruleset it also gives each part that would
+   change, such as its branches or its number of approvals. No such line follows a created
+   Experimental or Release tags ruleset, which requires no check, or an update that only takes rules
+   out. When the summary says what you expect, run it again with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
 | Mode                | Changes                                              |
@@ -109,9 +110,18 @@ visibility: take the label from a report made just before.
 - **Run it when you create a repository**, before its first issue or pull request. A form or a
   workflow adds only a label the repository already has. Run it again whenever one of the standards
   above changes, and the script with it.
-- **An apply puts back every value the standards set**, a stricter one included, such as two
-  approvals while one person can push, or Actions limited to the repository's own actions. To keep
-  such a value, change the standard and the script with it.
+- **An apply puts back every value the standards set**, a stricter one included. That covers two
+  approvals while one person can push, and branches that must be up to date before they merge. It
+  also covers Actions limited to the repository's own actions. To keep such a value, change the
+  standard and the script with it.
+- **Run it again once a repository gains a required job**, such as its first `lint`, `test` or
+  `build`. No ruleset requires the job until an apply finds it on the default branch, so until then
+  a failing test blocks no merge. That apply requires it in every ruleset at once, so apply right
+  away only where nothing has been promoted into `Preview` yet. Otherwise wait until the job is on
+  `Release`. Before that, a hotfix, or a candidate already on `Preview`, would wait on a check it
+  cannot report. To require the job sooner, add its check to the Integration ruleset by hand. Either
+  way, carry the job into `Experimental` on a topic branch cut from it as soon as the check is
+  required. The Integration ruleset guards that branch too.
 - **Run it again when someone gains or loses write access**, since how many people can push decides
   whether the rulesets ask for approvals. Before a second maintainer joins, turn on the required
   reviewer that [The Token](#-the-token) sets out. Once they can push, name them in
@@ -141,7 +151,7 @@ and the rest still run, and a repository that fails never stops the others.
 | Actions              | Its Actions permissions, and the actions its default branch's workflows use | [Repository Settings][repository-settings] |
 | Security             | Each security feature, and whether a workflow of its own runs CodeQL        | [Repository Settings][repository-settings] |
 | Labels               | Its labels, matched by name whatever their capitals                         | [Repository Labels][repository-labels]     |
-| Rulesets             | Its rulesets, and how many people can push to it                            | [Branch Protection][branch-protection]     |
+| Rulesets             | Its rulesets, its default branch's workflows, and how many people can push  | [Branch Protection][branch-protection]     |
 
 ### Read From The Repository
 
@@ -176,10 +186,10 @@ Where a setting depends on the repository, the run reads it from the repository:
 
 Only a 404 for the default branch's `.github/workflows` folder means the branch has no workflows.
 Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
-file, the run reports an error and leaves the allowed actions and CodeQL default setup as they are:
-the files it did read could leave out an action or a CodeQL workflow the rest hold. The same goes
-for the file of a composite action of the repository's own. A missing folder is skipped, since a
-run can make it.
+file, the run reports an error and leaves the allowed actions, CodeQL default setup and the
+rulesets as they are: the files it did read could leave out an action, a check or a CodeQL workflow
+the rest hold. The same goes for the file of a composite action of the repository's own. A missing
+folder is skipped, since a run can make it.
 
 Every other feature takes one value. Issues, pull requests and discussions are on.
 
@@ -193,9 +203,9 @@ deletes a label, so any label of the repository's own stays.
 
 The run makes five rulesets, as [Branch Protection][branch-protection] sets them: `Integration`,
 `Preview`, `Release` and `Experimental` for the branches, and `Release tags` for the version tags.
-How many people can push decides whether a pull request needs an approval. The run keeps a rule the
-repository added, unless Branch Protection rules it out, and a line names each one it keeps or
-removes.
+How many people can push decides whether a pull request needs an approval, and the default branch's
+workflows decide which [checks it requires](#required-checks). The run keeps a rule the repository
+added, unless Branch Protection rules it out, and a line names each one it keeps or removes.
 
 While `Archived` is the default branch, the rulesets that Branch Protection's archive steps disable
 stay disabled.
@@ -208,6 +218,59 @@ the run reports it and leaves the rulesets as they are. These failures are notes
   request.
 - A 403 or 404 for the collaborators, which leaves the count unknown: a ruleset the run creates gets
   one maintainer's reviews, and an existing one keeps its own.
+
+### Required Checks
+
+The rulesets require each check the default branch's workflows report on a pull request:
+
+- **The jobs of the universal workflows that judge a change**, each named
+  `<calling job> / <job name>`, such as `baseline-checks / Secret scan`: every job of Baseline
+  Checks and Pull Request Checks, Prose lint and License check from Content Checks, and Dependency
+  review in a public repository, since a personal account's private repository cannot run it. The
+  run reads each job's name from `.github` at the commit or tag the call pins. Where the calling job
+  has an expression in its name, or a matrix, it cannot name the checks. So it requires none of
+  them, and says which shared jobs' checks those are. GitHub writes a matrix's values in a form its
+  docs do not give. Where it cannot read that file, or reads it as holding no jobs, it reports an
+  error and leaves the rulesets as they are. A shared job with a matrix is required under each name
+  it reports, worked out as for a repository's own job below. One that calls a workflow in turn
+  reports `<calling job> / <job> / <its job>` for each of that workflow's jobs, which the run does
+  not read. So it requires none of its checks and says so. It does the same for a shared job with an
+  expression in its name, or with a matrix it cannot work out.
+- **The repository's own `lint`, `test` and `build` jobs.** A job reports under its `name:`, or its
+  ID where it has none. Where a job whose ID is `lint`, `test` or `build` reports under another
+  name, such as `Lint`, the run requires none of its checks and says so. A job with a matrix reports
+  a check for each combination of its matrix, which the run works out from its lists and its
+  `exclude` and `include` entries, as GitHub does. Where the job's name holds a matrix value, such
+  as `${{ matrix.check }}`, each check takes the name with the value filled in, and the run requires
+  each that comes out as `lint`, `test` or `build`. Any other name gets the combination's values
+  after it in brackets, such as `test (3.12, ubuntu-24.04)`. Where the run cannot name a job's
+  checks, it requires none of them and says so. That holds for a job that calls a workflow the run
+  does not read, a matrix from an expression, and any value but a string, number or boolean. It
+  holds for `include` entries too where the job's name holds no matrix value, since GitHub does not
+  say which of their values it writes. A matrix job that its own `if:` skips reports one check under
+  its plain name, never the names a ruleset requires. So put the condition on its steps.
+
+The run requires no check of a workflow whose `pull_request` trigger filters by branch or path, or
+whose `types` leave out `opened` or `synchronize`. Some pull requests never start it, so its check
+could wait for good. The run says so where the workflow holds a `lint`, `test` or `build` job, or a
+call to one of the shared workflows above.
+
+An apply for any reason requires every such job on the default branch in every ruleset. So wait
+until a job added since the last apply is on `Release`, as [Running It](#-running-it) says.
+
+A check a ruleset requires beyond these stays, whether the repository added it or its job has gone
+since. Where no job reports one, a pull request waits on it, so take it out of each ruleset by hand.
+
+After a rename, swap the name as [Branch Protection][branch-protection] sets out: in each ruleset,
+right before the pull request that brings the rename into its branch merges. Swapped sooner, it
+holds every other pull request into that branch, a hotfix into `Release` included. Remove a check
+only where its job is gone and no other app reports it.
+
+A step can also create a check run through the API, such as a test reporter's. GitHub's page
+_Troubleshooting required status checks_ warns that one a step creates with `GITHUB_TOKEN` can stay
+`Expected`, since a required check counts only each workflow's latest check suite: to require such a
+result, report it as a commit status, create the check run with a GitHub App's token, or give it a
+job of its own. The run counts only jobs.
 
 ---
 
@@ -232,8 +295,8 @@ This repository's run logs are public, so the summary and the log name a private
 `private repository` and a number, such as `private repository 2`:
 
 - **Its lines count what they would name.** Where a public repository's line names a workflow file,
-  branches or the outside actions it allows, a private repository's says `a workflow`, `2 branches`
-  or `2 outside actions`.
+  branches, checks or the outside actions it allows, a private repository's says `a workflow`,
+  `2 branches`, `1 check` or `2 outside actions`.
 - **Its number stands in for its name** wherever GitHub's words in a note or an error hold it, alone
   or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since
   it can hold a file's or a branch's name too.
@@ -258,14 +321,18 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ the wiki stays on, since git answers 'not found' both for …`                 | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                            |
 | `❌ could not read the Actions permissions: …`, or `the labels: …`               | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
 | `❌ could not read the allowed actions, so they stay as they are: …`             | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
-| `❌ could not read …, so the allowed actions and CodeQL default setup …`         | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ could not read …, so the allowed actions, CodeQL default setup and …`        | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
 | `❌ now allows selected actions only, but the list of them was not set, …`       | GitHub took the policy, not the list, so it blocks each outside action | Run **Apply the settings** again: until then, workflows that use one fail               |
 | `⚠️ GitHub refuses a docker:// step under these settings, …`                     | No list allows an image, so a workflow that runs such a step fails     | Run the image with `docker run` in a `run:` step                                        |
 | A run fails, as GitHub says an action 'is not allowed in' the repository         | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
 | `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`              | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
+| `❌ could not read … from <repository> at …`                                     | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to the tag of a `.github` release that holds the workflow |
 | `❌ could not read rulesets, so they stay as they are`                           | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
 | `❌ could not count maintainers, so the rulesets stay as they are`               | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |
 | `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`        | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                |
+| `⚠️ … filters its pull_request trigger by …, so the run requires none …`         | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
+| `⚠️ …, so the run cannot name its checks and requires none of them…: …`          | The run cannot tell how GitHub names them, as Required Checks sets out | List them by hand, as pull requests name them, and change the list with the job         |
+| `⚠️ …, so the run requires none of its checks: …`                                | A lint, test or build job reports under a name no ruleset requires     | Do what the note says: rename the job, or list its checks in the rulesets               |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |

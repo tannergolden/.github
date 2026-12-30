@@ -4,12 +4,19 @@ import os
 import unittest
 from unittest import mock
 
-from fake_api import DEFAULT_BRANCH, OWNER, Account, load, run_main
+from fake_api import DEFAULT_BRANCH, OWNER, Account, in_line_rulesets, load, run_main
 from fake_gh import needs_yq
 
 
 def repository_sections(summary):
     return [line[4:] for line in summary.splitlines() if line.startswith("### ")]
+
+
+# What the run says of the fake repository, which has no workflows.
+NO_CHECK = (
+    "no workflow on the default branch reports a required check, so the rulesets leave the "
+    "status checks rule out"
+)
 
 
 class Scope(unittest.TestCase):
@@ -158,17 +165,36 @@ class Summary(unittest.TestCase):
         self.assertTrue(summary.startswith("## Repository settings\n\nApplied.\n"))
         self.assertEqual(code, 0)
 
-    def test_a_repository_in_line_says_so_and_the_run_passes(self):
+    def test_a_note_is_the_one_line_of_a_repository_in_line_and_the_run_passes(self):
         code, summary, log = run_main(load(), Account(names=("a",), private=()))
+        section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
+        # The fake repository has no workflows, so this note is the one line left, and the log
+        # shows it as a warning.
+        self.assertEqual(section, f"- ⚠️ {NO_CHECK}")
+        self.assertEqual(
+            log.splitlines(), [f"::warning title=Repository settings::{OWNER}/a: {NO_CHECK}"]
+        )
+        self.assertEqual(code, 0)
+
+    @needs_yq
+    def test_a_repository_with_nothing_to_change_or_note_is_already_in_line(self):
+        account = Account(names=("a",), private=())
+        account.fake.routes["rulesets"] = (200, in_line_rulesets(checks=["test"]))
+        account.fake.files = {
+            f"{OWNER}/a/.github/workflows/ci.yml@{DEFAULT_BRANCH}": (
+                "on: pull_request\njobs:\n  test:\n    runs-on: x\n    steps: []\n"
+            )
+        }
+        code, summary, log = run_main(load(), account)
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual((section, log, code), ("- Already in line.", "", 0))
 
     def test_a_repository_that_differs_lists_each_change_and_the_run_passes(self):
         account = Account(names=("a",), private=(), differing=("a",))
-        code, summary, log = run_main(load(), account)
+        code, summary, _ = run_main(load(), account)
         section = summary.split(f"### {OWNER}/a\n\n", 1)[1].split("\n\n", 1)[0]
         change = "- Would set delete_branch_on_merge = true"
-        self.assertEqual((section, log, code), (change, "", 0))
+        self.assertEqual((section, code), (f"{change}\n- ⚠️ {NO_CHECK}", 0))
 
     def test_archived_repositories_and_forks_are_skipped_unread(self):
         m = load()

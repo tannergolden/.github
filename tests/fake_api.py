@@ -18,6 +18,7 @@ from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "repository-settings.py"
 OWNER = "tannergolden"
+DOT_GITHUB = f"{OWNER}/.github"
 # The default branch of every repository here, as repo() gives it.
 DEFAULT_BRANCH = "Development"
 
@@ -31,6 +32,7 @@ def load(apply=False, repositories=""):
             json.dump({"inputs": {"repositories": repositories}}, f)
         env = {
             "OWNER": OWNER,
+            "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
             "APPLY": "true" if apply else "false",
             "GITHUB_EVENT_PATH": event,
         }
@@ -295,10 +297,11 @@ def in_line_labels():
 ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 
 
-def branch_protection(maintainers=1):
-    """Branch Protection's five rulesets, as the run sends them to a repository where MAINTAINERS
-    people can push. They are written out here, not taken from the script, so a change to what the
-    run writes to every repository fails a test."""
+def branch_protection(checks=(), maintainers=1):
+    """Branch Protection's five rulesets, as the run sends them to a repository whose workflows
+    report CHECKS on pull requests, and where MAINTAINERS people can push. They are written out
+    here, not taken from the script, so a change to what the run writes to every repository fails a
+    test."""
     many = maintainers > 1
 
     def pull_request(*methods):
@@ -315,6 +318,24 @@ def branch_protection(maintainers=1):
                 "required_review_thread_resolution": False,
             },
         }
+
+    def status_checks():
+        # Each check from GitHub Actions, and no branch required to be up to date. A branch can be
+        # created without them. A repository whose workflows report no check gets no such rule.
+        if not checks:
+            return []
+        return [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": True,
+                    "required_status_checks": [
+                        {"context": check, "integration_id": 15368} for check in checks
+                    ],
+                },
+            }
+        ]
 
     def held():
         # Signed commits, and no force push or deletion.
@@ -334,6 +355,7 @@ def branch_protection(maintainers=1):
             ),
             "rules": [
                 pull_request("squash", "merge"),
+                *status_checks(),
                 *held(),
             ],
         },
@@ -343,7 +365,7 @@ def branch_protection(maintainers=1):
             "enforcement": "active",
             "bypass_actors": [],
             "conditions": branches("refs/heads/Preview"),
-            "rules": [pull_request("merge"), *held()],
+            "rules": [pull_request("merge"), *status_checks(), *held()],
         },
         {
             "name": "Release",
@@ -351,7 +373,7 @@ def branch_protection(maintainers=1):
             "enforcement": "active",
             "bypass_actors": [],
             "conditions": branches("refs/heads/Release"),
-            "rules": [pull_request("merge", "squash"), *held()],
+            "rules": [pull_request("merge", "squash"), *status_checks(), *held()],
         },
         {
             "name": "Experimental",
@@ -372,11 +394,11 @@ def branch_protection(maintainers=1):
     ]
 
 
-def in_line_rulesets(maintainers=1):
+def in_line_rulesets(checks=(), maintainers=1):
     """Branch Protection's five rulesets as GitHub returns them once saved: with ids, and with a
     parameter GitHub adds that the script does not set, which a comparison must ignore."""
     saved = []
-    for number, ruleset in enumerate(branch_protection(maintainers), start=1):
+    for number, ruleset in enumerate(branch_protection(checks, maintainers), start=1):
         ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
         for rule in ruleset["rules"]:
             if rule["type"] == "pull_request":
@@ -384,6 +406,12 @@ def in_line_rulesets(maintainers=1):
         saved.append(ruleset)
     return saved
 
+
+# What the run says of a job whose checks it cannot name, after the job and why.
+UNNAMED = (
+    "so the run cannot name its checks and requires none of them: list them in the rulesets by "
+    "hand, as pull requests name them (Branch Protection)"
+)
 
 # Repository Settings' Merging & Commits, as the run sets them on every repository: squash merges
 # and merge commits, each with the pull request's title and no message, and no rebase merges, no

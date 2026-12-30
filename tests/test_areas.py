@@ -600,18 +600,23 @@ class PrivateNames(unittest.TestCase):
 
     def test_a_name_that_is_a_common_word_leaves_the_script_s_own_words_whole(self):
         # Anyone can read the script, so a gap in one of its sentences would show the name.
-        data = repo(public=False, full_name=f"{OWNER}/projects", name="projects", has_projects=True)
-        run = self.m.Repository(Fake(), data, "private repository 3")
-        run.features_and_merging()
-        said = "the token cannot see the projects the account owns"
-        self.assertTrue(any(said in note for note in run.notes), run.notes)
+        for name, said in (
+            ("projects", "the token cannot see the projects the account owns"),
+            ("workflow", "no workflow on the default branch reports a required check"),
+        ):
+            with self.subTest(name=name):
+                data = repo(public=False, full_name=f"{OWNER}/{name}", name=name, has_projects=True)
+                run = self.m.Repository(Fake(), data, "private repository 3")
+                run.features_and_merging()
+                run.rulesets()
+                self.assertTrue(any(said in note for note in run.notes), run.notes)
 
     def test_a_note_that_repeats_its_name_gives_its_number(self):
         data = repo(public=False, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
         locked = (403, {"message": "HOLLOW-QUINCE is locked"})
         fake = Fake(graphql={"issueCreationPolicy": locked})
         run = self.m.Repository(fake, data, "private repository 3")
-        run.run()
+        run.features_and_merging()
         self.assertEqual(
             run.notes,
             [

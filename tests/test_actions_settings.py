@@ -203,17 +203,18 @@ class Actions(unittest.TestCase):
 
 class WorkflowReads(unittest.TestCase):
     """Only a 404 for the workflows folder means the default branch has none. Any other failure to
-    read the workflows is an error, and the allowed actions and CodeQL default setup,
+    read the workflows is an error, and the allowed actions, CodeQL default setup and the rulesets,
     which they decide, stay as they are."""
 
-    UNREAD = "so the allowed actions and CodeQL default setup stay as they are"
+    UNREAD = "so the allowed actions, CodeQL default setup and the rulesets stay as they are"
 
     def routes(self):
-        """A repository a run would change in both: every action allowed, and default setup off.
-        Everything else is in line."""
+        """A repository a run would change in each of those: every action allowed, default setup
+        off and no rulesets. Everything else is in line."""
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
         routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
+        routes["rulesets"] = (200, [])
         return routes
 
     def test_a_missing_workflows_folder_means_none(self):
@@ -229,6 +230,7 @@ class WorkflowReads(unittest.TestCase):
                 "actions/permissions",
                 "actions/permissions/selected-actions",
                 "code-scanning/default-setup",
+                "rulesets",
             },
         )
 
@@ -369,8 +371,9 @@ jobs:
                 self.assertEqual(
                     run.errors,
                     [
-                        f"could not read {which} on the default branch, so the allowed actions "
-                        "and CodeQL default setup stay as they are: 502 Server Error"
+                        f"could not read {which} on the default branch, so the allowed "
+                        "actions, CodeQL default setup and the rulesets stay as they are: 502 "
+                        "Server Error"
                     ],
                 )
 
@@ -472,8 +475,8 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.errors,
             [
-                "could not read a workflow on the default branch, so the allowed actions and "
-                "CodeQL default setup stay as they are"
+                "could not read a workflow on the default branch, so the allowed actions, "
+                "CodeQL default setup and the rulesets stay as they are"
             ],
         )
 
