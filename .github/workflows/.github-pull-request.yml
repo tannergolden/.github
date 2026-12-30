@@ -39,6 +39,7 @@ jobs:
     if: github.event.pull_request.state == 'open'
     permissions:
       contents: read # check out the repository
+      pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/content-checks.yml
     with:
       expected-license: none

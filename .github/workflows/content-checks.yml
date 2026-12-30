@@ -1,9 +1,9 @@
 name: Content Checks
 
-# The shared jobs a caller runs on every pull request and push: Prose lint checks the Markdown, and
-# License check checks the repository's own license. They share one file so the Actions list stays
-# short, and each keeps its own permissions and inputs. docs/distribution/Content-Checks.md sets out
-# how each one works.
+# The shared jobs a caller runs on every pull request and push: Prose lint checks the Markdown,
+# License check checks the repository's own license, and Merge conflict keeps the conflict label
+# true. They share one file so the Actions list stays short, and each keeps its own permissions
+# and inputs. docs/distribution/Content-Checks.md sets out how each one works.
 
 on:
   workflow_call:
@@ -171,6 +171,13 @@ on:
         type: string
         required: false
         default: all rights reserved
+      conflict-label:
+        description: >-
+          The label a conflicting pull request carries. It must already exist in the repository.
+          Empty is not supported.
+        type: string
+        required: false
+        default: 'status: conflict'
 
 permissions: {}
 
@@ -1221,3 +1228,210 @@ jobs:
             echo
             echo "Check out failed, so no license was checked; its log says why."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  merge-conflict:
+    name: Merge conflict
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write # read each pull request and set its conflict label
+    steps:
+      - name: Label conflicting pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          EVENT: ${{ github.event_name }}
+          DELETED: ${{ github.event.deleted }}
+          BRANCH: ${{ github.ref_name }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          LABEL: ${{ inputs.conflict-label }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys, time, urllib.parse
+
+          repo, label = os.environ["REPOSITORY"], os.environ["LABEL"]
+          server, event, branch = os.environ["SERVER"], os.environ["EVENT"], os.environ["BRANCH"]
+          # Each pull request checked: number, title, whether it can merge (yes, no, unknown or
+          # closed), GitHub's mergeable_state, and what this run did to its label.
+          rows = []
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def text(value):
+              """Untrusted text as plain words: one line, every Markdown and HTML character escaped."""
+              return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~@&]|:(?=//))", r"\\\1", " ".join(str(value).split()))
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def link(number):
+              return f"[#{number}]({server}/{repo}/pull/{number})"
+
+          def links(numbers):
+              shown = ", ".join(link(n) for n in numbers[:50])
+              return shown + (f", and {len(numbers) - 50} more" if len(numbers) > 50 else "")
+
+          def summary(icon, outcome, lead, facts=()):
+              # Every outcome shows the event and the label, then what each checked pull request showed
+              # and what this run did to its label, so a reader can trust each label.
+              scope = f"a push to {code(branch)}" if event == "push" else f"pull request {link(os.environ['NUMBER'])}"
+              lines = [f"### {icon} Merge conflict: {outcome}", "", lead, "",
+                       f"- **Event:** {scope}", f"- **Label:** {code(label)}", *facts]
+              for words, done in (("Added to", "added"), ("Removed from", "removed")):
+                  changed = [n for n, _, _, _, did in rows if did == done]
+                  if changed:
+                      lines.append(f"- **{words}:** {links(changed)}")
+              unknown = [n for n, _, can, _, _ in rows if can == "unknown"]
+              if unknown:
+                  lines.append(f"- **Mergeability unknown:** {links(unknown)}, so the label is left as it is")
+              if rows:
+                  # The order GitHub listed them in, not the order it worked out their mergeability.
+                  place = {n: i for i, n in enumerate(numbers)}
+                  rows.sort(key=lambda row: place.get(row[0], len(place)))
+                  lines += ["", f"#### Pull requests ({len(rows)})", "",
+                            "| Pull request | Title | Mergeable | Label |", "| --- | --- | --- | --- |"]
+                  lines += [f"| {link(n)} | {text(title[:200])} | {can}{f', {cell(code(state))}' if state else ''} | {did} |"
+                            for n, title, can, state, did in rows[:50]]
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+                      print("\n".join(f"#{n}: mergeable {can}{f' ({state})' if state else ''}; label {did}."
+                                      for n, _, can, state, did in rows))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="replace") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def failed(call, r):
+              """The summary of a gh call that failed, written before the step exits on it."""
+              error = r.stderr.strip() or f"exit code {r.returncode}"
+              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error[:300])}.")
+
+          # Any other fault also ends with a summary, then Python's usual traceback in the log.
+          def crashed(kind, error, trace):
+              summary("❌", "could not finish", f"The step stopped on {code(f'{kind.__name__}: {error}'[:300])}.")
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
+
+          # The job ends here, passing, rather than being skipped, which would list as a skipped check.
+          if os.environ["EVENT"] == "push" and os.environ["DELETED"] == "true":
+              print("The push deleted the branch, so no pull request is left to check.")
+              summary("➖", "branch deleted", f"The push deleted {code(branch)}, so no pull request is left to check.")
+              sys.exit(0)
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  failed(f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}", r)
+                  sys.exit(f"gh api {' '.join(args)} failed: {r.stderr.strip()}")
+              return r
+
+          if os.environ["EVENT"] == "push":
+              if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+                  print("This repository has pull requests turned off, so none can conflict.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so none can conflict.")
+                  sys.exit(0)
+              base = urllib.parse.quote(os.environ["BRANCH"], safe="")
+              numbers = json.loads(gh("--paginate", "--slurp",
+                                      f"repos/{repo}/pulls?state=open&base={base}&per_page=100").stdout)
+              numbers = [p["number"] for page in numbers for p in page]
+          elif os.environ["FROM_FORK"] == "true":
+              print("::notice title=Merge conflict::A pull request from a fork is labeled on the next push to its base, since this run's token is read-only.")
+              summary("➖", "a fork's pull request, left to the next push",
+                      f"{link(os.environ['NUMBER'])} comes from a fork, and this run's token is read-only, so the next push to its base labels it.")
+              sys.exit(0)
+          else:
+              numbers = [int(os.environ["NUMBER"])]
+          # Only a 404 means the label is missing. Any other failure, such as a brief GitHub outage,
+          # ends the step, rather than passing it with no pull request checked.
+          path = f"repos/{repo}/labels/{urllib.parse.quote(label, safe='')}"
+          r = gh(path, check=False)
+          if r.returncode and "(HTTP 404)" not in r.stderr:
+              failed(f"GET {path}", r)
+              sys.exit(f"gh api {path} failed: {r.stderr.strip()}")
+          if r.returncode:
+              print(f"::warning title=Merge conflict::The label '{label}' does not exist here, so none is set.")
+              summary("⚠️", "label missing", f"The label {code(label)} does not exist here, so this run checked no pull request and set no label.",
+                      [f"- **Not checked:** {links(numbers)}"] if numbers else [])
+              sys.exit(0)
+
+          def settled():
+              """Yields each pull request's number with what GitHub reports about it once it knows the
+              mergeability, or with None if it does not in time. GitHub works it out in the
+              background: null means not yet known. Each round asks again about every pull request
+              still unknown, so they wait together, and asking stops after five minutes, well inside
+              the job's timeout."""
+              unknown, deadline = list(numbers), time.monotonic() + 300
+              for wait in (0, 3, 5, 10, 15, 20):
+                  if not unknown or time.monotonic() + wait > deadline:
+                      break
+                  time.sleep(wait)
+                  for number in list(unknown):
+                      if time.monotonic() > deadline:
+                          break
+                      pr = json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)
+                      if pr["mergeable"] is not None or pr["state"] != "open":
+                          unknown.remove(number)
+                          yield number, pr
+              for number in unknown:
+                  yield number, None
+
+          conflicts = 0
+          for number, pr in settled():
+              if pr is None:
+                  print(f"#{number}: mergeability unknown, so its label is left as it is.")
+                  rows.append((number, "", "unknown", "", "left as it is"))
+                  continue
+              if pr["state"] != "open":
+                  print(f"#{number}: closed, so its label is left as it is.")
+                  rows.append((number, pr.get("title") or "", "closed", "", "left as it is"))
+                  continue
+              # GitHub finds a label in any letter case, so one spelled another way is the same one.
+              held = next((l["name"] for l in pr["labels"] if l["name"].casefold() == label.casefold()), None)
+              has = held is not None
+              # mergeable is false when GitHub's test merge cannot merge the branch into its base.
+              conflicting = pr["mergeable"] is False
+              # The table also shows GitHub's mergeable_state, such as dirty, blocked or draft.
+              row = (number, pr.get("title") or "", "yes" if pr["mergeable"] else "no", pr.get("mergeable_state") or "unknown")
+              if conflicting:
+                  conflicts += 1
+              if conflicting and not has:
+                  gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
+                  print(f"#{number}: conflicts with {pr['base']['ref']}; labeled.")
+                  rows.append((*row, "added"))
+              elif has and not conflicting:
+                  # A 404 means the label is gone already, taken off since GitHub reported it.
+                  path = f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(held, safe='')}"
+                  r = gh("-X", "DELETE", path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      failed(f"DELETE {path}", r)
+                      sys.exit(f"gh api -X DELETE {path} failed: {r.stderr.strip()}")
+                  print(f"#{number}: no longer conflicts; label {'already gone' if r.returncode else 'removed'}.")
+                  rows.append((*row, "already gone" if r.returncode else "removed"))
+              else:
+                  rows.append((*row, "kept" if has else "none"))
+
+          unknown = sum(1 for _, _, can, _, _ in rows if can == "unknown")
+          icon = "⚠️" if conflicts or unknown else "✅"
+          if not numbers:
+              summary("➖", "no open pull requests", f"No open pull request targets {code(branch)}, so none can conflict.")
+          elif event == "push":
+              total = f"{len(numbers)} {'pull request' if len(numbers) == 1 else 'pull requests'}"
+              outcome = f"{conflicts} of {total} conflict{'s' if conflicts == 1 else ''}" if conflicts else f"no conflicts in {total}"
+              outcome += f", {unknown} unknown" if unknown else ""
+              summary(icon, outcome, f"Checked the open pull requests into {code(branch)}, since a push to a base can put them in conflict.")
+          else:
+              _, _, can, _, did = rows[0]
+              outcome = {"added": "conflicts, labeled", "kept": "conflicts", "removed": "no longer conflicts, label removed",
+                         "already gone": "no longer conflicts, label already gone", "none": "does not conflict"}.get(did) or (
+                  "closed, label left as it is" if can == "closed" else "mergeability unknown, label left as it is")
+              summary(icon, f"#{numbers[0]} {outcome}", f"Checked {link(numbers[0])} against its base.")
+          PY
