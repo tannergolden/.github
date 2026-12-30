@@ -25,3 +25,11 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
+
+  pull-request-checks:
+    name: pull-request-checks
+    if: github.event.pull_request.state == 'open'
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    uses: ./.github/workflows/pull-request-checks.yml
