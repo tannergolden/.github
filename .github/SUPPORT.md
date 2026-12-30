@@ -34,18 +34,18 @@ If you can't open an issue here (issues are off or open only to collaborators), 
 repository's discussions instead: **General** for a problem or feedback, **Ideas** for a change and
 **Q&A** for a question.
 
-| You have                          | Go to                                                                                                                                     |
-| :-------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| A "how do I" question             | 💬 The **Q&A** category of this repository's discussions                                                                                  |
-| An idea to talk through           | 💡 The discussions' **Ideas** category, before you open a request                                                                         |
-| A bug you can reproduce           | 🐛 **Issues > Bug Report**                                                                                                                |
-| A change you'd like               | ✨ **Issues > Feature Request**                                                                                                           |
-| Feedback on how something works   | 💡 **Issues > Feedback Report**                                                                                                           |
-| A gap or mistake in the docs      | 📚 **Issues > Documentation Report**                                                                                                      |
-| Something slow or heavy           | ⚡ **Issues > Performance Report**                                                                                                        |
-| A barrier to access               | ♿ **Issues > Accessibility Report**, as the accessibility page says                                                                      |
-| A security vulnerability          | 🔐 A private report, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says; never an issue |
-| A problem with someone's behavior | 📣 A private report, as the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) says          |
+| You have                          | Go to                                                                                                                                              |
+| :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A "how do I" question             | 💬 The **Q&A** category of this repository's discussions                                                                                           |
+| An idea to talk through           | 💡 The discussions' **Ideas** category, before you open a request                                                                                  |
+| A bug you can reproduce           | 🐛 **Issues > Bug Report**                                                                                                                         |
+| A change you'd like               | ✨ **Issues > Feature Request**                                                                                                                    |
+| Feedback on how something works   | 💡 **Issues > Feedback Report**                                                                                                                    |
+| A gap or mistake in the docs      | 📚 **Issues > Documentation Report**                                                                                                               |
+| Something slow or heavy           | ⚡ **Issues > Performance Report**                                                                                                                 |
+| A barrier to access               | ♿ **Issues > Accessibility Report**, as the [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md) says |
+| A security vulnerability          | 🔐 A private report, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says; never an issue          |
+| A problem with someone's behavior | 📣 A private report, as the [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) says                   |
 
 If this repository has no discussions, ask in the
 [discussions of the owner's `.github` repository](https://github.com/tannergolden/.github/discussions)
@@ -110,6 +110,8 @@ matters, such as reporting a conduct problem, not for support.
   how to propose and make a change.
 - [Security Policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md): how to
   report a vulnerability privately.
+- [Accessibility](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md): how
+  to report a barrier.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
   how everyone here is expected to behave.
 
