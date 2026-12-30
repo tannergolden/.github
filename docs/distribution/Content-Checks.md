@@ -1,8 +1,8 @@
 <!--
 title: '📝 CONTENT CHECKS'
-description: 'How the Content Checks workflow runs Prose lint on each pull request and push: which files it reads, what each check fails on, what its run summary shows, and how to fix each failure. Read it when the check fails, or before you call the workflow or change it.'
+description: 'How the Content Checks workflow runs Prose lint and License check on each pull request and push: what each job reads and fails on, what its run summary shows, and how to fix each failure. Read it when one of its checks fails, or before you call the workflow or change it.'
 type: reference
-keywords: [prose lint, documentation, plain words, markdownlint, prettier, typos, lychee]
+keywords: [prose lint, license check, markdownlint, prettier, typos, lychee, spdx]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,9 +13,9 @@ keywords: [prose lint, documentation, plain words, markdownlint, prettier, typos
 
 <a name="top"></a>
 
-**Checks the wording, layout, spelling and links of a repository's Markdown.**
+**Checks a repository's Markdown and its license.**
 
-_Plain words in every page, laid out the same way._
+_Plain words, laid out the same way, and the license the owner chose._
 
 </div>
 
@@ -24,12 +24,19 @@ _Plain words in every page, laid out the same way._
 ## 💡 What It Does
 
 The **Content Checks** workflow, [`content-checks.yml`](../../.github/workflows/content-checks.yml),
-holds the job a repository runs on its Markdown, on each pull request and every push to a branch.
-Its one job, **Prose lint**, checks the files against [Document Styling & Formatting][styling]:
-their structure, layout, spelling and links, and the writing rules no linter knows.
+holds the jobs a repository runs on each pull request and push. They share one file because they
+run on the same events, as [Grouping Shared Jobs By Event][grouping] sets out, so the Actions list
+stays short. Each job runs on every pull request and every push to a branch, so none lists as
+skipped, and each keeps its own permissions and inputs.
 
-In this repository, the 🔀 Pull Request and 📤 Push callers call it, and pass no input, so every
-default holds. This page says how the job works, and the standards say why.
+- **Prose lint** checks the Markdown against [Document Styling & Formatting][styling]: its
+  structure, layout, spelling and links, and the writing rules no linter knows.
+- **License check** checks that the repository's license is the one its owner chose, as
+  [The License][license] sets out.
+
+In this repository, the 🔀 Pull Request and 📤 Push callers call it, and pass `none` as
+`expected-license`, since the repository grants no license. This page says how each job works, and
+the standards say why.
 
 ---
 
@@ -113,8 +120,8 @@ Each tool is pinned by hash: markdownlint-cli2's container image by digest, and 
 and lychee downloads by SHA-256. Docker Hub can refuse a pull for a while, so the job pulls the
 image up to three times, 30 seconds apart, before markdownlint runs. The job reads text files,
 fetches their links to other sites only where `check-external-links` is `true`, and changes nothing
-in the repository. It runs the same way on a push, on a promotion, and on a pull request from a fork
-or from Dependabot.
+in the repository. It runs the same way on a push, on a promotion, and on a pull request from a
+fork or from Dependabot.
 
 Its run summary opens with the result, such as `Prose lint: 3 problems in 2 files`. It then counts
 the files by extension, gives the `include` and `exclude` globs, and lists the files in a collapsed
@@ -122,12 +129,41 @@ section. Each check then has a section with its tool's version, the configuratio
 table of what it found. A check shows as off when its input turns it off, and as not run when
 Configuration did not pass. A long list is cut short, and the log holds all of it.
 
+### License Check
+
+License check asks GitHub, through the API, which license it detects: at a pull request's merge
+commit, or at the pushed commit on a push. It compares the answer with `expected-license`:
+
+- **An SPDX identifier, such as `MIT`,** passes when GitHub detects exactly that identifier, case
+  included. It fails when GitHub detects another license, or none. A call to GitHub that fails
+  counts as no license, and the annotation and the summary quote its error. `NOASSERTION` is
+  GitHub's answer for a license file it cannot match, such as an edited MIT text or a license
+  outside its short list. A caller that passes `NOASSERTION` accepts any text GitHub cannot match.
+- **`none`, in any case,** passes when GitHub detects no license and no license file sits at the
+  root: no file whose name starts with `LICENSE`, `LICENCE` or `COPYING`, in any case. The README
+  must also hold the words in `rights-statement`, in any case and over line breaks. The job reads
+  the README it finds first in `.github`, the root, then `docs`, the order GitHub follows to show
+  one. In a folder with more than one, such as a translation, it reads `README.md`, or else the
+  first by name. A blank `rights-statement` fails, since every README would hold it.
+
+It reads the README from the checkout, and checks the repository's own license alone, not a
+dependency's. No configuration file changes it, only `expected-license` and `rights-statement`. It
+changes nothing, and runs the same way on a promotion and on a pull request from a fork or from
+Dependabot.
+
+Its run summary gives the result, such as `License check: MIT`. It then names the license expected,
+what GitHub detects and in which file, the license files at the root, and the commit checked. Where
+`none` is expected, it also names the README it read. The summary is written however the check
+ends, and says so when Check out fails before the check starts.
+
 ---
 
 ## 🎛️ Inputs & Outputs
 
-Every input is optional, and a caller passes one under `with:`. With `markdownlint-config` empty,
-markdownlint reads the repository's own file at the root, and the other tools read theirs as
+Every input is optional unless the table says Required, and a caller passes one under `with:`. The
+one Required, `expected-license`, takes the SPDX identifier of the repository's license, such as
+`MIT` or `Apache-2.0`, or `none` where the repository grants no license. With `markdownlint-config`
+empty, markdownlint reads the repository's own file at the root, and the other tools read theirs as
 [Prose Lint](#prose-lint) sets out.
 
 <!-- generated by tests/doc_blocks.py from content-checks.yml: inputs -->
@@ -144,6 +180,8 @@ markdownlint reads the repository's own file at the root, and the other tools re
 | `forbidden-characters`  | string  | `U+2014`                                                                       | Characters that may not appear anywhere in the checked files, written together: a comma or space between them is forbidden too. In YAML, "\u2014\u2013" forbids the em and en dashes. Empty for none. The default is the em dash (U+2014), which Document Styling forbids.                                                                                                                                                            |
 | `banned-phrases`        | string  | The list in [`content-checks.yml`](../../.github/workflows/content-checks.yml) | Newline-separated words and phrases that may not appear outside code and link targets, matched whole and in any case. Empty turns the check off. The default is Document Styling's Plain Words and Inclusive Words lists. 'Leverage' as a noun, and 'simple', 'easy' and 'quick', need a reader's judgment, so review checks them.                                                                                                    |
 | `allowed-phrases`       | string  | Empty                                                                          | Newline-separated entries to take out of banned-phrases, in any case, so a caller that allows one keeps the rest of the default list without a copy of it. Empty for none.                                                                                                                                                                                                                                                            |
+| `expected-license`      | string  | Required                                                                       | The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or none for a repository that grants no license.                                                                                                                                                                                                                                                                                                   |
+| `rights-statement`      | string  | `all rights reserved`                                                          | With expected-license none, words the README must contain, matched in any case and over line breaks, that tell readers no license is granted. A blank value fails.                                                                                                                                                                                                                                                                    |
 
 <!-- end of generated block -->
 
@@ -157,15 +195,16 @@ It sets no outputs.
 
 ## 🔐 Permissions
 
-The job asks only for what the table below shows. The calling job grants what it asks for, as
-[The Universal Rules][rules] set out. It only reads, so it runs on a pull request from a fork, whose
-token is read-only, as on any other.
+Each job asks only for what the table below shows. The calling job grants what its jobs ask for, as
+[The Universal Rules][rules] set out. Both jobs only read, so they run on a pull request from a
+fork, whose token is read-only, as on any other.
 
 <!-- generated by tests/doc_blocks.py from content-checks.yml: jobs -->
 
-| Job        | ID           | Asks for                                   |
-| :--------- | :----------- | :----------------------------------------- |
-| Prose lint | `prose-lint` | `contents: read`: check out the repository |
+| Job           | ID              | Asks for                                   |
+| :------------ | :-------------- | :----------------------------------------- |
+| Prose lint    | `prose-lint`    | `contents: read`: check out the repository |
+| License check | `license-check` | `contents: read`: check out the repository |
 
 <!-- end of generated block -->
 
@@ -175,7 +214,9 @@ token is read-only, as on any other.
 
 Another repository calls it from its own callers for the same events, at a release's version tag, as
 [Pinning A Release][pinning] sets out. This is the calling job, and its name is the first half of
-each check name, such as `content-checks / Prose lint`.
+each check name, such as `content-checks / Prose lint`. It must pass `expected-license`, which has
+no default, since only the repository can state its license, as [The Universal Rules][rules] set
+out.
 
 <!-- generated by tests/doc_blocks.py from content-checks.yml: calling-job -->
 
@@ -186,6 +227,8 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: tannergolden/.github/.github/workflows/content-checks.yml@<version>
+    with:
+      expected-license: <expected-license>
 ```
 
 In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request. Leave it out of 📤 Push, where it would skip every run.
@@ -224,11 +267,21 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 | `Prose lint: include matches no file` or `No tracked file matches the include globs, so no file was checked.`                     | No tracked file matches any glob in `include`, such as a mistyped one, so the job checked nothing, and passes                                                          | Correct the globs the summary lists, one to a line                                                                                                                                              |
 | `The <input> line '<line>' holds a comma, but each line is one glob. Write one glob a line.`                                      | A line of `include` or `exclude` holds a comma: most likely two globs, read as one that matches no file                                                                | Write one glob a line. A glob that holds a comma on purpose matches as written                                                                                                                  |
 | `Prose lint: no files to check`                                                                                                   | `include` names no glob, or `exclude` leaves out every file it matches, or it matches only symbolic links. The job passes                                              | Check the globs the summary lists, if files should have been checked                                                                                                                            |
-| The check does not start on a pull request                                                                                        | GitHub starts no run for a pull request while it conflicts with its base                                                                                               | Resolve the conflict and push, which starts it                                                                                                                                                  |
+| `GitHub detects no license file; the repository's license is <id>.`                                                               | GitHub detects no license at the commit checked                                                                                                                        | Add the license file at the root, as [The License][license] sets out                                                                                                                            |
+| `The license call failed (<error>), which this check counts as no license; the repository's license is <id>.`                     | The call that asks GitHub for the license failed, such as with a server error, so the check could not tell                                                             | Run the job again; the error in the parentheses says why the call failed                                                                                                                        |
+| `GitHub detects the license as <id>, but the repository's license is <id>.`                                                       | The license file holds another license, or `expected-license` differs from GitHub's identifier, case included                                                          | Correct whichever is wrong: the license file, or the identifier the caller passes                                                                                                               |
+| `GitHub detects the license as <id>, …`, with `NOASSERTION` as the identifier                                                     | GitHub found a license file and could not match its text to a license it knows                                                                                         | Restore the license's standard text, or pass `NOASSERTION` for a license GitHub does not know                                                                                                   |
+| `This repository grants no license, yet it holds <file>.`                                                                         | `expected-license` is `none`, but a license file sits at the root, or GitHub detects one                                                                               | Remove the license file, or pass its SPDX identifier in `expected-license`                                                                                                                      |
+| `The README must say '<words>', so readers know no license is granted.`                                                           | The README in `.github`, the root or `docs` lacks the words in `rights-statement`, or there is none                                                                    | Add the words to the README, as [The License][license] sets out                                                                                                                                 |
+| `rights-statement is blank, so any README would pass. …`                                                                          | The caller passes `rights-statement` with nothing in it but space                                                                                                      | Pass the words the README must say, or leave the input out for `all rights reserved`                                                                                                            |
+| `License check: could not finish`                                                                                                 | Check out failed, or the check stopped before it reached a result                                                                                                      | Read the step's log for the cause                                                                                                                                                               |
+| None of these checks start on a pull request                                                                                      | GitHub starts no run for a pull request while it conflicts with its base                                                                                               | Resolve the conflict and push, which starts them                                                                                                                                                |
 
 [styling]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md
 [plain-words]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md#plain-words
 [inclusive-words]: https://github.com/tannergolden/standards/blob/HEAD/docs/technical/Document-Styling-&-Formatting.md#inclusive-words
+[license]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#the-license
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
 [rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
 [may-change]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#what-a-repository-may-change
 [pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
@@ -237,7 +290,7 @@ In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it
 
 <div align="center">
 
-**Every pull request and push, read for its words and its layout.**
+**Every pull request and push, read for its words and its license.**
 
 [↑ Back to Top](#top)
 

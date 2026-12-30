@@ -1,7 +1,9 @@
 name: Content Checks
 
-# The shared job a caller runs on every pull request and push: Prose lint checks the Markdown.
-# docs/distribution/Content-Checks.md sets out how it works.
+# The shared jobs a caller runs on every pull request and push: Prose lint checks the Markdown, and
+# License check checks the repository's own license. They share one file so the Actions list stays
+# short, and each keeps its own permissions and inputs. docs/distribution/Content-Checks.md sets out
+# how each one works.
 
 on:
   workflow_call:
@@ -156,6 +158,19 @@ on:
         type: string
         required: false
         default: ''
+      expected-license:
+        description: >-
+          The SPDX identifier the repository's license must have, such as MIT or Apache-2.0, or
+          none for a repository that grants no license.
+        type: string
+        required: true
+      rights-statement:
+        description: >-
+          With expected-license none, words the README must contain, matched in any case and over
+          line breaks, that tell readers no license is granted. A blank value fails.
+        type: string
+        required: false
+        default: all rights reserved
 
 permissions: {}
 
@@ -1031,3 +1046,178 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="replace") as out:
               out.write("\n".join(lines) + "\n")
           PY
+
+  license-check:
+    name: License check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the license
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          EXPECTED: ${{ inputs.expected-license }}
+          STATEMENT: ${{ inputs.rights-statement }}
+          REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        run: |
+          set -euo pipefail
+          result=error detected="" where="" error="" readme="" files=()
+          # Every exit writes the summary from what the check found by then: the license expected,
+          # what GitHub detects and where, and the result. A fault in the summary leaves the step's
+          # exit code as the check set it.
+          summarize() {
+            local status=$?
+            set +e
+            RESULT="$result" DETECTED="$detected" WHERE="$where" ERROR="$error" README="$readme" \
+              STATUS="$status" python3 -I - "${files[@]}" <<'PY'
+          import os, re, sys
+
+          expected, statement, ref = os.environ["EXPECTED"], os.environ["STATEMENT"], os.environ["REF"]
+          detected, where, error = os.environ["DETECTED"], os.environ["WHERE"], os.environ["ERROR"]
+          result, readme, files = os.environ["RESULT"], os.environ["README"].removeprefix("./"), sys.argv[1:]
+          server, repo = os.environ["SERVER"], os.environ["REPOSITORY"]
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def listing(values):
+              """Untrusted names as code, cut at 50."""
+              shown = ", ".join(code(v) for v in values[:50])
+              return shown + (f", and {len(values) - 50} more" if len(values) > 50 else "")
+
+          # GitHub's answer: the license and its file, no license file (a 404), or a failed call, which
+          # this check counts as no license.
+          if detected:
+              found = f"{code(detected)} in {code(where)}"
+              detects = f"GitHub detects {code(detected)}"
+          elif "(HTTP 404)" in error:
+              found, detects = "no license file", "GitHub detects no license file"
+          else:
+              failed = code((error or "no message")[:300])
+              found = f"nothing, since the call failed: {failed}"
+              detects = f"The license call failed with {failed}, which this check counts as no license"
+          pull = re.fullmatch(r"refs/pull/(\d+)/merge", ref)
+          if pull:
+              at = f"the merge commit of [#{pull[1]}]({server}/{repo}/pull/{pull[1]})"
+          elif re.fullmatch(r"[0-9a-f]{40,64}", ref):
+              at = f"[`{ref[:7]}`]({server}/{repo}/commit/{ref})"
+          else:
+              at = code(ref)
+          if result == "ok":
+              icon, outcome, lead = "✅", code(detected), f"{detects}, the license this repository must have."
+          elif result == "mismatch":
+              icon, outcome = "❌", f"{code(detected)}, not {code(expected)}"
+              lead = f"{detects}, but the repository's license is {code(expected)}."
+          elif result == "not-detected":
+              icon, outcome, lead = "❌", f"no license, not {code(expected)}", f"{detects}, but the repository's license is {code(expected)}."
+          elif result == "unexpected":
+              icon, outcome = "❌", "a license, where none is granted"
+              held = listing(files) if files else f"a license file GitHub detects as {code(detected)}"
+              lead = f"This repository grants no license, yet it holds {held}."
+          elif result == "no-statement":
+              icon, outcome = "❌", "the README does not say so"
+              lead = (f"The README must say {code(statement)}, so readers know no license is granted, but "
+                      + (f"{code(readme)} does not." if readme else "there is none in .github, the root or docs."))
+          elif result == "none":
+              icon, outcome = "✅", "no license, and the README says so"
+              lead = f"This repository grants no license: it holds no license file, and {code(readme)} says {code(statement)}."
+          else:
+              icon, outcome = "❌", "could not finish"
+              lead = f"The check stopped with exit code {os.environ['STATUS']} before it reached a result; its log says why."
+          none = expected.lower() == "none"
+          lines = [f"### {icon} License check: {outcome}", "", lead, "",
+                   f"- **Expected:** {f'no license, with a README that says {code(statement)}' if none else code(expected)}"]
+          if result != "error":
+              lines += [f"- **GitHub detects:** {found}", f"- **License files at the root:** {listing(files) or 'none'}"]
+          if result in ("no-statement", "none"):
+              lines.append(f"- **README:** {code(readme) if readme else 'none in .github, the root or docs'}")
+          lines.append(f"- **Checked:** {at}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="replace") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
+            exit "$status"
+          }
+          trap summarize EXIT
+          # A 404 means GitHub detects no license file; gh writes its error body to stdout, so the
+          # answer, the identifier and then the file, is kept only when the call succeeds.
+          if answer="$(gh api "repos/${REPOSITORY}/license?ref=${REF}" --jq '.license.spdx_id, .path' 2> "${RUNNER_TEMP}/license-error")"; then
+            detected="${answer%%$'\n'*}"
+            where="${answer#*$'\n'}"
+          fi
+          error="$(cat "${RUNNER_TEMP}/license-error")"
+          mapfile -t files < <(find . -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) -printf '%f\n')
+          if [ "${EXPECTED,,}" = none ]; then
+            if [ "${#files[@]}" -gt 0 ] || [ -n "$detected" ]; then
+              echo "::error title=License check::This repository grants no license, yet it holds ${files[*]:-a license file GitHub detects as ${detected}}."
+              result=unexpected
+              exit 1
+            fi
+            # The words are looked for on one line, in the statement as in the README, since grep
+            # takes each line as a pattern of its own, and an empty one matches everything.
+            read -r -d '' -a words <<< "$STATEMENT" || true
+            STATEMENT="${words[*]}"
+            if [ -z "$STATEMENT" ]; then
+              echo "::error title=License check::rights-statement is blank, so any README would pass. Pass the words the README must say, or leave the input out."
+              exit 1
+            fi
+            # GitHub shows the first README it finds in .github, the root, then docs. In one folder,
+            # README.md comes first, then the others by name, whatever order the disk lists them in.
+            for dir in .github . docs; do
+              found="$(find "$dir" -maxdepth 1 -type f -iname 'README*' 2>/dev/null | LC_ALL=C sort || true)"
+              readme="$(grep -im 1 '/readme\.md$' <<< "$found" || true)"
+              readme="${readme:-${found%%$'\n'*}}"
+              if [ -n "$readme" ]; then break; fi
+            done
+            if [ -z "$readme" ] || ! grep -qiF -- "$STATEMENT" <<< "$(tr -s '[:space:]' ' ' < "$readme")"; then
+              echo "::error title=License check::The README must say '${STATEMENT}', so readers know no license is granted."
+              result=no-statement
+              exit 1
+            fi
+            result=none
+            exit 0
+          fi
+          # A call that failed counts as no license too, so the annotation names its error, as the
+          # summary does: cut at 300 characters, on one line, with % escaped for the runner.
+          if [ -z "$detected" ]; then
+            if [[ "$error" == *"(HTTP 404)"* ]]; then
+              echo "::error title=License check::GitHub detects no license file; the repository's license is ${EXPECTED}."
+            else
+              shown="${error:-no message}"
+              shown="${shown:0:300}"
+              shown="${shown//[$'\r\n']/ }"
+              shown="${shown//'%'/%25}"
+              echo "::error title=License check::The license call failed (${shown}), which this check counts as no license; the repository's license is ${EXPECTED}."
+            fi
+            result=not-detected
+            exit 1
+          fi
+          if [ "$detected" != "$EXPECTED" ]; then
+            echo "::error title=License check::GitHub detects the license as ${detected}, but the repository's license is ${EXPECTED}."
+            result=mismatch
+            exit 1
+          fi
+          result=ok
+
+      # The check writes the summary on every exit, but it never starts when Check out fails.
+      - name: Summarize a check that did not start
+        if: ${{ !cancelled() && steps.check.outcome == 'skipped' }}
+        continue-on-error: true
+        run: |
+          {
+            echo "### ❌ License check: could not finish"
+            echo
+            echo "Check out failed, so no license was checked; its log says why."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -40,3 +40,5 @@ jobs:
     permissions:
       contents: read # check out the repository
     uses: ./.github/workflows/content-checks.yml
+    with:
+      expected-license: none

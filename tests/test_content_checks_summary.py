@@ -1,9 +1,9 @@
-"""Content Checks: the summary Prose Lint writes for each outcome. Its steps run in a scratch
-repository: List the files, the configuration check and the phrase check run for real, markdownlint
-runs through a fake docker and the spelling step through a fake typos, and Prettier and lychee,
-which a runner downloads, are stood in for by what their steps leave, except where a test runs
-lychee's step with stand-ins for its download. Each tool's output is taken from what the pinned
-tool prints."""
+"""Content Checks: the summary each job writes for each outcome. License check runs as the workflow
+runs it, with a fake gh. Prose lint runs its steps in a scratch repository: List the files, the
+configuration check and the phrase check run for real, markdownlint runs through a fake docker
+and the spelling step through a fake typos, and Prettier and lychee, which a runner downloads,
+are stood in for by what their steps leave, except where a test runs lychee's step with stand-ins
+for its download. Each tool's output is taken from what the pinned tool prints."""
 
 import json
 import os
@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, needs_yq, run, step
+from fake_gh import FAKE_SLEEP, HOSTILE, WORKFLOWS, needs_yq, route, run, step
 
 WORKFLOW = "content-checks.yml"
 
@@ -1041,3 +1041,253 @@ class ProseLint(unittest.TestCase):
             summary,
         )
         self.assertIn("- ``x](https:evil.example)|<img src=x>@someone`.md``", summary)
+
+
+LICENSE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
+    "EXPECTED": "MIT",
+    "STATEMENT": "all rights reserved",
+    "REF": "refs/pull/12/merge",
+}
+
+NOT_FOUND = "gh: Not Found (HTTP 404)"
+
+
+@needs_yq
+class LicenseCheck(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(WORKFLOW, "license-check", "Check the license")
+
+    def check(self, answer=None, files=(), error=NOT_FOUND, **env):
+        """Runs the step in a checkout holding these files, with GitHub answering this license
+        identifier and file, or failing with this error."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, body in files:
+            (Path(folder.name) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder.name) / name).write_text(body, encoding="utf-8")
+        if answer is None:
+            found = route(r"/license\?ref=", '{"message":"Not Found"}', status=1, stderr=error)
+        else:
+            spdx_id, path = answer
+            detected = {"key": spdx_id.lower(), "name": spdx_id, "spdx_id": spdx_id}
+            found = route(r"/license\?ref=", {"name": path, "path": path, "license": detected})
+        return run(self.script, {**LICENSE_ENV, **env}, [found], cwd=folder.name)
+
+    def test_the_expected_license_passes_and_says_where_it_is(self):
+        result = self.check(("MIT", "LICENSE"), [("LICENSE", "MIT License\n")])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ License check: `MIT`\n\n"
+            "GitHub detects `MIT`, the license this repository must have.\n\n"
+            "- **Expected:** `MIT`\n"
+            "- **GitHub detects:** `MIT` in `LICENSE`\n"
+            "- **License files at the root:** `LICENSE`\n"
+            "- **Checked:** the merge commit of [#12](https://github.com/owner/repo/pull/12)\n",
+        )
+
+    def test_another_license_fails(self):
+        result = self.check(("Apache-2.0", "LICENSE.md"), [("LICENSE.md", "Apache\n")])
+        self.assertEqual(result.code, 1)
+        self.assertIn("::error title=License check::GitHub detects the license as", result.log)
+        self.assertTrue(
+            result.summary.startswith("### ❌ License check: `Apache-2.0`, not `MIT`\n")
+        )
+        self.assertIn(
+            "GitHub detects `Apache-2.0`, but the repository's license is `MIT`.", result.summary
+        )
+
+    def test_no_license_fails_and_a_failed_call_is_named(self):
+        result = self.check()
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::GitHub detects no license file; the repository's license "
+            "is MIT.\n",
+            result.log,
+        )
+        self.assertTrue(result.summary.startswith("### ❌ License check: no license, not `MIT`\n"))
+        self.assertIn(
+            "GitHub detects no license file, but the repository's license is `MIT`.", result.summary
+        )
+        self.assertIn("- **GitHub detects:** no license file\n", result.summary)
+        result = self.check(error="gh: Server Error (HTTP 502)", REF="c" * 40)
+        self.assertEqual(result.code, 1)
+        # The annotation names the failed call, as the summary does.
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502)), "
+            "which this check counts as no license; the repository's license is MIT.\n",
+            result.log,
+        )
+        self.assertNotIn("GitHub detects no license file", result.log)
+        self.assertIn(
+            "The license call failed with `gh: Server Error (HTTP 502)`, which this check counts "
+            "as no license, but the repository's license is `MIT`.",
+            result.summary,
+        )
+        self.assertIn(
+            f"- **Checked:** [`{'c' * 7}`](https://github.com/owner/repo/commit/{'c' * 40})",
+            result.summary,
+        )
+        # An error over two lines stays on the annotation's one line, its % escaped.
+        result = self.check(error="gh: Server Error (HTTP 502)\n100% down\n")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=License check::The license call failed (gh: Server Error (HTTP 502) "
+            "100%25 down), which this check counts as no license; the repository's license is "
+            "MIT.\n",
+            result.log,
+        )
+
+    def test_no_license_passes_when_the_readme_says_so(self):
+        files = [("README.md", "# Repo\n\nAll rights reserved.\n")]
+        result = self.check(files=files, EXPECTED="none")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ License check: no license, and the README says so\n\n"
+            "This repository grants no license: it holds no license file, and `README.md` says "
+            "`all rights reserved`.\n\n"
+            "- **Expected:** no license, with a README that says `all rights reserved`\n"
+            "- **GitHub detects:** no license file\n"
+            "- **License files at the root:** none\n"
+            "- **README:** `README.md`\n"
+            "- **Checked:** the merge commit of [#12](https://github.com/owner/repo/pull/12)\n",
+        )
+
+    def test_no_license_fails_on_a_license_file_or_a_silent_readme(self):
+        result = self.check(files=[("COPYING", "x\n"), ("README.md", "x\n")], EXPECTED="none")
+        self.assertEqual(result.code, 1)
+        self.assertTrue(
+            result.summary.startswith("### ❌ License check: a license, where none is granted\n")
+        )
+        self.assertIn("This repository grants no license, yet it holds `COPYING`.", result.summary)
+        result = self.check(files=[(".github/README.md", "# Repo\n")], EXPECTED="none")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "The README must say `all rights reserved`, so readers know no license is granted, "
+            "but `.github/README.md` does not.",
+            result.summary,
+        )
+        self.assertIn("- **README:** `.github/README.md`", result.summary)
+        result = self.check(EXPECTED="none")
+        self.assertIn("but there is none in .github, the root or docs.", result.summary)
+
+    def test_the_readme_in_the_github_folder_comes_first(self):
+        # GitHub shows the README in .github before the one at the root, and that before docs.
+        says, silent = "All rights reserved.\n", "# Repo\n"
+        for order in ((".github", ""), ("", "docs")):
+            first, then = (str(Path(folder, "README.md")) for folder in order)
+            with self.subTest(first):
+                result = self.check(files=[(first, says), (then, silent)], EXPECTED="none")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn(f"- **README:** `{first}`\n", result.summary)
+                result = self.check(files=[(first, silent), (then, says)], EXPECTED="none")
+                self.assertEqual(result.code, 1, result.log)
+
+    def test_a_readme_md_comes_before_any_other_readme_beside_it(self):
+        # The disk lists a folder in an order of its own, so each file is written first and last.
+        says, silent = "All rights reserved.\n", "# Repo\n"
+        for name in ("README.md", "readme.md"):
+            for other in ("README.es.md", "README.de.md", "README", "README.rst"):
+                for body, beside, code in ((says, silent, 0), (silent, says, 1)):
+                    files = [(name, body), (other, beside)]
+                    for order in (files, files[::-1]):
+                        with self.subTest(files=order):
+                            result = self.check(files=order, EXPECTED="none")
+                            self.assertEqual(result.code, code, result.log)
+                            self.assertIn(f"- **README:** `{name}`\n", result.summary)
+        files = [("README.rst", silent), ("README.adoc", says)]
+        result = self.check(files=files, EXPECTED="none")
+        self.assertIn("- **README:** `README.adoc`\n", result.summary)
+
+    def test_the_statement_is_matched_whole_whatever_its_line_breaks(self):
+        silent, says = "# Repo\n\nNothing here.\n", "# Repo\n\nAll rights\nreserved.\n"
+        both = "all rights reserved\nno license is granted\n"
+        cases = (
+            ("all rights reserved\n", silent, 1),
+            ("all rights reserved\n", says, 0),
+            ("all rights reserved", says, 0),
+            (both, says, 1),
+            (both, f"{says[:-2]}  \nNo license is granted.\n", 0),
+        )
+        for statement, body, code in cases:
+            with self.subTest(statement=statement, body=body):
+                files = [("README.md", body)]
+                result = self.check(files=files, EXPECTED="none", STATEMENT=statement)
+                self.assertEqual(result.code, code, result.log)
+        # A long README does not end the step early.
+        files = [("README.md", says + "word\n" * 200_000)]
+        self.assertEqual(self.check(files=files, EXPECTED="none").code, 0)
+
+    def test_a_blank_statement_fails_and_is_named(self):
+        files = [("README.md", "All rights reserved.\n")]
+        for statement in ("", " ", "\n \n"):
+            with self.subTest(statement):
+                result = self.check(files=files, EXPECTED="none", STATEMENT=statement)
+                self.assertEqual(result.code, 1, result.log)
+                self.assertIn(
+                    "::error title=License check::rights-statement is blank, so any README would "
+                    "pass.",
+                    result.log,
+                )
+                self.assertTrue(
+                    result.summary.startswith("### ❌ License check: could not finish\n"),
+                    result.summary,
+                )
+        # Where the repository has a license, nothing reads the statement.
+        result = self.check(("MIT", "LICENSE"), [("LICENSE", "MIT License\n")], STATEMENT="")
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_a_step_that_stops_early_still_writes_its_summary(self):
+        result = self.check(RUNNER_TEMP="/nonexistent/runner-temp")
+        self.assertNotEqual(result.code, 0)
+        self.assertTrue(result.summary.startswith("### ❌ License check: could not finish\n"))
+        self.assertIn(
+            "The check stopped with exit code 1 before it reached a result; its log says why.",
+            result.summary,
+        )
+        self.assertIn("No such file or directory", result.log)
+
+    def test_a_check_that_did_not_start_still_writes_the_heading(self):
+        # When Check out fails, the check step, which writes the summary on every exit, never runs.
+        steps = job_steps("license-check")
+        names = [s["name"] for s in steps]
+        self.assertEqual(steps[names.index("Check the license")].get("id"), "check")
+        found = steps[names.index("Summarize a check that did not start")]
+        self.assertEqual(found["if"], "${{ !cancelled() && steps.check.outcome == 'skipped' }}")
+        self.assertIs(found.get("continue-on-error"), True)
+        result = run(found["run"], {})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ License check: could not finish\n\n"
+            "Check out failed, so no license was checked; its log says why.\n",
+        )
+
+    def test_hostile_names_come_out_as_code(self):
+        name = HOSTILE.replace("/", "")
+        result = self.check((HOSTILE, name), [("LICENSE-" + name, "x\n")], EXPECTED="none")
+        shown = "`` x](https://evil.example)|<img src=x>@someone` ``"
+        self.assertIn(
+            "yet it holds `` LICENSE-x](https:evil.example)|<img src=x>@someone` ``.",
+            result.summary,
+        )
+        self.assertIn(f"- **GitHub detects:** {shown} in", result.summary)
+
+
+def pull(number, mergeable=True, state="clean", labels=(), title=None, open_=True):
+    return {
+        "number": number,
+        "title": title or f"Change {number}",
+        "state": "open" if open_ else "closed",
+        "mergeable": mergeable,
+        "mergeable_state": state,
+        "labels": [{"name": name} for name in labels],
+        "base": {"ref": "Development"},
+    }
+
+
+if __name__ == "__main__":
+    unittest.main()
