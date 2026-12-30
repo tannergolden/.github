@@ -1,15 +1,15 @@
 name: ⚙️ Settings
 
 # Brings every repository the account owns in line with the settings standards: Repository
-# Settings. A person starts it, as Every Run Has A Cause allows, and nothing calls it. It reports
-# what differs, and changes it only when the run is told to apply. A run can be limited to the
-# repositories it names. Changing settings takes an administrator token, which GITHUB_TOKEN can
-# never be, so it reads one fine-grained token from the repository-settings environment, which only
-# the default branch may use. This repository's logs are public, so the run names a private
-# repository only by a number, and masks its owner/name. The repositories input names one the same
-# way: the script reads it from the event, which the runner does not print, stops on a private
-# repository's own name, and gives an entry that matches no repository by its place in the list,
-# never its text.
+# Settings and Repository Labels. A person starts it, as Every Run Has A Cause allows, and nothing
+# calls it. It reports what differs, and changes it only when the run is told to apply. A run can be
+# limited to the repositories it names. Changing settings takes an administrator token, which
+# GITHUB_TOKEN can never be, so it reads one fine-grained token from the repository-settings
+# environment, which only the default branch may use. This repository's logs are public, so the run
+# names a private repository only by a number, and masks its owner/name. The repositories input
+# names one the same way: the script reads it from the event, which the runner does not print, stops
+# on a private repository's own name, and gives an entry that matches no repository by its place in
+# the list, never its text.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:

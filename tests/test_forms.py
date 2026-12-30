@@ -1,6 +1,7 @@
 """Issue and discussion forms: every issue form, config.yml, every discussion category form and the
 vulnerability report form hold only the keys and element types GitHub's syntax permits for their
-kind. GitHub reports a form with a key it does not permit as invalid, so it fails here first."""
+kind, and set only labels LABELS holds. GitHub reports a form with a key it does not permit as
+invalid and leaves off a label the repository lacks, so either fails here first."""
 
 import json
 import re
@@ -8,6 +9,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from fake_api import load
 from fake_gh import needs_yq
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +94,12 @@ def form_files():
     return found + [(VULNERABILITY_FORM, VULNERABILITY_SYNTAX)]
 
 
+def labels(form):
+    """The labels a form sets, which it may give as a list or as one comma-delimited string."""
+    value = form.get("labels") or []
+    return [label.strip() for label in value.split(",")] if isinstance(value, str) else value
+
+
 def forms():
     """Each form's path, the syntax its kind takes, and the form, parsed."""
     return [(path, syntax, read(path)) for path, syntax in form_files()]
@@ -173,6 +181,18 @@ class Forms(unittest.TestCase):
                     [i for i in ids if not re.fullmatch(r"[A-Za-z0-9_-]+", str(i))],
                     [],
                     "GitHub reads no other character in an id",
+                )
+
+    def test_every_label_a_form_sets_is_in_labels(self):
+        """GitHub leaves off a label the repository lacks, and the settings workflow creates only
+        the labels in LABELS."""
+        known = {name for name, _, _ in load().LABELS}
+        for path, _, form in forms():
+            with self.subTest(form=path.name):
+                self.assertEqual(
+                    [label for label in labels(form) if label not in known],
+                    [],
+                    "add the label to LABELS first, as Repository Labels sets",
                 )
 
 

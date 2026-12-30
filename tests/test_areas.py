@@ -4,7 +4,17 @@ repository's errors leave out of the public log."""
 import unittest
 from unittest import mock
 
-from fake_api import MERGE_OPTIONS, OWNER, Fake, area, load, repo
+from fake_api import (
+    MERGE_OPTIONS,
+    OWNER,
+    SHARED_LABELS,
+    Fake,
+    area,
+    base_routes,
+    in_line_labels,
+    load,
+    repo,
+)
 
 
 class Applying(unittest.TestCase):
@@ -69,13 +79,15 @@ class Applying(unittest.TestCase):
         ):
             self.assertEqual(m.message(data), said)
 
-    def test_an_area_that_fails_is_an_error_and_never_stops_the_run(self):
+    def test_one_area_failing_leaves_the_others_running(self):
         m = load()
-        run = m.Repository(Fake(), repo(), "x")
+        fake = Fake({"labels": (200, in_line_labels()[1:])})
+        run = m.Repository(fake, repo(), "x")
         with mock.patch.object(run, "merging", side_effect=KeyError("boom")):
             run.merging.__name__ = "merging"
             run.run()
         self.assertEqual(run.errors, ["merging: 'boom'"])
+        self.assertEqual(run.changes, ["Would create label 'priority: critical'"])
 
 
 class Merging(unittest.TestCase):
@@ -178,6 +190,164 @@ class Merging(unittest.TestCase):
         )
 
 
+def light_theme_contrast(color):
+    """The contrast of a label's name with its color in GitHub's light theme, which writes the name
+    in white on a color whose perceived lightness is under 0.453 and in black on any other, as
+    Primer's IssueLabelToken does, with luminance and contrast as WCAG defines them."""
+    r, g, b = (int(color[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b))
+    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lightness < 0.453:
+        return 1.05 / (luminance + 0.05)
+    return (luminance + 0.05) / 0.05
+
+
+class Labels(unittest.TestCase):
+    def test_the_labels_are_the_shared_labels_in_full_and_in_order(self):
+        # Written out in fake_api, so a label dropped from the set or added to it fails here, as a
+        # change to one fails each test of a repository in line, before an owner's run applies it
+        # everywhere.
+        self.assertEqual(load().LABELS, SHARED_LABELS)
+
+    def test_labels_in_line_change_nothing_whatever_the_color_case(self):
+        m = load()
+        labels = in_line_labels()
+        for label in labels:
+            label["color"] = label["color"].upper()
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        self.assertEqual(area(m, Fake(routes), repo(), "labels").changes, [])
+
+    def test_a_missing_label_is_created_and_a_different_one_updated(self):
+        # Each with its entry's name, color and description.
+        m = load(apply=True)
+        labels = in_line_labels()
+        missing = labels.pop(0)
+        wrong = labels[0]
+        entry = dict(wrong)
+        wrong.update(name=wrong["name"].upper(), color="000000")
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "labels")
+        self.assertEqual(
+            run.changes,
+            [
+                f"Did create label '{missing['name']}'",
+                f"Did update label '{wrong['name'].lower()}'",
+            ],
+        )
+        quoted = wrong["name"].replace(" ", "%20").replace(":", "%3A")
+        self.assertEqual(
+            fake.writes(),
+            [("POST", f"repos/{OWNER}/x/labels"), ("PATCH", f"repos/{OWNER}/x/labels/{quoted}")],
+        )
+        self.assertEqual(
+            [body for method, _, body in fake.calls if method != "GET"],
+            [
+                missing,
+                {
+                    "new_name": entry["name"],
+                    "color": entry["color"],
+                    "description": entry["description"],
+                },
+            ],
+        )
+
+    def test_a_dry_run_says_what_it_would_create_and_update_and_writes_nothing(self):
+        m = load()
+        labels = in_line_labels()
+        missing = labels.pop(0)
+        labels[0]["color"] = "000000"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "labels")
+        self.assertEqual(
+            run.changes,
+            [
+                f"Would create label '{missing['name']}'",
+                f"Would update label '{labels[0]['name']}'",
+            ],
+        )
+        self.assertEqual(fake.writes(), [])
+
+    def test_a_label_whose_name_differs_only_in_case_is_renamed_not_created(self):
+        # The run matches it to its entry in any case, and its name's case alone is a difference
+        # it sets right.
+        m = load(apply=True)
+        labels = in_line_labels()
+        critical = next(label for label in labels if label["name"] == "priority: critical")
+        critical["name"] = "Priority: Critical"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "labels")
+        self.assertEqual(run.changes, ["Did update label 'priority: critical'"])
+        self.assertEqual(
+            fake.writes(), [("PATCH", f"repos/{OWNER}/x/labels/Priority%3A%20Critical")]
+        )
+        patch = next(body for method, _, body in fake.calls if method == "PATCH")
+        self.assertEqual(patch["new_name"], "priority: critical")
+
+    def test_a_label_outside_the_shared_set_stays(self):
+        # A label the repository added for itself. The run creates and updates the shared labels,
+        # and never deletes one.
+        m = load(apply=True)
+        own = {
+            "name": "github_actions",
+            "color": "000000",
+            "description": "Pull requests that update GitHub Actions code",
+        }
+        routes = base_routes()
+        routes["labels"] = (200, in_line_labels() + [own])
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "labels")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(run.errors, [])
+        self.assertEqual(fake.writes(), [])
+
+    def test_unreadable_labels_are_an_error(self):
+        m = load()
+        routes = base_routes()
+        routes["labels"] = (403, {"message": "Forbidden"})
+        run = area(m, Fake(routes), repo(), "labels")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(
+            run.errors, ["could not read the labels: listing failed with 403: Forbidden"]
+        )
+
+    def test_github_s_question_label_is_described_by_what_adding_it_does(self):
+        # GitHub's own text asks for more information, which would lead a triager to add the label
+        # to an issue that lacks details, yet the label sends an issue to Q&A and closes it.
+        m = load(apply=True)
+        labels = in_line_labels()
+        question = next(label for label in labels if label["name"] == "question")
+        question["description"] = "Further information is requested"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "labels")
+        self.assertEqual(run.changes, ["Did update label 'question'"])
+        patch = next(body for method, _, body in fake.calls if method == "PATCH")
+        self.assertIn("points to Q&A and closes", patch["description"])
+
+    def test_github_s_accessibility_pink_is_darkened_until_its_name_reads_at_4_5_to_1(self):
+        # On GitHub's own pink, the label's white name reads at 3.43:1, under the 4.5:1 that text
+        # needs.
+        self.assertLess(light_theme_contrast("f143ab"), 4.5)
+        m = load()
+        labels = in_line_labels()
+        accessibility = next(label for label in labels if label["name"] == "accessibility")
+        self.assertGreaterEqual(light_theme_contrast(accessibility["color"]), 4.5)
+        accessibility["color"] = "f143ab"
+        routes = base_routes()
+        routes["labels"] = (200, labels)
+        run = area(m, Fake(routes), repo(), "labels")
+        self.assertEqual(run.changes, ["Would update label 'accessibility'"])
+
+
 class PrivateNames(unittest.TestCase):
     """A run's errors reach its public summary and its log, so a private repository's never hold its
     name."""
@@ -236,7 +406,8 @@ class PrivateNames(unittest.TestCase):
 
         run.api.call = drop
         run.run()
-        self.assertEqual(run.errors, ["merging: Patch an address on GitHub: unexpected EOF"])
+        lost = "Patch an address on GitHub: unexpected EOF"
+        self.assertEqual(run.errors, [f"merging: {lost}", f"could not read the labels: {lost}"])
 
     def test_only_its_name_as_a_whole_word_is_replaced(self):
         run = self.private("Hollow-Quince is not hollow-quinces or hollow-quince2")

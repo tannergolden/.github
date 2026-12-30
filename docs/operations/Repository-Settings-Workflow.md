@@ -2,7 +2,7 @@
 title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
 description: 'How the Settings workflow brings every repository the account owns in line with the settings standards: the token it reads, how to start it, what a run reads, reports and changes, and what to do when one fails. Read it before you run the workflow or change its script.'
 type: guide
-keywords: [repository settings, merge settings, workflow_dispatch, fine-grained token, dry run]
+keywords: [repository settings, merge settings, labels, workflow_dispatch, fine-grained token, dry run]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,7 +13,7 @@ keywords: [repository settings, merge settings, workflow_dispatch, fine-grained 
 
 <a name="top"></a>
 
-**How one run brings the settings of every repository in line.**
+**How one run brings the settings and labels of every repository in line.**
 
 _Read what would change, then apply it._
 
@@ -26,9 +26,9 @@ _Read what would change, then apply it._
 The **⚙️ Settings** workflow,
 [`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
 [`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
-the account owns. [Repository Settings][repository-settings] sets every value it applies, and the
-reason for each. A change to one takes effect only once the same value changes in that script and is
-merged here.
+the account owns. [Repository Settings][repository-settings] and
+[Repository Labels][repository-labels] set every value it applies, and the reason for each. A change
+to one takes effect only once the same value changes in that script and is merged here.
 
 A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
 no other repository holds a caller for it. A run reports what differs, and changes it only when its
@@ -50,6 +50,7 @@ branch may use.
 | Repository access | All repositories, so a repository created later needs no other token      |
 | Administration    | Read and write: the merge settings                                        |
 | Contents          | Read and write: GitHub returns a repository's merge settings only with it |
+| Issues            | Read and write: the labels                                                |
 | Metadata          | Read-only, which GitHub adds to every token                               |
 
 To set the token up, or to replace one that has expired:
@@ -99,8 +100,9 @@ The labels follow the order the private repositories were created in, the oldest
 archived ones and forks counted. So a number moves when an older one is deleted or changes
 visibility: take the label from a report made just before.
 
-- **Run it when you create a repository**, and again whenever
-  [Repository Settings][repository-settings] changes, and the script with it.
+- **Run it when you create a repository**, before its first issue or pull request. A form or a
+  workflow adds only a label the repository already has. Run it again whenever one of the standards
+  above changes, and the script with it.
 - **An apply puts back every value the standards set.** To keep another value, change the standard
   and the script with it.
 - **One run at a time.** A run started while another is going waits for it, and a later start
@@ -113,9 +115,19 @@ visibility: take the label from a report made just before.
 A run covers every repository the account owns, in name order. It skips each archived repository
 and each fork, as [Repository Settings][repository-settings] sets out, and says why in the summary.
 
-In each repository it reads the merge settings and the two default messages, and compares them with
-[Repository Settings][repository-settings]. A repository that fails is reported, and never stops the
-others.
+Within each repository, it works through the areas below in order. An area that fails is reported
+and the rest still run, and a repository that fails never stops the others.
+
+| Area    | What the run reads                                  | Values from                                |
+| :------ | :-------------------------------------------------- | :----------------------------------------- |
+| Merging | The merge settings and the two default messages     | [Repository Settings][repository-settings] |
+| Labels  | Its labels, matched by name whatever their capitals | [Repository Labels][repository-labels]     |
+
+### Labels
+
+The `LABELS` list in the script holds the shared labels, each with a name, a color and a
+description. The run creates each one a repository lacks, and updates one that differs. It never
+deletes a label, so any label of the repository's own stays.
 
 ---
 
@@ -158,11 +170,13 @@ This repository's run logs are public, so the summary and the log name a private
 | A repository is missing from the summary                                     | The token does not reach it                                           | Give the token access to all repositories                                            |
 | `❌ could not read it (…)`                                                   | GitHub answered that repository's read with an error, or not at all   | A 403 or 404 points at the token; for any other reason, run it again                 |
 | `❌ <change>: <code> <message>`                                              | GitHub refused that change                                            | For a 403 or 404, give the access [The Token](#-the-token) lists. A 422 says why     |
+| `❌ could not read the labels: …`                                            | GitHub answered that read with an error                               | A 403 or 404 points at the token; for any other code, run it again                   |
 | `The repositories input names …, which no repository of the account matches` | The entry at that place in **Repositories** matches no repository     | Check the name, and name a private repository by its `private repository` label      |
 | `The repositories input names private repository … by name, …`               | **Repositories** names a private repository by its own name           | Write the label the error gives, such as `private repository 2`, in its place        |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`      | The token may lack Contents: write                                    | Give the token Contents: read and write                                              |
 
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
+[repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
 [every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
 
