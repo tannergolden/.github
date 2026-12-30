@@ -1,6 +1,6 @@
-"""Pull Request Checks: the summary the Sign-off job writes, run as the workflow runs the step with
-a fake gh: the outcome, what was checked, each problem where it is, the cut of a long list, and
-outside text escaped."""
+"""Pull Request Checks: the summary each job writes, Sign-off and Conventional commits, run as the
+workflow runs each step with a fake gh: the outcome, what was checked, each problem where it is, the
+cut of a long list, and outside text escaped."""
 
 import re
 import unittest
@@ -507,6 +507,422 @@ class SignOff(unittest.TestCase):
             "`[review](https://evil.example) # Forged heading` follows it |\n",
             result.summary,
         )
+        self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
+        assert_escaped(self, result.summary)
+
+
+LINT_ENV = {
+    "REPOSITORY": "owner/repo",
+    "NUMBER": "12",
+    "COMMITS": "1",
+    "HEAD_REF": "fix/auth",
+    "HEAD_REPOSITORY": "owner/repo",
+    "BASE_REF": "Development",
+    "BASE_SHA": BASE_SHA,
+    "TITLE": "fix(auth): 🐛 accept early tokens",
+    "BODY": "Accepts tokens issued a moment early.",
+    "PR_AUTHOR": "ada",
+    "TYPES": "feat, fix",
+    "REQUIRE_SCOPE": "true",
+    "REQUIRE_EMOJI": "true",
+    "EMOJI_EXEMPT": "dependabot[bot]",
+    "MAX_LENGTH": "72",
+    "MAX_PR_LENGTH": "65",
+    "REQUIRE_BODY": "true",
+    "EXEMPT": "",
+    "LONG_LIVED": LONG_LIVED,
+    "GITHUB_SERVER_URL": SERVER,
+}
+
+RULES = (
+    "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
+    "`dependabot[bot]` on their own pull requests; body required; "
+    "titles at most 72 characters, a pull request's at most 65; commits by "
+    "`dependabot[bot]` on their own pull requests may start with a capital and run longer\n"
+)
+
+
+def commit(n, title="fix(auth): 🐛 accept early tokens", body="Why it changes.", login="ada"):
+    """Commit N as the API lists it for the Conventional commits step."""
+    return listed_commit(n, f"{title}\n\n{body}".rstrip(), login=login)
+
+
+@needs_yq
+class ConventionalCommits(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(
+            WORKFLOW, "conventional-commits", "Check the title, description and commits"
+        )
+
+    def check(self, commits=(), status=0, stderr="", routes=(), **env):
+        found = [route(COMMITS, listed(*commits), status=status, stderr=stderr), *routes]
+        return run(self.script, {**LINT_ENV, **env}, found)
+
+    def test_the_exempt_logins_come_from_conventional_commits_exempt_authors(self):
+        _, env = step(WORKFLOW, "conventional-commits", "Check the title, description and commits")
+        self.assertEqual(env["EXEMPT"], "${{ inputs.conventional-commits-exempt-authors }}")
+
+    def test_a_clean_pull_request_passes_and_lists_the_commits_checked(self):
+        result = self.check([commit(1)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ Conventional commits: title, description and 1 commit pass\n\n"
+            f"Checked the title, description and commits of {PULL} against Conventional "
+            "Commits, as the account's standard narrows it.\n\n"
+            f"- **Pull request:** {PULL}, from `fix/auth` into `Development`\n"
+            "- **Title:** passes\n"
+            "- **Description:** passes\n"
+            "- **Commits checked:** 1 of 1\n" + RULES + "- **Exempt accounts:** none\n\n"
+            "<details><summary>1 commit checked</summary>\n\n"
+            f"- {link(1)} fix\\(auth\\): 🐛 accept early tokens\n\n"
+            "</details>\n",
+        )
+
+    def test_each_problem_names_where_it_is(self):
+        commits = [
+            commit(1, "fix(auth): 🐛 drop old tokens", ""),
+            commit(2, login="ci-bot"),
+        ]
+        result = self.check(commits, TITLE="fix: 🐛 Accept early tokens", BODY="", EXEMPT="ci-bot")
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 4 problems\n"))
+        self.assertIn(
+            "- **Title:** 2 problems\n"
+            "- **Description:** 1 problem\n"
+            "- **Commits checked:** 1 of 2; left out: 1 by exempt accounts\n",
+            result.summary,
+        )
+        self.assertIn(
+            "- **Exempt accounts:** `ci-bot`: their commits are left out and their pull request "
+            "titles have no length limit\n",
+            result.summary,
+        )
+        self.assertIn(
+            "| Where | Problem |\n"
+            "| --- | --- |\n"
+            "| Title | has no scope |\n"
+            "| Title | subject starts with a capital |\n"
+            "| Description | the description is empty, and it is the record the squash commit "
+            "links to |\n"
+            f"| {link(1)} | has no body saying why |\n",
+            result.summary,
+        )
+        self.assertIn("<details><summary>1 commit checked</summary>", result.summary)
+        self.assertIn(
+            "::error title=Conventional commits::Pull request: title has no scope\n"
+            "::error title=Conventional commits::Pull request: title subject starts with a "
+            "capital\n",
+            result.log,
+        )
+
+    def test_a_longer_number_leaves_the_title_less_room(self):
+        # The squash merge adds ' (#<number>)' to the title, and the commit it makes holds at most
+        # 72 characters: up to pull request 999 that leaves the 65 the input sets, and from 1000,
+        # one fewer.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock"
+        self.assertEqual(len(title), 65)
+        for number, room in (("999", 65), ("1000", 64)):
+            with self.subTest(number=number):
+                commits = route(rf"pulls/{number}/commits", listed(commit(1)))
+                result = run(self.script, {**LINT_ENV, "NUMBER": number, "TITLE": title}, [commits])
+                self.assertEqual(result.code, 0 if room == 65 else 1, result.log)
+                self.assertIn(
+                    f"titles at most 72 characters, a pull request's at most {room};",
+                    result.summary,
+                )
+        self.assertIn("| Title | is 65 characters; the most is 64 |\n", result.summary)
+        self.assertIn(
+            "::error title=Conventional commits::Pull request: title is 65 characters; the most "
+            "is 64\n",
+            result.log,
+        )
+
+    def test_a_commit_title_may_be_longer_than_a_pull_request_s(self):
+        # A commit's title is held to max-title-length alone, since no squash merge adds a number.
+        title = "fix(auth): 🐛 accept tokens issued a moment early by a quick clock "
+        for length, code in ((70, 0), (72, 0), (73, 1)):
+            with self.subTest(length=length):
+                result = self.check([commit(1, title.ljust(length, "x"))])
+                self.assertEqual(result.code, code, result.log)
+
+    def test_a_tool_s_commit_may_start_with_a_capital_and_run_long(self):
+        # Dependabot picks the case and the length itself, and a person can edit only its pull
+        # request's title, which keeps every rule.
+        long = "build(deps): Bump tannergolden/.github/.github/workflows/baseline-checks.yml"
+        self.assertEqual(len(long), 76)
+        env = {"TYPES": "build", "PR_AUTHOR": "dependabot[bot]"}
+        good = "build(deps): 📦 bump the workflows group"
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=good, **env)
+        self.assertEqual(result.code, 0, result.log)
+        # Its other rules hold, and a person's commit keeps them all. So does one that claims to be
+        # the tool's, with its email address as the author, on a person's pull request.
+        result = self.check([commit(1, f"{long}.", login="dependabot[bot]")], TITLE=good, **env)
+        self.assertIn(f"| {link(1)} | title subject ends with a full stop |\n", result.summary)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 1 problem\n"))
+        for login, opened_by in (("ada", "dependabot[bot]"), ("dependabot[bot]", "ada")):
+            with self.subTest(login=login, opened_by=opened_by):
+                listed = commit(1, long, login=login)
+                result = self.check([listed], TITLE=good, **{**env, "PR_AUTHOR": opened_by})
+                self.assertEqual(result.code, 1)
+                for problem in (
+                    "is 76 characters; the most is 72",
+                    "has no emoji between the colon and the subject",
+                    "subject starts with a capital",
+                ):
+                    self.assertIn(f"| {link(1)} | title {problem} |\n", result.summary)
+        title = "build(deps): 📦 Bump the workflows group ".ljust(66, "x")
+        result = self.check([commit(1, long, login="dependabot[bot]")], TITLE=title, **env)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "| Title | is 66 characters; the most is 65 |\n"
+            "| Title | subject starts with a capital |\n",
+            result.summary,
+        )
+
+    def test_an_exempt_account_s_title_has_no_length_limit(self):
+        title = "fix(auth): 🐛 accept early tokens ".ljust(85, "x")
+        result = self.check([commit(1)], TITLE=title, PR_AUTHOR="ci-bot", EXEMPT="ci-bot")
+        self.assertEqual(result.code, 0, result.log)
+        result = self.check([commit(1)], TITLE=title, EXEMPT="ci-bot")
+        self.assertEqual(result.code, 1)
+        self.assertIn("| Title | is 85 characters; the most is 65 |\n", result.summary)
+
+    def test_a_promotion_checks_only_its_title_and_description(self):
+        result = self.check(HEAD_REF="Development", TITLE="chore(promotion): 🚀 promote")
+        self.assertEqual((result.code, result.calls), (1, []))
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 1 problem\n\n"))
+        self.assertIn(
+            f"`Development` is a long-lived branch, so {PULL} is a promotion: its commits were "
+            "checked when they merged, and only its title and description were checked here.",
+            result.summary,
+        )
+        self.assertIn("| Title | type 'chore' is not one of: feat, fix |", result.summary)
+        result = self.check(HEAD_REF="Development")
+        self.assertEqual((result.code, result.calls), (0, []))
+        self.assertTrue(
+            result.summary.startswith("### ✅ Conventional commits: title and description pass\n")
+        )
+        self.assertIn(
+            "- **Commits checked:** none: a promotion's commits were checked when they merged\n",
+            result.summary,
+        )
+        self.assertNotIn("<details>", result.summary)
+
+    def test_a_long_lived_list_written_over_lines_names_each_promotion(self):
+        # A YAML block scalar gives the list its line breaks, and one at its end.
+        written = "Experimental, Development,\nPreview, Release\n"
+        for head in ("Experimental", "Preview", "Release"):
+            with self.subTest(head):
+                result = self.check(HEAD_REF=head, LONG_LIVED=written)
+                self.assertEqual((result.code, result.calls), (0, []))
+                self.assertIn(
+                    "- **Commits checked:** none: a promotion's commits were checked when they "
+                    "merged\n",
+                    result.summary,
+                )
+
+    def test_a_branch_that_joins_two_long_lived_names_is_no_promotion(self):
+        # Git allows a comma in a branch's name, and one splits the list of long-lived branches.
+        result = self.check([commit(1, body="")], HEAD_REF="Development,Preview")
+        self.assertEqual(result.code, 1)
+        self.assertIn(f"| {link(1)} | has no body saying why |\n", result.summary)
+
+    def test_too_many_commits_or_a_failed_listing_checks_nothing_and_says_why(self):
+        result = self.check(COMMITS="300")
+        self.assertEqual((result.code, result.calls), (1, []))
+        self.assertIn(
+            "::error title=Conventional commits::This pull request has 300 commits", result.log
+        )
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Conventional commits: 300 commits, more than can be checked\n\n"
+                f"{PULL} has 300 commits, and the API lists at most 250 of a pull request's "
+                "commits, so none was checked, and neither were its title and description."
+            )
+        )
+        result = self.check(status=1, stderr="gh: Bad credentials (HTTP 401)")
+        self.assertEqual(result.code, 1)
+        self.assertIn("gh: Bad credentials (HTTP 401)", result.log)
+        self.assertFalse(result.called("GET", "/compare/"))
+        # Only a 5xx is tried again.
+        self.assertEqual((len(result.calls), result.waits), (1, []))
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Conventional commits: could not finish\n\n"
+                f"Listing the commits of {PULL} failed, so nothing was checked, its title and "
+                "description included: `gh: Bad credentials (HTTP 401)`\n"
+            )
+        )
+
+    def test_a_listing_error_in_the_log_cannot_run_a_workflow_command(self):
+        tokens = []
+        for _ in range(2):
+            result = self.check(status=1, stderr=GH_FORGED)
+            self.assertEqual(result.code, 1)
+            self.assertIn("y ##[warning]Forged (HTTP 502)", result.log)
+            tokens.append(only_stopped(self, result.log))
+        self.assertNotEqual(*tokens)
+
+    def test_a_brief_outage_is_tried_again(self):
+        outage = route(COMMITS, status=1, stderr=OUTAGE, times=1)
+        result = run(self.script, LINT_ENV, [outage, route(COMMITS, listed(commit(1)))])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(result.waits, ["10"])
+        self.assertEqual(sum(COMMITS in " ".join(call) for call in result.calls), 2)
+        self.assertNotIn(OUTAGE, result.log)
+        self.assertTrue(result.summary.startswith("### ✅ Conventional commits: "))
+
+    def test_an_outage_that_lasts_fails_after_three_tries(self):
+        result = self.check(status=1, stderr=OUTAGE)
+        self.assertEqual(result.code, 1)
+        self.assertEqual((len(result.calls), result.waits), (3, ["10", "30"]))
+        self.assertEqual(result.log.count(OUTAGE), 1)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: could not finish"))
+
+    def test_a_commit_already_on_another_long_lived_branch_is_left_out(self):
+        # Commit 1 reached Experimental first, so it was checked when it merged there.
+        compared = route(
+            rf"/compare/{BASE_SHA}\.\.\.Experimental\?",
+            {"commits": [{"sha": sha(1)}, {"sha": sha(9)}]},
+        )
+        commits = [commit(1, body=""), commit(2)]
+        result = self.check(commits, routes=[compared], COMMITS="2")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Conventional commits: title, description and 1 commit pass\n\n"
+                f"Checked the title, description and commits of {PULL} against Conventional "
+                "Commits, as the account's standard narrows it. A commit already on another "
+                "long-lived branch was checked when it merged there, so it is left out.\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "- **Commits checked:** 1 of 2; left out: 1 already on another long-lived branch\n",
+            result.summary,
+        )
+        self.assertIn(
+            f"<details><summary>1 commit checked</summary>\n\n- {link(2)} ", result.summary
+        )
+        self.assertNotIn(sha(1)[:7], result.summary)
+        self.assertIn("checked when they merged there: 1", result.log)
+
+    def test_a_branch_that_cannot_be_compared_is_a_warning(self):
+        # Its commits are checked too, so the check can still pass, and the summary names the
+        # branch as the annotation does.
+        name = "x](https://evil.example)|<img>@someone`"
+        failed = route(r"/compare/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.check([commit(1)], routes=[failed], LONG_LIVED=f"Development, {name}")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Conventional commits: title, description and 1 commit pass, 1 branch "
+                "not compared\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "#### Warnings (1)\n\n- Could not compare the base with "
+            "`` x](https://evil.example)|<img>@someone` ``, so the commits this pull request "
+            "carries from it were checked too.\n",
+            result.summary,
+        )
+        assert_escaped(self, result.summary)
+        self.assertIn(
+            f"::warning title=Conventional commits::Could not compare the base with {name},",
+            result.log,
+        )
+        result = self.check([commit(1, body="")], routes=[failed])
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 1 problem\n"))
+        self.assertIn("#### Warnings (3)\n", result.summary)
+
+    def test_long_lists_stop_at_50_and_the_log_has_every_one(self):
+        commits = [commit(n, f"fix(auth): 🐛 change {n}", "") for n in range(1, 56)]
+        result = self.check(commits, COMMITS="55")
+        self.assertEqual(result.code, 1)
+        self.assertIn("#### Problems (55)\n", result.summary)
+        self.assertEqual(result.summary.count("| has no body saying why |"), 50)
+        self.assertIn("<details><summary>55 commits checked</summary>", result.summary)
+        self.assertIn("change 50\n", result.summary)
+        self.assertNotIn("change 51", result.summary)
+        self.assertEqual(result.summary.count("…and 5 more, listed in the log."), 2)
+        self.assertEqual(result.log.count("::error title=Conventional commits::"), 55)
+        self.assertIn(f"{sha(55)[:7]} fix(auth): 🐛 change 55", result.log)
+
+    def test_a_title_listed_in_the_log_cannot_run_a_workflow_command(self):
+        # The runner reads a CR as the start of a new line, which could pass for a workflow
+        # command, and runs a ##[ command anywhere in a line: each title the log lists stays on
+        # one line, and commands stay stopped while the list prints.
+        forged = [
+            "fix(auth): 🐛 x\r::warning title=Forged::Injected",
+            "fix(auth): 🐛 x\x1b[31m ##[warning]Forged",
+        ]
+        commits = [commit(n) for n in range(1, 51)] + [commit(51, forged[0]), commit(52, forged[1])]
+        tokens = []
+        for _ in range(2):
+            result = self.check(commits, COMMITS="52", HEAD_REPOSITORY="someone/fork")
+            self.assertEqual(result.code, 0, result.log)
+            self.assertIn(
+                f"{sha(51)[:7]} fix(auth): 🐛 x ::warning title=Forged::Injected\n", result.log
+            )
+            # A control character that is no whitespace shows as its code, so none can color or
+            # hide part of the log.
+            self.assertIn(f"{sha(52)[:7]} fix(auth): 🐛 x\\x1b[31m ##[warning]Forged\n", result.log)
+            tokens.append(only_stopped(self, result.log))
+        # A new token each run, so no title can name the one that resumes commands.
+        self.assertNotEqual(*tokens)
+
+    def test_outside_text_is_escaped(self):
+        scope = "x]|<img src=x>@someone`"
+        commits = [
+            commit(1, f"fix(auth): 🐛 add {HOSTILE}"),
+            commit(2, f"fix({scope}): 🐛 add it"),
+        ]
+        env = {"HEAD_REF": HOSTILE, "BASE_REF": HOSTILE, "TITLE": HOSTILE, "COMMITS": "2"}
+        result = self.check(commits, **env)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"- **Pull request:** {PULL}, from {AS_CODE} into {AS_CODE}\n", result.summary
+        )
+        self.assertIn(
+            f"| {link(2)} | title scope 'x\\]\\|\\<img src=x\\>\\@someone\\`' is not a "
+            "kebab\\-case noun |",
+            result.summary,
+        )
+        self.assertIn(
+            f"- {link(1)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
+            "src=x\\>\\@someone\\`\n",
+            result.summary,
+        )
+        assert_escaped(self, result.summary)
+
+    def test_a_tag_mention_link_or_heading_in_a_title_is_escaped(self):
+        # A scope is quoted in its problem, and a title shows in the commits checked: a tag, a
+        # mention, a cell's end, a link or a line break in either is escaped.
+        scope = "<img src=https://evil.example/p.png> @someone|x`"
+        commits = [
+            commit(1, f"fix(auth): 🐛 add {FORGED}", f"Why.\n\nSigned-off-by: Ada <{FORGED}>"),
+            commit(2, f"fix(auth): 🐛 add {HOSTILE}"),
+        ]
+        env = {"TITLE": f"fix({scope}): 🐛 add a flag", "COMMITS": "2", "HEAD_REF": HOSTILE}
+        result = self.check(commits, **env)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "| Title | scope '\\<img src=https\\://evil\\.example/p\\.png\\> \\@someone\\|x\\`' is "
+            "not a kebab\\-case noun |\n",
+            result.summary,
+        )
+        self.assertIn(
+            f"- {link(1)} fix\\(auth\\): 🐛 add \\[review\\]\\(https\\://evil\\.example\\) \\# "
+            "Forged heading\n"
+            f"- {link(2)} fix\\(auth\\): 🐛 add x\\]\\(https\\://evil\\.example\\)\\|\\<img "
+            "src=x\\>\\@someone\\`\n",
+            result.summary,
+        )
+        # The summary is read as Markdown reads it, a lone CR ending a line, so a forged heading
+        # would start a line.
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
         assert_escaped(self, result.summary)
 
