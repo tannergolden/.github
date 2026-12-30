@@ -22,7 +22,7 @@ body:
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
-        - label: I read the support guide, and a performance report is the right place for this.
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a performance report is the right place for this.
   - type: textarea
     id: slow
     attributes:

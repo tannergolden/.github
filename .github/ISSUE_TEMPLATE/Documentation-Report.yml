@@ -13,7 +13,7 @@ body:
         - The thing the docs describe is broken: **🐛 Bug Report**
         - Docs you can't read with a screen reader or other assistive technology: **♿ Accessibility Report**
         - A new capability, or a change to how something works: **✨ Feature Request**
-        - Need help using something, rather than a fix to its docs: ask where the support guide says.
+        - Need help using something, rather than a fix to its docs: ask where the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md) says.
 
         **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
   - type: checkboxes
@@ -23,7 +23,7 @@ body:
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't reported yet.
           required: true
-        - label: I read the support guide, and a documentation report is the right place for this.
+        - label: I read the [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md), and a documentation report is the right place for this.
   - type: textarea
     id: location
     attributes:
