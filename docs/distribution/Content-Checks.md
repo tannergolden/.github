@@ -148,10 +148,10 @@ commit, or at the pushed commit on a push. It compares the answer with `expected
   one. In a folder with more than one, such as a translation, it reads `README.md`, or else the
   first by name. A blank `rights-statement` fails, since every README would hold it.
 
-It reads the README from the checkout, and checks the repository's own license alone, not a
-dependency's. No configuration file changes it, only `expected-license` and `rights-statement`. It
-changes nothing, and runs the same way on a promotion and on a pull request from a fork or from
-Dependabot.
+It reads the README from the checkout, and checks the repository's own license alone: a dependency's
+license is for Dependency Review to check. No configuration file changes it, only
+`expected-license` and `rights-statement`. It changes nothing, and runs the same way on a promotion
+and on a pull request from a fork or from Dependabot.
 
 Its run summary gives the result, such as `License check: MIT`. It then names the license expected,
 what GitHub detects and in which file, the license files at the root, and the commit checked. Where
