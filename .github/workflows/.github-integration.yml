@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # check out the workflows and their tests
+      contents: read # check out the scripts, the workflows and their tests
       pull-requests: read # list the files the pull request changes
     steps:
       # A pull request runs the tests only when it changes a file they read: the filter names each
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
-          if grep -qE '^(\.github/workflows/|\.github/ISSUE_TEMPLATE/|\.github/DISCUSSION_TEMPLATE/|\.github/VULNERABILITY_REPORT\.yml$|\.github/pull_request_template\.md$|tests/)' <<< "$files"; then
+          if grep -qE '^(\.github/scripts/|\.github/workflows/|\.github/ISSUE_TEMPLATE/|\.github/DISCUSSION_TEMPLATE/|\.github/VULNERABILITY_REPORT\.yml$|\.github/pull_request_template\.md$|tests/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -60,12 +60,13 @@ jobs:
       # with "is not a directory" when the workspace already holds a checkout. The template comes in
       # all the same, as the vulnerability report form does, since cone mode takes the files
       # directly in each listed folder's parents, .github/ among them.
-      - name: Check out the workflows, their tests and the forms
+      - name: Check out the scripts, the workflows, their tests and the forms
         if: github.event_name == 'push' || steps.changed.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
+            .github/scripts
             .github/workflows
             .github/ISSUE_TEMPLATE
             .github/DISCUSSION_TEMPLATE
@@ -103,7 +104,7 @@ jobs:
             --require-hashes --requirement "${RUNNER_TEMP}/ruff-requirements.txt"
           ruff="${RUNNER_TEMP}/ruff/bin/ruff"
           status=0
-          "$ruff" check --select E,F,B --line-length 100 --output-format github tests \
+          "$ruff" check --select E,F,B --line-length 100 --output-format github .github/scripts tests \
             || status=1
-          "$ruff" format --check --line-length 100 tests || status=1
+          "$ruff" format --check --line-length 100 .github/scripts tests || status=1
           exit "$status"

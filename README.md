@@ -56,8 +56,8 @@ of [Integration](.github/workflows/.github-integration.yml) run on a pull reques
 
 ```bash
 python3 -m unittest discover --start-directory tests --verbose
-ruff check --select E,F,B --line-length 100 tests
-ruff format --check --line-length 100 tests
+ruff check --select E,F,B --line-length 100 .github/scripts tests
+ruff format --check --line-length 100 .github/scripts tests
 ```
 
 They need Python 3.11 or later, Bash 5.1 or later, GNU's `find` and `wc`, `git`, `jq`, `yq`, and
