@@ -1,0 +1,309 @@
+name: Pull Request Checks
+
+# The shared jobs a caller runs on every pull request. Sign-off checks each commit's sign-off. A job
+# added for the same events goes in this file too, so the Actions list stays short, and each asks for
+# its own permissions. docs/distribution/Pull-Request-Checks.md sets out how each one works.
+
+on:
+  workflow_call:
+    inputs:
+      sign-off-exempt-authors:
+        description: >-
+          Comma-separated logins whose commits are left out. Empty, the default, leaves out none:
+          bots sign off like people.
+        type: string
+        required: false
+        default: ''
+      bot-sign-offs:
+        description: >-
+          Newline-separated 'login=email' pairs: the address a bot's sign-off names where it differs
+          from the bot's commit email. Dependabot signs off as support@github.com. Empty for none.
+        type: string
+        required: false
+        default: dependabot[bot]=support@github.com
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests are promotions. Empty for none. A promotion's
+          commits were checked when they merged, so Sign-off passes it. On a back-merge, it leaves
+          out any commit already on one of these branches.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+
+permissions: {}
+
+jobs:
+  sign-off:
+    name: Sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    steps:
+      - name: Check every commit's sign-off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXEMPT: ${{ inputs.sign-off-exempt-authors }}
+          BOT_SIGN_OFFS: ${{ inputs.bot-sign-offs }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: |
+          set -euo pipefail
+          : > "${RUNNER_TEMP}/commits.jsonl"
+          : > "${RUNNER_TEMP}/merged.txt"
+          : > "${RUNNER_TEMP}/uncompared.txt"
+          # Why no commit is read, if none is, for the summary to say: a promotion, more commits
+          # than the API lists, or a listing that failed.
+          export UNREAD=""
+          # Whether this is a back-merge, which leaves out the commits it carries from another
+          # long-lived branch.
+          export BACK_MERGE=""
+          # Lists the pull request's commits through the jq filter in $1. A 4xx would answer the
+          # same again, so it ends the listing. Any other failure, such as a 5xx in a brief
+          # outage, an error page that is not JSON or a dropped connection, is tried again after
+          # 10 and then 30 seconds.
+          list_commits() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/commits?per_page=100" \
+                --jq "$1" > "${RUNNER_TEMP}/commits.jsonl" 2> "${RUNNER_TEMP}/listing.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -Eq 'HTTP 4[0-9]{2}' "${RUNNER_TEMP}/listing.err"; then
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
+          # Branch names hold no whitespace, so the list is matched with every space and line break
+          # removed. A fork's branch of the same name is not a promotion, nor is a branch with a comma
+          # in its name, such as Development,Preview, which would match two of the list side by side.
+          if [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" != *,* ]] && [[ ",${LONG_LIVED//[[:space:]]/}," == *",${HEAD_REF},"* ]]; then
+            echo "A promotion from ${HEAD_REF}: its commits were checked when they merged."
+            UNREAD=promotion
+          # The API lists at most 250 commits of a pull request.
+          elif [ "$COMMITS" -gt 250 ]; then
+            echo "::error title=Sign-off::This pull request has ${COMMITS} commits; at most 250 can be checked. Split it."
+            UNREAD=too-many
+          elif ! list_commits '.[] | {sha, parents: (.parents | length), message: .commit.message, email: .commit.author.email, login: (.author.login // "")}'; then
+            # gh's message can quote what the API sent, a commit's text included, so workflow
+            # commands stay stopped while it prints, under a token the message cannot hold:
+            # SRANDOM draws from the kernel's random source. Each command starts its own line,
+            # whatever came before it.
+            printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+            printf '\n::stop-commands::%s\n' "$token"
+            cat "${RUNNER_TEMP}/listing.err"
+            printf '\n::%s::\n' "$token"
+            UNREAD=failed
+          # A back-merge, from a branch of this repository named after the hotfix it brings back,
+          # such as chore/back-merge-1-4-1, carries commits already on Release, checked when they
+          # merged there. The commits on each other long-lived branch that the base lacks are left
+          # out below: a branch the repository lacks holds none, and
+          # one that cannot be compared leaves its commits to be checked. The branch's own commits,
+          # its merge commit included, are still checked, so a branch named so skips no check.
+          elif [ "$HEAD_REPOSITORY" = "$REPOSITORY" ] && [[ "$HEAD_REF" =~ ^chore/back-merge-[0-9]+-[0-9]+-[0-9]+$ ]]; then
+            BACK_MERGE=true
+            for branch in ${LONG_LIVED//,/ }; do
+              if [ "$branch" = "$BASE_REF" ]; then
+                continue
+              fi
+              if gh api --paginate "repos/${REPOSITORY}/compare/${BASE_SHA}...${branch}?per_page=100" \
+                --jq '.commits[].sha' > "${RUNNER_TEMP}/branch.txt" 2> "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.txt" >> "${RUNNER_TEMP}/merged.txt"
+              elif ! grep -q 'HTTP 404' "${RUNNER_TEMP}/branch.err"; then
+                cat "${RUNNER_TEMP}/branch.err" >&2
+                echo "::warning title=Sign-off::Could not compare the base with ${branch//%/%25}, so the commits this pull request carries from it are checked too."
+                echo "$branch" >> "${RUNNER_TEMP}/uncompared.txt"
+              fi
+            done
+          fi
+          python3 -I - "${RUNNER_TEMP}/commits.jsonl" "${RUNNER_TEMP}/merged.txt" <<'PY'
+          import json, os, re, sys
+
+          repo, head, number = os.environ["REPOSITORY"], os.environ["HEAD_REF"], int(os.environ["NUMBER"])
+          # Every runner sets the server's address; a step run outside one links to github.com.
+          server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          pull = f"[#{number}]({server}/{repo}/pull/{number})"
+          exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
+          bot_emails = {}
+          for pair in os.environ["BOT_SIGN_OFFS"].splitlines():
+              # Each line is one pair, so a comma most likely joins two, and the second then
+              # becomes part of the first's address. A line holds no line break, and a workflow
+              # command's message turns %25 back into %, so only that is escaped.
+              if "," in pair:
+                  shown = pair.strip().replace("%", "%25")
+                  print(f"::warning title=Sign-off::The bot-sign-offs line '{shown}' holds a comma, but each line is one pair. Write one pair a line.")
+              if "=" in pair:
+                  login, email = pair.split("=", 1)
+                  bot_emails[login.strip()] = email.strip().lower()
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def plural(count, word):
+              return f"{count} {word if count == 1 else word + 's'}"
+
+          def summary(icon, outcome, lead, facts=(), rows=(), warnings=()):
+              # The pull request and its branch on every outcome, then what was checked and found.
+              fork = os.environ["HEAD_REPOSITORY"]
+              where = "" if fork == repo else f" in {code(fork) if fork else 'a deleted fork'}"
+              lines = [f"### {icon} Sign-off: {outcome}", "", lead, "",
+                       f"- **Pull request:** {pull}, from {code(head)}{where}", *facts]
+              if rows:
+                  lines += ["", f"#### Problems ({len(rows)})", "", "| Commit | Problem |", "| --- | --- |"]
+                  lines += [f"| [`{sha[:7]}`]({server}/{repo}/pull/{number}/commits/{sha}) | {cell(problem)} |"
+                            for sha, problem in rows[:50]]
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
+              if warnings:
+                  lines += ["", f"#### Warnings ({len(warnings)})", ""] + [f"- {warning}" for warning in warnings]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          unread = os.environ["UNREAD"]
+          if unread == "promotion":
+              long_lived = [b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()]
+              summary("➖", "a promotion, nothing to check",
+                      f"{code(head)} is a long-lived branch, so {pull} is a promotion: its commits were checked when they merged into it.",
+                      [f"- **Long-lived branches:** {', '.join(code(b) for b in long_lived)}"])
+              sys.exit(0)
+          if unread == "too-many":
+              count = int(os.environ["COMMITS"])
+              summary("❌", f"{count} commits, more than can be checked",
+                      f"{pull} has {count} commits, and the API lists at most 250 of a pull request's commits, so none was checked. Split it into smaller pull requests.")
+              sys.exit(1)
+          if unread == "failed":
+              error = open(os.path.join(os.environ["RUNNER_TEMP"], "listing.err"), encoding="utf-8").read().strip()
+              summary("❌", "could not finish", f"Listing the commits of {pull} failed, so none was checked: {code(error or 'gh gave no message')}")
+              sys.exit(1)
+
+          sign_off = re.compile(r"^Signed-off-by: .+ <([^<>]+)>$")
+          co_author = re.compile(r"^Co-authored-by: ", re.IGNORECASE)
+          # An email address, or a word close to one, with an @ too many. It is tried only where a word
+          # starts, so a long word is read once.
+          address = re.compile(r"(?<![^\s<>@])[^\s<>@]+@+[^\s<>]+")
+
+          def quoted(line):
+              """LINE of a commit's message for an error, cut to 200 characters, with each email address in
+              it shown as …@…: the log and the summary are as public as the repository, and stay after
+              the commit is mended."""
+              return address.sub("…@…", line)[:200]
+
+          problems = []
+          # The summary's rows: each problem's commit, and the problem with its text escaped.
+          rows = []
+          # The commits a back-merge carries that are already on another long-lived branch.
+          merged = set(open(sys.argv[2], encoding="utf-8").read().split())
+          checked = listed = exempted = carried = 0
+          for line in open(sys.argv[1], encoding="utf-8"):
+              c = json.loads(line)
+              listed += 1
+              if c["sha"] in merged:
+                  carried += 1
+                  continue
+              if c["login"] in exempt:
+                  exempted += 1
+                  continue
+              checked += 1
+              where = f"Commit {c['sha'][:7]}"
+              lines = [l.rstrip() for l in c["message"].replace("\r\n", "\n").strip().split("\n")]
+              # The sign-off and the co-author lines may come in either order, as Conventional
+              # Commits sets, so the co-authors below the sign-off are set aside first.
+              end = len(lines)
+              while end > 1 and co_author.match(lines[end - 1]):
+                  end -= 1
+              last = lines[end - 1] if end > 1 else ""
+              m = sign_off.match(last)
+              if not m:
+                  anywhere = [l for l in lines if l.startswith("Signed-off-by: ")]
+                  # A sign-off where it belongs but in the wrong form, such as one without its <email>.
+                  if last.startswith("Signed-off-by:"):
+                      problems.append(f"{where}: its sign-off, '{quoted(last)}', is not 'Signed-off-by: Name <email>'")
+                      rows.append((c["sha"], f"its sign-off, {code(quoted(last))}, is not `Signed-off-by: Name <email>`"))
+                  elif anywhere:
+                      # The first line after the last sign-off that is not a co-author's: the one to
+                      # move above it, or to remove if it links an agent's session. A sign-off on the
+                      # message's first line, with only co-authors after it, has none.
+                      at = max(i for i, l in enumerate(lines) if l.startswith("Signed-off-by: "))
+                      after = next((l for l in lines[at + 1 :] if not co_author.match(l)), None)
+                      said = shown = ""
+                      if after == "":
+                          said = shown = ": a blank line follows it"
+                      elif after is not None:
+                          said, shown = f": '{quoted(after)}' follows it", f": {code(quoted(after))} follows it"
+                      problems.append(f"{where}: 'Signed-off-by:' is not at the end, beside the co-authors{said}")
+                      rows.append((c["sha"], f"its `Signed-off-by:` is not at the end, beside the co-authors{shown}"))
+                  # git merge's -s picks a merge strategy, so a merge is told to use --signoff.
+                  elif c["parents"] > 1:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; merge with --signoff")
+                      rows.append((c["sha"], "has no `Signed-off-by:`; merge with `--signoff`"))
+                  else:
+                      problems.append(f"{where}: has no 'Signed-off-by:'; commit with -s")
+                      rows.append((c["sha"], "has no `Signed-off-by:`; commit with `-s`"))
+              elif m.group(1).lower() not in (c["email"].lower(), bot_emails.get(c["login"])):
+                  # Neither address is printed, since either may be private. The command shows both.
+                  compare = f"git log -1 --format='%ae%n%b' {c['sha'][:7]}"
+                  problems.append(f"{where}: the sign-off names another address than the commit's author email; compare them with {compare}")
+                  bot = c["login"] in bot_emails
+                  also = f", or {code(bot_emails[c['login']])}, set for {code(c['login'])}" if bot else ""
+                  rows.append((c["sha"], f"the sign-off names another address than the commit's author email{also}; compare them with {code(compare)}"))
+
+          def escaped(text):
+              # A workflow command ends at a line break, and its message turns %25, %0D and %0A
+              # back into characters, so commit text goes into one escaped.
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          for p in problems:
+              print(f"::error title=Sign-off::{escaped(p)}")
+          if carried:
+              print(f"Commits already on a long-lived branch, left out since they were checked when they merged there: {carried}")
+          bots = "".join(f", or for {code(login)}, {code(email)}" for login, email in sorted(bot_emails.items()))
+          left = ([f"{carried} already on another long-lived branch"] if carried else []) + (
+              [f"{exempted} by exempt accounts"] if exempted else [])
+          facts = [f"- **Commits checked:** {checked} of {listed}" + (f"; left out: {' and '.join(left)}" if left else ""),
+                   f"- **Sign-off must name:** the commit's author email{bots}",
+                   f"- **Exempt accounts:** {', '.join(code(a) for a in sorted(exempt)) or 'none'}"]
+          lead = (f"Checked that each commit {pull} adds ends with a `Signed-off-by:` naming its author, beside any "
+                  "`Co-Authored-By:` lines, which certifies the Developer Certificate of Origin. A merge commit is held "
+                  "to it too, and commits by exempt accounts are left out.")
+          if os.environ["BACK_MERGE"]:
+              lead += (f" {code(head)} is a back-merge, so each commit it carries that is already on another long-lived "
+                       "branch is left out: it was checked when it merged there.")
+          # A branch that could not be compared with the base leaves the commits it carries checked.
+          uncompared = open(os.path.join(os.environ["RUNNER_TEMP"], "uncompared.txt"), encoding="utf-8").read().split()
+          warnings = [f"Could not compare the base with {code(b)}, so the commits this pull request carries from it were checked too."
+                      for b in uncompared]
+          if problems:
+              summary("❌", f"{plural(len(problems), 'problem')} in {plural(checked, 'commit')}", lead, facts, rows, warnings)
+          elif checked and warnings:
+              branches = f"{len(warnings)} {'branch' if len(warnings) == 1 else 'branches'}"
+              summary("⚠️", f"{plural(checked, 'commit')} signed off, {branches} not compared", lead, facts, warnings=warnings)
+          elif checked:
+              summary("✅", f"{plural(checked, 'commit')} signed off", lead, facts)
+          elif carried:
+              # Such as a branch cut from Release, against the Hotfixes steps, which adds no
+              # commit of its own.
+              summary("➖", "every commit left out",
+                      f"Every commit {pull} adds is already on another long-lived branch{' or by an exempt account' if exempted else ''}, "
+                      "so none was checked.", facts, warnings=warnings)
+          elif exempted:
+              summary("➖", "every commit exempt", f"Every commit {pull} adds is by an exempt account, so none was checked.", facts)
+          else:
+              summary("⚠️", "no commits checked", f"The API listed no commits for {pull}, so none was checked.", facts)
+          sys.exit(1 if problems else 0)
+          PY
