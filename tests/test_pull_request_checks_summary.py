@@ -1,6 +1,6 @@
-"""Pull Request Checks: the summary each job writes, Sign-off and Conventional commits, run as the
-workflow runs each step with a fake gh: the outcome, what was checked, each problem where it is, the
-cut of a long list, and outside text escaped."""
+"""Pull Request Checks: the summary each job writes, Sign-off, Conventional commits and Branch flow,
+run as the workflow runs each step with a fake gh: the outcome, what was checked, each problem
+where it is, the cut of a long list, and outside text escaped."""
 
 import re
 import unittest
@@ -8,20 +8,13 @@ import unittest
 from fake_gh import HOSTILE, needs_yq, route, run, step
 
 WORKFLOW = "pull-request-checks.yml"
-
 SERVER = "https://github.com"
-
 PULL = f"[#12]({SERVER}/owner/repo/pull/12)"
-
 LONG_LIVED = "Experimental, Development, Preview, Release"
-
 COMMITS = r"pulls/12/commits"
-
 BASE_SHA = "b" * 64
-
 # HOSTILE as a code span: the summary shows outside text this way, or with every mark escaped.
 AS_CODE = "`` x](https://evil.example)|<img src=x>@someone` ``"
-
 # Outside text with a link, and a line break that would start a heading.
 FORGED = "[review](https://evil.example)\r# Forged heading"
 
@@ -99,7 +92,6 @@ def only_stopped(test, log):
 
 # What gh says when a call fails can quote what the API sent: a command in each form.
 GH_FORGED = "gh: x\r::warning title=Forged::Injected\ny ##[warning]Forged (HTTP 502)"
-
 # What gh said when GitHub had no server free to list a pull request's commits.
 OUTAGE = (
     "gh: No server is currently available to service your request. Sorry about that. Please "
@@ -534,7 +526,6 @@ LINT_ENV = {
     "LONG_LIVED": LONG_LIVED,
     "GITHUB_SERVER_URL": SERVER,
 }
-
 RULES = (
     "- **Rules:** types `feat`, `fix`; scope required; emoji required, not in commits by "
     "`dependabot[bot]` on their own pull requests; body required; validation list checked where "
@@ -948,6 +939,309 @@ class ConventionalCommits(unittest.TestCase):
         # The summary is read as Markdown reads it, a lone CR ending a line, so a forged heading
         # would start a line.
         self.assertNotRegex(result.summary, r"(?m)^#+ Forged")
+        assert_escaped(self, result.summary)
+
+
+FLOW_ENV = {
+    "HEAD_REF": "feat/sign-in",
+    "SAME_REPOSITORY": "true",
+    "BASE_REF": "Development",
+    "DEFAULT_BRANCH": "Development",
+    "PR_AUTHOR": "ada",
+    "TYPES": "feat, fix, build",
+    "TOOLS": "dependabot[bot]",
+}
+
+
+@needs_yq
+class BranchFlow(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(WORKFLOW, "branch-flow", "Check the branch name and the path")
+
+    def check(self, **env):
+        return run(self.script, {**FLOW_ENV, **env})
+
+    def test_a_topic_branch_into_the_default_branch_passes(self):
+        result = self.check()
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ✅ Branch flow: `feat/sign-in` into `Development`, a topic branch\n\n"
+            "A topic branch, named `<type>/<topic>`, merges into the default branch, "
+            "`Development`, into Experimental for a spike, or into the topic branch it stacks "
+            "on; never into Preview or Release.\n\n"
+            "- **Head:** `feat/sign-in`\n"
+            "- **Base:** `Development`, the default branch\n"
+            "- **Rule:** topic branch\n",
+        )
+
+    def test_each_path_names_the_rule_it_follows(self):
+        cases = [
+            ("Development", "Preview", "promotion", "A promotion goes one tier up"),
+            (
+                "chore/back-merge-1-4-1",
+                "Development",
+                "back-merge",
+                "The back-merge is the one path back down",
+            ),
+            ("hotfix/token-expiry", "Release", "hotfix", "A hotfix branch, named"),
+            ("feat/spike", "Experimental", "topic branch", "A topic branch, named"),
+        ]
+        for head, base, rule, lead in cases:
+            with self.subTest(rule=rule):
+                result = self.check(HEAD_REF=head, BASE_REF=base)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        f"### ✅ Branch flow: `{head}` into `{base}`, a {rule}\n\n{lead}"
+                    ),
+                    result.summary,
+                )
+                self.assertIn(f"- **Rule:** {rule}\n", result.summary)
+
+    def test_a_wrong_path_or_name_lists_each_problem(self):
+        cases = [
+            (
+                {"BASE_REF": "Release"},
+                "1 problem, `feat/sign-in` into `Release`",
+                "- a topic branch merges into the default branch, Development, into Experimental "
+                "for a spike, or stacks on another topic branch, never into Release: only a "
+                "hotfix goes into Release",
+            ),
+            (
+                {"HEAD_REF": "Preview", "BASE_REF": "Development"},
+                "1 problem, `Preview` into `Development`",
+                "- Preview does not merge into Development: a promotion goes one tier up, and "
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
+            ),
+            (
+                {"HEAD_REF": "Development", "SAME_REPOSITORY": "false", "BASE_REF": "Development"},
+                "1 problem, `Development` into `Development`",
+                "- 'Development' is not '\\<type\\>/\\<topic\\>' in lowercase words joined by "
+                "hyphens, such as feat/sign\\-in\\-page",
+            ),
+            (
+                {"BASE_REF": "Archived"},
+                "1 problem, `feat/sign-in` into `Archived`",
+                "- Archived takes no pull requests",
+            ),
+            (
+                {"HEAD_REF": "hotfix/token-expiry"},
+                "1 problem, `hotfix/token-expiry` into `Development`",
+                "- a hotfix branch merges into Release, not Development",
+            ),
+            (
+                {"HEAD_REF": "misc/sign-in"},
+                "1 problem, `misc/sign-in` into `Development`",
+                "- 'misc/sign\\-in' starts with 'misc', which is not one of: hotfix, build, feat, "
+                "fix",
+            ),
+            (
+                {"BASE_REF": "development"},
+                "1 problem, `feat/sign-in` into `development`",
+                "- 'development' differs from a long\\-lived branch's name only in letter case",
+            ),
+        ]
+        for env, outcome, row in cases:
+            with self.subTest(outcome=outcome):
+                result = self.check(**env)
+                self.assertEqual(result.code, 1)
+                self.assertTrue(
+                    result.summary.startswith(f"### ❌ Branch flow: {outcome}\n"), result.summary
+                )
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+                self.assertIn("::error title=Branch flow::", result.log)
+        result = self.check(HEAD_REF="Development", SAME_REPOSITORY="false")
+        self.assertIn("- **Head:** `Development`, from a fork\n", result.summary)
+
+    def test_the_back_merge_comes_from_its_own_branch_into_development(self):
+        # Release comes back down on a branch cut from Development and named after the hotfix's
+        # version, whatever the types list holds; Release itself merges into no other branch.
+        cases = [
+            (
+                {"HEAD_REF": "Release", "BASE_REF": "Development"},
+                "promotion",
+                "- Release does not merge into Development: a promotion goes one tier up, and "
+                "Release comes back into Development only on a "
+                "chore/back\\-merge\\-\\<x\\>\\-\\<y\\>\\-\\<z\\> branch",
+            ),
+            (
+                {"HEAD_REF": "chore/back-merge-1-4-1", "BASE_REF": "Preview"},
+                "back-merge",
+                "- a back\\-merge branch merges into Development, not Preview",
+            ),
+        ]
+        for env, rule, row in cases:
+            with self.subTest(head=env["HEAD_REF"]):
+                result = self.check(**env)
+                self.assertEqual(result.code, 1)
+                self.assertIn(f"- **Rule:** {rule}\n", result.summary)
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # A fork's branch of that name, or a name that is not the version's three numbers, is a
+        # topic branch.
+        for env in (
+            {"HEAD_REF": "chore/back-merge-1-4-1", "SAME_REPOSITORY": "false"},
+            {"HEAD_REF": "chore/back-merge-1-4"},
+            {"HEAD_REF": "chore/back-merge-1-4-1-more"},
+        ):
+            with self.subTest(env=env):
+                result = self.check(**env, TYPES="chore, fix")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertIn("- **Rule:** topic branch\n", result.summary)
+
+    def test_experimental_is_promoted_only_while_it_is_the_default(self):
+        # Experimental is promoted once, as development starts, before Development becomes the
+        # default. In development and once completed, it holds spikes and is never promoted.
+        promotion = {"HEAD_REF": "Experimental", "BASE_REF": "Development"}
+        for default in ("Development", "Release"):
+            with self.subTest(default=default):
+                result = self.check(**promotion, DEFAULT_BRANCH=default)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    "#### Problems (1)\n\n- Experimental does not merge into Development once it "
+                    "is no longer the default branch: it is promoted only once, as development "
+                    "starts\n",
+                    result.summary,
+                )
+        result = self.check(**promotion, DEFAULT_BRANCH="Experimental")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Branch flow: `Experimental` into `Development`, a promotion\n\n"
+                "A promotion goes one tier up: Experimental into Development once, while it is the "
+                "default branch, as development starts; after that, Development into Preview and "
+                "Preview into Release.\n"
+            ),
+            result.summary,
+        )
+
+    def test_nothing_else_is_promoted_while_experimental_is_the_default(self):
+        # In the Experimental phase, work lands on Experimental and nothing is promoted until
+        # Experimental itself is, as development starts.
+        for head, base in (("Development", "Preview"), ("Preview", "Release")):
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH="Experimental")
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"#### Problems (1)\n\n- {head} does not merge into {base} while Experimental "
+                    "is the default branch: the one promotion before development starts is "
+                    "Experimental into Development\n",
+                    result.summary,
+                )
+                for default in ("Development", "Release"):
+                    result = self.check(HEAD_REF=head, BASE_REF=base, DEFAULT_BRANCH=default)
+                    self.assertEqual(result.code, 0, result.log)
+
+    def test_the_topic_rule_names_each_place_once_whatever_the_default(self):
+        # Experimental as the default takes spikes as the default branch, and Preview or Release
+        # as the default still takes no topic branch, so neither is offered.
+        cases = {
+            "Experimental": (
+                "merges into the default branch, `Experimental`, or into the topic branch it "
+                "stacks on; never into Preview or Release.",
+                "Release",
+                "- a topic branch merges into the default branch, Experimental, or stacks on "
+                "another topic branch, never into Release: only a hotfix goes into Release",
+            ),
+            "Release": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Release",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Release, though it is the default branch: only a "
+                "hotfix goes into Release",
+            ),
+            "Preview": (
+                "merges into Experimental for a spike, or into the topic branch it stacks on; "
+                "never into Preview or Release, even as the default branch.",
+                "Preview",
+                "- a topic branch merges into Experimental for a spike, or stacks on another "
+                "topic branch, never into Preview, though it is the default branch: only the "
+                "promotion from Development goes into Preview",
+            ),
+        }
+        for default, (lead, base, row) in cases.items():
+            with self.subTest(default=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF=base)
+                self.assertEqual(result.code, 1)
+                self.assertIn(
+                    f"\n\nA topic branch, named `<type>/<topic>`, {lead}\n\n", result.summary
+                )
+                self.assertIn(f"#### Problems (1)\n\n{row}\n", result.summary)
+        # Experimental takes a spike whichever branch is the default.
+        for default in ("Experimental", "Development", "Preview", "Release"):
+            with self.subTest(spike=default):
+                result = self.check(DEFAULT_BRANCH=default, BASE_REF="Experimental")
+                self.assertEqual(result.code, 0, result.log)
+
+    def test_a_tool_s_branch_needs_only_its_type_and_lowercase(self):
+        result = self.check(
+            HEAD_REF="build/npm_and_yarn/lodash-4.17.21", PR_AUTHOR="dependabot[bot]"
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "`dependabot[bot]` names its own branches, so its branch needs only to start with "
+            "`<type>/` and be in lowercase.",
+            result.summary,
+        )
+        self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+
+    def test_a_tool_s_branch_without_its_type_or_in_capitals_fails(self):
+        # The start of a tool's branch name is still held to the form: a type from the list,
+        # then a slash, and lowercase throughout.
+        prefix = (
+            "must start with '<type>/' and be in lowercase; set the tool's branch name prefix and "
+            "case"
+        )
+        default = "dependabot/npm_and_yarn/lodash-4.17.21"
+        cases = {
+            "deps/Bump-x": f"'deps/Bump-x' {prefix}",
+            "Deps/x": f"'Deps/x' {prefix}",
+            "build/nuget/Newtonsoft.Json-13.0.3": f"'build/nuget/Newtonsoft.Json-13.0.3' {prefix}",
+            # The name Dependabot gives a branch when its ecosystem has no entry in dependabot.yml.
+            default: f"'{default}' starts with 'dependabot'; set the tool's branch name prefix to "
+            "one of: build, feat, fix",
+        }
+        for head, problem in cases.items():
+            with self.subTest(head=head):
+                result = self.check(HEAD_REF=head, PR_AUTHOR="dependabot[bot]")
+                self.assertEqual(result.code, 1)
+                self.assertTrue(
+                    result.summary.startswith(
+                        f"### ❌ Branch flow: 1 problem, `{head}` into `Development`\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn("- **Named by:** `dependabot[bot]`, a tool\n", result.summary)
+                self.assertIn(f"::error title=Branch flow::{problem}\n", result.log)
+        # The summary shows the remedy whole, whatever the list of types.
+        types = "feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, security"
+        result = self.check(HEAD_REF=default, PR_AUTHOR="dependabot[bot]", TYPES=types)
+        self.assertIn(
+            "; set the tool's branch name prefix to one of: build, chore, ", result.summary
+        )
+
+    def test_a_branch_name_cannot_change_its_annotation(self):
+        # Git allows % in a branch name, and the runner decodes %25, %0D and %0A in a command's
+        # message, so the name is escaped: feat/x%0Ay would otherwise split its annotation.
+        result = self.check(HEAD_REF="feat/x%0Ay")
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            "::error title=Branch flow::'feat/x%250Ay' is not '<type>/<topic>' in lowercase words "
+            "joined by hyphens, such as feat/sign-in-page\n",
+            result.log,
+        )
+
+    def test_a_hostile_branch_name_shows_as_code_or_escaped(self):
+        result = self.check(HEAD_REF=HOSTILE)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(
+            result.summary.startswith(
+                f"### ❌ Branch flow: 1 problem, {AS_CODE} into `Development`"
+            )
+        )
+        self.assertIn(f"- **Head:** {AS_CODE}\n", result.summary)
         assert_escaped(self, result.summary)
 
 
