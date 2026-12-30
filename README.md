@@ -1,0 +1,78 @@
+<!--
+title: '🩺 REPOSITORY DEFAULTS'
+description: 'What this repository gives every repository on the account: the default community health files and forms GitHub serves, and the shared workflows each repository calls. Read it before you add, change or override a default, or call a workflow.'
+type: index
+keywords: [dot-github, community health files, inheritance, reusable workflows, callers, issue forms, discussion forms]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🩺 REPOSITORY DEFAULTS
+
+<a name="top"></a>
+
+**The default community files and shared workflows behind every repository on this account.**
+
+_What every repository shares is kept here once._
+
+</div>
+
+---
+
+## 💡 What It Is
+
+GitHub takes an account's defaults from its public **`.github`** repository. This one does two jobs
+for every repository on the account:
+
+- **It serves the defaults.** GitHub uses a community health file kept here, such as a code of
+  conduct or a security policy, for every repository that has no file of that kind.
+- **It holds the shared workflows.** Reusable workflows check every change, whatever the
+  repository's language. GitHub inherits no workflow, so each repository runs them from a small
+  caller of its own.
+
+The [standards](https://github.com/tannergolden/standards) set the rules, and this repository
+carries out the ones every repository shares.
+
+---
+
+## 🔖 Releases
+
+This repository follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) (SemVer).
+No version is chosen: each is counted from the `semver:` label every pull request carries, the first
+release's too. That one goes out once the foundation is in place. Until `v1.0.0`, each change that
+ships adds one patch.
+
+[`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
+releases nothing.
+
+---
+
+## 📜 License
+
+<!-- license: written from the license file, so change that file and not this block -->
+
+No license is granted: all rights reserved.
+
+| For you         | In short                                                                           |
+| :-------------- | :--------------------------------------------------------------------------------- |
+| **You may**     | View this repository, and fork it on GitHub, as GitHub's Terms of Service allow    |
+| **You may not** | Copy, change, share or sell any of it, or use it in other work, without permission |
+| **To ask**      | Contact [@tannergolden](https://github.com/tannergolden) before you use any of it  |
+
+<!-- end of generated block -->
+
+---
+
+<div align="center">
+
+**Kept once, and used by every repository.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden). All rights reserved.
+
+</div>
