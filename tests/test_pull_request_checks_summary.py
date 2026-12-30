@@ -581,12 +581,12 @@ class ConventionalCommits(unittest.TestCase):
 
     def test_each_problem_names_where_it_is(self):
         commits = [
-            commit(1, "fix(auth): 🐛 drop old tokens", ""),
+            commit(1, "fix(auth)!: 🐛 drop old tokens", ""),
             commit(2, login="ci-bot"),
         ]
         result = self.check(commits, TITLE="fix: 🐛 Accept early tokens", BODY="", EXEMPT="ci-bot")
         self.assertEqual(result.code, 1)
-        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 4 problems\n"))
+        self.assertTrue(result.summary.startswith("### ❌ Conventional commits: 6 problems\n"))
         self.assertIn(
             "- **Title:** 2 problems\n"
             "- **Description:** 1 problem\n"
@@ -605,6 +605,11 @@ class ConventionalCommits(unittest.TestCase):
             "| Title | subject starts with a capital |\n"
             "| Description | the description is empty, and it is the record the squash commit "
             "links to |\n"
+            f"| {link(1)} | marks a breaking change with '\\!' but has no 'BREAKING CHANGE:' "
+            "footer |\n"
+            f"| {link(1)} | marks a breaking change that the pull request's title, all the squash "
+            "merge keeps, does not; add '\\!' and a 'BREAKING CHANGE:' footer there, or drop this "
+            "mark if nothing breaks |\n"
             f"| {link(1)} | has no body saying why |\n",
             result.summary,
         )
