@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fake_api import DEFAULT_BRANCH, OWNER, Fake, area, base_routes, load, repo
+from fake_api import DEFAULT_BRANCH, OWNER, Fake, area, base_routes, files, load, repo
 from fake_gh import needs_yq
 
 
@@ -23,14 +23,6 @@ def refusing_yq(folder, said):
     )
     yq.chmod(0o755)
     return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
-
-
-def files(**workflows):
-    """The Fake's files for a repository whose default branch holds these workflows, by name."""
-    return {
-        f"{OWNER}/x/.github/workflows/{name}.yml@{DEFAULT_BRANCH}": text
-        for name, text in workflows.items()
-    }
 
 
 class Actions(unittest.TestCase):
@@ -211,14 +203,17 @@ class Actions(unittest.TestCase):
 
 class WorkflowReads(unittest.TestCase):
     """Only a 404 for the workflows folder means the default branch has none. Any other failure to
-    read the workflows is an error, and the allowed actions, which they decide, stay as they are."""
+    read the workflows is an error, and the allowed actions and CodeQL default setup,
+    which they decide, stay as they are."""
 
-    UNREAD = "so the allowed actions stay as they are"
+    UNREAD = "so the allowed actions and CodeQL default setup stay as they are"
 
     def routes(self):
-        """A repository in line but for its allowed actions: every one is."""
+        """A repository a run would change in both: every action allowed, and default setup off.
+        Everything else is in line."""
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         return routes
 
     def test_a_missing_workflows_folder_means_none(self):
@@ -233,6 +228,7 @@ class WorkflowReads(unittest.TestCase):
             {
                 "actions/permissions",
                 "actions/permissions/selected-actions",
+                "code-scanning/default-setup",
             },
         )
 
@@ -360,6 +356,7 @@ jobs:
         # Before any write, since a list without its outside actions would block them.
         routes = base_routes()
         routes["actions/permissions"] = (200, {"enabled": True, "allowed_actions": "all"})
+        routes["code-scanning/default-setup"] = (200, {"state": "not-configured"})
         routes["contents/.github/actions/setup/action.yml"] = (502, {"message": "Server Error"})
         for public, which in (
             (True, ".github/actions/setup/action.yml"),
@@ -367,13 +364,13 @@ jobs:
         ):
             with self.subTest(public=public):
                 fake = Fake(routes, files=files(ci=self.CALLS_THEM))
-                run = area(load(apply=True), fake, repo(public=public), "actions")
+                run = area(load(apply=True), fake, repo(public=public), "actions", "security")
                 self.assertEqual(fake.writes(), [])
                 self.assertEqual(
                     run.errors,
                     [
                         f"could not read {which} on the default branch, so the allowed actions "
-                        "stay as they are: 502 Server Error"
+                        "and CodeQL default setup stay as they are: 502 Server Error"
                     ],
                 )
 
@@ -475,8 +472,8 @@ class PrivateNames(unittest.TestCase):
         self.assertEqual(
             run.errors,
             [
-                "could not read a workflow on the default branch, so the allowed actions stay "
-                "as they are"
+                "could not read a workflow on the default branch, so the allowed actions and "
+                "CodeQL default setup stay as they are"
             ],
         )
 

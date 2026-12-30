@@ -505,13 +505,24 @@ class Repository:
 
     # -- reading ---------------------------------------------------------------------------------
 
+    def enabled(self, path):
+        """Whether a toggle endpoint reads as on: 200 with enabled, or 204, is on; 404 is off."""
+        status, data = self.api.get(f"{self.path}/{path}")
+        if status == 204:
+            return True
+        if status == 200:
+            return bool(data.get("enabled", True)) if isinstance(data, dict) else True
+        if status == 404:
+            return False
+        return None
+
     def default_branch_workflows(self):
         """Each workflow file on the default branch, parsed, as (path, workflow), or None when they
         cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
         to list the folder or to fetch or parse a file in it, is one error, and the allowed
-        actions stay as they are, since the files read so far can leave out one that the rest
-        use. The composite actions they use are read with them, and a failure there counts the
-        same."""
+        actions and CodeQL default setup stay as they are, since the files read so far can leave
+        out an outside action or a CodeQL workflow that the rest hold. The composite actions they
+        use are read with them, and a failure there counts the same."""
         if self.workflows_read:
             return self.workflows
         self.workflows_read = True
@@ -520,7 +531,7 @@ class Repository:
         if status == 404:
             self.workflows = []
             return self.workflows
-        unread = "so the allowed actions stay as they are"
+        unread = "so the allowed actions and CodeQL default setup stay as they are"
         if status != 200 or not isinstance(listing, list):
             self.error(
                 f"could not read the default branch's workflows, {unread}: {status} "
@@ -608,9 +619,23 @@ class Repository:
             want["has_wiki"] = uses["wiki"]
         if uses.get("projects") is not None:
             want["has_projects"] = uses["projects"]
+        if self.public:
+            want["security_and_analysis"] = {
+                "secret_scanning": {"status": "enabled"},
+                "secret_scanning_push_protection": {"status": "enabled"},
+            }
         diff = {}
         for key, value in want.items():
-            if key not in repo:
+            if key == "security_and_analysis":
+                have = repo.get(key) or {}
+                wrong = {
+                    k: v
+                    for k, v in value.items()
+                    if (have.get(k) or {}).get("status") != v["status"]
+                }
+                if wrong:
+                    diff[key] = wrong
+            elif key not in repo:
                 self.note(
                     f"GitHub did not return '{key}', so the run sets it without comparing; the "
                     "token may lack Contents: write"
@@ -627,7 +652,15 @@ class Repository:
                 messages[title], messages[text] = want[title], want[text]
         for body in (diff, messages):
             if body:
-                shown = ", ".join(f"{k} = {json.dumps(v)}" for k, v in body.items())
+                shown = ", ".join(
+                    f"{name} = {value}"
+                    for k, v in body.items()
+                    for name, value in (
+                        [(n, state["status"]) for n, state in v.items()]
+                        if isinstance(v, dict)
+                        else [(k, json.dumps(v))]
+                    )
+                )
                 self.change(f"set {shown}", "PATCH", self.path, body)
         self.discussions()
         self.issue_creation()
@@ -944,6 +977,101 @@ class Repository:
                     "workflow truly needs it (Repository Settings)"
                 )
 
+    def security(self):
+        toggles = [
+            ("Dependabot alerts and the dependency graph", "vulnerability-alerts"),
+            ("Dependabot security updates", "automated-security-fixes"),
+        ]
+        if self.public:
+            toggles.append(("private vulnerability reporting", "private-vulnerability-reporting"))
+        for what, path in toggles:
+            on = self.enabled(path)
+            if on is None:
+                self.note(f"could not read {what}")
+            elif not on:
+                self.change(f"turn on {what}", "PUT", f"{self.path}/{path}")
+        # Release immutability stays off: GitHub never lets a deleted immutable release's tag be
+        # used again, so a release published by mistake would keep its number for good.
+        immutable = self.enabled("immutable-releases")
+        if immutable is None:
+            self.note("could not read release immutability")
+        elif immutable:
+            self.change(
+                "turn off release immutability", "DELETE", f"{self.path}/immutable-releases"
+            )
+        if self.public:
+            self.code_scanning()
+
+    def advanced_codeql(self):
+        """The default branch's workflows that run CodeQL's own analysis: advanced setup. None when
+        the workflows cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
+        # Uploading another tool's results is not CodeQL's analysis.
+        return [
+            path
+            for path, wf in workflows
+            if re.search(r"github/codeql-action/(init|analyze)@", json.dumps(wf))
+        ]
+
+    def disabled(self, path):
+        """Whether GitHub says the workflow file PATH is disabled, or None where it gives no
+        state."""
+        name = urllib.parse.quote(path.rsplit("/", 1)[-1], safe="")
+        status, workflow = self.api.get(f"{self.path}/actions/workflows/{name}")
+        state = workflow.get("state") if status == 200 else None
+        return str(state).startswith("disabled") if state else None
+
+    def code_scanning(self):
+        if self.actions_on is False:
+            # GitHub turns CodeQL default setup on only where Actions is on.
+            self.note(
+                "Actions is off, so CodeQL default setup stays as it is until a run turns Actions "
+                "on"
+            )
+            return
+        status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
+        if status != 200:
+            self.note(
+                f"could not read CodeQL default setup: {status} {self.redact(message(setup))}"
+            )
+            return
+        configured = setup.get("state") == "configured"
+        advanced = self.advanced_codeql()
+        if advanced is None:
+            return  # whether a workflow runs CodeQL is unknown, and an error says why
+        if advanced:
+            # The two never run side by side, and the workflow is the choice someone made. Turning
+            # default setup on disables the workflow, though, and turning it off does not enable
+            # it again, so beside a disabled workflow default setup stays as it is.
+            states = [self.disabled(path) for path in advanced]
+            if all(states):
+                self.note(
+                    f"{', '.join(advanced)} runs CodeQL but is disabled, so CodeQL default setup "
+                    f"stays {'on' if configured else 'off, and nothing scans the repository'}: "
+                    "enable the workflow on the Actions tab, or delete its file to use default "
+                    "setup"
+                )
+            elif configured:
+                # One that is on is enough. Where none is known to be, the line says so.
+                unread = "" if False in states else ", though GitHub did not say whether it is on"
+                self.change(
+                    f"turn off CodeQL default setup, since {', '.join(advanced)} runs CodeQL "
+                    f"itself{unread}",
+                    "PATCH",
+                    f"{self.path}/code-scanning/default-setup",
+                    {"state": "not-configured"},
+                )
+            return
+        if not configured:
+            self.change(
+                "turn on CodeQL default setup",
+                "PATCH",
+                f"{self.path}/code-scanning/default-setup",
+                {"state": "configured"},
+            )
+
     def labels(self):
         try:
             have = {label["name"].lower(): label for label in self.api.pages(f"{self.path}/labels")}
@@ -977,7 +1105,8 @@ class Repository:
                 )
 
     def run(self):
-        for area in (self.features_and_merging, self.actions, self.labels):
+        # Actions comes before security, since CodeQL default setup needs Actions on.
+        for area in (self.features_and_merging, self.actions, self.security, self.labels):
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest

@@ -72,6 +72,12 @@ def base_routes():
             {"days": 90, "maximum_allowed_days": 90},
         ),
         "actions/policies": (200, {"total_count": 0, "policies": []}),
+        "code-scanning/default-setup": (200, {"state": "configured", "languages": ["python"]}),
+        "vulnerability-alerts": (204, None),
+        "automated-security-fixes": (200, {"enabled": True}),
+        # Off. GitHub's docs give 404 for that, but it answers 200 with enabled false.
+        "immutable-releases": (200, {"enabled": False}),
+        "private-vulnerability-reporting": (200, {"enabled": True}),
         "labels": (200, in_line_labels()),
         "contents/.github/workflows": (404, {"message": "Not Found"}),
     }
@@ -322,8 +328,21 @@ def repo(public=True, **extra):
         "pull_request_creation_policy": "collaborators_only",
     }
     data.update(MERGE_OPTIONS)
+    if public:
+        data["security_and_analysis"] = {
+            "secret_scanning": {"status": "enabled"},
+            "secret_scanning_push_protection": {"status": "enabled"},
+        }
     data.update(extra)
     return data
+
+
+def files(**workflows):
+    """The Fake's files for a repository whose default branch holds these workflows, by name."""
+    return {
+        f"{OWNER}/x/.github/workflows/{name}.yml@{DEFAULT_BRANCH}": text
+        for name, text in workflows.items()
+    }
 
 
 class Fake:
