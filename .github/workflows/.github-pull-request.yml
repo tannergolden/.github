@@ -33,3 +33,10 @@ jobs:
       contents: read # read the repository's commits
       pull-requests: read # list the pull request's commits
     uses: ./.github/workflows/pull-request-checks.yml
+
+  content-checks:
+    name: content-checks
+    if: github.event.pull_request.state == 'open'
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/content-checks.yml
