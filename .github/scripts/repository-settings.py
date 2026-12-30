@@ -14,6 +14,7 @@ event file, not the step's env: block, which the runner prints before anything i
 private repository named there by its own name stops the run.
 """
 
+import base64
 import html
 import json
 import os
@@ -43,7 +44,7 @@ REPOSITORIES = [
 ]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
-# Repository Settings: Merging & Commits.
+# Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
     "allow_squash_merge": True,
     "squash_merge_commit_title": "PR_TITLE",
@@ -347,7 +348,7 @@ BY_HAND = [
 
 
 class Api:
-    """Calls the REST API through gh, which reads GH_TOKEN."""
+    """Calls the REST and GraphQL APIs through gh, which reads GH_TOKEN."""
 
     @staticmethod
     def call(method, path, body=None, accept=None):
@@ -371,9 +372,10 @@ class Api:
         except ValueError:
             data = payload
         # gh exits 1 on an answer of 300 or more, which the caller reads from the status line.
-        # After a success it exits 1 where the body is cut off, so the call fails rather than give a
-        # part of the body as the whole. gh gives each error on a line of its own, and the log would
-        # run one that starts with :: as a workflow command, so they join on one.
+        # After a success it exits 1 where the body is cut off, or GraphQL answers with errors, so
+        # the call fails rather than give a part of the body as the whole. gh gives each error on
+        # a line of its own, and the log would run one that starts with :: as a workflow command,
+        # so they join on one.
         if r.returncode and status < 300:
             raise RuntimeError(" ".join(r.stderr.split()) or "gh failed with no response")
         return status, data
@@ -394,11 +396,18 @@ class Api:
                 return items
             page += 1
 
+    def graphql(self, query, **variables):
+        body = {"query": query, "variables": variables}
+        status, data = self.call("POST", "graphql", body)
+        if status != 200 or not isinstance(data, dict) or data.get("errors"):
+            raise RuntimeError(f"GraphQL failed with {status}: {message(data)}")
+        return data["data"]
+
 
 # What redact() leaves whole, or puts in place, in an error: the script's own words before GitHub's,
 # and the address gh quotes where a call got no answer, whose path holds the repository's name.
 KEPT_WORDS = re.compile(
-    r"(?<![\w./-])(listing failed with|gh failed with no response)"
+    r"(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response)"
     r'|"https?://[^"]*"?'
 )
 
@@ -427,6 +436,10 @@ def message(data):
 
 class Repository:
     """One repository's run: what it reads, what differs, and what changed."""
+
+    # Whether the token has read a private repository's wiki earlier in the run, which shows that
+    # it reads private wikis.
+    reads_private_wikis = False
 
     def __init__(self, api, repo, label):
         self.api, self.repo, self.label = api, repo, label
@@ -476,16 +489,25 @@ class Repository:
 
     # -- each area -------------------------------------------------------------------------------
 
-    def merging(self):
+    def features_and_merging(self):
+        repo, want = self.repo, dict(MERGE)
+        want["has_issues"] = True
+        want["has_pull_requests"] = True
+        want["pull_request_creation_policy"] = "collaborators_only"
+        uses = self.uses_features()
+        if uses.get("wiki") is not None:
+            want["has_wiki"] = uses["wiki"]
+        if uses.get("projects") is not None:
+            want["has_projects"] = uses["projects"]
         diff = {}
-        for key, value in MERGE.items():
-            if key not in self.repo:
+        for key, value in want.items():
+            if key not in repo:
                 self.note(
                     f"GitHub did not return '{key}', so the run sets it without comparing; the "
                     "token may lack Contents: write"
                 )
                 diff[key] = value
-            elif self.repo[key] != value:
+            elif repo[key] != value:
                 diff[key] = value
         # The default messages follow in a call of their own, once the merge methods are on. GitHub
         # checks a title and its message as a pair from the call alone, and refuses a message sent
@@ -493,11 +515,140 @@ class Repository:
         messages = {k: diff.pop(k) for k in MERGE_MESSAGES if k in diff}
         for title, text in (MERGE_MESSAGES[:2], MERGE_MESSAGES[2:]):
             if title in messages or text in messages:
-                messages[title], messages[text] = MERGE[title], MERGE[text]
+                messages[title], messages[text] = want[title], want[text]
         for body in (diff, messages):
             if body:
                 shown = ", ".join(f"{k} = {json.dumps(v)}" for k, v in body.items())
                 self.change(f"set {shown}", "PATCH", self.path, body)
+        self.discussions()
+        self.issue_creation()
+
+    def uses_features(self):
+        """Whether the repository uses its wiki and projects; None where unknown. Projects read
+        only as used or unknown, since the token may not see a project that is linked."""
+        found = {}
+        owner, name = self.repo["full_name"].split("/", 1)
+        try:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!) {
+                  repository(owner: $owner, name: $name) { projectsV2 { totalCount } } }""",
+                owner=owner,
+                name=name,
+            )["repository"]
+            linked = data["projectsV2"]["totalCount"] > 0
+        except (RuntimeError, KeyError, TypeError) as error:
+            self.note(
+                "could not count its projects, so the setting stays as it is: "
+                f"{self.redact(str(error))}"
+            )
+        else:
+            # Every repository here is a personal account's, and a fine-grained token cannot see the
+            # projects such an account owns, so a count of 0 can leave out a linked project. Only a
+            # project the token sees changes the setting.
+            if linked:
+                found["projects"] = True
+            elif self.repo.get("has_projects"):
+                self.note(
+                    "projects stay on, since the token cannot see the projects the account owns: "
+                    "turn them off by hand if none is linked (Repository Settings)"
+                )
+        if self.repo.get("has_wiki"):
+            # A wiki with no pages has no Git repository behind it.
+            url = f"https://github.com/{self.repo['full_name']}.wiki.git"
+            basic = base64.b64encode(
+                f"x-access-token:{os.environ.get('GH_TOKEN', '')}".encode()
+            ).decode()
+            # The token goes to git through its environment, never its arguments, which any process
+            # can read.
+            env = dict(
+                os.environ,
+                GIT_TERMINAL_PROMPT="0",
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="http.extraHeader",
+                GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {basic}",
+            )
+            r = subprocess.run(
+                ["git", "ls-remote", "--heads", url],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            if r.returncode == 0:
+                found["wiki"] = bool(r.stdout.strip())
+                if not self.public:
+                    Repository.reads_private_wikis = True
+            elif "not found" in r.stderr.lower():
+                # git answers so for a wiki with no pages, and also for a private wiki the token
+                # cannot read. Anyone can read a public wiki, and the token reaches every repository
+                # alike, so once it has read one private wiki, the answer means no pages.
+                if self.public or Repository.reads_private_wikis:
+                    found["wiki"] = False
+                else:
+                    self.note(
+                        "the wiki stays on, since git answers 'not found' both for a wiki with no "
+                        "pages and for one the token cannot read: turn it off by hand if it has no "
+                        "pages (Repository Settings)"
+                    )
+            else:
+                self.note("could not read its wiki, so the wiki setting stays as it is")
+        else:
+            found["wiki"] = False
+        return found
+
+    def discussions(self):
+        # Every repository runs its own forum, where each of its releases starts a discussion.
+        want = True
+        if self.repo.get("has_discussions") == want:
+            return
+        what = f"set has_discussions = {json.dumps(want)}"
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return
+        try:
+            self.api.graphql(
+                """mutation($id: ID!, $on: Boolean!) {
+                  updateRepository(input: {repositoryId: $id, hasDiscussionsEnabled: $on}) {
+                    clientMutationId } }""",
+                id=self.repo["node_id"],
+                on=want,
+            )
+            self.changes.append(f"Did {what}")
+        except RuntimeError as error:
+            self.error(f"{what}: {self.redact(str(error))}")
+
+    def issue_creation(self):
+        owner, name = self.repo["full_name"].split("/", 1)
+        try:
+            data = self.api.graphql(
+                """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+                  issueCreationPolicy } }""",
+                owner=owner,
+                name=name,
+            )
+        except RuntimeError as error:
+            self.note(
+                "could not read who may open issues, so it stays as it is: "
+                f"{self.redact(str(error))}"
+            )
+            return
+        policy = data["repository"]["issueCreationPolicy"]
+        if policy == "COLLABORATORS_ONLY":
+            return
+        what = "let only collaborators open issues"
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return
+        try:
+            self.api.graphql(
+                """mutation($id: ID!) {
+                  updateRepository(
+                    input: {repositoryId: $id, issueCreationPolicy: COLLABORATORS_ONLY}
+                  ) { clientMutationId } }""",
+                id=self.repo["node_id"],
+            )
+            self.changes.append(f"Did {what}")
+        except RuntimeError as error:
+            self.error(f"{what}: {self.redact(str(error))}")
 
     def labels(self):
         try:
@@ -532,7 +683,7 @@ class Repository:
                 )
 
     def run(self):
-        for area in (self.merging, self.labels):
+        for area in (self.features_and_merging, self.labels):
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest
