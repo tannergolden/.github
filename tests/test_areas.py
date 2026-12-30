@@ -410,17 +410,22 @@ class Discussions(unittest.TestCase):
         self.assertTrue(any("hasDiscussionsEnabled" in q for q in fake.mutations()))
 
 
+def luminance(color):
+    """How light COLOR is, from 0 for black to 1 for white, as WCAG defines it."""
+    channels = (int(color[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
 def light_theme_contrast(color):
     """The contrast of a label's name with its color in GitHub's light theme, which writes the name
     in white on a color whose perceived lightness is under 0.453 and in black on any other, as
-    Primer's IssueLabelToken does, with luminance and contrast as WCAG defines them."""
+    Primer's IssueLabelToken does, with contrast as WCAG defines it."""
     r, g, b = (int(color[i : i + 2], 16) / 255 for i in (0, 2, 4))
     lightness = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b))
-    luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
     if lightness < 0.453:
-        return 1.05 / (luminance + 0.05)
-    return (luminance + 0.05) / 0.05
+        return 1.05 / (luminance(color) + 0.05)
+    return (luminance(color) + 0.05) / 0.05
 
 
 class Labels(unittest.TestCase):
@@ -429,6 +434,29 @@ class Labels(unittest.TestCase):
         # change to one fails each test of a repository in line, before an owner's run applies it
         # everywhere.
         self.assertEqual(load().LABELS, SHARED_LABELS)
+
+    def test_each_label_reads_and_no_two_with_one_prefix_share_a_color(self):
+        prefixes = {}
+        for name, color, _ in load().LABELS:
+            with self.subTest(name=name):
+                self.assertGreaterEqual(light_theme_contrast(color), 4.5)
+            if ": " in name:
+                prefixes.setdefault(name.split(": ")[0], []).append(color)
+        for prefix, colors in prefixes.items():
+            with self.subTest(prefix=prefix):
+                self.assertEqual(len(set(colors)), len(colors))
+
+    def test_the_heavier_a_label_the_darker_its_color(self):
+        colors = {name: color for name, color, _ in load().LABELS}
+        for prefix, values in {
+            "priority": ("critical", "high", "medium", "low"),
+            "risk": ("critical", "high", "medium", "low", "none"),
+            "semver": ("major", "minor", "patch", "none"),
+            "size": ("extra large", "large", "medium", "small", "extra small"),
+        }.items():
+            with self.subTest(prefix=prefix):
+                lights = [luminance(colors[f"{prefix}: {value}"]) for value in values]
+                self.assertEqual(lights, sorted(lights))
 
     def test_labels_in_line_change_nothing_whatever_the_color_case(self):
         m = load()
