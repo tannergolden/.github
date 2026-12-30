@@ -1,8 +1,9 @@
 name: 📤 Push
 
 # Checks every commit that lands on a long-lived branch. A topic branch is checked through its pull
-# request, so its pushes run nothing here. This repository's own lint and test run on the same
-# pushes in .github-integration.yml.
+# request, so its pushes run nothing here. A push also relabels the open pull requests that a change
+# to their base puts in conflict. This repository's own lint and test run on the same pushes in
+# .github-integration.yml.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
 # so a change is checked by the versions it changes.
 
@@ -28,6 +29,7 @@ jobs:
     name: content-checks
     permissions:
       contents: read # check out the repository
+      pull-requests: write # read each pull request and set its conflict label
     uses: ./.github/workflows/content-checks.yml
     with:
       expected-license: none

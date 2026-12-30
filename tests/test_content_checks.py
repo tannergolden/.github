@@ -1,5 +1,5 @@
-"""Content Checks: Prose Lint's steps, run as the workflow runs them, or read from the workflow file
-where a step only sets up an action."""
+"""Content Checks: Prose Lint's steps and Merge Conflict, run as the workflow runs them with a fake
+gh, or read from the workflow file where a step only sets up an action."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from fake_gh import WORKFLOWS, needs_yq, run, step
+from fake_gh import WORKFLOWS, needs_yq, route, run, step
 
 
 def action_step(job, name):
@@ -361,12 +361,10 @@ TYPOS_FILE_NAME = (
     '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
     '"corrections":["The"]}\n'
 )
-
 TYPOS_CONFIGURED = (
     '{"type":"typo","path":"guide.md","line_num":3,"byte_offset":0,"typo":"T\u0065h",'
     '"corrections":["The\\n::warning::forged 100%"]}\n'
 )
-
 # What typos 1.53.0 printed for words that its configuration marks as never valid, as
 # zorp = "" under [default.extend-words] does: they come with no corrections.
 TYPOS_NO_SUGGESTION = (
@@ -644,6 +642,198 @@ class CheckCharactersAndPhrases(unittest.TestCase):
 
     def test_a_file_whose_name_is_not_utf_8_is_read_too(self):
         self.assertEqual(self.found("Delve.\n", name=b"sample-\xe9.md"), [(1, "delve")])
+
+
+# A clock for the step's own Python, the one python3 -I - runs, so a test sees how long the step
+# takes without waiting for it: time.sleep moves the clock on, time.monotonic reads it, and each
+# command the step runs, such as a gh call, takes FAKE_CLOCK_COST seconds. The step's Python writes
+# the seconds it took to FAKE_CLOCK_LOG as it ends. It runs ahead of the step's own Python, inside a
+# function, so it leaves no name behind for the step's code to meet.
+FAKE_CLOCK = """\
+def fake_clock():
+    import atexit, os, subprocess, time
+
+    now, cost, real_run = [0.0], float(os.environ["FAKE_CLOCK_COST"]), subprocess.run
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def run(*args, **kwargs):
+        now[0] += cost
+        return real_run(*args, **kwargs)
+
+    @atexit.register
+    def log():
+        with open(os.environ["FAKE_CLOCK_LOG"], "w", encoding="utf-8") as out:
+            out.write(str(now[0]))
+
+    time.sleep, time.monotonic, subprocess.run = sleep, lambda: now[0], run
+
+
+fake_clock()
+del fake_clock
+"""
+
+
+# What gh prints when GitHub answers a label's removal with an error: the label is not on the pull
+# request any more, or GitHub failed.
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
+
+
+def pull(number, mergeable, state, labels=()):
+    """A pull request into main as GitHub reports it: mergeable is None until GitHub knows."""
+    return {
+        "number": number,
+        "state": "open",
+        "mergeable": mergeable,
+        "mergeable_state": state,
+        "labels": [{"name": name} for name in labels],
+        "base": {"ref": "main"},
+    }
+
+
+@needs_yq
+class MergeConflict(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(
+            "content-checks.yml", "merge-conflict", "Label conflicting pull requests"
+        )
+
+    def label(self, pulls, cost=1, first=(), **env):
+        """Runs the step for a push to main, or for the event env gives, over these pull requests
+        with each gh call taking `cost` seconds and the routes in `first` answering before the
+        rest; returns the run and the seconds the step took."""
+        with tempfile.TemporaryDirectory() as folder:
+            # The step's python3 -I ignores PYTHONPATH, so the clock goes in through bash, which
+            # runs BASH_ENV first: it makes python3 a function that hands the real one the clock
+            # ahead of the step's own Python.
+            Path(folder, "clock.py").write_text(FAKE_CLOCK, encoding="utf-8")
+            Path(folder, "bash_env").write_text(
+                f'python3() {{ cat "{folder}/clock.py" - | "{sys.executable}" "$@"; }}\n',
+                encoding="utf-8",
+            )
+            routes = [
+                *first,
+                route(r"^repos/acme/demo$", {"has_pull_requests": True}),
+                route(r"/pulls\?state=open&base=main&", [[{"number": p["number"]} for p in pulls]]),
+                route(r"/labels/status%3A%20conflict$", {"name": "status: conflict"}),
+                *(route(rf"/pulls/{p['number']}$", p) for p in pulls),
+                route(r"/issues/[0-9]+/labels$", "[]", method="POST"),
+                route(r"/issues/[0-9]+/labels/status%3A%20conflict$", "", method="DELETE"),
+            ]
+            event = {
+                "REPOSITORY": "acme/demo",
+                "SERVER": "https://github.com",
+                "EVENT": "push",
+                "DELETED": "false",
+                "BRANCH": "main",
+                "NUMBER": "",
+                "FROM_FORK": "false",
+                "LABEL": "status: conflict",
+                "BASH_ENV": Path(folder, "bash_env"),
+                "FAKE_CLOCK_COST": cost,
+                "FAKE_CLOCK_LOG": Path(folder, "clock"),
+            }
+            result = run(self.script, {**event, **env}, routes)
+            return result, float(Path(folder, "clock").read_text(encoding="utf-8"))
+
+    def test_pull_requests_github_has_not_worked_out_wait_together(self):
+        unknown = [pull(number, None, "unknown") for number in range(3, 15)]
+        result, seconds = self.label(
+            [pull(1, False, "dirty"), pull(2, True, "clean", ["status: conflict"]), *unknown]
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: conflicts with main; labeled.", result.log)
+        self.assertIn("#2: no longer conflicts; label removed.", result.log)
+        for number in range(3, 15):
+            self.assertIn(
+                f"#{number}: mergeability unknown, so its label is left as it is.", result.log
+            )
+            asked = [c for c in result.calls if c[-1] == f"repos/acme/demo/pulls/{number}"]
+            self.assertEqual(len(asked), 6)
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: 1 of 14 pull requests conflicts, 12 unknown",
+        )
+        # One set of waits, 53 seconds, for all twelve. Asked one at a time, they took 715 seconds,
+        # past the job's 10-minute timeout.
+        self.assertLess(seconds, 300)
+
+    def test_a_pull_request_that_closed_since_it_was_listed_is_reported_as_closed(self):
+        closed = {**pull(3, None, "unknown", ["status: conflict"]), "state": "closed"}
+        result, _ = self.label([pull(1, None, "unknown"), closed])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: mergeability unknown, so its label is left as it is.", result.log)
+        self.assertIn("#3: closed, so its label is left as it is.", result.log)
+        self.assertNotIn("#3: mergeability unknown", result.log)
+        self.assertEqual(sum(c[-1] == "repos/acme/demo/pulls/3" for c in result.calls), 1)
+        self.assertFalse(result.called("POST", "issues/3/") or result.called("DELETE", "issues/3/"))
+
+    def test_asking_stops_after_five_minutes_however_slow_github_is(self):
+        result, seconds = self.label(
+            [pull(number, None, "unknown") for number in range(1, 9)], cost=10
+        )
+        self.assertEqual(result.code, 0, result.log)
+        for number in range(1, 9):
+            self.assertIn(
+                f"#{number}: mergeability unknown, so its label is left as it is.", result.log
+            )
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ⚠️ Merge conflict: no conflicts in 8 pull requests, 8 unknown",
+        )
+        # The three calls before the asking, five minutes of it, and the call under way at the end.
+        self.assertLessEqual(seconds, 3 * 10 + 300 + 10)
+
+    def test_a_pull_request_github_cannot_merge_conflicts_whatever_its_merge_state(self):
+        drafts = [pull(1, False, "draft"), pull(2, False, "draft", ["status: conflict"])]
+        result, _ = self.label([{**p, "draft": True} for p in drafts])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#1: conflicts with main; labeled.", result.log)
+        self.assertTrue(result.called("POST", "repos/acme/demo/issues/1/labels"))
+        self.assertFalse(result.called("DELETE", "repos/acme/demo/issues/2/labels/"))
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ⚠️ Merge conflict: 2 of 2 pull requests conflict"
+        )
+
+    def test_a_run_dependabot_starts_labels_its_pull_request_and_a_fork_s_run_does_not(self):
+        # Nothing in the job asks who started the run: Dependabot's pull requests come from a
+        # branch in this repository, and the token of a run it starts holds what the job's
+        # permissions grant, so its pull request is checked and labeled like any other.
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / "content-checks.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        job = json.dumps(json.loads(out)["jobs"]["merge-conflict"])
+        self.assertNotRegex(job, r"github\.(triggering_)?actor")
+        event = {"EVENT": "pull_request", "NUMBER": 5}
+        result, _ = self.label([pull(5, False, "dirty")], **event)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#5: conflicts with main; labeled.", result.log)
+        self.assertTrue(result.called("POST", "repos/acme/demo/issues/5/labels"))
+
+        result, _ = self.label([pull(5, False, "dirty")], FROM_FORK="true", **event)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("A pull request from a fork is labeled on the next push", result.log)
+        self.assertEqual(result.calls, [])
+
+    def test_a_label_already_gone_is_left_gone_and_other_failures_still_fail(self):
+        pulls = [pull(2, True, "clean", ["status: conflict"])]
+        gone = route("/issues/2/labels/", method="DELETE", status=1, stderr=GONE)
+        result, _ = self.label(pulls, first=[gone])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("#2: no longer conflicts; label already gone.", result.log)
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ✅ Merge conflict: no conflicts in 1 pull request"
+        )
+
+        failed = route("/issues/2/labels/", method="DELETE", status=1, stderr=FAILED)
+        result, _ = self.label(pulls, first=[failed])
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn(f"/issues/2/labels/status%3A%20conflict failed: {FAILED}", result.log)
 
 
 if __name__ == "__main__":

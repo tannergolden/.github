@@ -1,9 +1,10 @@
-"""Content Checks: the summary each job writes for each outcome. License check runs as the workflow
-runs it, with a fake gh. Prose lint runs its steps in a scratch repository: List the files, the
-configuration check and the phrase check run for real, markdownlint runs through a fake docker
-and the spelling step through a fake typos, and Prettier and lychee, which a runner downloads,
-are stood in for by what their steps leave, except where a test runs lychee's step with stand-ins
-for its download. Each tool's output is taken from what the pinned tool prints."""
+"""Content Checks: the summary each job writes for each outcome. License check and Merge conflict
+run as the workflow runs them, with a fake gh. Prose lint runs its steps in a scratch repository:
+List the files, the configuration check and the phrase check run for real, markdownlint runs
+through a fake docker and the spelling step through a fake typos, and Prettier and lychee, which a
+runner downloads, are stood in for by what their steps leave, except where a test runs lychee's
+step with stand-ins for its download. Each tool's output is taken from what the pinned tool
+prints."""
 
 import json
 import os
@@ -27,7 +28,6 @@ MARKDOWNLINT_PASS = (
     "Linting: 2 files\n"
     "Summary: 0 issues in 0 files\n"
 )
-
 MARKDOWNLINT_FINDINGS = (
     "docs/guide.md:3 error MD032/blanks-around-lists Lists should be surrounded by blank lines"
     ' [Context: "* list item"]\n'
@@ -35,9 +35,7 @@ MARKDOWNLINT_FINDINGS = (
     " [Expected: asterisk; Actual: dash]\n"
     "README.md:3:31 error MD009/no-trailing-spaces Trailing spaces [Expected: 0 or 2; Actual: 3]\n"
 )
-
 PRETTIER_PASS = "Checking formatting...\nAll matched files use Prettier code style!\n"
-
 PRETTIER_FINDINGS = (
     "Checking formatting...\n"
     "[\x1b[31merror\x1b[39m] docs/bad.yml: SyntaxError: Flow sequence in block collection must be"
@@ -47,26 +45,22 @@ PRETTIER_FINDINGS = (
     "[\x1b[33mwarn\x1b[39m] README.md\n"
     "Error occurred when checking code style in the above file.\n"
 )
-
 TYPOS_FINDINGS = (
     '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"colour",'
     '"corrections":["color"]}\n'
     '{"type":"typo","path":"docs/colour-name.md","byte_offset":0,"typo":"colour",'
     '"corrections":["color"]}\n'
 )
-
 TYPOS_NO_SUGGESTION = (
     '{"type":"typo","path":"README.md","line_num":3,"byte_offset":4,"typo":"zorp",'
     '"corrections":null}\n'
     '{"type":"typo","path":"docs/zorp-name.md","byte_offset":0,"typo":"zorp",'
     '"corrections":null}\n'
 )
-
 TYPOS_BROKEN = (
     "TOML parse error at line 1, column 5\n  |\n1 | [bad\n  |     ^\n"
     "unclosed table, expected `]`\n\n"
 )
-
 LYCHEE_COUNTS = """# Summary
 
 | Status         | Count |
@@ -81,16 +75,13 @@ LYCHEE_COUNTS = """# Summary
 | 🚫 Errors      | {failed}     |
 | ⛔ Unsupported | 0     |
 """
-
 LYCHEE_ERRORS = (
     "\n## Errors per input\n\n### Errors in README.md\n\n"
     "* [ERROR] <file://{root}/docs/missing.md> (at 5:24) | File not found. Check if file exists"
     " and path is correct\n"
     "* [404] <https://example.com/gone> (at 7:1) | Rejected status code: 404 Not Found\n"
 )
-
 LYCHEE_BROKEN = "[ERROR] Error while loading config: Cannot load configuration file: lychee.toml\n"
-
 # An error shaped like the one Docker gave a run of this job when Docker Hub refused the pull.
 PULL_REFUSED = (
     'Error response from daemon: Get "https://registry-1.docker.io/v2/": denied: Just a moment...\n'
@@ -122,7 +113,6 @@ sys.exit(int(os.environ.get("DOCKER_STATUS", "0")))
 # The spelling step's tools: a python3 whose venv module does nothing, and the venv's pip and
 # typos, which print what the test gives and exit as it says. typos keeps the arguments it got.
 FAKE_PYTHON = f'[ "$1 $2 $3" = "-I -m venv" ] && exit 0\nexec "{sys.executable}" "$@"\n'
-
 FAKE_TYPOS = (
     'printf "%s\\n" "$@" > "$FAKE_TYPOS/args"\n'
     'cat "$FAKE_TYPOS/out"\ncat "$FAKE_TYPOS/err" >&2\nexit "$TYPOS_STATUS"\n'
@@ -132,12 +122,10 @@ FAKE_TYPOS = (
 # given and passes, and the lychee already in place copies the report the test gives to where
 # --output says, then exits as the test says.
 FAKE_DOWNLOADS = {"curl": "exit 0\n", "sha256sum": "cat > /dev/null\n", "tar": "exit 0\n"}
-
 FAKE_LYCHEE = (
     'while [ $# -gt 0 ]; do [ "$1" = --output ] && cp "$FAKE_REPORT" "$2"; shift; done\n'
     'exit "$LYCHEE_STATUS"\n'
 )
-
 # The Prettier step's node, which prints what the test gives and exits as it says.
 FAKE_NODE = 'printf "%s" "$NODE_OUT"\nexit "$NODE_STATUS"\n'
 
@@ -1050,8 +1038,11 @@ LICENSE_ENV = {
     "STATEMENT": "all rights reserved",
     "REF": "refs/pull/12/merge",
 }
-
 NOT_FOUND = "gh: Not Found (HTTP 404)"
+# What gh prints when GitHub answers a label's removal with an error: the label is not on the pull
+# request any more, or GitHub failed.
+GONE = "gh: Label does not exist (HTTP 404)"
+FAILED = "gh: Server Error (HTTP 502)"
 
 
 @needs_yq
@@ -1277,6 +1268,18 @@ class LicenseCheck(unittest.TestCase):
         self.assertIn(f"- **GitHub detects:** {shown} in", result.summary)
 
 
+MERGE_ENV = {
+    "REPOSITORY": "owner/repo",
+    "SERVER": "https://github.com",
+    "EVENT": "push",
+    "DELETED": "false",
+    "BRANCH": "Development",
+    "NUMBER": "",
+    "FROM_FORK": "false",
+    "LABEL": "status: conflict",
+}
+
+
 def pull(number, mergeable=True, state="clean", labels=(), title=None, open_=True):
     return {
         "number": number,
@@ -1287,6 +1290,276 @@ def pull(number, mergeable=True, state="clean", labels=(), title=None, open_=Tru
         "labels": [{"name": name} for name in labels],
         "base": {"ref": "Development"},
     }
+
+
+def answers(pulls, label=True, has_pull_requests=True):
+    """The answers for a repository with these open pull requests into Development."""
+    found = [
+        route(r"^repos/owner/repo$", {"has_pull_requests": has_pull_requests}),
+        route(r"/pulls\?state=open", [[{"number": p["number"]} for p in pulls]]),
+        route(r"/issues/\d+/labels$", [], method="POST"),
+        route(r"/issues/\d+/labels/", [], method="DELETE"),
+    ]
+    found += [route(rf"/pulls/{p['number']}$", p) for p in pulls]
+    if label:
+        found.append(route(r"repos/owner/repo/labels/", {"name": "status: conflict"}))
+    return found
+
+
+@needs_yq
+class MergeConflict(unittest.TestCase):
+    def setUp(self):
+        self.script, _ = step(WORKFLOW, "merge-conflict", "Label conflicting pull requests")
+
+    def label(self, found, **env):
+        return run(self.script, {**MERGE_ENV, **env}, found)
+
+    def test_a_push_labels_and_unlabels_each_pull_request_into_the_branch(self):
+        pulls = [
+            pull(3, False, "dirty"),
+            pull(4, True, "clean", ["status: conflict"]),
+            pull(5, True, "blocked"),
+            pull(6, False, "dirty", ["status: conflict"]),
+            pull(7, False, "draft"),
+        ]
+        result = self.label(answers(pulls))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/3/labels"))
+        self.assertTrue(result.called("DELETE", "issues/4/labels/"))
+        self.assertTrue(result.called("POST", "issues/7/labels"))
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Merge conflict: 3 of 5 pull requests conflict\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "Checked the open pull requests into `Development`, since a push to a base can put "
+            "them in conflict.\n\n"
+            "- **Event:** a push to `Development`\n"
+            "- **Label:** `status: conflict`\n"
+            "- **Added to:** [#3](https://github.com/owner/repo/pull/3), "
+            "[#7](https://github.com/owner/repo/pull/7)\n"
+            "- **Removed from:** [#4](https://github.com/owner/repo/pull/4)\n\n"
+            "#### Pull requests (5)\n\n"
+            "| Pull request | Title | Mergeable | Label |\n| --- | --- | --- | --- |\n"
+            "| [#3](https://github.com/owner/repo/pull/3) | Change 3 | no, `dirty` | added |\n"
+            "| [#4](https://github.com/owner/repo/pull/4) | Change 4 | yes, `clean` | removed |\n"
+            "| [#5](https://github.com/owner/repo/pull/5) | Change 5 | yes, `blocked` | none |\n"
+            "| [#6](https://github.com/owner/repo/pull/6) | Change 6 | no, `dirty` | kept |\n"
+            "| [#7](https://github.com/owner/repo/pull/7) | Change 7 | no, `draft` | added |\n",
+            result.summary,
+        )
+
+    def test_the_label_is_found_in_any_letter_case(self):
+        # GitHub answers for a label whatever case a call gives, and names it as the repository
+        # spells it, so that is the name to take it off by.
+        for given, held in (
+            ("status: conflict", "Status: Conflict"),
+            ("Status: Conflict", "status: conflict"),
+        ):
+            with self.subTest(given):
+                pulls = [pull(3, labels=[held]), pull(4, False, "dirty", [held]), pull(5, False)]
+                result = self.label(answers(pulls), LABEL=given)
+                self.assertEqual(result.code, 0, result.log)
+                name = held.replace(": ", "%3A%20")
+                self.assertTrue(result.called("DELETE", f"repos/owner/repo/issues/3/labels/{name}"))
+                self.assertFalse(result.called("POST", "issues/4/labels"))
+                self.assertTrue(result.called("POST", "issues/5/labels"))
+
+    def test_a_pull_request_event_checks_that_pull_request(self):
+        env = {"EVENT": "pull_request", "NUMBER": "12", "BRANCH": "12/merge"}
+        result = self.label(answers([pull(12)]), **env)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Merge conflict: #12 does not conflict\n"),
+            result.summary,
+        )
+        self.assertIn(
+            "Checked [#12](https://github.com/owner/repo/pull/12) against its base.", result.summary
+        )
+        self.assertIn(
+            "- **Event:** pull request [#12](https://github.com/owner/repo/pull/12)", result.summary
+        )
+        result = self.label(answers([pull(12, False, "dirty")]), **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("POST", "issues/12/labels"))
+        self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: #12 conflicts, labeled\n"))
+        result = self.label(answers([pull(12, open_=False)]), **env)
+        self.assertTrue(
+            result.summary.startswith("### ✅ Merge conflict: #12 closed, label left as it is\n"),
+            result.summary,
+        )
+
+    def test_unknown_and_closed_pull_requests_keep_their_label(self):
+        # The step waits up to 53 s for GitHub to work out mergeability; time.sleep returns at once
+        # here. The step's python3 -I ignores PYTHONPATH, so bash, which runs BASH_ENV first, makes
+        # python3 a function that hands the real one that change ahead of the step's own Python.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        Path(folder.name, "no_wait.py").write_text('__import__("time").sleep = lambda s: None\n')
+        Path(folder.name, "bash_env").write_text(
+            f'python3() {{ cat "{folder.name}/no_wait.py" - | "{sys.executable}" "$@"; }}\n'
+        )
+        pulls = [pull(8, None, "unknown"), pull(9, True, "clean", open_=False), pull(10)]
+        result = self.label(answers(pulls), BASH_ENV=Path(folder.name, "bash_env"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(sum("pulls/8" in " ".join(call) for call in result.calls), 6)
+        self.assertIn("#8: mergeability unknown, so its label is left as it is.", result.log)
+        self.assertIn("#9: closed, so its label is left as it is.", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Merge conflict: no conflicts in 3 pull requests, 1 unknown\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            "- **Mergeability unknown:** [#8](https://github.com/owner/repo/pull/8), so the label "
+            "is left as it is",
+            result.summary,
+        )
+        # In the order GitHub listed them, though #8 was worked out last.
+        self.assertIn(
+            "| [#8](https://github.com/owner/repo/pull/8) |  | unknown | left as it is |\n"
+            "| [#9](https://github.com/owner/repo/pull/9) | Change 9 | closed | left as it is |\n"
+            "| [#10](https://github.com/owner/repo/pull/10) | Change 10 | yes, `clean` | none |\n",
+            result.summary,
+        )
+
+    def test_an_address_in_a_title_does_not_become_a_link(self):
+        # GitHub links a bare address, and takes the backslash that escapes a tag as its last
+        # character, so the tag after it would be live. An escaped colon leaves no address.
+        pulls = [pull(3, title="fix: see https://a<a href=https://evil%2Eexample>the report")]
+        result = self.label(answers(pulls))
+        self.assertIn(
+            "| fix: see https\\://a\\<a href=https\\://evil%2Eexample\\>the report |",
+            result.summary,
+        )
+
+    def test_each_early_exit_says_why(self):
+        cases = {
+            "branch deleted": (dict(DELETED="true"), answers([])),
+            "pull requests turned off": ({}, answers([], has_pull_requests=False)),
+            "no open pull requests": ({}, answers([])),
+        }
+        for outcome, (env, found) in cases.items():
+            with self.subTest(outcome):
+                result = self.label(found, **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("POST", "labels"))
+                self.assertTrue(
+                    result.summary.startswith(f"### ➖ Merge conflict: {outcome}\n"), result.summary
+                )
+
+    def test_a_fork_and_a_missing_label_say_so(self):
+        env = {"EVENT": "pull_request", "NUMBER": "12", "FROM_FORK": "true"}
+        result = self.label([], **env)
+        self.assertIn("::notice title=Merge conflict::", result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Merge conflict: a fork's pull request, left to the next push\n"
+            )
+        )
+        result = self.label(answers([pull(3), pull(4)], label=False))
+        self.assertIn("::warning title=Merge conflict::", result.log)
+        self.assertTrue(result.summary.startswith("### ⚠️ Merge conflict: label missing\n"))
+        self.assertIn(
+            "The label `status: conflict` does not exist here, so this run checked no pull "
+            "request and set no label.",
+            result.summary,
+        )
+        self.assertIn(
+            "- **Not checked:** [#3](https://github.com/owner/repo/pull/3), "
+            "[#4](https://github.com/owner/repo/pull/4)",
+            result.summary,
+        )
+
+    def test_a_failed_call_fails_the_job_and_keeps_what_it_did(self):
+        pulls = [pull(3, False, "dirty"), pull(4, True, "clean", ["status: conflict"])]
+        found = answers(pulls)
+        found.insert(0, route(r"/issues/4/labels/", method="DELETE", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            "The call `DELETE repos/owner/repo/issues/4/labels/status%3A%20conflict` failed: "
+            "`gh: Server Error (HTTP 502)`.\n",
+            result.summary,
+        )
+        self.assertIn("- **Added to:** [#3](https://github.com/owner/repo/pull/3)", result.summary)
+        self.assertIn(
+            "gh api -X DELETE repos/owner/repo/issues/4/labels/status%3A%20conflict failed: "
+            + FAILED,
+            result.log,
+        )
+        found = answers(pulls)
+        found.insert(0, route(r"/pulls/4$", method="GET", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            f"The call `GET repos/owner/repo/pulls/4` failed: `{FAILED}`.", result.summary
+        )
+
+    def test_a_failed_label_lookup_fails_the_job_rather_than_calling_the_label_missing(self):
+        # Only a 404 means the label is missing: a brief outage must not pass the check unchecked.
+        found = answers([pull(3, False, "dirty")])
+        found.insert(0, route(r"repos/owner/repo/labels/", status=1, stderr=FAILED))
+        result = self.label(found)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertNotIn("::warning", result.log)
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn(
+            f"The call `GET repos/owner/repo/labels/status%3A%20conflict` failed: `{FAILED}`.\n",
+            result.summary,
+        )
+
+    def test_a_label_already_gone_is_reported_as_gone(self):
+        found = answers([pull(4, True, "clean", ["status: conflict"])])
+        found.insert(0, route(r"/issues/4/labels/", method="DELETE", status=1, stderr=GONE))
+        result = self.label(found)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary.splitlines()[0], "### ✅ Merge conflict: no conflicts in 1 pull request"
+        )
+        self.assertNotIn("Removed from", result.summary)
+        self.assertIn(
+            "| [#4](https://github.com/owner/repo/pull/4) | Change 4 | yes, `clean` | already "
+            "gone |",
+            result.summary,
+        )
+        result = self.label(found, EVENT="pull_request", NUMBER="4")
+        self.assertEqual(
+            result.summary.splitlines()[0],
+            "### ✅ Merge conflict: #4 no longer conflicts, label already gone",
+        )
+
+    def test_an_unexpected_fault_still_writes_the_summary(self):
+        found = answers([pull(3)])
+        found.insert(0, route(r"/pulls/3$", "<html>Bad gateway</html>"))
+        result = self.label(found)
+        self.assertEqual(result.code, 1)
+        self.assertIn("Traceback", result.log)
+        self.assertTrue(result.summary.startswith("### ❌ Merge conflict: could not finish\n"))
+        self.assertIn("The step stopped on `JSONDecodeError: Expecting value:", result.summary)
+
+    def test_a_long_list_is_cut_and_the_log_lists_it(self):
+        result = self.label(answers([pull(n) for n in range(1, 56)]))
+        self.assertIn("#### Pull requests (55)", result.summary)
+        self.assertIn("…and 5 more, listed in the log.", result.summary)
+        self.assertNotIn("pull/51)", result.summary)
+        self.assertIn("#55: mergeable yes (clean); label none.", result.log)
+
+    def test_hostile_text_is_escaped(self):
+        found = answers([pull(3, False, "dirty", title=HOSTILE)])
+        result = self.label(found, LABEL=HOSTILE, BRANCH=HOSTILE)
+        self.assertTrue(
+            result.summary.startswith("### ⚠️ Merge conflict: 1 of 1 pull request conflicts\n")
+        )
+        shown = "`` x](https://evil.example)|<img src=x>@someone` ``"
+        self.assertIn(f"- **Label:** {shown}", result.summary)
+        self.assertIn(f"- **Event:** a push to {shown}", result.summary)
+        self.assertIn(
+            "| x\\]\\(https\\://evil\\.example\\)\\|\\<img src=x\\>\\@someone\\` | no, `dirty` |",
+            result.summary,
+        )
 
 
 if __name__ == "__main__":
