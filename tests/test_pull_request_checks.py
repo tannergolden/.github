@@ -3,23 +3,19 @@ on a topic branch that carries commits already on another long-lived branch, suc
 Development into Experimental, whose squash commits hold only a title and trailers, and on text
 that tries to start a workflow command of its own."""
 
+import re
 import time
 import unittest
+from pathlib import Path
 
 from fake_gh import needs_yq, route, run, step
 
 BASE_SHA = "b" * 64
-
 SQUASH = "d" * 64
-
 TOPIC = "e" * 64
-
 TRAILERS = "Signed-off-by: Ada <ada@example.com>\nCo-authored-by: Claude <noreply@anthropic.com>"
-
 SQUASH_MESSAGE = f"feat(release): 📣 let posts announce releases (#25)\n\n{TRAILERS}"
-
 WITH_BODY = f"feat(checks): ✅ try a spike\n\nTo see if it holds.\n\n{TRAILERS}"
-
 LINT = {
     "REPOSITORY": "owner/repo",
     "NUMBER": "7",
@@ -128,6 +124,7 @@ class ErrorLines(unittest.TestCase):
         )
 
 
+TEMPLATE = Path(__file__).resolve().parents[1] / ".github" / "pull_request_template.md"
 # One line per check: its result, where it ran and the check. Lines indented under an item, such
 # as a folded block, belong to it and are not read.
 GOOD_LIST = (
@@ -140,9 +137,7 @@ GOOD_LIST = (
     "- Pending: Prose lint, the checks list shows the result\n"
     "- Not run: the dry run, it needs a live token\n"
 )
-
 CLOSING = "Not breaking: the new input is optional.\nNot verified: a real release."
-
 NO_LIST = (
     "the Validation section has no list; add a line for each test file and check you ran, such "
     "as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint'"
@@ -258,6 +253,16 @@ class Validation(Described):
                 result = self.lint(described(evidence="- Unit tests pass.\n", heading=heading))
                 self.assertEqual(result.code, 0, result.log)
 
+    def test_the_template_s_comment_is_left_out(self):
+        template = TEMPLATE.read_text(encoding="utf-8")
+        section = template.split("## ✅ Validation", 1)[1].split("\n## ", 1)[0]
+        comment = re.search(r"<!--.*?-->", section, re.S).group(0)
+        result = self.lint(described(comment=comment + "\n\n"))
+        self.assertEqual(result.code, 0, result.log)
+        # After the closing line too, where its last line would end the section.
+        result = self.lint(described(closing=f"{CLOSING}\n\n{comment}"))
+        self.assertEqual(result.code, 0, result.log)
+
     def test_an_unclosed_comment_hides_the_rest(self):
         # GitHub hides all that follows a '<!--' that starts a line and no '-->' closes, so a
         # reader sees no closing line.
@@ -306,6 +311,29 @@ class Validation(Described):
             "Why `<!--` matters.\n\n" + described(evidence="- Unit tests pass.\n", comment=comment),
             no_item("- Unit tests pass."),
         )
+
+    def test_the_template_s_empty_skeleton_fails_until_filled_in(self):
+        template = TEMPLATE.read_text(encoding="utf-8")
+        result = self.lint(template)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.errors(result),
+            [
+                "a Validation item names no check after ': '; name it, with any detail after "
+                "it: '- Pass on Head:'",
+                "the Validation section does not end with a plain 'Not verified:' line; end it "
+                "with one naming what nobody checked, or 'Not verified: nothing.': "
+                "'Not verified:'",
+            ],
+        )
+        filled = template.replace(
+            "- Pass on Head:\n\nNot verified:\n",
+            "- Pass on `1a2b3c4`: unit tests, 12 tests\n\nNot verified: nothing.\n",
+        )
+        self.assertNotEqual(filled, template)
+        result = self.lint(filled)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::warning", result.log)
 
     def test_the_input_turns_it_off(self):
         result = self.lint(described(evidence="", closing=""), REQUIRE_VALIDATION="false")
