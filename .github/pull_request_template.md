@@ -1,3 +1,6 @@
+<!-- Fixing a security vulnerability? Stop here and report it privately, as the
+[security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says. -->
+
 <!--
 The squash merge makes the title alone the commit, which links back here, so this description is
 where a later reader finds why: write it for them as much as for the reviewer. A bot's pull

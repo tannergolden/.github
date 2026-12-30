@@ -75,7 +75,7 @@ _One maintainer. Every decision in the open._
 ## 🛡️ Security & Conduct
 
 - **A vulnerability is reported privately** to the maintainer, as the
-  security policy sets out.
+  [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) sets out.
 - **A conduct problem is reported privately** too, and the maintainer acts on it as the
   [code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md)
   sets out.
@@ -94,6 +94,8 @@ holds this file. It is decided like any other change, and lands there by pull re
 
 - [Contributing Guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md):
   how to propose and make a change.
+- [Security Policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md): how to
+  report a vulnerability privately.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
   how everyone here is expected to behave.
 

@@ -53,7 +53,7 @@ contribution, and [@tannergolden](https://github.com/tannergolden) may make the 
 
 Found a security vulnerability? Don't fix it in public: a public issue, discussion, pull request or
 commit shows everyone the flaw before a fix ships. Report it privately, as the
-security policy says, and
+[security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says, and
 offer there to help with the fix: it can be worked on with you in private.
 
 Everyone taking part follows the
@@ -259,6 +259,8 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 
 ## 🔗 See Also
 
+- [Security Policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md): how to
+  report a vulnerability without making it public.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
   how everyone taking part behaves, and how problems are reported.
 - [Governance](https://github.com/tannergolden/.github/blob/HEAD/.github/GOVERNANCE.md): who decides,
