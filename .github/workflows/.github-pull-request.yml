@@ -26,6 +26,13 @@ jobs:
       contents: read # check out the repository
     uses: ./.github/workflows/baseline-checks.yml
 
+  dependency-review:
+    name: dependency-review
+    if: github.event.pull_request.state == 'open'
+    permissions:
+      contents: read # compare the dependency manifests
+    uses: ./.github/workflows/dependency-review.yml
+
   pull-request-checks:
     name: pull-request-checks
     if: github.event.pull_request.state == 'open'
