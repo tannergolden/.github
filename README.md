@@ -49,6 +49,25 @@ releases nothing.
 
 ---
 
+## ✅ Checks
+
+Run these from the root of a clone before you push. They are the checks the `test` and `lint` jobs
+of [Integration](.github/workflows/.github-integration.yml) run on a pull request:
+
+```bash
+python3 -m unittest discover --start-directory tests --verbose
+ruff check --select E,F,B --line-length 100 tests
+ruff format --check --line-length 100 tests
+```
+
+They need Python 3.11 or later, Bash 5.1 or later, `git`, `jq`, `yq`, and `ruff` at the `lint` job's
+version. The runners' `yq` is mikefarah's, the Go one, so install that: the one pip installs is
+kislyuk's, a different tool.
+
+macOS carries Bash 3.2, so install Homebrew's `bash` there.
+
+---
+
 ## 📜 License
 
 <!-- license: written from the license file, so change that file and not this block -->

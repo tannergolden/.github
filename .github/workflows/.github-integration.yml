@@ -1,0 +1,104 @@
+name: Integration
+
+# This repository's own lint and test, which Continuous Integration & Delivery runs on every pull
+# request and every push to a long-lived branch. They run this repository's code, so they live in a
+# workflow of its own, as Universal Workflows sets for lint, test and build, not in a caller, which
+# holds only calling jobs. The jobs keep the names the rulesets require, lint and test. It runs on
+# 'edited' too, so a title, description or base changed after the last push is checked again; a
+# label changes nothing either job reads. Both run on every push and every event of an open pull
+# request, so neither shows as skipped. An edit can start a run on a closed pull request too, and
+# there both skip, since no merge is left to check.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+  push:
+    branches: [Experimental, Development, Preview, Release]
+
+permissions: {}
+
+concurrency:
+  # One group per pull request, so its next event cancels the run it supersedes. Each push run
+  # gets a group of its own, so every commit that lands is checked, and none is cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    if: github.event_name == 'push' || github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the workflows and their tests
+      pull-requests: read # list the files the pull request changes
+    steps:
+      # A pull request runs the tests only when it changes a file they read: the filter names each
+      # folder and file outside tests/ that a test reads. A renamed file counts at its old path too,
+      # so moving a file the tests read away still runs them. A push runs them all every time: two
+      # pull requests that each pass can still fail together once both land.
+      - name: Look for a change to a file the tests read
+        if: github.event_name == 'pull_request'
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files=$(gh api --paginate "repos/${REPOSITORY}/pulls/${NUMBER}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -qE '^(\.github/workflows/|tests/)' <<< "$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No file the tests read changed, so the tests did not run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The list names folders only: checkout runs the sparse checkout in cone mode, which takes
+      # folders, and there git refuses a file with "is not a directory" when the workspace already
+      # holds a checkout.
+      - name: Check out the workflows and their tests
+        if: github.event_name == 'push' || steps.changed.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            tests
+
+      - name: Run the tests
+        if: github.event_name == 'push' || steps.changed.outputs.run == 'true'
+        run: python3 -m unittest discover --start-directory tests --verbose
+
+  # Named lint, one of the own checks the rulesets require, so a red run blocks the merge. It lints
+  # and format-checks the Python.
+  lint:
+    name: lint
+    if: github.event_name == 'push' || github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the Python
+    steps:
+      - name: Check out the Python
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint and format-check the Python
+        env:
+          RUFF_REQUIREMENT: >-
+            ruff==0.16.9
+            --hash=sha256:a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/ruff"
+          echo "$RUFF_REQUIREMENT" > "${RUNNER_TEMP}/ruff-requirements.txt"
+          "${RUNNER_TEMP}/ruff/bin/pip" install --quiet --disable-pip-version-check --no-deps \
+            --require-hashes --requirement "${RUNNER_TEMP}/ruff-requirements.txt"
+          ruff="${RUNNER_TEMP}/ruff/bin/ruff"
+          status=0
+          "$ruff" check --select E,F,B --line-length 100 --output-format github tests \
+            || status=1
+          "$ruff" format --check --line-length 100 tests || status=1
+          exit "$status"
