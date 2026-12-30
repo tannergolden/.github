@@ -852,5 +852,369 @@ class Gitleaks(unittest.TestCase):
         self.assertEqual(set(titles), {"Secret scan"})
 
 
+# actionlint 1.7.12 prints its version on the first of three lines, and with -format
+# '{{json .}}' its errors as one JSON array: [] and exit 0 when clean, exit 1 with errors. It
+# leaves out each error whose message an -ignore pattern matches.
+FAKE_ACTIONLINT = """
+    import json, os, re, sys
+
+    args = sys.argv[1:]
+    if args == ["-version"]:
+        print("1.7.12\\ninstalled by downloading from release page\\nbuilt with go1.26.1 compiler")
+        sys.exit(0)
+    said = open(os.environ["FAKE_ACTIONLINT_OUT"], encoding="utf-8").read()
+    status = int(os.environ.get("FAKE_ACTIONLINT_STATUS", "0"))
+    if status == 1:
+        ignored = [args[n + 1] for n, arg in enumerate(args) if arg == "-ignore"]
+        left = [e for e in json.loads(said) if not any(re.search(i, e["message"]) for i in ignored)]
+        said, status = json.dumps(left), 1 if left else 0
+    sys.stdout.write(said)
+    sys.stderr.write(os.environ.get("FAKE_ACTIONLINT_LOG", ""))
+    sys.exit(status)
+"""
+
+
+def lint_error(path, line, kind, message):
+    """An error as actionlint 1.7.12 prints it with -format '{{json .}}'."""
+    return {
+        "message": message,
+        "filepath": path,
+        "line": line,
+        "column": 5,
+        "kind": kind,
+        "snippet": "on: pushh\n    ^~~~~",
+        "end_column": 9,
+    }
+
+
+WORKFLOWS = [".github/workflows/.github-push.yml", ".github/workflows/ci.yml"]
+
+
+@needs_yq
+class WorkflowLint(unittest.TestCase):
+    """The actionlint step, which keeps its annotations and exit code, and the summary step, which
+    writes the job's one heading from what it saved."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.repo = self.folder / "repo"
+        for name in WORKFLOWS:
+            Path(self.repo, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.repo, name).write_text("on: push\n", encoding="utf-8")
+        self.path = tools(self.folder, actionlint=FAKE_ACTIONLINT)
+        self.steps = {
+            name: step("baseline-checks.yml", "workflow-lint", name)[0]
+            for name in ("Run actionlint", "Summarize the lint")
+        }
+
+    def lint(self, errors=(), lint_status=0, install="success", **env):
+        """Runs the job's steps after the install as the job runs them, sharing RUNNER_TEMP: the
+        summary step runs whatever actionlint found."""
+        Path(self.folder, "actionlint.out").write_text(json.dumps(list(errors)), encoding="utf-8")
+        temp = tempfile.mkdtemp(dir=self.folder)
+        values = {
+            "PATH": self.path,
+            "RUNNER_TEMP": temp,
+            "FAKE_ACTIONLINT_OUT": str(self.folder / "actionlint.out"),
+            "FAKE_ACTIONLINT_STATUS": str(lint_status),
+            **env,
+        }
+        runs, outcomes = {}, {"INSTALL": install, "ACTIONLINT": "skipped"}
+        if install == "success":
+            runs["ACTIONLINT"] = run(self.steps["Run actionlint"], values, cwd=self.repo)
+            outcomes["ACTIONLINT"] = "failure" if runs["ACTIONLINT"].code else "success"
+        summary = run(self.steps["Summarize the lint"], {**values, **outcomes}, cwd=self.repo)
+        self.assertEqual(summary.code, 0, summary.log)
+        return runs, summary.summary, summary.log
+
+    def test_clean_files_pass_with_the_files_and_the_tool_named(self):
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0)
+        self.assertEqual(
+            summary,
+            "### ✅ Workflow lint: no problems in 2 files\n\n"
+            "Checked the workflows with actionlint, for syntax and expression errors. It also "
+            "checks each `run:` script with the runner's shellcheck, whose findings a repository "
+            "can ignore in `.github/actionlint.yaml`.\n\n"
+            "- **Files checked:** 2\n"
+            "- **actionlint:** 1.7.12\n\n"
+            "<details><summary>2 files</summary>\n\n"
+            "- `.github/workflows/.github-push.yml`\n"
+            "- `.github/workflows/ci.yml`\n\n"
+            "</details>\n\n"
+            "#### ✅ actionlint: no problems in 2 workflows\n",
+        )
+
+    def test_actionlint_errors_fail_its_step_with_their_annotations_and_fill_a_table(self):
+        errors = [
+            lint_error(WORKFLOWS[1], 1, "events", 'unknown Webhook event "pushh"'),
+            lint_error(WORKFLOWS[1], 6, "expression", '"github.event.issue.title" is untrusted'),
+        ]
+        runs, summary, _ = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertIn(
+            "::error file=.github/workflows/ci.yml,line=1,col=5,title=actionlint (events)::"
+            'unknown Webhook event "pushh"\n',
+            runs["ACTIONLINT"].log,
+        )
+        self.assertIn("actionlint found errors; see the annotations.", runs["ACTIONLINT"].log)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: 2 problems in 1 file\n"))
+        self.assertNotIn("did not run", summary)
+        self.assertIn(
+            "#### ❌ actionlint: 2 problems in 1 file\n\n"
+            "| File | Line | Rule | Message |\n| --- | ---: | --- | --- |\n"
+            '| `.github/workflows/ci.yml` | 1 | `events` | unknown Webhook event "pushh" |\n'
+            '| `.github/workflows/ci.yml` | 6 | `expression` | "github\\.event\\.issue\\.title" '
+            "is untrusted |\n",
+            summary,
+        )
+
+    def test_syntax_the_pinned_actionlint_predates_passes_and_a_misspelling_of_it_fails(self):
+        # Each message is one actionlint 1.7.12 gives, cut after the words a pattern can match.
+        key = 'unexpected key "{}" for "{}" section. expected one of "concurrency", "defaults"'
+        action = (
+            'specifying action "{}" in invalid format because ref is missing. available formats'
+        )
+        called = 'reusable workflow call "{}" at "uses" is not following the format "owner/repo/'
+        cases = {
+            "vulnerability-alerts": 'unknown permission scope "vulnerability-alerts"',
+            "cache-mode of a workflow": key.format("cache-mode", "workflow"),
+            "cache-mode of a job": key.format("cache-mode", "job"),
+            "the repository's own action": action.format("$/.github/actions/setup"),
+            "the repository's own workflow": called.format("$/.github/workflows/build.yml"),
+        }
+        for case, message in cases.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        refused = {
+            "a misspelled key": key.format("cache-mod", "job"),
+            "the key of a step": key.format("cache-mode", "step"),
+            "another repository's action without a ref": action.format("actions/checkout"),
+            "another repository's workflow without a ref": called.format("o/r/.github/w.yml"),
+        }
+        for case, message in refused.items():
+            with self.subTest(case):
+                errors = [lint_error(WORKFLOWS[1], 7, "syntax-check", message)]
+                runs, _, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+
+    def test_a_cache_mode_that_github_does_not_take_fails_at_its_line(self):
+        # actionlint does not know the key, so a wrong value would pass the check.
+        workflow = "on: push\n{}jobs:\n  a:\n{}    runs-on: ubuntu-24.04\n"
+        caller = (
+            "on: push\njobs:\n  a:\n    cache-mode: {}\n    uses: o/r/.github/workflows/b.yml@v1\n"
+        )
+        path = Path(self.repo, WORKFLOWS[1])
+        for value in ("none", "read", "write", "write-only", '"none" # why', ">-\n      none"):
+            for text in (
+                workflow.format(f"cache-mode: {value}\n", ""),
+                workflow.format("", f"    cache-mode: {value}\n"),
+                caller.format(value),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+                    self.assertIn("#### ✅ actionlint: no problems in 2 workflows\n", summary)
+        wrong = {
+            "no-cache": "no-cache",
+            "read-write": "read-write",
+            "true": "true",
+            "": "empty",
+            "''": "empty",
+            "[none]": '["none"]',
+            "${{ inputs.mode }}": "${{ inputs.mode }}",
+            "\n      no-cache": "no-cache",
+        }
+        for value, given in wrong.items():
+            for line, text in (
+                (2, workflow.format(f"cache-mode: {value}\n", "")),
+                (4, workflow.format("", f"    cache-mode: {value}\n")),
+                (4, caller.format(value)),
+            ):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    runs, summary, _ = self.lint()
+                    self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+                    self.assertIn(
+                        f"::error file={WORKFLOWS[1]},line={line},title=cache-mode::cache-mode is "
+                        f"{given}, and GitHub takes only none, read, write or write-only\n",
+                        runs["ACTIONLINT"].log,
+                    )
+                    self.assertIn("#### ❌ actionlint: 1 problem in 1 file\n", summary)
+                    self.assertIn(f"| `{WORKFLOWS[1]}` | {line} | `cache-mode` | ", summary)
+
+    def test_the_words_cache_mode_elsewhere_in_a_workflow_are_no_key(self):
+        text = "on: push\n# cache-mode: x\njobs:\n  a:\n    steps:\n      - run: 'cache-mode: x'\n"
+        Path(self.repo, WORKFLOWS[1]).write_text(text, encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+
+    def test_a_workflow_yq_cannot_read_fails_only_where_it_may_hold_a_cache_mode(self):
+        # The runner's yq refuses some YAML that GitHub reads.
+        yq = self.folder / "bin" / "yq"
+        yq.write_text("#!/bin/sh\necho 'Error: bad value' >&2\nexit 1\n", encoding="utf-8")
+        yq.chmod(0o755)
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+        Path(self.repo, WORKFLOWS[1]).write_text("cache-mode: none\n", encoding="utf-8")
+        runs, _, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        said = "yq cannot read this workflow, so its cache-mode is not checked: Error: bad value\n"
+        self.assertIn(
+            f"::error file={WORKFLOWS[1]},line=1,title=cache-mode::{said}", runs["ACTIONLINT"].log
+        )
+        # Where actionlint has failed the workflow, its error is the one to fix.
+        errors = [lint_error(WORKFLOWS[1], 1, "syntax-check", "could not parse as YAML")]
+        runs, _, _ = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(runs["ACTIONLINT"].code, 1, runs["ACTIONLINT"].log)
+        self.assertNotIn("title=cache-mode", runs["ACTIONLINT"].log)
+
+    def test_errors_past_fifty_are_counted_and_every_one_is_listed_in_the_log(self):
+        errors = [lint_error(WORKFLOWS[1], n, "events", "x") for n in range(1, 56)]
+        _, summary, log = self.lint(errors=errors, lint_status=1)
+        self.assertEqual(summary.count("| `events` |"), 50)
+        self.assertIn("\n…and 5 more, listed in the log.\n", summary)
+        self.assertIn("actionlint found:\n", log)
+        self.assertIn("- .github/workflows/ci.yml:55: events: x\n", log)
+
+    def test_the_lists_in_the_log_cannot_run_a_workflow_command(self):
+        # A name can hold a line break, which the lists escape, and the runner also reads ##[
+        # anywhere in a line as a command, so commands stay stopped while each list prints.
+        names = [f".github/workflows/w{n}.yml" for n in range(49)]
+        names += [f".github/workflows/{INJECTED}.yml", f".github/workflows/{FORGED}.yml"]
+        for name in names:
+            Path(self.repo, name).write_text("on: push\n", encoding="utf-8")
+        errors = [lint_error(name, 1, "syntax-check", f"{INJECTED} {FORGED}") for name in names]
+        runs, _, log = self.lint(errors=errors, lint_status=1)
+        message = f"y\\x0a::warning title=Injected::x {FORGED}"
+        for shown in ("y\\x0a::warning title=Injected::x", FORGED):
+            self.assertIn(f"\n- .github/workflows/{shown}.yml\n", log)
+            self.assertIn(f"\n- .github/workflows/{shown}.yml:1: syntax-check: {message}\n", log)
+        # Each list runs only stop-commands, then the token that resumes them, a new one each time.
+        ran = commands(log)
+        self.assertEqual(len(ran), 4, ran)
+        self.assertEqual(ran[0::2], ["stop-commands", "stop-commands"], ran)
+        for token in ran[1::2]:
+            self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(ran[1], ran[3])
+        # actionlint runs with commands stopped, and its annotations run after them.
+        ran = commands(runs["ACTIONLINT"].log)
+        self.assertEqual([ran[0], *ran[2:]], ["stop-commands", *["error"] * 51], ran)
+
+    def test_the_tool_s_log_cannot_run_a_workflow_command(self):
+        tokens = []
+        for _ in range(2):
+            runs, _, _ = self.lint(FAKE_ACTIONLINT_LOG=f"{INJECTED}\n{FORGED}\n")
+            self.assertEqual(runs["ACTIONLINT"].code, 0, runs["ACTIONLINT"].log)
+            self.assertIn(f"{INJECTED}\n{FORGED}\n", runs["ACTIONLINT"].log)
+            # Only stop-commands and the token that resumes them run.
+            ran = commands(runs["ACTIONLINT"].log)
+            self.assertEqual(len(ran), 2, ran)
+            self.assertEqual(ran[0], "stop-commands", ran)
+            self.assertRegex(ran[1], r"^[0-9a-f]{32}$")
+            tokens.append(ran[1])
+        self.assertNotEqual(*tokens)
+
+    def test_more_than_fifty_files_are_cut_in_the_list_and_listed_in_the_log(self):
+        for n in range(53):
+            Path(self.repo, f".github/workflows/w{n:02}.yml").write_text("on: push\n")
+        _, summary, log = self.lint()
+        self.assertIn("<details><summary>55 files</summary>", summary)
+        self.assertEqual(summary.count("\n- `"), 50)
+        self.assertIn("\n…and 5 more, listed in the log.\n\n</details>", summary)
+        self.assertIn("Files checked:\n", log)
+        self.assertIn("- .github/workflows/w52.yml\n", log)
+
+    def test_a_tool_that_fails_to_run_says_why(self):
+        runs, summary, _ = self.lint(
+            lint_status=3,
+            FAKE_ACTIONLINT_LOG="could not read config file .github/actionlint.yaml\n",
+        )
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertIn("actionlint failed with exit code 3.", runs["ACTIONLINT"].log)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ actionlint: could not finish\n\n"
+            "actionlint stopped: `could not read config file .github/actionlint.yaml`\n",
+            summary,
+        )
+
+    def test_a_step_that_stops_before_it_saves_its_results_could_not_finish(self):
+        temp = Path(tempfile.mkdtemp(dir=self.folder))
+        # A file where the steps keep their results stops the step before it saves any.
+        Path(temp, "workflow-lint").write_text("", encoding="utf-8")
+        runs, summary, _ = self.lint(RUNNER_TEMP=str(temp))
+        self.assertEqual(runs["ACTIONLINT"].code, 1)
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "#### ❌ actionlint: could not finish\n\n"
+            "Its step stopped before it saved what actionlint found; the step's log says why.\n",
+            summary,
+        )
+
+    def test_a_failed_install_says_the_tool_did_not_run(self):
+        _, summary, _ = self.lint(install="failure")
+        self.assertTrue(summary.startswith("### ❌ Workflow lint: could not finish\n"))
+        self.assertIn(
+            "Installing it failed, so it did not run; the log of that step says why.", summary
+        )
+        self.assertIn("- **Files checked:** 0\n- **actionlint:** not run\n", summary)
+        self.assertTrue(summary.endswith("#### ➖ actionlint: not run\n"))
+
+    def test_without_workflow_files_actionlint_has_nothing_to_lint(self):
+        for name in WORKFLOWS:
+            Path(self.repo, name).unlink()
+        runs, summary, _ = self.lint()
+        self.assertEqual(runs["ACTIONLINT"].code, 0)
+        self.assertTrue(summary.startswith("### ➖ Workflow lint: no workflow files\n"))
+        self.assertIn(
+            "#### ➖ actionlint: no workflow files\n\n"
+            "There are no workflow files, so there was nothing to lint.\n",
+            summary,
+        )
+
+    def test_workflow_files_only_in_a_subfolder_are_still_linted(self):
+        # Given no files, actionlint lints every .yml and .yaml under .github/workflows, nested
+        # ones and those in a hidden folder too, so finding only those is not finding none.
+        for name in WORKFLOWS:
+            Path(self.repo, name).unlink()
+        for name in (".github/workflows/release/ci.yml", ".github/workflows/.drafts/ci.yaml"):
+            Path(self.repo, name).parent.mkdir()
+            Path(self.repo, name).write_text("on: pushh\n", encoding="utf-8")
+            with self.subTest(name):
+                errors = [lint_error(name, 1, "events", 'unknown Webhook event "pushh"')]
+                runs, summary, _ = self.lint(errors=errors, lint_status=1)
+                self.assertEqual(runs["ACTIONLINT"].code, 1)
+                self.assertIn(
+                    f"::error file={name},line=1,col=5,title=actionlint (events)::",
+                    runs["ACTIONLINT"].log,
+                )
+                self.assertTrue(summary.startswith("### ❌ Workflow lint: 1 problem in 1 file\n"))
+                self.assertIn(f"- `{name}`\n", summary)
+            Path(self.repo, name).unlink()
+            Path(self.repo, name).parent.rmdir()
+
+    def test_hostile_names_come_out_escaped_in_the_summary_and_the_annotations(self):
+        errors = [lint_error(HOSTILE, 1, "syntax-check", HOSTILE)]
+        runs, summary, _ = self.lint(errors=errors, lint_status=1)
+        self.assertIn(
+            "::error file=x](https%3A//evil.example)|<img src=x>@someone`,line=1,col=5,"
+            "title=actionlint (syntax-check)::",
+            runs["ACTIONLINT"].log,
+        )
+        self.assertIn(
+            f"| {SHOWN_CELL} | 1 | `syntax-check` | x\\]\\(https\\://evil\\.example"
+            "\\)\\|\\<img src=x\\>\\@someone\\` |",
+            summary,
+        )
+        self.assertTrue(only_as_code(summary), summary)
+
+
 if __name__ == "__main__":
     unittest.main()
