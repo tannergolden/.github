@@ -93,10 +93,12 @@ Only the owner starts a run. An AI agent asks them to.
    with **Apply the settings**.
 5. Do what the summary's **Set by hand** list leaves to you.
 
-| Mode                | Changes                                              |
-| :------------------ | :--------------------------------------------------- |
-| Report what differs | Nothing: the summary says what applying would change |
-| Apply the settings  | Whatever differs, and the summary says what it did   |
+| Mode                        | Reads             | Changes                                                              |
+| :-------------------------- | :---------------- | :------------------------------------------------------------------- |
+| Report what differs         | Every area below  | Nothing: the summary says what applying would change                 |
+| Apply the settings          | Every area below  | Whatever differs, and the summary says what it did                   |
+| List the rulesets to remove | Only the rulesets | Nothing: the summary lists the rulesets a removal would delete       |
+| Remove the rulesets         | Only the rulesets | Deletes its rulesets but Release tags, found by name and by branches |
 
 **Repositories** takes names separated by commas, such as `standards, .github`. Name a private
 repository by the label a run gave it, such as `private repository 2`, so its name stays off the
@@ -142,6 +144,14 @@ visibility: take the label from a report made just before.
   pattern such as `refs/heads/Re*`.
 - **One run at a time.** A run started while another is going waits for it, and a later start
   replaces any run still waiting.
+- **A removal lasts until the next apply.** The next run that applies the settings to that
+  repository creates its rulesets again. The removal leaves Release tags, which guards only version
+  tags, so that run can still tell the repository was set up, and leaves who may open issues and
+  pull requests as the owner set it. A removal deletes no ruleset of the repository's own. It notes
+  one that has one of the run's names but none of the branches the run's own of that name guards.
+- **After a removal, apply the settings again before a promotion merges.** With no ruleset to stop
+  it, GitHub's automatic deletion takes `Preview` or `Experimental` once a promotion from it merges.
+  Or turn that deletion off first, or restore the branch from the promotion's pull request.
 
 ---
 
@@ -221,7 +231,8 @@ them, or through default setup once it has found a language. The run keeps a rul
 added, unless Branch Protection rules it out, and a line names each one it keeps or removes.
 
 While `Archived` is the default branch, the rulesets that Branch Protection's archive steps disable
-stay disabled.
+stay disabled. [Setting & Changing The Rulesets][setting-rulesets] says what the run keeps, corrects
+and removes in each ruleset.
 
 Where GitHub answers the list of rulesets, one of them, the list of collaborators or CodeQL default
 setup with an error, the run reports it and leaves the rulesets as they are. These failures are
@@ -344,17 +355,19 @@ name, an apply removes it.
 Under its **Repository settings** heading, the summary says `Dry run: nothing was changed.` or
 `Applied.`, then gives each repository a section of its own, with lines of these kinds:
 
-| Line               | Means                                                                  |
-| :----------------- | :--------------------------------------------------------------------- |
-| `Would …`          | What applying would change                                             |
-| `Did …`            | What the run changed                                                   |
-| `⚠️ …`             | Something to read; the run still passes. The log shows it as a warning |
-| `❌ …`             | What failed; the run fails once every repository is done               |
-| `Already in line.` | Nothing differs                                                        |
-| `Skipped: …`       | An archived repository or a fork, with the reason                      |
+| Line                            | Means                                                                  |
+| :------------------------------ | :--------------------------------------------------------------------- |
+| `Would …`                       | What applying would change                                             |
+| `Did …`                         | What the run changed                                                   |
+| `⚠️ …`                          | Something to read; the run still passes. The log shows it as a warning |
+| `❌ …`                          | What failed; the run fails once every repository is done               |
+| `Already in line.`              | Nothing differs                                                        |
+| `Holds none of these rulesets.` | In list and remove modes, nothing to list or remove                    |
+| `Skipped: …`                    | An archived repository or a fork, with the reason                      |
 
-The summary ends with **Set by hand**: what the run leaves to the owner, since GitHub offers no API
-for most of it, and the default branch moves only with the repository's phase.
+In report and apply modes, the summary ends with **Set by hand**: what the run leaves to the owner,
+since GitHub offers no API for most of it, and the default branch moves only with the repository's
+phase.
 
 This repository's run logs are public, so the summary and the log name a private repository only as
 `private repository` and a number, such as `private repository 2`:
@@ -393,6 +406,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`              | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
 | `❌ could not read … from <repository> at …`                                     | GitHub could not give that shared workflow at the ref a call pins      | Run it again, or pin the call to the tag of a `.github` release that holds the workflow |
 | `❌ could not read rulesets, so they stay as they are`                           | GitHub answered the list of rulesets, or one of them, with an error    | Run it again. If it repeats, check the token's access                                   |
+| `❌ could not read ruleset '…', so it stays: …`                                  | A removal could not tell whether the ruleset is the run's own          | Run it again                                                                            |
 | `❌ could not count maintainers, so the rulesets stay as they are`               | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                            |
 | `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`        | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                |
 | `⚠️ … filters its pull_request trigger by …, so the run requires none …`         | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                          |
@@ -415,6 +429,7 @@ This repository's run logs are public, so the summary and the log name a private
 
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
 [branch-protection]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md
+[setting-rulesets]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Branch-Protection.md#-setting--changing-the-rulesets
 [code-owners]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Hygiene.md#code-owners
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md
 [security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md

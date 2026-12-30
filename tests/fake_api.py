@@ -23,7 +23,7 @@ DOT_GITHUB = f"{OWNER}/.github"
 DEFAULT_BRANCH = "Development"
 
 
-def load(apply=False, repositories=""):
+def load(apply=False, repositories="", remove=False):
     """A fresh copy of the script, imported with this run's inputs. The repositories input comes in
     an event file, as a run started by hand gets it."""
     with tempfile.TemporaryDirectory() as folder:
@@ -34,6 +34,7 @@ def load(apply=False, repositories=""):
             "OWNER": OWNER,
             "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
             "APPLY": "true" if apply else "false",
+            "REMOVE_RULESETS": "true" if remove else "false",
             "GITHUB_EVENT_PATH": event,
         }
         with mock.patch.dict(os.environ, env):
@@ -644,12 +645,13 @@ class Account:
         differing=(),
         skipped=None,
         unlisted=None,
+        routes=None,
     ):
         self.names, self.private, self.failing = names, set(private), set(failing)
         self.differing = set(differing)  # those with a setting that is not as the standards set
         self.skipped = skipped or {}
         self.unlisted = unlisted  # why GitHub does not list the repositories, where it does not
-        self.fake = Fake()
+        self.fake = Fake(routes)
 
     def listing(self):
         return [

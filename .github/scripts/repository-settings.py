@@ -3,7 +3,8 @@
 Repository Settings, Branch Protection and Repository Labels in tannergolden/standards set what
 every repository carries; this script reads each repository's settings, rulesets and labels, reports
 what differs, and, when APPLY is true, changes it. The workflow's repositories input limits a run to
-the repositories it names. Run by the Settings workflow.
+the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates, except Release tags,
+instead. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
 public, and their lines count the workflows, branches, checks and outside actions they would name. A
@@ -42,6 +43,8 @@ def dispatch_input(name):
 OWNER = os.environ["OWNER"]
 DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
+# Delete the rulesets the run creates, and read or change nothing else.
+REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the bypass of the integration and tag rulesets
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
@@ -84,8 +87,9 @@ RULED_OUT = {
 # The rulesets the owner disables before archiving, which a run leaves as they are once Archived
 # is the default branch.
 ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
-# The last ruleset a run makes. It shows a later run that an earlier one set the repository up, so
-# that run keeps an opening the owner made by hand.
+# The last ruleset a run makes, and the one a removal leaves, since it guards only version tags.
+# It shows a later run that an earlier one set the repository up, so that run keeps an opening the
+# owner made by hand.
 SET_UP_MARKER = "Release tags"
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
@@ -1764,6 +1768,44 @@ class Repository:
             did = "Did" if APPLY else "Would"
             self.changes.append(f"{did} set in ruleset '{name}': {'; '.join(said)}")
 
+    def remove_rulesets(self):
+        """Delete the rulesets the run creates, by name, and leave a repository's own ones, with a
+        note on one that has such a name but guards only other branches. Release tags stays, so
+        set_up_before() still finds it."""
+        status, listed = self.api.get(f"{self.path}/rulesets?includes_parents=false&per_page=100")
+        if status != 200:
+            self.error(f"could not read rulesets: {status} {self.redact(message(listed))}")
+            return
+        default = f"refs/heads/{self.repo['default_branch']}"
+        ours = {
+            want["name"]: named_refs(want, default)
+            for want in desired_rulesets([], 1, False)
+            if want["name"] != SET_UP_MARKER
+        }
+        for item in listed:
+            if item.get("name") in ours:
+                status, full = self.api.get(f"{self.path}/rulesets/{item['id']}")
+                if status not in (200, 404):
+                    # Whether it is the run's own is unknown, so it stays.
+                    self.error(
+                        f"could not read ruleset '{item['name']}', so it stays: {status} "
+                        f"{self.redact(message(full))}"
+                    )
+                if status != 200:
+                    continue  # deleted since the list, where the answer is a 404
+                if not named_refs(full, default) & ours[item["name"]]:
+                    self.note(
+                        f"ruleset '{item['name']}' names none of the branches or tags the run's "
+                        "own of that name does, so a removal leaves it: delete it by hand if "
+                        "nothing needs it"
+                    )
+                    continue
+                self.change(
+                    f"delete ruleset '{item['name']}'",
+                    "DELETE",
+                    f"{self.path}/rulesets/{item['id']}",
+                )
+
     def codeql_languages(self):
         """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull
         requests, or default setup once it has found a language. None when default setup cannot be
@@ -2375,6 +2417,14 @@ def main():
     out = open(SUMMARY, "a", encoding="utf-8")
     mode = "Applied" if APPLY else "Dry run: nothing was changed"
     out.write(f"## Repository settings\n\n{mode}.\n\n")
+    if REMOVE_RULESETS:
+        out.write(
+            f"Removing the rulesets this workflow creates, except {SET_UP_MARKER}, which shows the "
+            "next run that the repository was set up: no other setting is read or changed.\n\n"
+            "Without them, GitHub deletes Preview or Experimental when a promotion from it merges: "
+            "first apply the settings again or turn off its automatic deletion, or restore the "
+            "branch from its pull request.\n\n"
+        )
     if REPOSITORIES:
         out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
     failed = False
@@ -2402,7 +2452,13 @@ def main():
             print(f"::error title=Repository settings::{name}: {lost}")
             continue
         run = Repository(api, full, name)
-        run.run()
+        if REMOVE_RULESETS:
+            try:
+                run.remove_rulesets()
+            except Exception as error:  # one repository failing never stops the rest
+                run.error(f"remove_rulesets: {run.redact(str(error))}")
+        else:
+            run.run()
         out.write(f"### {name}\n\n")
         for line in run.changes:
             out.write(f"- {line}\n")
@@ -2415,9 +2471,14 @@ def main():
             out.write(f"- ❌ {html.escape(line, quote=False)}\n")
             print(f"::error title=Repository settings::{name}: {line}")
         if not (run.changes or run.notes or run.errors):
-            out.write("- Already in line.\n")
+            out.write(
+                "- Holds none of these rulesets.\n" if REMOVE_RULESETS else "- Already in line.\n"
+            )
         out.write("\n")
         failed = failed or bool(run.errors)
+    if REMOVE_RULESETS:
+        out.close()
+        sys.exit(1 if failed else 0)
     out.write(
         "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
         "branch moves only when the repository's phase does:\n\n"
