@@ -16,7 +16,7 @@ body:
         - Works, but is confusing or tiring for everyone: **💡 Feedback Report**
         - A new capability, or a change to how something works: **✨ Feature Request**
 
-        **Found a security vulnerability?** Stop here and report it privately, as the security policy says.
+        **Found a security vulnerability?** Stop here and report it privately, as the [security policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md) says.
   - type: checkboxes
     id: search
     attributes:
