@@ -407,6 +407,14 @@ def in_line_rulesets(checks=(), maintainers=1):
     return saved
 
 
+# What the run says of a required check that no job reports, after the checks' names.
+STALE = (
+    "which no workflow on the default branch reports, so a pull request from the default branch "
+    "waits on it: after a rename, swap the name in each ruleset right before the pull request that "
+    "brings the rename into its branch merges, and remove it only where its job is gone and no "
+    "other app reports it (Branch Protection)"
+)
+
 # What the run says of a job whose checks it cannot name, after the job and why.
 UNNAMED = (
     "so the run cannot name its checks and requires none of them: list them in the rulesets by "
