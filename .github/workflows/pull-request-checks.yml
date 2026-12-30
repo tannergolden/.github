@@ -78,6 +78,14 @@ on:
         type: boolean
         required: false
         default: true
+      require-validation:
+        description: >-
+          A description with a Validation section lays it out as Pull Requests & Code Reviews sets:
+          a list of one line per check, giving its result, where it ran and the check, and a
+          closing 'Not verified:' line. A description without one is not checked.
+        type: boolean
+        required: false
+        default: true
       conventional-commits-exempt-authors:
         description: >-
           Comma-separated logins whose commits are left out, and whose pull request titles may be
@@ -394,6 +402,7 @@ jobs:
           MAX_LENGTH: ${{ inputs.max-title-length }}
           MAX_PR_LENGTH: ${{ inputs.max-pull-request-title-length }}
           REQUIRE_BODY: ${{ inputs.require-body }}
+          REQUIRE_VALIDATION: ${{ inputs.require-validation }}
           EXEMPT: ${{ inputs.conventional-commits-exempt-authors }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: |
@@ -471,6 +480,7 @@ jobs:
           # max_length, so each digit the number gains takes one more character from the title.
           pr_length = min(int(float(os.environ["MAX_PR_LENGTH"])), max_length - len(f" (#{number})"))
           require_body = os.environ["REQUIRE_BODY"] == "true"
+          require_validation = os.environ["REQUIRE_VALIDATION"] == "true"
           exempt = {a.strip() for a in os.environ["EXEMPT"].split(",") if a.strip()}
           header = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
           scope_form = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -755,10 +765,159 @@ jobs:
 
           # End of the description rule.
 
+          # The description rule's Validation sections.
+          ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t](.*))?$")
+          UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+          RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+          # A list item, a quote, a table row or an HTML tag: it and the lines after it, up to a blank one,
+          # are no paragraph an underline could make a heading.
+          BLOCK = re.compile(r"^ {0,3}(?:[>|<]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))")
+          # A Validation heading's text: the word, in any case, after any run of emoji, such as '✅ 🧪' or
+          # ':white_check_mark:', and before any colon. Each word before it is read on its own, so no
+          # pattern repeats a group, which could backtrack for long.
+          SHORTCODE = re.compile(r":\w[\w+-]*:")
+          SYMBOLS = re.compile(r"[^\w\s]*")
+          VALIDATION = re.compile(r"(?i:Validation)")
+
+
+          def names_validation(text):
+              """Whether TEXT, a heading's text, names a Validation section."""
+              text = (text[:-1] if text.endswith(":") else text).rstrip()
+              emoji = text[:-10]
+              if not VALIDATION.fullmatch(text[-10:]) or emoji[:1].isspace():
+                  return False
+              if emoji and not emoji[-1].isspace():
+                  return False
+              return all(SYMBOLS.fullmatch(SHORTCODE.sub("", word)) for word in emoji.split())
+
+
+          def headings(lines):
+              """Each heading among LINES, as description_lines() gives them, as GitHub renders one: its
+              first line, the line after it, its level and its text. A line that starts with one to six '#'
+              is one, and so is a paragraph underlined with '=' for level 1 or '-' for level 2. A line in a
+              code fence is never one."""
+              found, start, carried = [], None, False
+              for i, (line, fenced) in enumerate(lines):
+                  atx = None if fenced else ATX.match(line)
+                  if fenced or atx or not line.strip():
+                      start, carried = None, False
+                      if atx:
+                          # A run of '#' that ends the line after a space closes it, and is no part of it.
+                          text = (atx.group(2) or "").strip(" \t")
+                          bare = text.rstrip("#")
+                          text = bare.rstrip(" \t") if not bare or bare[-1] in " \t" else text
+                          found.append((i, i + 1, len(atx.group(1)), text))
+                  elif start is not None and UNDERLINE.match(line):
+                      text = " ".join(part.strip(" \t") for part, _ in lines[start:i])
+                      found.append((start, i + 1, 1 if line.strip()[0] == "=" else 2, text))
+                      start = None
+                  elif RULE.match(line):
+                      start, carried = None, False
+                  elif BLOCK.match(line):
+                      start, carried = None, True
+                  elif start is None and not carried and not line.startswith(("    ", "\t")):
+                      # Four spaces of indent start a code block, not a paragraph.
+                      start = i
+              return found
+
+
+          def validation_sections(lines):
+              """The lines of each Validation section among LINES, as description_lines() gives them: those
+              after its heading up to the next heading of its level or higher."""
+              found, sections = headings(lines), []
+              for n, (_, after, level, text) in enumerate(found):
+                  if not names_validation(text):
+                      continue
+                  end = len(lines)
+                  for j in range(n + 1, len(found)):
+                      if found[j][2] <= level:
+                          end = found[j][0]
+                          break
+                  sections.append(lines[after:end])
+              return sections
+
+
+          # End of the description rule's Validation sections.
+
+          # Validation as Pull Requests & Code Reviews lays it out, so a person, a bot or a script
+          # can write it and a script can read it back: a list of one line per check, its result,
+          # the commits it ran on and the check, in that order, so the check's own words can never
+          # be taken for the commits, then a closing 'Not verified:' line.
+          item_form = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
+                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?: (.*\S.*)$")
+          # An item with nothing but spaces after its colon, named as such rather than as no item at all.
+          bare_item = re.compile(r"^[-*] (Pass|Fail|Fixed|Pending|Skipped|Not run)"
+                                 r"( on (?:`[0-9a-f]{7,64}`(?:, `[0-9a-f]{7,64}`)*|Head))?:\s*$")
+          # A top-level list item: an indent of two or more puts a line under the item above it.
+          top_item = re.compile(r"^ ?[-*+](?:[ \t]|$)")
+          # A table row of the section's own, by the same measure: one in an item's detail is not.
+          top_row = re.compile(r"^ ?\|")
+          rule = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
+          listed_closing = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+[*_]*Not (breaking|verified)\b[*_]*:")
+          example = "such as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint'"
+
           def quoted(line):
               # A row or line a problem names, on one line, cut to leave room for the problem.
               line = " ".join(line.split())
               return f"'{line[:80]}…'" if len(line) > 80 else f"'{line}'"
+
+          def check_item(line):
+              # One top-level item of the list, as Validation sets it.
+              shown = quoted(line)
+              m = item_form.match(line)
+              if not m:
+                  bare = bare_item.match(line)
+                  if bare and bare.group(1) in ("Skipped", "Not run"):
+                      return [f"a Validation item says {bare.group(1)} with no check or reason; give both after ': ', "
+                              f"such as '- {bare.group(1)}: Prose lint, it needs a live token': {shown}"]
+                  if bare:
+                      return [f"a Validation item names no check after ': '; name it, with any detail after it: {shown}"]
+                  # The line is quoted with its spaces collapsed, so one wrong only in those looks right.
+                  spacing = ("; its spacing is wrong: use single plain spaces, and none before the dash"
+                             if item_form.match(" ".join(line.split())) else "")
+                  return ["a Validation item does not read '- <result> on <commits>: <check>'; start it with Pass, Fail, "
+                          "Fixed, Pending, Skipped or Not run, then ' on ' and each commit ID in backticks, comma-separated, "
+                          f"or 'on Head', then ': ' and the check: {shown}{spacing}"]
+              result, ran_on = m.group(1), m.group(2)
+              if result in ("Pass", "Fail", "Fixed") and not ran_on:
+                  return [f"a Validation item says {result} but not where it ran; write '{result} on `<commit>`:' or "
+                          f"'{result} on Head:': {shown}"]
+              if result in ("Skipped", "Not run") and ran_on:
+                  return [f"a Validation item says {result} and names where it ran; a check that did not run names no "
+                          f"commit, so write '- {result}: <check>, <reason>': {shown}"]
+              return []
+
+          def check_validation(body):
+              """The problems in the layout of each Validation section of BODY, read by the description
+              rule, so its HTML comments, such as the template's guidance, are taken out. A line
+              inside a code fence is never a heading, an item, a table row or a closing line, but it
+              is the last line when a fence ends the section."""
+              found = []
+              for section in validation_sections(description_lines(body)):
+                  shown = [l for l, f in section if not f]
+                  items = [l for l in shown if top_item.match(l) and not rule.match(l) and not listed_closing.match(l)]
+                  row = next((l for l in shown if top_row.match(l)), None)
+                  if row:
+                      found.append("the Validation section holds a table; write each of its rows as a line of the list, "
+                                   f"{example}: {quoted(row)}")
+                  elif not items:
+                      found.append(f"the Validation section has no list; add a line for each test file and check you ran, {example}")
+                  for l in items:
+                      found += check_item(l)
+                  for l in shown:
+                      m = listed_closing.match(l)
+                      if m and m.group(1) == "breaking":
+                          found.append("'Not breaking:' is a list item in Validation; write it as a plain line, the only kind "
+                                       f"the breaking-change check reads: {quoted(l)}")
+                  filled = [l for l, _ in section if l.strip()]
+                  # A rule that a template puts under the section, before its next heading, is no line.
+                  while filled and rule.match(filled[-1]):
+                      filled.pop()
+                  if not filled or not re.match(r"^Not verified: *\S", filled[-1]):
+                      found.append("the Validation section does not end with a plain 'Not verified:' line; end it with one "
+                                   "naming what nobody checked, or 'Not verified: nothing.'"
+                                   + (f": {quoted(filled[-1])}" if filled else ""))
+              return found
 
           def escaped(text):
               # A workflow command ends at a line break, and its message turns %25, %0D and %0A
@@ -803,6 +962,9 @@ jobs:
           # Empty as GitHub shows it: a description of only HTML comments shows nothing.
           if require_body and not any(line.strip() for line, _ in description_lines(body)):
               problem("Pull request", "Description", "the description is empty, and it is the record the squash commit links to")
+          if require_validation:
+              for item in check_validation(body):
+                  problem("Pull request", "Description", item)
           title_problems, description_problems = len(found), len(problems) - len(found)
 
           # A commit already on another long-lived branch was checked when it merged there, as a
@@ -856,6 +1018,7 @@ jobs:
           rules = ["types " + ", ".join(code(t) for t in sorted(types)),
                    f"scope {'required' if require_scope else 'optional'}", f"emoji {emoji}",
                    f"body {'required' if require_body else 'optional'}",
+                   f"validation list {'checked where the section is present' if require_validation else 'off'}",
                    f"titles at most {max_length} characters, a pull request's at most {pr_length}"]
           if emoji_exempt:
               rules.append(f"{tools} may start with a capital and run longer")

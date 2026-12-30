@@ -3,6 +3,7 @@ on a topic branch that carries commits already on another long-lived branch, suc
 Development into Experimental, whose squash commits hold only a title and trailers, and on text
 that tries to start a workflow command of its own."""
 
+import time
 import unittest
 
 from fake_gh import needs_yq, route, run, step
@@ -37,6 +38,7 @@ LINT = {
     "MAX_LENGTH": "72",
     "MAX_PR_LENGTH": "65",
     "REQUIRE_BODY": "true",
+    "REQUIRE_VALIDATION": "true",
     "EXEMPT": "",
     "LONG_LIVED": "Experimental, Development, Preview, Release",
 }
@@ -123,6 +125,380 @@ class ErrorLines(unittest.TestCase):
                 "::error title=Conventional commits::Pull request: title scope "
                 "'a%0D::warning::cr%250A%0A::notice::lf' is not a kebab-case noun"
             ],
+        )
+
+
+# One line per check: its result, where it ran and the check. Lines indented under an item, such
+# as a folded block, belong to it and are not read.
+GOOD_LIST = (
+    "- Fixed on `6e4e840`: `tests/test_release_version.py`, 3 new tests\n"
+    "- Pass on `6e4e840`, `019f148`: unit tests, 819 tests\n"
+    "  <details><summary>Which tests</summary>\n\n"
+    "  - a nested line, which is no item\n\n"
+    "  </details>\n"
+    "* Pass on Head: Conventional commits and Sign-off\n"
+    "- Pending: Prose lint, the checks list shows the result\n"
+    "- Not run: the dry run, it needs a live token\n"
+)
+
+CLOSING = "Not breaking: the new input is optional.\nNot verified: a real release."
+
+NO_LIST = (
+    "the Validation section has no list; add a line for each test file and check you ran, such "
+    "as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint'"
+)
+
+
+def table_problem(row):
+    """The problem for a table in Validation whose first row is ROW."""
+    return (
+        "the Validation section holds a table; write each of its rows as a line of the list, such "
+        "as '- Pass on `1a2b3c4`: unit tests' or '- Pending on Head: Prose lint': "
+        f"'{row}'"
+    )
+
+
+def no_item(line):
+    """The problem for LINE, a list item in Validation that does not take the list's form."""
+    return (
+        "a Validation item does not read '- <result> on <commits>: <check>'; start it with Pass, "
+        "Fail, Fixed, Pending, Skipped or Not run, then ' on ' and each commit ID in backticks, "
+        f"comma-separated, or 'on Head', then ': ' and the check: '{line}'"
+    )
+
+
+def described(evidence=GOOD_LIST, closing=CLOSING, heading="## ✅ Validation", comment=""):
+    """A description whose Validation section holds the verdict, EVIDENCE, steps and CLOSING,
+    between a Summary and a Risk & Rollback, which the check leaves alone."""
+    return (
+        "## 📝 Summary\n\nWhy.\n\n"
+        f"{heading}\n\n{comment}The new tests fail on `Development` and pass here.\n\n"
+        f"{evidence}\n1. Run the dry run and read what it prints.\n\n{closing}\n\n"
+        "## 💥 Risk & Rollback\n\n- It reaches this repository on merge.\n"
+    )
+
+
+class Described(unittest.TestCase):
+    """Runs the Conventional commits step on a description."""
+
+    def setUp(self):
+        self.script, _ = step(
+            "pull-request-checks.yml",
+            "conventional-commits",
+            "Check the title, description and commits",
+        )
+
+    def lint(self, body, **env):
+        routes = [route(r"/pulls/7/commits", listed((TOPIC, WITH_BODY)))]
+        return run(self.script, {**LINT, "COMMITS": "1", "BODY": body, **env}, routes)
+
+    def errors(self, result):
+        """The description's problems, as the log's errors name them."""
+        prefix = "::error title=Conventional commits::Pull request: "
+        return [line[len(prefix) :] for line in result.log.splitlines() if line.startswith(prefix)]
+
+    def assert_fails(self, body, message):
+        result = self.lint(body)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(self.errors(result), [message])
+
+
+@needs_yq
+class Validation(Described):
+    """The description's Validation section, laid out as Pull Requests & Code Reviews sets it: a
+    list of one line per check, giving its result, where it ran and the check, and a closing
+    'Not verified:' line."""
+
+    def test_a_section_laid_out_as_set_passes(self):
+        result = self.lint(described())
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("- **Description:** passes\n", result.summary)
+        self.assertIn("validation list checked where the section is present", result.summary)
+        self.assertNotIn("::warning", result.log)
+
+    def test_a_description_without_validation_is_not_checked(self):
+        result = self.lint("Why.\n\n## Testing\n\n- It works.\n")
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_the_heading_needs_no_emoji(self):
+        result = self.lint(described(heading="## Validation"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assert_fails(described(evidence="", heading="### validation"), NO_LIST)
+
+    def test_each_heading_github_renders_is_read(self):
+        # Any run of emoji, a colon, a closing run of '#', or an underline of '-'.
+        for heading in (
+            "## Validation:",
+            "## ✅ 🧪 Validation",
+            "## :white_check_mark: Validation",
+            "  ### Validation ###",
+            "Validation\n----------",
+        ):
+            with self.subTest(heading=heading):
+                self.assert_fails(
+                    described(evidence="- Unit tests pass.\n", heading=heading),
+                    no_item("- Unit tests pass."),
+                )
+        # An underline of '=' makes a level 1 heading.
+        self.assert_fails(
+            "Why.\n\nValidation\n==========\n\n- Unit tests pass.\n\nNot verified: nothing.\n",
+            no_item("- Unit tests pass."),
+        )
+
+    def test_bold_text_or_another_heading_is_not_the_section(self):
+        # '**Validation**' is bold text, and '### Input validation' heads some other section. A
+        # paragraph of two lines makes one heading of both, and a list item takes no underline.
+        for heading in (
+            "**Validation**",
+            "### Input validation",
+            "Why.\nValidation\n---",
+            "- Validation\n---",
+        ):
+            with self.subTest(heading=heading):
+                result = self.lint(described(evidence="- Unit tests pass.\n", heading=heading))
+                self.assertEqual(result.code, 0, result.log)
+
+    def test_an_unclosed_comment_hides_the_rest(self):
+        # GitHub hides all that follows a '<!--' that starts a line and no '-->' closes, so a
+        # reader sees no closing line.
+        self.assert_fails(
+            described(closing="<!-- a note\nNot verified: a real release."),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
+    def test_a_comment_opener_in_a_code_fence_is_code(self):
+        # A fence shows a '<!--' as it is, so the Validation section after it is still read.
+        fenced = "```html\n<!-- the template's guidance\n```\n\n"
+        self.assert_fails(
+            fenced + described(evidence="- Unit tests pass.\n"), no_item("- Unit tests pass.")
+        )
+
+    def test_a_body_of_unclosed_comment_openers_finishes_fast(self):
+        # Matched with a regular expression, each '<!--' read on to the end of the body for a
+        # '-->', so 10,000 of them took about two seconds. Each kind is read in one pass: at a
+        # line's start or inside a line, in a row or one a line.
+        for openers in ("<!--" * 10_000, "<!--\n" * 10_000, "a <!--" * 10_000, "a <!--\n" * 10_000):
+            with self.subTest(openers=openers[:12]):
+                start = time.monotonic()
+                result = self.lint("Why.\n\n" + openers)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertLess(time.monotonic() - start, 1)
+
+    def test_an_opener_inside_a_line_that_nothing_closes_is_text(self):
+        # Inside a line, with no '-->' in its paragraph, a '<!--' is text, so GitHub shows the
+        # section after it.
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(evidence="- Unit tests pass.\n"),
+            no_item("- Unit tests pass."),
+        )
+
+    def test_an_opener_inside_a_line_closed_later_in_its_paragraph_is_a_comment(self):
+        # The comment runs on to the next line, so the closing line shows without it.
+        result = self.lint(described(closing=f"{CLOSING} <!-- a note\nthat runs on -->"))
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_an_opener_inside_a_line_closed_after_a_blank_line_is_text(self):
+        # A blank line ends its paragraph, so the '-->' under it closes nothing.
+        comment = "<!-- a note -->\n\n"
+        self.assert_fails(
+            "Why `<!--` matters.\n\n" + described(evidence="- Unit tests pass.\n", comment=comment),
+            no_item("- Unit tests pass."),
+        )
+
+    def test_the_input_turns_it_off(self):
+        result = self.lint(described(evidence="", closing=""), REQUIRE_VALIDATION="false")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("validation list off", result.summary)
+
+    def test_a_commit_id_may_be_as_long_as_sha_256_makes_it(self):
+        # A repository made with --object-format=sha256 has IDs of 64 characters.
+        for ran_on in (f"`{'a1' * 32}`", f"`6e4e840`, `{'b2' * 32}`"):
+            with self.subTest(ran_on=ran_on):
+                result = self.lint(described(evidence=f"- Pass on {ran_on}: unit tests\n"))
+                self.assertEqual(result.code, 0, result.log)
+
+    def test_an_item_or_a_table_may_be_indented_by_one_space(self):
+        # An indent of two or more puts a line under the item above it; one space does not.
+        self.assert_fails(
+            described(evidence=" - Unit tests pass.\n"), no_item("- Unit tests pass.")
+        )
+        self.assert_fails(
+            described(evidence=GOOD_LIST + "\n | Tag | Bump |\n | --- | --- |\n"),
+            table_problem("| Tag | Bump |"),
+        )
+
+    def test_a_section_with_no_item_fails(self):
+        self.assert_fails(described(evidence=""), NO_LIST)
+        self.assert_fails(described(evidence="Unit tests pass on `6e4e840`.\n"), NO_LIST)
+
+    def test_an_item_in_another_form_fails(self):
+        # The result word as written, the commits in backticks, a colon before the check, and
+        # '- ' or '* ' to open it.
+        for line in (
+            "- Unit tests pass.",
+            "- pass on Head: unit tests",
+            "- Passed on `6e4e840`: unit tests",
+            "- Pass on 6e4e840: unit tests",
+            "- Pass on `6E4E840`: unit tests",
+            "- Pass on `6e4e840` `019f148`: unit tests",
+            "- Pass on head: unit tests",
+            "- Pass - unit tests",
+            "+ Pass on Head: unit tests",
+            "- **Pass** on Head: unit tests",
+        ):
+            with self.subTest(line=line):
+                self.assert_fails(described(evidence=line + "\n"), no_item(line))
+
+    def test_an_item_wrong_only_in_its_spacing_is_told_so(self):
+        # The error quotes the line with its spaces collapsed, which is then the form it asks for.
+        spacing = "; its spacing is wrong: use single plain spaces, and none before the dash"
+        for line in (
+            " - Pass on Head: unit tests",
+            "-  Pass on Head: unit tests",
+            "-\tPass on Head: unit tests",
+            "- Pass  on Head: unit tests",
+            "- Pass\u00a0on Head: unit tests",
+        ):
+            with self.subTest(line=line):
+                self.assert_fails(
+                    described(evidence=line + "\n"),
+                    no_item("- Pass on Head: unit tests") + spacing,
+                )
+
+    def test_each_item_is_read(self):
+        evidence = "- Pass on Head: unit tests\n- Unit tests pass.\n- Passed on Head: lint\n"
+        result = self.lint(described(evidence=evidence))
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.errors(result),
+            [no_item("- Unit tests pass."), no_item("- Passed on Head: lint")],
+        )
+
+    def test_pass_fail_and_fixed_name_where_they_ran(self):
+        for word in ("Pass", "Fail", "Fixed"):
+            with self.subTest(word=word):
+                self.assert_fails(
+                    described(evidence=f"- {word}: unit tests\n"),
+                    f"a Validation item says {word} but not where it ran; write '{word} on "
+                    f"`<commit>`:' or '{word} on Head:': '- {word}: unit tests'",
+                )
+
+    def test_pending_may_name_where_it_runs_or_not(self):
+        for line in ("- Pending: Prose lint", "- Pending on Head: Prose lint"):
+            with self.subTest(line=line):
+                result = self.lint(described(evidence=line + "\n"))
+                self.assertEqual(result.code, 0, result.log)
+        result = self.lint(described(evidence="- Pending on `6e4e840`: Prose lint\n"))
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_a_check_that_did_not_run_names_no_commit(self):
+        for word in ("Skipped", "Not run"):
+            line = f"- {word} on Head: the dry run, it needs a live token"
+            with self.subTest(word=word):
+                self.assert_fails(
+                    described(evidence=line + "\n"),
+                    f"a Validation item says {word} and names where it ran; a check that did not "
+                    f"run names no commit, so write '- {word}: <check>, <reason>': '{line}'",
+                )
+
+    def test_an_item_with_nothing_after_its_colon_fails(self):
+        # Spaces after the colon name no check either, a no-break space included.
+        for evidence in (f"- Pass on Head:{spaces}\n" for spaces in ("", " ", "  ", " \u00a0")):
+            with self.subTest(evidence=evidence):
+                self.assert_fails(
+                    described(evidence=evidence),
+                    "a Validation item names no check after ': '; name it, with any detail after "
+                    "it: '- Pass on Head:'",
+                )
+        result = self.lint(described(evidence="- Pass on Head:  unit tests\n"))
+        self.assertEqual(result.code, 0, result.log)
+        for word in ("Skipped", "Not run"):
+            with self.subTest(word=word):
+                self.assert_fails(
+                    described(evidence=f"- {word}:  \n"),
+                    f"a Validation item says {word} with no check or reason; give both after "
+                    f"': ', such as '- {word}: Prose lint, it needs a live token': '- {word}:'",
+                )
+
+    def test_lines_under_an_item_and_numbered_steps_are_not_read(self):
+        # A continuation line, a folded block, a nested list and a fence belong to the item above
+        # them, and a numbered step is no item.
+        evidence = (
+            "- Fixed on `6e4e840`: the line tests, 18 of 21 fail on the previous commit's\n"
+            "  workflow\n"
+            "  <details><summary>Which 18 fail, and why 3 pass</summary>\n\n"
+            "  - test_a fails: it reads no line\n"
+            "    - nested deeper\n\n"
+            "  ```text\n- not an item\n  ```\n\n"
+            "  </details>\n\n"
+            "1. Open the run and read its summary.\n"
+            "2. - a step's own list\n"
+        )
+        result = self.lint(described(evidence=evidence))
+        self.assertEqual(result.code, 0, result.log)
+
+    def test_a_table_in_an_item_s_detail_is_not_read(self):
+        evidence = (
+            "- Pass on `6e4e840`: the dry run, 2 of 2 releases\n"
+            "  <details><summary>What each printed</summary>\n\n"
+            "  | Tag | Bump |\n  | --- | --- |\n  | v1.2.0 | minor |\n\n"
+            "  </details>\n"
+        )
+        result = self.lint(described(evidence=evidence))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("::warning", result.log)
+
+    def test_a_table_fails(self):
+        # The layout the list replaced, and a table of any other columns.
+        for header in ("| Check | Result | Ran on |", "| Test | Outcome |"):
+            table = f"{header}\n| --- | --- |\n| Unit tests | Pass |\n"
+            with self.subTest(header=header):
+                self.assert_fails(described(evidence=table), table_problem(header))
+
+    def test_a_table_beside_a_list_fails(self):
+        self.assert_fails(
+            described(evidence=GOOD_LIST + "\n| Tag | Bump |\n| --- | --- |\n| v1.2.0 | minor |\n"),
+            table_problem("| Tag | Bump |"),
+        )
+
+    def test_items_beside_a_table_are_read(self):
+        body = described(evidence="| Tag |\n| --- |\n\n- Unit tests pass.\n")
+        result = self.lint(body)
+        self.assertEqual(result.code, 1, result.log)
+        self.assertEqual(
+            self.errors(result), [table_problem("| Tag |"), no_item("- Unit tests pass.")]
+        )
+
+    def test_not_breaking_as_a_list_item_fails(self):
+        self.assert_fails(
+            described(closing="- **Not breaking:** it adds an input.\nNot verified: nothing."),
+            "'Not breaking:' is a list item in Validation; write it as a plain line, the only kind "
+            "the breaking-change check reads: '- **Not breaking:** it adds an input.'",
+        )
+
+    def test_a_rule_under_the_closing_line_is_left_out(self):
+        for rule in ("---", "***", "_ _ _", "* * *"):
+            result = self.lint(described(closing=f"{CLOSING}\n\n{rule}"))
+            self.assertEqual(result.code, 0, result.log)
+
+    def test_a_rule_right_under_the_closing_line_makes_it_a_heading(self):
+        # With no blank line above it, '---' underlines the paragraph, which GitHub renders as a
+        # heading that ends the section.
+        self.assert_fails(
+            described(closing=f"{CLOSING}\n---"),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'1. Run the dry run and read what it prints.'",
+        )
+
+    def test_a_section_that_does_not_end_with_not_verified_fails(self):
+        self.assert_fails(
+            described(closing="- Not verified: a real release."),
+            "the Validation section does not end with a plain 'Not verified:' line; end it with "
+            "one naming what nobody checked, or 'Not verified: nothing.': "
+            "'- Not verified: a real release.'",
         )
 
 
