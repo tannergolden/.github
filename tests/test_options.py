@@ -144,9 +144,11 @@ class Summary(unittest.TestCase):
         page = "<h1>Unicorn & friends</h1>"
         account = Account(names=("a",), private=(), differing=("a",))
         account.fake.write_failures = {("PATCH", "repos/"): (502, page)}
+        account.fake.routes["code-scanning/default-setup"] = (502, page)
         _, summary, log = run_main(load(apply=True), account)
         shown = "502 &lt;h1&gt;Unicorn &amp; friends&lt;/h1&gt;\n"
         self.assertIn(f"- ❌ set delete_branch_on_merge = true: {shown}", summary)
+        self.assertIn(f"- ⚠️ could not read CodeQL default setup: {shown}", summary)
         self.assertNotIn("<h1>", summary)
         self.assertIn(f"a: set delete_branch_on_merge = true: 502 {page}\n", log)
 

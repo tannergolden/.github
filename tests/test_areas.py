@@ -278,6 +278,22 @@ class FeaturesAndMerging(unittest.TestCase):
         self.assertEqual(kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
         self.assertTrue(kwargs["env"]["GIT_CONFIG_VALUE_0"].startswith("AUTHORIZATION: basic "))
 
+    def test_secret_scanning_is_turned_on_only_where_public(self):
+        m = load()
+        public = repo(security_and_analysis={})
+        run = area(m, Fake(), public, "features_and_merging")
+        self.assertEqual(
+            run.changes,
+            ["Would set secret_scanning = enabled, secret_scanning_push_protection = enabled"],
+        )
+        only_scanning = repo(security_and_analysis={"secret_scanning": {"status": "enabled"}})
+        self.assertEqual(
+            area(m, Fake(), only_scanning, "features_and_merging").changes,
+            ["Would set secret_scanning_push_protection = enabled"],
+        )
+        private = repo(public=False)
+        self.assertEqual(area(m, Fake(), private, "features_and_merging").changes, [])
+
 
 class WhoMayOpen(unittest.TestCase):
     """Only collaborators open issues and pull requests."""
@@ -574,6 +590,7 @@ class PrivateNames(unittest.TestCase):
             [
                 f"features_and_merging: {lost}",
                 f"actions: {lost}",
+                f"security: {lost}",
                 f"could not read the labels: {lost}",
             ],
         )

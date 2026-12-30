@@ -48,7 +48,7 @@ branch may use.
 | Resource owner    | The account                                                               |
 | Expiration        | A date, as [Security & Secrets][security] sets for every token            |
 | Repository access | All repositories, so a repository created later needs no other token      |
-| Administration    | Read and write: features, merging and Actions                             |
+| Administration    | Read and write: features, merging, Actions and security                   |
 | Contents          | Read and write: GitHub returns a repository's merge settings only with it |
 | Issues            | Read and write: the labels                                                |
 | Metadata          | Read-only, which GitHub adds to every token                               |
@@ -123,6 +123,7 @@ and the rest still run, and a repository that fails never stops the others.
 | :------------------- | :-------------------------------------------------------------------------- | :----------------------------------------- |
 | Features and merging | The repository, whether its wiki has pages, and whether it has projects     | [Repository Settings][repository-settings] |
 | Actions              | Its Actions permissions, and the actions its default branch's workflows use | [Repository Settings][repository-settings] |
+| Security             | Each security feature, and whether a workflow of its own runs CodeQL        | [Repository Settings][repository-settings] |
 | Labels               | Its labels, matched by name whatever their capitals                         | [Repository Labels][repository-labels]     |
 
 ### Read From The Repository
@@ -147,12 +148,18 @@ Where a setting depends on the repository, the run reads it from the repository:
 - **Images.** GitHub refuses a `docker://` step under these settings, whatever the list holds. The
   run names each file with one, a workflow or a composite action of the repository's own. Run the
   image with `docker run` in a `run:` step instead.
+- **CodeQL default setup** is off where a workflow on the default branch runs CodeQL's own analysis:
+  the two never run side by side, and the workflow is the choice someone made. GitHub disables such
+  a workflow when default setup is turned on. Where every one is disabled, the run leaves default
+  setup as it is and says so. Where GitHub does not say whether one is, the run turns default setup
+  off and its line says so. Then check on the **Actions** tab that the workflow is on.
 
 Only a 404 for the default branch's `.github/workflows` folder means the branch has no workflows.
 Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
-file, the run reports an error and leaves the allowed actions as they are: the files it did read
-could leave out an action the rest use. The same goes for the file of a composite action of the
-repository's own. A missing folder is skipped, since a run can make it.
+file, the run reports an error and leaves the allowed actions and CodeQL default setup as they are:
+the files it did read could leave out an action or a CodeQL workflow the rest hold. The same goes
+for the file of a composite action of the repository's own. A missing folder is skipped, since a
+run can make it.
 
 Every other feature takes one value. Issues, pull requests and discussions are on, and only
 collaborators may open an issue or a pull request.
@@ -211,10 +218,11 @@ This repository's run logs are public, so the summary and the log name a private
 | `⚠️ the wiki stays on, since git answers 'not found' both for …`                 | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                            |
 | `❌ could not read the Actions permissions: …`, or `the labels: …`               | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
 | `❌ could not read the allowed actions, so they stay as they are: …`             | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
-| `❌ could not read …, so the allowed actions stay as they are: …`                | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ could not read …, so the allowed actions and CodeQL default setup …`         | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
 | `❌ now allows selected actions only, but the list of them was not set, …`       | GitHub took the policy, not the list, so it blocks each outside action | Run **Apply the settings** again: until then, workflows that use one fail               |
 | `⚠️ GitHub refuses a docker:// step under these settings, …`                     | No list allows an image, so a workflow that runs such a step fails     | Run the image with `docker run` in a `run:` step                                        |
 | A run fails, as GitHub says an action 'is not allowed in' the repository         | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
+| `⚠️ … runs CodeQL but is disabled, so CodeQL default setup stays …`              | Someone disabled the workflow, or GitHub did as default setup went on  | Enable it on the **Actions** tab, or delete its file to use default setup               |
 | `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
 | `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
 | `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |
