@@ -29,6 +29,26 @@ on:
         type: string
         required: false
         default: Experimental, Development, Preview, Release
+      zizmor-persona:
+        description: >-
+          How strict zizmor is: regular (few false positives), pedantic (also code smells) or
+          auditor (everything).
+        type: string
+        required: false
+        default: regular
+      zizmor-min-severity:
+        description: The lowest severity zizmor reports and fails on, from informational to high.
+        type: string
+        required: false
+        default: low
+      zizmor-online:
+        description: >-
+          Also run zizmor's online audits, which ask GitHub about each action a workflow uses, such
+          as whether a pinned commit is in its repository or a version has a known vulnerability.
+          Off by default, so a pull request's result depends only on what it changes.
+        type: boolean
+        required: false
+        default: false
     outputs:
       leaks-found:
         description: >-
@@ -525,11 +545,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install actionlint
+      - name: Install actionlint and zizmor
         id: install
         env:
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ZIZMOR_REQUIREMENT: >-
+            zizmor==1.33.1
+            --hash=sha256:49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151
         run: |
           set -euo pipefail
           archive="${RUNNER_TEMP}/actionlint.tar.gz"
@@ -538,13 +561,18 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict
           mkdir -p "${RUNNER_TEMP}/bin"
           tar -xzf "$archive" -C "${RUNNER_TEMP}/bin" actionlint
+          python3 -I -m venv "${RUNNER_TEMP}/zizmor"
+          echo "$ZIZMOR_REQUIREMENT" > "${RUNNER_TEMP}/zizmor-requirements.txt"
+          "${RUNNER_TEMP}/zizmor/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+            --requirement "${RUNNER_TEMP}/zizmor-requirements.txt"
+          ln -s "${RUNNER_TEMP}/zizmor/bin/zizmor" "${RUNNER_TEMP}/bin/zizmor"
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
       - name: Run actionlint
         id: actionlint
         run: |
           set -euo pipefail
-          # The step leaves its results here for the summary step.
+          # Each tool step leaves its results here for the summary step.
           part="${RUNNER_TEMP}/workflow-lint"
           mkdir -p "$part"
           # Given no files, actionlint lints every .yml and .yaml under .github/workflows, so the
@@ -560,7 +588,8 @@ jobs:
           # actionlint 1.7.12 predates the vulnerability-alerts permission GitHub added on
           # 2026-09-03, job.workflow_repository and job.workflow_sha, which name the file a job
           # comes from, the cache-mode key, which candidate and release builds set to none, and a
-          # call to the repository's own action or workflow as $/. So those are let through; drop each -ignore once a release knows what it lets through. A
+          # call to the repository's own action or workflow as $/, the form zizmor asks for. So
+          # those are let through; drop each -ignore once a release knows what it lets through. A
           # repository lets any other syntax through in its own .github/actionlint.yaml.
           # Its errors come as JSON, for the summary, and become annotations below. As in the secret
           # scan, workflow commands stay stopped while it runs, under a random token, so nothing in
@@ -624,8 +653,8 @@ jobs:
               title = esc(f"actionlint ({e['kind']})")
               print(f"::error file={esc(e['filepath'])},line={e['line']},col={e['column']},title={title}::{data(e['message'])}")
               found["findings"].append({"file": e["filepath"], "line": e["line"], "rule": e["kind"], "message": e["message"]})
-          # actionlint does not know the key, so it cannot tell a wrong value. So the step reads each
-          # value itself.
+          # actionlint does not know the key, so it cannot tell a wrong value, and zizmor skips a
+          # workflow that holds one, with only a warning. So the step reads each value itself.
           wrong, refused = set(), {f["file"] for f in found["findings"]}
           for path in found["files"]:
               try:
@@ -656,6 +685,248 @@ jobs:
           fi
           exit "$checked"
 
+      # It runs after a failed actionlint too, so one run reports what both found.
+      - name: Run zizmor
+        id: zizmor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
+          ONLINE: ${{ inputs.zizmor-online }}
+          PERSONA: ${{ inputs.zizmor-persona }}
+          MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          part="${RUNNER_TEMP}/workflow-lint"
+          mkdir -p "$part"
+          # A bad input stops the step before zizmor runs, and the summary step says which.
+          invalid() {
+            echo "::error title=Workflow lint::$1"
+            printf '{"error": "%s", "findings": []}\n' "$1" > "$part/zizmor.json"
+            exit 1
+          }
+          case "$PERSONA" in regular | pedantic | auditor) ;; *)
+            invalid "zizmor-persona must be regular, pedantic or auditor."
+            ;;
+          esac
+          case "$MIN_SEVERITY" in informational | low | medium | high) ;; *)
+            invalid "zizmor-min-severity must be informational, low, medium or high."
+            ;;
+          esac
+          mode=()
+          if [ "$ONLINE" != true ]; then
+            # zizmor reads an empty GH_TOKEN as a bad token, even offline.
+            unset GH_TOKEN
+            mode=(--offline)
+          fi
+          # zizmor runs once, since online audits ask GitHub. Its findings come as JSON, for the
+          # summary, and the lines below print them as the annotations its github format prints.
+          # Its log names each file it audits, so, as in the secret scan, workflow commands stay
+          # stopped while it runs, under a random token.
+          status=0
+          printf -v token '%08x' "$SRANDOM" "$SRANDOM" "$SRANDOM" "$SRANDOM"
+          printf '\n::stop-commands::%s\n' "$token"
+          zizmor --format json "${mode[@]}" --persona "$PERSONA" --min-severity "$MIN_SEVERITY" . \
+            2>&1 > "$part/zizmor.out" | tee "$part/zizmor.log" || status=${PIPESTATUS[0]}
+          printf '\n::%s::\n' "$token"
+          # The lines below end the step as zizmor would on the findings they keep, so the step
+          # fails too if they stop on an error.
+          python3 -I - "$part" "$status" <<'PY'
+          import json, os, pathlib, re, stat, subprocess, sys
+
+          part, status = sys.argv[1], int(sys.argv[2])
+          # The owner's .github, such as tannergolden/.github, in lower case, since GitHub
+          # matches owner and repository names in any case.
+          owner = f"{os.environ['OWNER']}/".lower()
+          dot_github = f"{owner}.github"
+
+          def esc(value):
+              """A workflow command property: its separators and line breaks escaped."""
+              return data(value).replace(":", "%3A").replace(",", "%2C")
+
+          def data(value):
+              """A workflow command message: its line breaks escaped, so it stays one command."""
+              return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def passes(ref):
+              """Whether a uses: of the owner's .github passes at this ref: a full commit ID, or a
+              release tag, such as v1.0.0 or v1.0.0-rc.4, which only the owner can move. zizmor
+              1.33.1 counts only a commit ID of 40 characters as a pin, but .github is a SHA-256
+              repository, whose IDs are 64, so the step judges these refs itself."""
+              release = re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc\.[1-9][0-9]*)?", ref)
+              return commit(ref) or bool(release)
+
+          def commit(ref):
+              """Whether a ref is a full commit ID, of a SHA-1 or a SHA-256 repository."""
+              return bool(re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", ref))
+
+          def pinned(uses):
+              """Whether a uses: value names another repository of the owner's at a ref that passes: a
+              reusable workflow as passes() has it, or an action at a full commit ID, since the
+              Actions setting that requires pinned actions refuses one at a tag."""
+              named = re.fullmatch(r"([^/\s@]+/[^/\s@]+)(/[^@]*)?@(.+)", unquoted(uses), re.S)
+              if not named or not named[1].lower().startswith(owner) or named[1].lower() == dot_github:
+                  return False
+              workflow = re.fullmatch(r"/\.github/workflows/[^/]+\.ya?ml", named[2] or "")
+              return passes(named[3]) if workflow else commit(named[3])
+
+          def call(uses):
+              """The repository, as written, and the ref of a uses: value, quoted or not, that names
+              the owner's .github, or None for any other value."""
+              named = re.fullmatch(r"([^/\s@]+/[^/\s@]+)(?:/[^@]*)?@(.+)", unquoted(uses), re.S)
+              if named and named[1].lower() == dot_github:
+                  return named[1], named[2]
+              return None
+
+          def unquoted(value):
+              """A YAML value as written, without the quotes around it."""
+              return re.fullmatch(r"""(['"]?)(.*)\1""", value, re.S)[2]
+
+          def calls(path):
+              """Each uses: of the owner's .github in a file: its line, counted as zizmor counts, at line
+              feeds only, and its value as written. It reads the uses: of a job or of a step, written in
+              block style, plain or quoted, and skips block scalars, such as run: scripts."""
+              out, keys, block, root = [], [], None, None
+              # A byte order mark is no part of the first line.
+              lines = pathlib.Path(path).read_bytes().decode("utf-8-sig").split("\n")
+              # YAML also ends a line at a lone "\r", so the step reads each piece between them as a
+              # line of its own, at the line zizmor counts.
+              for number, line in ((n, piece) for n, whole in enumerate(lines, 1) for piece in whole.split("\r")):
+                  text = line.lstrip(" ")
+                  indent = len(line) - len(text)
+                  # A block scalar runs on while its lines are blank or indented past its key.
+                  if block is not None and (not text.strip() or indent > block):
+                      continue
+                  block = None
+                  if not text.strip() or text.startswith("#"):
+                      continue
+                  column = indent + len(re.match(r"(?:- +)*", text)[0])
+                  # The keys this line sits under, outermost first.
+                  keys = [(c, k) for c, k in keys if c < column]
+                  key = re.match(r"""("[^"]*"|'[^']*'|[^\s"'#][^:#]*?)[ \t]*:(?:[ \t]+|$)""", line[column:])
+                  value = line[column + key.end():] if key else line[column:]
+                  if re.fullmatch(r"[|>][-+0-9]*(?:[ \t]+#.*)?", value.strip()):
+                      block = column if key else indent
+                  if not key:
+                      continue
+                  name = key[1].strip("\"'")
+                  # The workflow's own keys sit at the column of its first. A job's uses: sits under
+                  # jobs: and the job's ID, and a step's under steps:.
+                  root = column if root is None else root
+                  job = len(keys) == 2 and keys[0] == (root, "jobs")
+                  step = [k for c, k in keys[-1:]] == ["steps"]
+                  keys.append((column, name))
+                  if name != "uses" or not (job or step):
+                      continue
+                  quoted = re.match(r"""(['"])(.*?)\1""", value)
+                  uses = quoted[0] if quoted else re.split(r"\s#", value)[0].strip()
+                  if call(uses):
+                      out.append((number, uses))
+              return out
+
+          def inputs():
+              """Each workflow, a .yml or .yaml file in .github/workflows, and each action.yml or
+              action.yaml in the repository: the files zizmor audits that can hold a uses:. The step
+              lists them itself, since zizmor's log can break a path over lines. A folder it cannot
+              list, or a file it cannot look up, could hold one too, so each goes in unread."""
+              paths = []
+              for folder, folders, names in os.walk(".", onerror=lambda error: unreadable(error.filename, error)):
+                  folders[:] = [name for name in folders if name != ".git"]
+                  for name in names:
+                      workflow = folder == "./.github/workflows" and os.path.splitext(name)[1] in (".yml", ".yaml")
+                      path = os.path.join(folder, name).removeprefix("./")
+                      if not (workflow or name in ("action.yml", "action.yaml")):
+                          continue
+                      try:
+                          mode = os.stat(path).st_mode
+                      except FileNotFoundError:
+                          # A link to a file that is not there is no file to check.
+                          continue
+                      except OSError as error:
+                          unreadable(path, error)
+                          continue
+                      # Only a regular file is read, so a folder, a FIFO or a device is skipped.
+                      if stat.S_ISREG(mode):
+                          paths.append(path)
+              return sorted(paths)
+
+          def unreadable(path, error):
+              """Notes a file or folder the step cannot read, which could hold such a uses:."""
+              unread.append({"file": os.path.normpath(path), "error": str(error)})
+
+          version = subprocess.run(["zizmor", "--version"], capture_output=True, text=True).stdout.strip()
+          log = re.sub(r"\x1b\[[0-9;]*m", "", pathlib.Path(part, "zizmor.log").read_text(encoding="utf-8", errors="replace"))
+          found = {
+              "version": version.removeprefix("zizmor "),
+              "status": status,
+              # zizmor logs each input it audits as "completed <path>"; one it cannot read, it skips.
+              "audited": sorted({path.removeprefix("./") for path in re.findall(r" completed (.+)$", log, re.M)}),
+              "findings": [],
+          }
+          try:
+              findings = json.loads(pathlib.Path(part, "zizmor.out").read_text(encoding="utf-8"))
+          except ValueError:
+              findings = None
+          # zizmor prints its findings as a JSON list, and exits 11 to 14 only when it lists one.
+          if not isinstance(findings, list) or (not findings and status in (11, 12, 13, 14)):
+              findings = None
+          # Each uses: of the owner's .github that the step reads in the workflows and actions, at a ref
+          # that fails. A file or folder it cannot read could hold one, so each stops the step, with
+          # an error that names it.
+          failing, unread = [], []
+          for path in inputs():
+              try:
+                  failing += [(path, line, uses) for line, uses in calls(path) if not passes(call(uses)[1])]
+              except (OSError, ValueError) as error:
+                  unreadable(path, error)
+          for each in unread:
+              message = f"The Run zizmor step could not read {each['file']}, so it could not check the calls to the owner's .github in it: {each['error']}"
+              print(f"::error file={esc(each['file'])},title=Workflow lint::{data(message)}")
+          if unread:
+              found["unread"] = unread
+          # As zizmor 1.33.1's github format: the level its severity maps to, the primary location's
+          # file and line, the audit as the title, and "{file name}:{line}: {description}: {annotation}".
+          levels = {"High": "error", "Medium": "warning", "Low": "warning"}
+          for f in findings or []:
+              if f.get("ignored"):
+                  continue
+              primary = next((loc for loc in f["locations"] if loc["symbolic"]["kind"] == "Primary"), f["locations"][0])
+              path = primary["symbolic"]["key"].get("Local", {}).get("verbatim_path", "").removeprefix("./")
+              line = primary["concrete"]["location"]["start_point"]["row"] + 1
+              # An unpinned-uses finding names the uses: value it is on, as written, so one on a
+              # repository of the owner's at a ref that passes is dropped, and any other stays. One
+              # on the owner's .github at a ref that fails gives way to the step's own error, below,
+              # on the same uses:.
+              uses = primary["concrete"].get("feature", "") if f["ident"] == "unpinned-uses" else ""
+              named = call(uses)
+              if pinned(uses) or named and (passes(named[1]) or (path, line, uses) in failing):
+                  continue
+              severity = f["determinations"]["severity"]
+              message = f"{f['desc']}: {primary['symbolic']['annotation']}"
+              where = f"file={esc(path)},line={line}," if path else ""
+              shown = f"{os.path.basename(path)}:{line}: {message}"
+              print(f"::{levels.get(severity, 'notice')} {where}title={esc(f['ident'])}::{data(shown)}")
+              found["findings"].append({"file": path, "line": line, "rule": f["ident"], "severity": severity.lower(), "message": message})
+          # Any other ref fails, even where zizmor's configuration or an ignore comment lets it
+          # through.
+          for path, line, uses in failing:
+              repository, ref = call(uses)
+              message = f"{repository} is called at {ref}, not at a full commit ID or a release tag"
+              print(f"::error file={esc(path)},line={line},title=unpinned-uses::{data(f'{os.path.basename(path)}:{line}: {message}')}")
+              found["findings"].append({"file": path, "line": line, "rule": "unpinned-uses", "severity": "high", "message": message})
+          if findings is None or status not in (0, 11, 12, 13, 14):
+              said = [line.strip() for line in log.splitlines() if line.strip()]
+              if status in (0, 11, 12, 13, 14):
+                  # zizmor ended as if it had finished, so what it printed is what failed.
+                  said.append(f"exit code {status}, but no JSON list of findings to match it")
+              found["error"] = next((line for line in said if line.startswith("error:")), (said[-1:] or [f"exit code {status}"])[0])
+          pathlib.Path(part, "zizmor.json").write_text(json.dumps(found), encoding="utf-8")
+          # As zizmor exits: 11 to 14 by the highest severity left, or, when it did not finish, its
+          # own code, or 1 in place of a 0.
+          codes = {"informational": 11, "low": 12, "medium": 13, "high": 14}
+          sys.exit((status or 1) if "error" in found or "unread" in found else max((codes.get(f["severity"], 14) for f in found["findings"]), default=0))
+          PY
+
       - name: Summarize the lint
         if: ${{ !cancelled() }}
         # The summary reports the result; it never changes it.
@@ -663,6 +934,10 @@ jobs:
         env:
           INSTALL: ${{ steps.install.outcome }}
           ACTIONLINT: ${{ steps.actionlint.outcome }}
+          ZIZMOR: ${{ steps.zizmor.outcome }}
+          ONLINE: ${{ inputs.zizmor-online }}
+          PERSONA: ${{ inputs.zizmor-persona }}
+          MIN_SEVERITY: ${{ inputs.zizmor-min-severity }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -713,7 +988,8 @@ jobs:
               """The findings, cut at 50 rows; the log then lists every one."""
               rows = ["| File | Line | Rule | Message |", "| --- | ---: | --- | --- |"]
               for f in findings[:50]:
-                  rows.append(f"| {cell(code(f['file']))} | {int(f['line'])} | {cell(code(f['rule']))} | {text(f['message'][:200])} |")
+                  severity = f" ({f['severity']})" if f.get("severity") in ("informational", "low", "medium", "high") else ""
+                  rows.append(f"| {cell(code(f['file']))} | {int(f['line'])} | {cell(code(f['rule']))}{severity} | {text(f['message'][:200])} |")
               if len(findings) > 50:
                   rows += ["", f"…and {len(findings) - 50} more, listed in the log."]
                   logged(f"{tool} found:", (f"{f['file']}:{f['line']}: {f['rule']}: {f['message']}" for f in findings))
@@ -725,10 +1001,19 @@ jobs:
                   return "➖", "not run", []
               if found is None:
                   return "❌", "could not finish", [f"Its step stopped before it saved what {name} found; the step's log says why."]
-              return ("❌", "could not finish", [f"{name} stopped: {code(found['error'][:300])}"]) if "error" in found else None
+              said = [f"{name} stopped: {code(found['error'][:300])}"] if "error" in found else []
+              # The zizmor step also reads each workflow and action itself, for calls to .github, and
+              # stops on each file or folder it cannot read, named here after any error of zizmor's.
+              for unread in found.get("unread", []):
+                  if said:
+                      said.append("")
+                  said.append(f"The Run zizmor step could not read {code(unread['file'])}, so it could not check the calls to "
+                              f"the owner's `.github` in it: {code(unread['error'][:300])}")
+              return ("❌", "could not finish", said) if said else None
 
-          actionlint = part("actionlint")
+          actionlint, zizmor = part("actionlint"), part("zizmor")
           linted = (actionlint or {}).get("files", [])
+          audited = (zizmor or {}).get("audited", [])
           found = []
 
           a = stopped("actionlint", actionlint, env["ACTIONLINT"])
@@ -741,38 +1026,63 @@ jobs:
           elif a is None:
               a = "✅", f"no problems in {plural(len(linted), 'workflow')}", []
 
+          z = stopped("zizmor", zizmor, env["ZIZMOR"])
+          if z is None:
+              # zizmor skips, with only a warning, a file it cannot read: a top-level workflow actionlint
+              # linted that zizmor's log never completed is one of those.
+              missed = sorted(f for f in linted if os.path.dirname(f) == ".github/workflows" and f not in audited) if audited else []
+              note = ([f"zizmor could not read {', '.join(code(f) for f in missed)}, so it did not audit "
+                       f"{'that workflow' if len(missed) == 1 else 'those workflows'}; its log says why."] if missed else [])
+              if zizmor["findings"]:
+                  found += zizmor["findings"]
+                  files = len({f["file"] for f in zizmor["findings"]})
+                  body = note + ([""] if note else []) + table("zizmor", zizmor["findings"])
+                  z = "❌", f"{plural(len(zizmor['findings']), 'finding')} in {plural(files, 'file')}", body
+              elif missed:
+                  z = "⚠️", f"no findings, {plural(len(missed), 'workflow')} not audited", note
+              else:
+                  z = "✅", f"no findings in {plural(len(audited), 'file')}" if audited else "no findings", []
+
           # actionlint also runs the shellcheck on the runner's PATH, which no step here pins, on each
           # run: script.
-          lead = ("Checked the workflows with actionlint, for syntax and expression errors. It also checks each `run:` script"
-                  " with the runner's shellcheck, whose findings a repository can ignore in `.github/actionlint.yaml`.")
+          lead = ("Checked the GitHub Actions files with actionlint, for syntax and expression errors, and with zizmor, for security flaws."
+                  " actionlint also checks each `run:` script with the runner's shellcheck, whose findings a repository can ignore"
+                  " in `.github/actionlint.yaml`.")
           if env["INSTALL"] != "success":
               icon, words = "❌", "could not finish"
-              lead += (" Installing it failed, so it did not run; the log of that step says why." if env["INSTALL"] == "failure"
-                       else " A step before it failed, so it did not run.")
-          elif a[1] == "could not finish":
+              lead += (" Installing them failed, so neither ran; the log of that step says why." if env["INSTALL"] == "failure"
+                       else " A step before them failed, so neither ran.")
+          elif "could not finish" in (a[1], z[1]):
               icon, words = "❌", "could not finish"
-              lead += " actionlint could not finish, so the check is not complete."
+              failed = [name for name, part_ in (("actionlint", a), ("zizmor", z)) if part_[1] == "could not finish"]
+              lead += f" {' and '.join(failed)} could not finish, so the check is not complete."
           elif found:
               icon, words = "❌", f"{plural(len(found), 'problem')} in {plural(len({f['file'] for f in found}), 'file')}"
+          elif z[0] == "⚠️":
+              icon, words = "⚠️", f"no problems, {z[1].partition(', ')[2]}"
           else:
-              icon, words = ("✅", f"no problems in {plural(len(linted), 'file')}") if linted else ("➖", "no workflow files")
+              checked = len(set(linted) | set(audited))
+              icon, words = "✅", f"no problems in {plural(checked, 'file')}"
 
           def version(found):
               value = (found or {}).get("version", "")
               return [value if re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", value) else code(value)] if value else []
 
-          files = sorted(linted)
+          files = sorted(set(linted) | set(audited))
+          mode = "online" if env["ONLINE"] == "true" else "offline"
+          zizmor_facts = version(zizmor) + [f"persona {code(env['PERSONA'])}", f"minimum severity {code(env['MIN_SEVERITY'])}", mode]
           out = [f"### {icon} Workflow lint: {words}", "", lead, "",
                  f"- **Files checked:** {len(files)}",
-                 f"- **actionlint:** {(version(actionlint) or ['not run'])[0]}"]
+                 f"- **actionlint:** {(version(actionlint) or ['not run'])[0]}",
+                 f"- **zizmor:** {', '.join(zizmor_facts)}"]
           if files:
               out += ["", f"<details><summary>{plural(len(files), 'file')}</summary>", "", *(f"- {code(f)}" for f in files[:50])]
               if len(files) > 50:
                   out += ["", f"…and {len(files) - 50} more, listed in the log."]
                   logged("Files checked:", files)
               out += ["", "</details>"]
-          mark, said, body = a
-          out += ["", f"#### {mark} actionlint: {said}"] + ([""] + body if body else [])
+          for name, (mark, said, body) in (("actionlint", a), ("zizmor", z)):
+              out += ["", f"#### {mark} {name}: {said}"] + ([""] + body if body else [])
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n".join(out) + "\n")
           PY
