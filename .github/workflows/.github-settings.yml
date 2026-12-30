@@ -7,8 +7,8 @@ name: ⚙️ Settings
 # which GITHUB_TOKEN can never be, so it reads one fine-grained token from the repository-settings
 # environment, which only the default branch may use. This repository's logs are public, so the run
 # names a private repository only by a number, masks its owner/name, and counts the workflows,
-# branches and outside actions its lines would name. The repositories input names one the same way:
-# the script reads it from the event, which the runner does not print, stops on a private
+# branches, checks and outside actions its lines would name. The repositories input names one the
+# same way: the script reads it from the event, which the runner does not print, stops on a private
 # repository's own name, and gives an entry that matches no repository by its place in the list,
 # never its text.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
@@ -61,6 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.REPOSITORY_SETTINGS_TOKEN }}
           OWNER: ${{ github.repository_owner }}
+          DOT_GITHUB_REPOSITORY: ${{ github.repository }}
           # Only the apply mode changes anything; the other only reports.
           APPLY: ${{ inputs.mode == 'Apply the settings' }}
         # The script reads the repositories input from the event. Set in env:, it would be printed

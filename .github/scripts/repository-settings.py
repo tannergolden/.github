@@ -6,17 +6,18 @@ what differs, and, when APPLY is true, changes it. The workflow's repositories i
 the repositories it names. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
-public, and their lines count the workflows, branches and outside actions they would name. A private
-repository's number takes the place of its name wherever GitHub's words in a note or an error repeat
-it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides a masked
-value wherever it appears, even inside other words, so a short name masked alone would leave gaps
-across the whole log that show what it is. The repositories input comes from the event file, not the
-step's env: block, which the runner prints before anything is masked, and a private repository named
-there by its own name stops the run.
+public, and their lines count the workflows, branches, checks and outside actions they would name. A
+private repository's number takes the place of its name wherever GitHub's words in a note or an
+error repeat it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides
+a masked value wherever it appears, even inside other words, so a short name masked alone would
+leave gaps across the whole log that show what it is. The repositories input comes from the event
+file, not the step's env: block, which the runner prints before anything is masked, and a private
+repository named there by its own name stops the run.
 """
 
 import base64
 import html
+import itertools
 import json
 import os
 import posixpath
@@ -39,7 +40,9 @@ def dispatch_input(name):
 
 
 OWNER = os.environ["OWNER"]
+DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
+ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the bypass of the integration and tag rulesets
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 # Only these repositories: a public one by its name, alone or after its owner's, and a private one
@@ -49,6 +52,15 @@ REPOSITORIES = [
 ]
 SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
+# The shared checks a ruleset requires, as each shared workflow's jobs: every one that judges a
+# change, none that only labels it, since one workflow can hold both.
+CHECK_JOBS = {
+    "baseline-checks": {"secret-scan", "workflow-lint", "hygiene"},
+    "content-checks": {"prose-lint", "license-check"},
+    "dependency-review": {"review"},
+    "pull-request-checks": {"sign-off", "conventional-commits", "branch-flow"},
+}
+OWN_CHECKS = {"lint", "test", "build"}  # a repository's own checks a ruleset requires
 # Rules Branch Protection rules out, which a run removes even where a repository added them:
 # linear history refuses promotions' merge commits, a missing analysis would hold a promotion or a
 # hotfix, and the experimental ruleset only guards against deletion, since Integration holds the
@@ -520,8 +532,9 @@ class Repository:
         return shown + self.own_name.sub(lambda _: self.label, text[start:])
 
     def named(self, names, one, many):
-        """NAMES joined for a public repository. A private repository's file, branch and outside
-        action names are its own, so for one only how many there are, as '1 file' or '2 files'."""
+        """NAMES joined for a public repository. A private repository's file, branch, check and
+        outside action names are its own, so for one only how many there are, as '1 file' or
+        '2 files'."""
         if self.public:
             return ", ".join(names)
         return f"{len(names)} {one if len(names) == 1 else many}"
@@ -542,10 +555,10 @@ class Repository:
     def default_branch_workflows(self):
         """Each workflow file on the default branch, parsed, as (path, workflow), or None when they
         cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
-        to list the folder or to fetch or parse a file in it, is one error, and the allowed
-        actions and CodeQL default setup stay as they are, since the files read so far can leave
-        out an outside action or a CodeQL workflow that the rest hold. The composite actions they
-        use are read with them, and a failure there counts the same."""
+        to list the folder or to fetch or parse a file in it, is one error, and what the workflows
+        decide stays as it is, since the files read so far can leave out an outside action, a check
+        or a CodeQL workflow that the rest hold. The composite actions they use are read with them,
+        and a failure there counts the same."""
         if self.workflows_read:
             return self.workflows
         self.workflows_read = True
@@ -554,7 +567,7 @@ class Repository:
         if status == 404:
             self.workflows = []
             return self.workflows
-        unread = "so the allowed actions and CodeQL default setup stay as they are"
+        unread = "so the allowed actions, CodeQL default setup and the rulesets stay as they are"
         if status != 200 or not isinstance(listing, list):
             self.error(
                 f"could not read the default branch's workflows, {unread}: {status} "
@@ -1209,6 +1222,189 @@ class Repository:
             if p.get("type") == "User" and (p.get("permissions") or {}).get("push")
         )
 
+    def note_unnamed_matrix(self, key, path, part="has a matrix", cure=None, halves=()):
+        """Note that the job KEY in PATH has a matrix, or the PART given, whose checks the run
+        cannot name, with a CURE where naming the job another way is one, and the HALVES of their
+        names it knows. A private repository's workflow files, jobs and checks are its own, so its
+        note names none."""
+        which = f"the job {key} in {path}" if self.public else "a job"
+        cure = f"{cure}, or " if cure else ""
+        left_out = f" ({self.named(halves, 'check', 'checks')})" if halves else ""
+        self.note(
+            f"{which} {part}, so the run cannot name its checks and requires none of "
+            f"them{left_out}: {cure}list them in the rulesets by hand, as pull requests name them "
+            "(Branch Protection)"
+        )
+
+    def judges(self, workflow):
+        """Whether WORKFLOW holds a job whose check the run requires where it runs on every pull
+        request: a lint, test or build job, or a call to a shared workflow in CHECK_JOBS."""
+        for key, job in (workflow.get("jobs") or {}).items():
+            job = job if isinstance(job, dict) else {}
+            called = SHARED_CALL.match(str(job.get("uses") or ""))
+            if called and called.group(1) in CHECK_JOBS:
+                return True
+            if not job.get("uses") and own_check(key, str(job.get("name") or key)):
+                return True
+        return False
+
+    def required_checks(self):
+        """The checks the rulesets require, named as the default branch's workflows report them on
+        every pull request. None when those workflows, or a shared workflow one of them calls,
+        cannot be read."""
+        workflows = self.default_branch_workflows()
+        if workflows is None:
+            return None
+        checks, noted = set(), set()
+        for path, wf in workflows:
+            on = wf.get("on", wf.get(True))
+            events = on if isinstance(on, (list, dict)) else [on]
+            if "pull_request" not in events:
+                continue
+            trigger = on.get("pull_request") if isinstance(on, dict) else None
+            filters = sorted(
+                k
+                for k in ("branches", "branches-ignore", "paths", "paths-ignore")
+                if isinstance(trigger, dict) and k in trigger
+            )
+            # A run on neither a new pull request nor a push to one leaves its check waiting there.
+            if leaves_out_types(trigger):
+                filters.append("types")
+            if filters and self.judges(wf):
+                # A filtered workflow skips some pull requests, and its check then waits forever.
+                # A private repository's workflow files are its own, so its note names none.
+                workflow = path if self.public else "a workflow"
+                self.note(
+                    f"{workflow} filters its pull_request trigger by {', '.join(filters)}, so the "
+                    "run requires none of its checks: every required check runs on every pull "
+                    "request (Branch Protection)"
+                )
+            for key, job in (wf.get("jobs") or {}).items():
+                if not isinstance(job, dict):
+                    continue
+                caller = str(job.get("name") or key)
+                own = own_check(key, caller)
+                uses = str(job.get("uses") or "")
+                called = SHARED_CALL.match(uses)
+                # The run reads only a shared workflow whose checks a ruleset requires: a personal
+                # account's private repository cannot run dependency review, and a call by local
+                # path reaches the shared workflows only from .github.
+                shared = called and called.group(1) in CHECK_JOBS and not filters
+                unnamed = None  # why the run cannot name the call's checks, and how to cure it
+                if shared and called.group(1) == "dependency-review" and not self.public:
+                    shared = False
+                if shared and uses.startswith("./"):
+                    shared = self.repo["full_name"] == DOT_GITHUB_REPOSITORY
+                if shared and matrix_of(job):
+                    # GitHub writes the calling job's matrix into its half of each check's name, in
+                    # a form its docs do not give.
+                    unnamed = ("has a matrix", None)
+                elif shared and EXPRESSION.search(caller):
+                    # GitHub fills the expression in when the job runs, so no check of that name
+                    # reports.
+                    unnamed = ("has an expression in its name", "give it a plain name")
+                if uses and not shared:
+                    # The jobs of a workflow the run does not read report under the calling job's
+                    # name and their own. The filter is not what leaves these out, so a filtered
+                    # workflow gets the note too.
+                    if own:
+                        self.note_unnamed_matrix(key, path, "calls a workflow")
+                    continue
+                if shared:
+                    ref = called.group(2) or self.repo["default_branch"]
+                    called_path = f".github/workflows/{called.group(1)}.yml"
+                    quoted_ref = urllib.parse.quote(ref, safe="")
+                    shown_ref = re.sub(r"^([0-9a-f]{7})(?:[0-9a-f]{33}|[0-9a-f]{57})$", r"\1", ref)
+                    source = (
+                        f"repos/{DOT_GITHUB_REPOSITORY}/contents/{called_path}?ref={quoted_ref}"
+                    )
+                    unread = (
+                        f"could not read {called_path} from {DOT_GITHUB_REPOSITORY} at "
+                        f"{shown_ref}, so the rulesets stay as they are"
+                    )
+                    try:
+                        hub_wf = read_yaml(self.api, source)
+                    except (RuntimeError, ValueError) as error:
+                        self.error(f"{unread}: {self.redact(str(error))}")
+                        return None
+                    hub_jobs = hub_wf.get("jobs") if isinstance(hub_wf, dict) else None
+                    if not isinstance(hub_jobs, dict) or not hub_jobs:
+                        # A shared workflow always holds jobs, so one read as holding none is a
+                        # read gone wrong, never a workflow whose checks no job reports.
+                        self.error(f"{unread}: it holds no jobs")
+                        return None
+                    if unnamed:
+                        # The shared half of each check's name says which ones no ruleset requires.
+                        halves = [
+                            str((isinstance(hub_job, dict) and hub_job.get("name")) or hub_key)
+                            for hub_key, hub_job in hub_jobs.items()
+                            if hub_key in CHECK_JOBS[called.group(1)]
+                        ]
+                        self.note_unnamed_matrix(key, path, *unnamed, halves)
+                        continue
+                    for hub_key, hub_job in hub_jobs.items():
+                        if hub_key not in CHECK_JOBS[called.group(1)]:
+                            continue
+                        hub_job = hub_job if isinstance(hub_job, dict) else {}
+                        hub_name = str(hub_job.get("name") or hub_key)
+                        part = "calls a workflow" if hub_job.get("uses") else "has a matrix"
+                        cure = None
+                        if hub_job.get("uses"):
+                            # A shared job that calls a workflow in turn reports each of its jobs
+                            # under both jobs' names, which the run does not read.
+                            known = None
+                        else:
+                            # A shared job reports as any job does, after the calling job's name.
+                            known = job_contexts(hub_name, hub_job)
+                            if known and any(EXPRESSION.search(name) for name in known):
+                                # As in a calling job's name, GitHub fills it in.
+                                known, part = None, "has an expression in its name"
+                                cure = "give it a plain name"
+                        if known:
+                            checks.update(f"{caller} / {name}" for name in known)
+                        elif (source, hub_key) not in noted:
+                            # It is required under no name, as a job of the repository's own is.
+                            noted.add((source, hub_key))
+                            self.note_unnamed_matrix(
+                                hub_key,
+                                f"{called_path} from {DOT_GITHUB_REPOSITORY} at {shown_ref}",
+                                part,
+                                cure,
+                            )
+                    continue
+                if filters or not own:
+                    continue
+                names = job_contexts(caller, job)
+                if names is None:
+                    self.note_unnamed_matrix(key, path)
+                    continue
+                # A name that holds a matrix value is the check's whole name once filled in. Any
+                # other is lint, test or build, with the matrix's values after it.
+                required = [
+                    name
+                    for name in names
+                    if (name if MATRIX_VALUE.search(caller) else caller) in OWN_CHECKS
+                ]
+                checks.update(required)
+                if key in OWN_CHECKS and not required:
+                    # A private repository's workflow files and check names are its own.
+                    which = (
+                        f"the job {key} in {path} reports as {', '.join(dict.fromkeys(names))}"
+                        if self.public
+                        else "a job whose ID is lint, test or build reports under another name"
+                    )
+                    # Without its name, the run could not name the checks of some matrices.
+                    how = (
+                        "name it after its ID, or drop its name"
+                        if job_contexts(key, job)
+                        else "list its checks in the rulesets by hand, as pull requests name them"
+                    )
+                    self.note(
+                        f"{which}, so the run requires none of its checks: {how} (Branch "
+                        "Protection)"
+                    )
+        return sorted(checks)
+
     def rulesets(self):
         # A failed read is never taken for a missing ruleset, which the run would create again.
         # Only two answers mean something here, a private repository's 403 for the list and a 404
@@ -1240,9 +1436,22 @@ class Repository:
         maintainers = self.maintainers()
         if maintainers is None:
             return  # an error says the maintainers could not be counted
+        checks = self.required_checks()
+        if checks is None:
+            return  # an error names the workflow that could not be read
+        desired = desired_rulesets(checks, maintainers)
+        if not checks and not any(
+            rule["type"] == "required_status_checks"
+            for name in {want["name"] for want in desired} & existing.keys()
+            for rule in existing[name].get("rules", [])
+        ):
+            self.note(
+                "no workflow on the default branch reports a required check, so the rulesets leave "
+                "the status checks rule out"
+            )
         archiving = self.repo["default_branch"] == "Archived"
         signatures_noted = False
-        for want in desired_rulesets(maintainers):
+        for want in desired:
             have = existing.get(want["name"])
             if archiving and want["name"] in ARCHIVE_DISABLED:
                 # Branch Protection's archive steps disable these before the default moves.
@@ -1263,12 +1472,13 @@ class Repository:
                         "the new rulesets require signed commits: check that every bot opening "
                         "pull requests here makes Verified commits (Branch Protection)"
                     )
-                self.change(
+                if self.change(
                     f"create ruleset '{want['name']}'",
                     "POST",
                     f"{self.path}/rulesets",
                     want,
-                )
+                ):
+                    self.set_in(want["name"], {**want, "rules": []}, want, new=True)
                 continue
             merged = merge_ruleset(have, want, keep_reviews=self.reviews_unknown)
             removed = sorted(
@@ -1280,7 +1490,9 @@ class Repository:
                     "rules out, so the run removes it"
                 )
             extra = sorted(
-                {r["type"] for r in merged["rules"]} - {r["type"] for r in want["rules"]}
+                {r["type"] for r in merged["rules"]}
+                - {r["type"] for r in want["rules"]}
+                - {"required_status_checks"}
             )
             if extra:
                 self.note(
@@ -1295,10 +1507,11 @@ class Repository:
             ):
                 self.set_in(want["name"], have, merged)
 
-    def set_in(self, name, have, merged):
+    def set_in(self, name, have, merged, new=False):
         """Add a line for what a write sets in the ruleset NAME, a phrase for each part normalize()
-        compares. A private repository's branches are its own, so its line counts them. A rule the
-        write removes has a line of its own."""
+        compares: only the checks of a NEW ruleset, whose other parts Branch Protection gives. A
+        private repository's checks and branches are its own, so its line counts them. A rule or
+        check the write removes has a line of its own."""
         old, now = normalize(have), normalize(merged)
         said = [
             f"{part} {b}, not {a}"
@@ -1317,13 +1530,18 @@ class Repository:
         held, wanted = ({k: json.loads(v) for k, v in rules} for rules in (old[5], now[5]))
         for kind, params in wanted.items():
             was = held.get(kind) or {}
+            checks, had = (dict(p.pop("required_status_checks", [])) for p in (params, was))
+            if added := [c for c in checks if c not in had]:
+                said.append(f"requires {self.named(added, 'check', 'checks')}")
+            if tied := [c for c in checks if c in had and checks[c] != had[c]]:
+                said.append(f"takes {self.named(tied, 'check', 'checks')} from GitHub Actions only")
             if kind in held:
                 said += [
                     f"{k} {json.dumps(v)}, not {json.dumps(was.get(k))}"
                     for k, v in params.items()
                     if was.get(k) != v
                 ]
-            else:
+            elif not new:
                 said.append(f"adds {kind}")
         if said:
             did = "Did" if APPLY else "Would"
@@ -1344,6 +1562,25 @@ class Repository:
                 self.error(f"{area.__name__}: {self.redact(str(error))}")
 
 
+def leaves_out_types(trigger):
+    """Whether the types TRIGGER names, one or a list, leave out a new pull request or a push to
+    one, as any one alone does. With no types, GitHub runs the workflow on both."""
+    types = trigger.get("types") if isinstance(trigger, dict) else None
+    return bool(types) and not {"opened", "synchronize"} <= set(types)
+
+
+# A call to a workflow of the .github repository, by its owner or by local path.
+SHARED_CALL = re.compile(
+    rf"(?:{re.escape(OWNER)}/\.github/|\./)\.github/workflows/([\w.-]+)\.ya?ml(?:@(\S+))?$", re.I
+)
+
+# An expression in a job's name, which GitHub fills in when the job runs.
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
+
+# A matrix value in a job's name, which GitHub fills in for each combination of the matrix.
+MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
 def jobs_of(workflow):
     """The jobs of WORKFLOW."""
     return [job for job in (workflow.get("jobs") or {}).values() if isinstance(job, dict)]
@@ -1354,6 +1591,86 @@ def uses_of(holder):
     actions."""
     steps = [s for s in holder.get("steps") or [] if isinstance(s, dict)]
     return [str(u["uses"]) for u in (holder, *steps) if u.get("uses")]
+
+
+def matrix_of(job):
+    """The job's matrix, or None where it has none."""
+    strategy = job.get("strategy")
+    return strategy.get("matrix") if isinstance(strategy, dict) else strategy
+
+
+def job_contexts(name, job):
+    """The names a job reports its checks under, or None where the run cannot work them out. A job
+    with a matrix reports once for each combination of it: under its name with each matrix value
+    it holds filled in, or, where it holds none, under its name with the combination's values after
+    it in brackets, as 'test (3.12, ubuntu-24.04)'. GitHub does not say which values it writes
+    there for an include entry, so such a name is unknown where the matrix has include entries."""
+    matrix = matrix_of(job)
+    if not matrix:
+        return [name]
+    found = combinations(matrix)
+    if not found:
+        return None
+    if not MATRIX_VALUE.search(name):
+        if "include" in matrix:
+            return None
+        return [f"{name} ({', '.join(shown(v) for v in c.values())})" for c in found]
+    if any(key not in c for c in found for key in MATRIX_VALUE.findall(name)):
+        return None
+    return [MATRIX_VALUE.sub(lambda m, c=c: shown(c[m.group(1)]), name) for c in found]
+
+
+def own_check(key, name):
+    """Whether a job whose ID is KEY, reporting under NAME, counts as lint, test or build."""
+    return key in OWN_CHECKS or name in OWN_CHECKS or bool(MATRIX_VALUE.fullmatch(name))
+
+
+def combinations(matrix):
+    """The combinations GitHub runs a matrix as, each the values of one job by key, or None where
+    the matrix comes from an expression or holds anything but strings, numbers and booleans. Each
+    exclude entry drops the combinations of the lists that hold all its values. Each include entry
+    then joins every one of those it changes no value of, or stands as a combination of its own
+    where it joins none."""
+    if not isinstance(matrix, dict):
+        return None
+    lists = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+    include, exclude = (matrix.get(k) or [] for k in ("include", "exclude"))
+    if not all(isinstance(v, list) and all(map(plain, v)) for v in lists.values()):
+        return None
+    for entries in (include, exclude):
+        if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and all(map(plain, e.values())) for e in entries
+        ):
+            return None
+    found = []  # a matrix of include entries alone has no combination of lists to join
+    if lists:
+        found = [dict(zip(lists, v, strict=True)) for v in itertools.product(*lists.values())]
+        found = [c for c in found if not any(c.items() >= e.items() for e in exclude)]
+    original = len(found)
+    for entry in include:
+        joined = [
+            c for c in found[:original] if all(c[k] == v for k, v in entry.items() if k in lists)
+        ]
+        for c in joined:
+            c.update(entry)
+        if not joined:
+            found.append(dict(entry))
+    return found
+
+
+def plain(value):
+    """Whether a matrix value is a string, number or boolean, and no expression."""
+    return isinstance(value, (str, int, float)) and "${{" not in str(value)
+
+
+def shown(value):
+    """A matrix value as GitHub writes it into a name: a boolean as true or false, and a number to
+    15 significant digits, so 3.0 as 3."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return format(value, ".15g")
+    return value
 
 
 def read_yaml(api, path):
@@ -1394,7 +1711,23 @@ def pull_request_rule(methods, maintainers):
     }
 
 
-def desired_rulesets(maintainers):
+def checks_rule(checks):
+    return {
+        "type": "required_status_checks",
+        "parameters": {
+            # No ruleset requires a branch to be up to date: the required checks judge only what a
+            # pull request brings, and each push to a long-lived branch checks the merged result.
+            "strict_required_status_checks_policy": False,
+            # A branch can be created: its first push has no pull request whose checks could pass.
+            "do_not_enforce_on_create": True,
+            "required_status_checks": [
+                {"context": c, "integration_id": ACTIONS_APP} for c in checks
+            ],
+        },
+    }
+
+
+def desired_rulesets(checks, maintainers):
     """Branch Protection's five rulesets for this repository."""
 
     def branch(name, include, rules, bypass=()):
@@ -1408,8 +1741,10 @@ def desired_rulesets(maintainers):
         }
 
     def held(methods):
-        return [
-            pull_request_rule(methods, maintainers),
+        rules = [pull_request_rule(methods, maintainers)]
+        if checks:
+            rules.append(checks_rule(checks))
+        return rules + [
             {"type": "required_signatures"},
             {"type": "non_fast_forward"},
             {"type": "deletion"},
@@ -1452,15 +1787,20 @@ def desired_rulesets(maintainers):
 
 
 def merge_ruleset(have, want, keep_reviews=False):
-    """The wanted ruleset, keeping what the repository added: a higher approval count where
-    approvals are required, and rules Branch Protection does not rule out. With
-    KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
+    """The wanted ruleset, keeping what the repository added: extra required checks, a higher
+    approval count where approvals are required, and rules Branch Protection does not rule out.
+    With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
     review settings the count decides as they are."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
     for rule in merged["rules"]:
         old = have_rules.get(rule["type"])
+        if rule["type"] == "required_status_checks" and old:
+            names = {c["context"] for c in rule["parameters"]["required_status_checks"]}
+            for c in old["parameters"].get("required_status_checks", []):
+                if c["context"] not in names:
+                    rule["parameters"]["required_status_checks"].append(c)
         if rule["type"] == "pull_request" and old and keep_reviews:
             kept = old.get("parameters") or {}
             for key in (
@@ -1494,6 +1834,11 @@ def normalize(ruleset):
 
     def rule(r):
         params = dict(r.get("parameters") or {})
+        if r["type"] == "required_status_checks":
+            params["required_status_checks"] = sorted(
+                (c["context"], c.get("integration_id"))
+                for c in params.get("required_status_checks", [])
+            )
         if r["type"] == "pull_request":
             params["allowed_merge_methods"] = sorted(params.get("allowed_merge_methods") or [])
             params = {
