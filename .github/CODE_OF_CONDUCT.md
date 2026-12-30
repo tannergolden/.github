@@ -140,6 +140,8 @@ is licensed under
 
 ## 🔗 See Also
 
+- [Support](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md): where to ask a
+  question or report a problem that is not about conduct.
 - [Contributing Guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md):
   how to propose and make a change.
 

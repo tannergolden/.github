@@ -41,7 +41,7 @@ have a reason and, where it changes behavior, a test.
 
 > [!IMPORTANT]
 > **Ask before you build.** Ask for the change where the
-> support guide says, and
+> [support guide](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md) says, and
 > wait for a yes before you write code. An issue labeled `help wanted` or `good first issue` already
 > has one.
 
@@ -259,6 +259,8 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
 
 ## 🔗 See Also
 
+- [Support](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md): where to ask for
+  a change, ask a question or report a problem.
 - [Security Policy](https://github.com/tannergolden/.github/blob/HEAD/.github/SECURITY.md): how to
   report a vulnerability without making it public.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):

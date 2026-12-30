@@ -134,6 +134,8 @@ dependency a pull request adds. The **Security and quality** tab shows what is a
 
 ## 🔗 See Also
 
+- [Support](https://github.com/tannergolden/.github/blob/HEAD/.github/SUPPORT.md): where to ask a
+  question or report a problem that is not a security flaw.
 - [Contributing Guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md):
   how to propose and make a change in this repository.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
