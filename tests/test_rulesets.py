@@ -48,13 +48,13 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
 
     def test_each_ruleset_is_the_one_branch_protection_sets(self):
         m = load()
-        for maintainers, checks in itertools.product(
-            (1, 2, 3), ((), ("baseline-checks / Secret scan", "lint"))
+        for maintainers, checks, codeql in itertools.product(
+            (1, 2, 3), ((), ("baseline-checks / Secret scan", "lint")), (True, False)
         ):
-            with self.subTest(maintainers=maintainers, checks=checks):
+            with self.subTest(maintainers=maintainers, checks=checks, codeql=codeql):
                 self.assertEqual(
-                    in_any_order(m.desired_rulesets(list(checks), maintainers)),
-                    in_any_order(branch_protection(checks, maintainers)),
+                    in_any_order(m.desired_rulesets(list(checks), maintainers, codeql)),
+                    in_any_order(branch_protection(checks, maintainers, codeql)),
                 )
 
     def test_a_run_creates_each_ruleset_as_branch_protection_sets_it(self):
@@ -96,6 +96,10 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
             check = rule(ruleset, "required_status_checks")["required_status_checks"][0]
             del check["integration_id"]
 
+        def scanning_threshold(ruleset):
+            tool = rule(ruleset, "code_scanning")["code_scanning_tools"][0]
+            tool["security_alerts_threshold"] = "medium_or_higher"
+
         def target(ruleset):
             ruleset["target"] = "tag"
 
@@ -107,10 +111,13 @@ class RulesetsAsBranchProtectionSetsThem(unittest.TestCase):
         self.assertEqual(area(m, fake, repo(), "rulesets").changes, [])
         wanted = by_name(branch_protection(("lint",)))["Integration"]
         methods = 'allowed_merge_methods ["merge", "squash"], not ["merge", "rebase", "squash"]'
+        tool = '[{"alerts_threshold": "none", "security_alerts_threshold": "%s", "tool": "CodeQL"}]'
+        high, medium = tool % "high_or_higher", tool % "medium_or_higher"
         for edit, said in (
             (branches, "also targets refs/heads/Experimental"),
             (check_from_any_app, "takes lint from GitHub Actions only"),
             (merge_methods, methods),
+            (scanning_threshold, f"code_scanning_tools {high}, not {medium}"),
             (target, "target branch, not tag"),
         ):
             with self.subTest(edit=edit.__name__):
@@ -166,12 +173,12 @@ class RulesetsInLine(unittest.TestCase):
             "the status checks rule out",
             run.notes,
         )
-        for ruleset in self.m.desired_rulesets([], 1):
+        for ruleset in self.m.desired_rulesets([], 1, True):
             types = {rule["type"] for rule in ruleset["rules"]}
             self.assertNotIn("required_status_checks", types, ruleset["name"])
 
     def test_no_ruleset_requires_a_branch_to_be_up_to_date(self):
-        wanted = self.m.desired_rulesets(["secret-scan / Gitleaks"], 1)
+        wanted = self.m.desired_rulesets(["secret-scan / Gitleaks"], 1, True)
         rules = [
             (ruleset["name"], rule)
             for ruleset in wanted
@@ -268,6 +275,22 @@ class RulesetsInLine(unittest.TestCase):
         self.assertEqual(run.errors, [])
         self.assertEqual(fake.writes(), [("POST", f"repos/{OWNER}/x/rulesets")])
 
+    def test_a_failed_read_of_codeql_default_setup_leaves_the_rulesets(self):
+        # Taken for no language, it would create the integration ruleset without code scanning.
+        m = load(apply=True)
+        routes = base_routes()
+        routes["code-scanning/default-setup"] = (502, {"message": "Server Error"})
+        fake = Fake(routes)
+        run = area(m, fake, repo(), "rulesets")
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual(
+            run.errors,
+            [
+                "could not read CodeQL default setup, so the rulesets stay as they are: 502 "
+                "Server Error"
+            ],
+        )
+
     @needs_yq
     def test_a_shared_workflow_that_cannot_be_read_leaves_the_rulesets(self):
         # Its job names are the checks its caller reports, so without them the checks are unknown.
@@ -298,7 +321,7 @@ class ReleaseTags(unittest.TestCase):
 
     def test_only_the_admin_role_bypasses_the_tag_and_integration_rulesets(self):
         admin = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
-        bypass = {r["name"]: r["bypass_actors"] for r in self.m.desired_rulesets([], 1)}
+        bypass = {r["name"]: r["bypass_actors"] for r in self.m.desired_rulesets([], 1, True)}
         self.assertEqual(
             bypass,
             {
@@ -325,7 +348,7 @@ class ReleaseTags(unittest.TestCase):
 
 class WhatARulesetWriteSets(unittest.TestCase):
     """A report names what an apply would set in each ruleset, so an owner sees a gate or a
-    loosening before it lands. A rule that goes has a line of its own."""
+    loosening before it lands. A check or rule that goes has a line of its own."""
 
     WORKFLOW = {
         "on": {"pull_request": None},
@@ -339,9 +362,9 @@ class WhatARulesetWriteSets(unittest.TestCase):
         run = area(load(apply=apply), fake, repo(public=public), "rulesets")
         return [line for line in run.changes if " set in " in line]
 
-    def edited(self):
+    def edited(self, public=True):
         """The rulesets in line, but for Integration, edited by hand in most parts at once."""
-        saved = in_line_rulesets(("lint", "test"))
+        saved = in_line_rulesets(("lint", "test"), codeql=public)
         ruleset = by_name(saved)["Integration"]
         ruleset["enforcement"] = "disabled"
         refs = ruleset["conditions"]["ref_name"]
@@ -367,7 +390,7 @@ class WhatARulesetWriteSets(unittest.TestCase):
         ):
             with self.subTest(public=public):
                 self.assertEqual(
-                    self.lines(self.edited(), public=public),
+                    self.lines(self.edited(public), public=public),
                     [
                         "Would set in ruleset 'Integration': enforcement active, not disabled; no "
                         f"longer targets {more}; also targets {experimental}; no longer excludes "
@@ -390,7 +413,7 @@ class WhatARulesetWriteSets(unittest.TestCase):
                 )
 
     def test_a_private_repository_s_tags_are_counted_as_tags(self):
-        saved = in_line_rulesets(("lint", "test"))
+        saved = in_line_rulesets(("lint", "test"), codeql=False)
         by_name(saved)["Release tags"]["conditions"]["ref_name"]["include"].append("refs/tags/x")
         self.assertEqual(
             self.lines(saved, public=False),
@@ -431,7 +454,7 @@ class RulesetsKeepWhatTheRepositoryAdded(unittest.TestCase):
             self.run_.notes,
         )
         merged = self.m.merge_ruleset(
-            by_name(self.saved)["Release"], by_name(self.m.desired_rulesets([], 1))["Release"]
+            by_name(self.saved)["Release"], by_name(self.m.desired_rulesets([], 1, True))["Release"]
         )
         self.assertTrue(
             {r["type"] for r in merged["rules"]}.isdisjoint(
@@ -498,7 +521,7 @@ class MergeRuleset(unittest.TestCase):
         return None
 
     def test_extra_required_checks_are_kept(self):
-        want = by_name(self.m.desired_rulesets(["lint"], 1))["Integration"]
+        want = by_name(self.m.desired_rulesets(["lint"], 1, True))["Integration"]
         have = copy.deepcopy(want)
         have["rules"][1]["parameters"]["required_status_checks"].append(
             {"context": "e2e", "integration_id": 15368}
@@ -506,14 +529,14 @@ class MergeRuleset(unittest.TestCase):
         self.assertEqual(self.checks(self.m.merge_ruleset(have, want)), ["lint", "e2e"])
 
     def test_a_higher_approval_count_is_kept_where_approvals_are_required(self):
-        want = by_name(self.m.desired_rulesets([], 2))["Integration"]
+        want = by_name(self.m.desired_rulesets([], 2, True))["Integration"]
         have = copy.deepcopy(want)
         have["rules"][0]["parameters"]["required_approving_review_count"] = 3
         merged = self.m.merge_ruleset(have, want)
         self.assertEqual(merged["rules"][0]["parameters"]["required_approving_review_count"], 3)
 
     def test_an_approval_count_is_dropped_for_one_maintainer(self):
-        want = by_name(self.m.desired_rulesets([], 1))["Integration"]
+        want = by_name(self.m.desired_rulesets([], 1, True))["Integration"]
         have = copy.deepcopy(want)
         have["rules"][0]["parameters"]["required_approving_review_count"] = 3
         merged = self.m.merge_ruleset(have, want)

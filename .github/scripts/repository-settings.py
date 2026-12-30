@@ -1489,7 +1489,10 @@ class Repository:
         checks = self.required_checks()
         if checks is None:
             return  # an error names the workflow that could not be read
-        desired = desired_rulesets(checks, maintainers)
+        codeql = self.public and self.codeql_languages()
+        if codeql is None:
+            return  # an error says CodeQL default setup could not be read
+        desired = desired_rulesets(checks, maintainers, codeql)
         if not checks and not any(
             rule["type"] == "required_status_checks"
             for name in {want["name"] for want in desired} & existing.keys()
@@ -1552,6 +1555,14 @@ class Repository:
             removed = sorted(
                 {r["type"] for r in kept.get("rules", [])} - {r["type"] for r in merged["rules"]}
             )
+            if want["name"] == "Integration" and "code_scanning" in removed:
+                # Integration loses code scanning only where it is the run's own rule, for CodeQL
+                # alone, and CodeQL analyses no pull request, as in any private repository.
+                removed.remove("code_scanning")
+                self.note(
+                    "ruleset 'Integration' held code_scanning for CodeQL, which analyses none of "
+                    "the repository's pull requests, so the run removes it"
+                )
             if removed:
                 self.note(
                     f"ruleset '{want['name']}' held {', '.join(removed)}, which Branch Protection "
@@ -1636,6 +1647,38 @@ class Repository:
         if said:
             did = "Did" if APPLY else "Would"
             self.changes.append(f"{did} set in ruleset '{name}': {'; '.join(said)}")
+
+    def codeql_languages(self):
+        """Whether CodeQL analyses each pull request: a CodeQL workflow that runs on pull
+        requests, or default setup once it has found a language. None when default setup cannot be
+        read, which an error says."""
+        advanced = self.advanced_codeql()
+        for path, wf in self.default_branch_workflows():
+            if path in advanced:
+                on = wf.get("on", wf.get(True))
+                if "pull_request" in (on if isinstance(on, (list, dict)) else [on]):
+                    return True
+        status, setup = self.api.get(f"{self.path}/code-scanning/default-setup")
+        if status != 200:
+            # Only a public repository asks, and there GitHub always gives default setup, so any
+            # other answer leaves it unknown whether the integration ruleset should require code
+            # scanning.
+            self.error(
+                "could not read CodeQL default setup, so the rulesets stay as they are: "
+                f"{status} {self.redact(message(setup))}"
+            )
+            return None
+        if setup.get("state") == "configured" and setup.get("languages"):
+            return True
+        if not advanced:
+            # Default setup finds the languages in its first analysis, after this run, so only a
+            # later run can add the rule.
+            self.note(
+                "CodeQL default setup has found no language yet, so Integration leaves out code "
+                "scanning: start another run once CodeQL's first analysis has finished (Branch "
+                "Protection)"
+            )
+        return False
 
     def run(self):
         # Actions comes before security, since CodeQL default setup needs Actions on.
@@ -1826,7 +1869,7 @@ def checks_rule(checks):
     }
 
 
-def desired_rulesets(checks, maintainers):
+def desired_rulesets(checks, maintainers, codeql):
     """Branch Protection's five rulesets for this repository."""
 
     def branch(name, include, rules, bypass=()):
@@ -1849,6 +1892,23 @@ def desired_rulesets(checks, maintainers):
             {"type": "deletion"},
         ]
 
+    integration = held(["squash", "merge"])
+    if codeql:
+        integration.insert(
+            2,
+            {
+                "type": "code_scanning",
+                "parameters": {
+                    "code_scanning_tools": [
+                        {
+                            "tool": "CodeQL",
+                            "security_alerts_threshold": "high_or_higher",
+                            "alerts_threshold": "none",
+                        }
+                    ]
+                },
+            },
+        )
     admin = {
         "actor_id": ADMIN_ROLE,
         "actor_type": "RepositoryRole",
@@ -1859,7 +1919,7 @@ def desired_rulesets(checks, maintainers):
             "Integration",
             # Every branch topic branches merge into: Experimental takes spikes by pull request too.
             ["~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"],
-            held(["squash", "merge"]),
+            integration,
             [admin],
         ),
         branch("Preview", ["refs/heads/Preview"], held(["merge"])),
@@ -1888,8 +1948,9 @@ def desired_rulesets(checks, maintainers):
 def merge_ruleset(have, want, keep_reviews=False):
     """The wanted ruleset, keeping what the repository added: extra required checks, a higher
     approval count where approvals are required, and rules Branch Protection does not rule out.
-    With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule keeps the
-    review settings the count decides as they are."""
+    A code scanning rule for CodeQL alone is the run's own, so it goes where the wanted ruleset
+    has none. With KEEP_REVIEWS, where the maintainers could not be counted, the pull request rule
+    keeps the review settings the count decides as they are."""
     merged = json.loads(json.dumps(want))
     have_rules = {r["type"]: r for r in have.get("rules", [])}
     rules = []
@@ -1922,7 +1983,10 @@ def merge_ruleset(have, want, keep_reviews=False):
     rules += [
         r
         for r in have.get("rules", [])
-        if r["type"] not in wanted_types and ruled_out is not None and r["type"] not in ruled_out
+        if r["type"] not in wanted_types
+        and ruled_out is not None
+        and r["type"] not in ruled_out
+        and not codeql_alone(r)
     ]
     merged["rules"] = rules
     return merged
@@ -2002,6 +2066,13 @@ def without_checks(ruleset, drop):
         rules.append(rule)
     ruleset["rules"] = rules
     return ruleset
+
+
+def codeql_alone(rule):
+    """Whether RULE is code scanning by CodeQL alone, as the run sets it where CodeQL analyses
+    each pull request."""
+    tools = (rule.get("parameters") or {}).get("code_scanning_tools") or []
+    return rule["type"] == "code_scanning" and [t.get("tool") for t in tools] == ["CodeQL"]
 
 
 def normalize(ruleset):
