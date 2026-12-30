@@ -57,7 +57,7 @@ security policy says, and
 offer there to help with the fix: it can be worked on with you in private.
 
 Everyone taking part follows the
-code of conduct in
+[code of conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md) in
 every issue, discussion, pull request, review and commit.
 
 ### 2. Prepare Your Environment
@@ -254,6 +254,15 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
   commits, not a new pull request.
 - **A maintainer merges it** with a squash once its checks pass, its approvals are in and every
   conversation is resolved.
+
+---
+
+## 🔗 See Also
+
+- [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
+  how everyone taking part behaves, and how problems are reported.
+- [Governance](https://github.com/tannergolden/.github/blob/HEAD/.github/GOVERNANCE.md): who decides,
+  and how a change is accepted.
 
 ---
 
