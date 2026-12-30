@@ -4,7 +4,8 @@ import os
 import unittest
 from unittest import mock
 
-from fake_api import OWNER, Account, load, run_main
+from fake_api import DEFAULT_BRANCH, OWNER, Account, load, run_main
+from fake_gh import needs_yq
 
 
 def repository_sections(summary):
@@ -228,6 +229,20 @@ class Failures(unittest.TestCase):
                 )
                 self.assertEqual((log, account.fake.calls), ("", []))
 
+    def test_a_runner_without_yq_fails_each_repository_and_reads_the_rest(self):
+        account = Account()
+        for name in account.names:
+            account.fake.files[f"{OWNER}/{name}/.github/workflows/ci.yml@{DEFAULT_BRANCH}"] = (
+                "on: push\njobs: {}\n"
+            )
+        m = load(apply=True)
+        with mock.patch.object(m.shutil, "which", return_value=None):
+            code, summary, log = run_main(m, account)
+        self.assertEqual(code, 1)
+        self.assertEqual(log.count("yq is missing from the runner"), 3)
+        self.assertEqual(repository_sections(summary)[-1], "Set by hand")
+        self.assertFalse(any("actions/permissions" in path for _, path in account.fake.writes()))
+
     def test_without_a_token_nothing_is_read(self):
         m = load()
         account = Account()
@@ -272,6 +287,58 @@ class PrivateNames(unittest.TestCase):
         printed = log.splitlines()[1:]  # after the mask
         self.assertNotIn("quince", (summary + "\n".join(printed)).lower())
         self.assertEqual(code, 1)
+
+    @needs_yq
+    def test_its_outside_actions_are_counted_and_still_allowed(self):
+        # The change line reaches the summary, and the log too when GitHub refuses it. The body of
+        # the call, which neither shows, still names each one.
+        workflow = """on: push
+jobs:
+  call:
+    uses: someone/tools/.github/workflows/build.yml@abc
+  step:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: other/action/sub@abc
+"""
+        line = "allow GitHub's actions, plus 2 outside actions"
+        for refused, said in ((False, f"- Did {line}\n"), (True, f"- ❌ {line}: 500 x\n")):
+            with self.subTest(refused=refused):
+                m = load(apply=True)
+                account = Account(names=("Hollow-Quince",), private=("Hollow-Quince",))
+                account.fake.files = {
+                    f"{OWNER}/Hollow-Quince/.github/workflows/build.yml@{DEFAULT_BRANCH}": workflow
+                }
+                if refused:
+                    account.fake.write_failures = {
+                        ("PUT", "selected-actions"): (500, {"message": "x"})
+                    }
+                _, summary, log = run_main(m, account)
+                self.assertIn(said, summary)
+                if refused:
+                    self.assertIn(f"private repository 1: {line}: 500 x\n", log)
+                shown = summary + log
+                self.assertNotIn("other/action", shown)
+                self.assertNotIn("someone/tools", shown)
+                puts = [
+                    body
+                    for method, path, body in account.fake.calls
+                    if method == "PUT" and path.endswith("/selected-actions")
+                ]
+                self.assertEqual(
+                    puts,
+                    [
+                        {
+                            "github_owned_allowed": True,
+                            "verified_allowed": False,
+                            "patterns_allowed": [
+                                "other/action/sub@*",
+                                "someone/tools/.github/workflows/build.yml@*",
+                                f"{OWNER}/*",
+                            ],
+                        }
+                    ],
+                )
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ branch may use.
 | Resource owner    | The account                                                               |
 | Expiration        | A date, as [Security & Secrets][security] sets for every token            |
 | Repository access | All repositories, so a repository created later needs no other token      |
-| Administration    | Read and write: features and merging                                      |
+| Administration    | Read and write: features, merging and Actions                             |
 | Contents          | Read and write: GitHub returns a repository's merge settings only with it |
 | Issues            | Read and write: the labels                                                |
 | Metadata          | Read-only, which GitHub adds to every token                               |
@@ -103,7 +103,8 @@ visibility: take the label from a report made just before.
 - **Run it when you create a repository**, before its first issue or pull request. A form or a
   workflow adds only a label the repository already has. Run it again whenever one of the standards
   above changes, and the script with it.
-- **An apply puts back every value the standards set.** To keep another value, change the standard
+- **An apply puts back every value the standards set**, a stricter one included, such as Actions
+  turned off or limited to the repository's own actions. To keep such a value, change the standard
   and the script with it.
 - **One run at a time.** A run started while another is going waits for it, and a later start
   replaces any run still waiting.
@@ -118,10 +119,11 @@ and each fork, as [Repository Settings][repository-settings] sets out, and says 
 Within each repository, it works through the areas below in order. An area that fails is reported
 and the rest still run, and a repository that fails never stops the others.
 
-| Area                 | What the run reads                                                      | Values from                                |
-| :------------------- | :---------------------------------------------------------------------- | :----------------------------------------- |
-| Features and merging | The repository, whether its wiki has pages, and whether it has projects | [Repository Settings][repository-settings] |
-| Labels               | Its labels, matched by name whatever their capitals                     | [Repository Labels][repository-labels]     |
+| Area                 | What the run reads                                                          | Values from                                |
+| :------------------- | :-------------------------------------------------------------------------- | :----------------------------------------- |
+| Features and merging | The repository, whether its wiki has pages, and whether it has projects     | [Repository Settings][repository-settings] |
+| Actions              | Its Actions permissions, and the actions its default branch's workflows use | [Repository Settings][repository-settings] |
+| Labels               | Its labels, matched by name whatever their capitals                         | [Repository Labels][repository-labels]     |
 
 ### Read From The Repository
 
@@ -132,6 +134,25 @@ Where a setting depends on the repository, the run reads it from the repository:
   the account owns, so the run turns projects on where it sees one linked, but never off. `git`
   answers the same for a private wiki with no pages as for one the token cannot read, so the run
   turns a private wiki off only once it has read another private wiki earlier in the run.
+- **Outside actions** that the default branch's workflows already use are allowed, each by its full
+  path and `@*`, such as `gradle/actions/setup-gradle@*`. So are those that the repository's own
+  composite actions call, at any depth. The run cannot see an action that an outside action or
+  reusable workflow calls, or one a pull request brings in. GitHub refuses each until it is on the
+  list, so add it by hand under **Settings > Actions > General**, by the same pattern. A run keeps
+  it.
+- **Pinned actions.** The run requires every action to be pinned to a full commit SHA, one that
+  another action calls included. A workflow that uses an action by tag stops until it is pinned, or
+  until a workflow lockfile locks the action to a commit. GitHub's page _Workflow dependency
+  lockfiles_ explains that file.
+- **Images.** GitHub refuses a `docker://` step under these settings, whatever the list holds. The
+  run names each file with one, a workflow or a composite action of the repository's own. Run the
+  image with `docker run` in a `run:` step instead.
+
+Only a 404 for the default branch's `.github/workflows` folder means the branch has no workflows.
+Where GitHub answers the folder, or a file in it, with any other error, or `yq` cannot parse a
+file, the run reports an error and leaves the allowed actions as they are: the files it did read
+could leave out an action the rest use. The same goes for the file of a composite action of the
+repository's own. A missing folder is skipped, since a run can make it.
 
 Every other feature takes one value. Issues, pull requests and discussions are on, and only
 collaborators may open an issue or a pull request.
@@ -164,9 +185,11 @@ for most of it, and the default branch moves only with the repository's phase.
 This repository's run logs are public, so the summary and the log name a private repository only as
 `private repository` and a number, such as `private repository 2`:
 
+- **Its lines count what they would name.** Where a public repository's line names a workflow file
+  or the outside actions it allows, a private repository's says `a workflow` or `2 outside actions`.
 - **Its number stands in for its name** wherever GitHub's words in a note or an error hold it, alone
   or as `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since
-  it holds the name too.
+  it can hold a file's or a branch's name too.
 - **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
   value wherever it appears, even inside other words, so a short name masked alone would leave gaps
   all through the log that show what it is.
@@ -175,21 +198,26 @@ This repository's run logs are public, so the summary and the log name a private
 
 ## 🧯 Troubleshooting
 
-| What you see                                                                     | Why                                                                   | What to do                                                                              |
-| :------------------------------------------------------------------------------- | :-------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
-| The job shows as skipped                                                         | The run started from a tag, or a branch other than the default branch | Start it again from the default branch                                                  |
-| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`         | The secret is missing from the environment                            | Save the token, as [The Token](#-the-token) sets out                                    |
-| `❌ Could not list the account's repositories: …`                                | GitHub refused the list, or the connection dropped                    | For `listing failed with 401`, replace the token. For any other reason, run it again    |
-| A repository is missing from the summary                                         | The token does not reach it                                           | Give the token access to all repositories                                               |
-| `❌ could not read it (…)`                                                       | GitHub answered that repository's read with an error, or not at all   | A 403 or 404 points at the token; for any other reason, run it again                    |
-| `❌ <change>: <code> <message>`, or `❌ <change>: GraphQL failed with <code>: …` | GitHub refused that change                                            | For a 403 or 404, give the access [The Token](#-the-token) lists. A 200 or 422 says why |
-| `⚠️ could not read …, so it stays as it is`                                      | GitHub refused one read                                               | The note gives GitHub's answer, and the setting stays as it was                         |
-| `⚠️ projects stay on, since the token cannot see …`                              | A fine-grained token cannot see the projects a personal account owns  | Turn projects off by hand if no project is linked to the repository                     |
-| `⚠️ the wiki stays on, since git answers 'not found' both for …`                 | A private wiki with no pages looks like one the token cannot read     | Turn the wiki off by hand if it has no pages                                            |
-| `❌ could not read the labels: …`                                                | GitHub answered that read with an error                               | A 403 or 404 points at the token; for any other code, run it again                      |
-| `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository     | Check the name, and name a private repository by its `private repository` label         |
-| `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name           | Write the label the error gives, such as `private repository 2`, in its place           |
-| `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                    | Give the token Contents: read and write                                                 |
+| What you see                                                                     | Why                                                                    | What to do                                                                              |
+| :------------------------------------------------------------------------------- | :--------------------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
+| The job shows as skipped                                                         | The run started from a tag, or a branch other than the default branch  | Start it again from the default branch                                                  |
+| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`         | The secret is missing from the environment                             | Save the token, as [The Token](#-the-token) sets out                                    |
+| `❌ Could not list the account's repositories: …`                                | GitHub refused the list, or the connection dropped                     | For `listing failed with 401`, replace the token. For any other reason, run it again    |
+| A repository is missing from the summary                                         | The token does not reach it                                            | Give the token access to all repositories                                               |
+| `❌ could not read it (…)`                                                       | GitHub answered that repository's read with an error, or not at all    | A 403 or 404 points at the token; for any other reason, run it again                    |
+| `❌ <change>: <code> <message>`, or `❌ <change>: GraphQL failed with <code>: …` | GitHub refused that change                                             | For a 403 or 404, give the access [The Token](#-the-token) lists. A 200 or 422 says why |
+| `⚠️ could not read …, so it stays as it is`                                      | GitHub refused one read                                                | The note gives GitHub's answer, and the setting stays as it was                         |
+| `⚠️ projects stay on, since the token cannot see …`                              | A fine-grained token cannot see the projects a personal account owns   | Turn projects off by hand if no project is linked to the repository                     |
+| `⚠️ the wiki stays on, since git answers 'not found' both for …`                 | A private wiki with no pages looks like one the token cannot read      | Turn the wiki off by hand if it has no pages                                            |
+| `❌ could not read the Actions permissions: …`, or `the labels: …`               | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
+| `❌ could not read the allowed actions, so they stay as they are: …`             | GitHub answered that read with an error                                | A 403 or 404 points at the token; for any other code, run it again                      |
+| `❌ could not read …, so the allowed actions stay as they are: …`                | GitHub refused a workflow or action file, or `yq` cannot parse one     | Run it again. A line with no reason, or `yq exited with …`, needs a file fixed          |
+| `❌ now allows selected actions only, but the list of them was not set, …`       | GitHub took the policy, not the list, so it blocks each outside action | Run **Apply the settings** again: until then, workflows that use one fail               |
+| `⚠️ GitHub refuses a docker:// step under these settings, …`                     | No list allows an image, so a workflow that runs such a step fails     | Run the image with `docker run` in a `run:` step                                        |
+| A run fails, as GitHub says an action 'is not allowed in' the repository         | A pull request brings the action in, or another action calls it        | Add its full path and `@*` under **Settings > Actions > General**. A run keeps it       |
+| `The repositories input names …, which no repository of the account matches`     | The entry at that place in **Repositories** matches no repository      | Check the name, and name a private repository by its `private repository` label         |
+| `The repositories input names private repository … by name, …`                   | **Repositories** names a private repository by its own name            | Write the label the error gives, such as `private repository 2`, in its place           |
+| `⚠️ GitHub did not return '…', so the run sets it without comparing; …`          | The token may lack Contents: write                                     | Give the token Contents: read and write                                                 |
 
 [repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
 [repository-labels]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md

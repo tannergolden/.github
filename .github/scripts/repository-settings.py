@@ -6,19 +6,22 @@ true, changes it. The workflow's repositories input limits a run to the reposito
 by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
-public. A private repository's number takes the place of its name wherever GitHub's words in a note
-or an error repeat it. Its full name, owner/name, is also masked. Its name alone is not: the runner
-hides a masked value wherever it appears, even inside other words, so a short name masked alone
-would leave gaps across the whole log that show what it is. The repositories input comes from the
-event file, not the step's env: block, which the runner prints before anything is masked, and a
-private repository named there by its own name stops the run.
+public, and their lines count the workflows and outside actions they would name. A private
+repository's number takes the place of its name wherever GitHub's words in a note or an error repeat
+it. Its full name, owner/name, is also masked. Its name alone is not: the runner hides a masked
+value wherever it appears, even inside other words, so a short name masked alone would leave gaps
+across the whole log that show what it is. The repositories input comes from the event file, not the
+step's env: block, which the runner prints before anything is masked, and a private repository named
+there by its own name stops the run.
 """
 
 import base64
 import html
 import json
 import os
+import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -37,6 +40,7 @@ def dispatch_input(name):
 
 OWNER = os.environ["OWNER"]
 APPLY = os.environ.get("APPLY") == "true"
+RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
 # Only these repositories: a public one by its name, alone or after its owner's, and a private one
 # only by the summary's "private repository N", since the log is public. Empty is every one.
 REPOSITORIES = [
@@ -405,9 +409,10 @@ class Api:
 
 
 # What redact() leaves whole, or puts in place, in an error: the script's own words before GitHub's,
-# and the address gh quotes where a call got no answer, whose path holds the repository's name.
+# and the address gh quotes where a call got no answer, whose path can name a file or a branch.
 KEPT_WORDS = re.compile(
-    r"(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response)"
+    r"(?<![\w./-])((?:listing|GraphQL) failed with|gh failed with no response|yq exited with"
+    r"|yq is missing from the runner, so the workflows cannot be read)"
     r'|"https?://[^"]*"?'
 )
 
@@ -451,6 +456,10 @@ class Repository:
             rf"(?<!\w)(?:{re.escape(owner)}/)?{re.escape(name)}(?!\w)", re.IGNORECASE
         )
         self.changes, self.notes, self.errors = [], [], []
+        self.workflows = None  # the default branch's workflows, once read
+        self.workflows_read = False
+        self.composites = []  # the repository's own actions its workflows use, read with them
+        self.actions_on = None  # whether Actions is on, once the Actions area has run
 
     # -- reporting -------------------------------------------------------------------------------
 
@@ -486,6 +495,106 @@ class Repository:
             shown += kept[1] or "an address on GitHub"
             start = kept.end()
         return shown + self.own_name.sub(lambda _: self.label, text[start:])
+
+    def named(self, names, one, many):
+        """NAMES joined for a public repository. A private repository's file and outside action
+        names are its own, so for one only how many there are, as '1 file' or '2 files'."""
+        if self.public:
+            return ", ".join(names)
+        return f"{len(names)} {one if len(names) == 1 else many}"
+
+    # -- reading ---------------------------------------------------------------------------------
+
+    def default_branch_workflows(self):
+        """Each workflow file on the default branch, parsed, as (path, workflow), or None when they
+        cannot all be read. Only a 404 for the folder means the branch has none. Any other failure,
+        to list the folder or to fetch or parse a file in it, is one error, and the allowed
+        actions stay as they are, since the files read so far can leave out one that the rest
+        use. The composite actions they use are read with them, and a failure there counts the
+        same."""
+        if self.workflows_read:
+            return self.workflows
+        self.workflows_read = True
+        ref = urllib.parse.quote(self.repo["default_branch"], safe="")
+        status, listing = self.api.get(f"{self.path}/contents/.github/workflows?ref={ref}")
+        if status == 404:
+            self.workflows = []
+            return self.workflows
+        unread = "so the allowed actions stay as they are"
+        if status != 200 or not isinstance(listing, list):
+            self.error(
+                f"could not read the default branch's workflows, {unread}: {status} "
+                f"{self.redact(message(listing))}"
+            )
+            return None
+        found = []
+        for item in listing:
+            if item.get("type") == "file" and item["name"].endswith((".yml", ".yaml")):
+                # A private repository's workflow files are its own, so its error names none.
+                workflow = item["path"] if self.public else "a workflow"
+                try:
+                    path = urllib.parse.quote(item["path"])
+                    parsed = read_yaml(self.api, f"{self.path}/contents/{path}?ref={ref}")
+                except RuntimeError as error:
+                    self.error(
+                        f"could not read {workflow} on the default branch, {unread}: "
+                        f"{self.redact(str(error))}"
+                    )
+                    return None
+                except ValueError as error:
+                    # yq's error can quote the file, so a private repository's leaves it out.
+                    detail = f": {self.redact(str(error))}" if self.public else ""
+                    self.error(f"could not read {workflow} on the default branch, {unread}{detail}")
+                    return None
+                if isinstance(parsed, dict):
+                    found.append((item["path"], parsed))
+        composites = self.own_actions([wf for _, wf in found], ref, unread)
+        if composites is None:
+            return None
+        self.workflows, self.composites = found, composites
+        return self.workflows
+
+    def own_actions(self, workflows, ref, unread):
+        """The composite actions the repository holds that its WORKFLOWS use, at any depth, as
+        (path, what it runs).
+        GitHub checks what one calls against the allowed actions too. A 404 is a folder a run makes
+        or checks out, so it is skipped. Any other failure is one error, and None."""
+        found, seen = [], set()
+        waiting = [uses for wf in workflows for job in jobs_of(wf) for uses in uses_of(job)]
+        while waiting:
+            uses = waiting.pop(0)
+            # A path to a file is a workflow the job calls, whose own steps are read with it.
+            folder = posixpath.normpath(uses[2:].strip("/") or ".")
+            here = uses.startswith(("./", "$/")) and not folder.startswith("..")
+            if not here or folder in seen or folder.endswith((".yml", ".yaml")):
+                continue
+            seen.add(folder)
+            for name in ("action.yml", "action.yaml"):
+                file = posixpath.join(folder, name).removeprefix("./")
+                path = f"{self.path}/contents/{urllib.parse.quote(file)}?ref={ref}"
+                # A private repository's files are its own, so its error names none.
+                action = file if self.public else "an action of its own"
+                try:
+                    parsed = read_yaml(self.api, path)
+                except RuntimeError as error:
+                    if str(error).startswith("404 "):
+                        continue
+                    self.error(
+                        f"could not read {action} on the default branch, {unread}: "
+                        f"{self.redact(str(error))}"
+                    )
+                    return None
+                except ValueError as error:
+                    # yq's error can quote the file, so a private repository's leaves it out.
+                    detail = f": {error}" if self.public else ""
+                    self.error(f"could not read {action} on the default branch, {unread}{detail}")
+                    return None
+                runs = parsed.get("runs") if isinstance(parsed, dict) else None
+                if isinstance(runs, dict):
+                    found.append((file, runs))
+                    waiting += uses_of(runs)
+                break
+        return found
 
     # -- each area -------------------------------------------------------------------------------
 
@@ -650,6 +759,191 @@ class Repository:
         except RuntimeError as error:
             self.error(f"{what}: {self.redact(str(error))}")
 
+    def actions(self):
+        status, perms = self.api.get(f"{self.path}/actions/permissions")
+        if status != 200:
+            self.error(
+                f"could not read the Actions permissions: {status} {self.redact(message(perms))}"
+            )
+            return
+        want = {
+            "enabled": True,
+            "allowed_actions": "selected",
+            "sha_pinning_required": True,
+        }
+        self.actions_on = bool(perms.get("enabled"))
+        # The permissions call allows selected actions only, which blocks each outside action the
+        # list leaves out, and the list names those the default branch's workflows use. So while
+        # the workflows cannot be read, neither call is made.
+        if self.default_branch_workflows() is not None:
+            narrowed = False
+            if any(perms.get(k) != v for k, v in want.items()):
+                turn_on = "" if self.actions_on else "turn Actions on, and "
+                # From there, a list of selected actions allows more, not less.
+                local = perms.get("allowed_actions") == "local_only"
+                which = ", not the repository's own actions only" if local else " only"
+                if self.change(
+                    f"{turn_on}allow selected actions{which}, pinned by full commit SHA",
+                    "PUT",
+                    f"{self.path}/actions/permissions",
+                    want,
+                ):
+                    self.actions_on = True
+                    narrowed = APPLY and perms.get("allowed_actions") != "selected"
+            listed = False
+            try:
+                listed = self.selected_actions(perms.get("allowed_actions") == "selected")
+            finally:
+                # The list can only follow the policy, so a failure between the two blocks every
+                # outside action the workflows use, until a run sets the list.
+                if narrowed and not listed:
+                    self.error(
+                        "now allows selected actions only, but the list of them was not set, so "
+                        "its workflows' outside actions are blocked: run Apply the settings again"
+                    )
+        status, flow = self.api.get(f"{self.path}/actions/permissions/workflow")
+        want = {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False,
+        }
+        if status != 200:
+            self.note(
+                f"could not read the workflow token's permissions: {status} "
+                f"{self.redact(message(flow))}"
+            )
+        elif any(flow.get(k) != v for k, v in want.items()):
+            self.change(
+                "give the workflow token read access, never opening or approving pull requests",
+                "PUT",
+                f"{self.path}/actions/permissions/workflow",
+                want,
+            )
+        if self.public:
+            path = f"{self.path}/actions/permissions/fork-pr-contributor-approval"
+            status, fork = self.api.get(path)
+            want = {"approval_policy": "all_external_contributors"}
+            if status != 200:
+                self.note(
+                    f"could not read who needs approval to run workflows: {status} "
+                    f"{self.redact(message(fork))}"
+                )
+            elif fork.get("approval_policy") != want["approval_policy"]:
+                self.change(
+                    "require approval for every outside contributor's run",
+                    "PUT",
+                    path,
+                    want,
+                )
+            self.event_policies()
+        self.retention()
+
+    def retention(self):
+        # GitHub's default; a shorter window deletes older pull requests' checks with their logs.
+        path = f"{self.path}/actions/permissions/artifact-and-log-retention"
+        status, have = self.api.get(path)
+        if status != 200:
+            self.note(f"could not read the retention window: {status} {self.redact(message(have))}")
+        elif have.get("days") != RETENTION_DAYS:
+            self.change(
+                "keep checks, runs, statuses, artifacts and logs for GitHub's default "
+                f"{RETENTION_DAYS} days",
+                "PUT",
+                path,
+                {"days": RETENTION_DAYS},
+            )
+
+    def selected_actions(self, was_selected):
+        status, have = (
+            self.api.get(f"{self.path}/actions/permissions/selected-actions")
+            if was_selected
+            else (200, {})
+        )
+        if status != 200:
+            # Writing now would replace the patterns already set with only the computed ones.
+            self.error(
+                f"could not read the allowed actions, so they stay as they are: {status} "
+                f"{self.redact(message(have))}"
+            )
+            return
+        patterns = set(have.get("patterns_allowed") or [])
+        wanted, images = {f"{OWNER}/*"}, []
+        # Every outside action and reusable workflow the default branch already runs was chosen in
+        # review: name each one, by its whole path, which GitHub compares.
+        workflows = self.default_branch_workflows()
+        used = [(path, [u for job in jobs_of(wf) for u in uses_of(job)]) for path, wf in workflows]
+        used += [(path, uses_of(runs)) for path, runs in self.composites]
+        called = []
+        for path, uses in used:
+            if any(u.startswith("docker://") for u in uses):
+                images.append(path)
+            called += uses
+        for uses in called:
+            action = uses.split("@", 1)[0]
+            if "@" in uses and not uses.startswith(("./", "$/", "docker://")):
+                if action.split("/", 1)[0].lower() not in ("actions", "github", OWNER.lower()):
+                    wanted.add(action + "@*")
+        if images:
+            self.note(
+                "GitHub refuses a docker:// step under these settings, so a workflow that runs "
+                f"one fails: in {self.named(images, 'file', 'files')}, run the image "
+                "with docker run in a run: step instead (Repository Settings)"
+            )
+        missing = sorted(p for p in wanted if p not in patterns)
+        want = {
+            "github_owned_allowed": True,
+            "verified_allowed": False,
+            "patterns_allowed": sorted(patterns | wanted),
+        }
+        if (
+            missing
+            or have.get("github_owned_allowed") is not True
+            or have.get("verified_allowed") is not False
+        ):
+            # In backticks, or Markdown would take a pattern's asterisk for emphasis.
+            plus = ", ".join(f"`{p}`" for p in missing)
+            if not self.public:
+                # A private repository's outside actions and reusable workflows are its own, so its
+                # line counts them. The account's own pattern names nothing private.
+                outside = [p for p in missing if p != f"{OWNER}/*"]
+                parts = [f"`{p}`" for p in missing if p not in outside]
+                if outside:
+                    parts.append(self.named(outside, "outside action", "outside actions"))
+                plus = " and ".join(parts)
+            return self.change(
+                f"allow GitHub's actions, plus {plus or 'the list as it is'}"
+                + (", and stop allowing verified creators" if have.get("verified_allowed") else ""),
+                "PUT",
+                f"{self.path}/actions/permissions/selected-actions",
+                want,
+            )
+        return True
+
+    def event_policies(self):
+        # GitHub's default rule blocks pull_request_target; only an active policy can allow it.
+        items, page = [], 1
+        while True:
+            status, data = self.api.get(f"{self.path}/actions/policies?per_page=100&page={page}")
+            if status != 200:
+                self.note(
+                    f"could not read the Actions policies, so pull_request_target was not checked: "
+                    f"{status} {self.redact(message(data))}"
+                )
+                return
+            batch = data if isinstance(data, list) else (data or {}).get("policies", [])
+            items += batch
+            if len(batch) < 100:
+                break
+            page += 1
+        for policy in items:
+            if policy.get(
+                "enforcement", "active"
+            ) == "active" and "pull_request_target" in json.dumps(policy.get("rules", [])):
+                self.note(
+                    f"Actions policy '{policy.get('name')}' allows pull_request_target: check that "
+                    "one "
+                    "workflow truly needs it (Repository Settings)"
+                )
+
     def labels(self):
         try:
             have = {label["name"].lower(): label for label in self.api.pages(f"{self.path}/labels")}
@@ -683,11 +977,46 @@ class Repository:
                 )
 
     def run(self):
-        for area in (self.features_and_merging, self.labels):
+        for area in (self.features_and_merging, self.actions, self.labels):
             try:
                 area()
             except Exception as error:  # one area failing never stops the rest
                 self.error(f"{area.__name__}: {self.redact(str(error))}")
+
+
+def jobs_of(workflow):
+    """The jobs of WORKFLOW."""
+    return [job for job in (workflow.get("jobs") or {}).values() if isinstance(job, dict)]
+
+
+def uses_of(holder):
+    """What a job, or a composite action's runs:, uses: the workflow it calls, or its steps'
+    actions."""
+    steps = [s for s in holder.get("steps") or [] if isinstance(s, dict)]
+    return [str(u["uses"]) for u in (holder, *steps) if u.get("uses")]
+
+
+def read_yaml(api, path):
+    """A YAML file from the contents API, parsed with the runner's yq. A file GitHub does not
+    give raises RuntimeError with GitHub's answer, and one yq cannot parse raises ValueError with
+    yq's."""
+    status, text = api.get(path, accept="application/vnd.github.raw+json")
+    if status != 200:
+        raise RuntimeError(f"{status} {message(text)}")
+    if not isinstance(text, str):
+        # The API call decodes a file whose text is JSON, which is YAML too, as yq would parse it.
+        return text
+    if not shutil.which("yq"):
+        raise RuntimeError("yq is missing from the runner, so the workflows cannot be read")
+    r = subprocess.run(
+        ["yq", "--output-format=json", "."], input=text, capture_output=True, text=True
+    )
+    if r.returncode:
+        # The runner's yq refuses some valid YAML too, such as .inf or an integer beyond 64 bits,
+        # and says why on stderr.
+        said = " ".join(r.stderr.split())[:300]
+        raise ValueError(f"yq exited with {r.returncode}" + (f": {said}" if said else ""))
+    return json.loads(r.stdout)  # a ValueError too, where yq gives more than one document
 
 
 def main():

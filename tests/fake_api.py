@@ -5,12 +5,14 @@ when it is imported, so each test loads a fresh copy of it with the environment 
 then puts the environment back.
 """
 
+import base64
 import contextlib
 import importlib.util
 import io
 import json
 import os
 import tempfile
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -44,7 +46,35 @@ def load(apply=False, repositories=""):
 
 def base_routes():
     """GitHub's answers for a repository whose settings are all in line."""
-    return {"labels": (200, in_line_labels())}
+    return {
+        "actions/permissions": (
+            200,
+            {"enabled": True, "allowed_actions": "selected", "sha_pinning_required": True},
+        ),
+        "actions/permissions/selected-actions": (
+            200,
+            {
+                "github_owned_allowed": True,
+                "verified_allowed": False,
+                "patterns_allowed": [f"{OWNER}/*"],
+            },
+        ),
+        "actions/permissions/workflow": (
+            200,
+            {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False},
+        ),
+        "actions/permissions/fork-pr-contributor-approval": (
+            200,
+            {"approval_policy": "all_external_contributors"},
+        ),
+        "actions/permissions/artifact-and-log-retention": (
+            200,
+            {"days": 90, "maximum_allowed_days": 90},
+        ),
+        "actions/policies": (200, {"total_count": 0, "policies": []}),
+        "labels": (200, in_line_labels()),
+        "contents/.github/workflows": (404, {"message": "Not Found"}),
+    }
 
 
 # The Shared Labels of Repository Labels, as name, color and description, with the two changes the
@@ -299,13 +329,18 @@ def repo(public=True, **extra):
 class Fake:
     """Answers the script's calls and records every call it makes.
 
-    Routes are keyed by the path after repos/{owner}/{repo}/, without its query. GraphQL answers are
+    Routes are keyed by the path after repos/{owner}/{repo}/, without its query. Files are keyed
+    by repository, path and ref, written owner/repo/path@ref, so a read finds a file only in the
+    repository and at the ref it names, or on DEFAULT_BRANCH when it names none, as GitHub reads
+    the default branch. A file's text comes back only to a read that asks for the raw media type,
+    and a read of a folder lists the files directly in it. GraphQL answers are
     keyed by a piece of the query they answer. A write answers 200 unless WRITE_FAILURES holds a
     (method, path piece) that matches it.
     """
 
-    def __init__(self, routes=None, graphql=None, write_failures=None):
+    def __init__(self, routes=None, files=None, graphql=None, write_failures=None):
         self.routes = base_routes() if routes is None else routes
+        self.files = files or {}
         self.graphql_answers = graphql or {}
         self.write_failures = write_failures or {}
         self.calls = []
@@ -319,8 +354,44 @@ class Fake:
                 if method == fail_method and piece in path:
                     return answer
             return (204, None) if method == "DELETE" else (200, {})
-        rest = path.partition("?")[0].split("/", 3)[-1]
-        return self.routes.get(rest, (404, {"message": "Not Found"}))
+        status, data = self._read(path)
+        if status == 200 and isinstance(data, str) and accept != "application/vnd.github.raw+json":
+            # Without the raw media type, GitHub gives a file as JSON, with its text in base64.
+            text = base64.b64encode(data.encode()).decode()
+            data = {"type": "file", "encoding": "base64", "content": text}
+        return status, data
+
+    def _read(self, path):
+        plain, _, query = path.partition("?")
+        rest = (
+            plain.split("/", 3)[3]
+            if plain.startswith("repos/") and plain.count("/") >= 3
+            else plain
+        )
+        if rest.startswith("contents/"):
+            repository = "/".join(plain.split("/")[1:3])
+            wanted = urllib.parse.unquote(rest[len("contents/") :])
+            found = self._contents(repository, wanted, query)
+            if found:
+                return found
+        if rest in self.routes:
+            return self.routes[rest]
+        return 404, {"message": "Not Found"}
+
+    def _contents(self, repository, wanted, query):
+        """A file, or the files directly in a folder, as REPOSITORY holds them at the ref the
+        query names, or None for nothing there."""
+        ref = urllib.parse.parse_qs(query).get("ref", [DEFAULT_BRANCH])[0]
+        text = self.files.get(f"{repository}/{wanted}@{ref}")
+        if text is not None:
+            return 200, text
+        listing = []
+        for key in self.files:
+            where, _, at = key.rpartition("@")
+            folder, _, name = where.rpartition("/")
+            if at == ref and folder == f"{repository}/{wanted}":
+                listing.append({"type": "file", "name": name, "path": f"{wanted}/{name}"})
+        return (200, listing) if listing else None
 
     def _graphql(self, query):
         if "mutation" in query:
