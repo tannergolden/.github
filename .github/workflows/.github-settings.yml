@@ -12,6 +12,7 @@ name: ⚙️ Settings
 # input names one the same way: the script reads it from the event, which the runner does not
 # print, stops on a private repository's own name, and gives an entry that matches no repository by
 # its place in the list, never its text.
+# The same environment holds the key that signs releases, which an apply copies to each repository.
 # docs/operations/Repository-Settings-Workflow.md sets out how it works.
 
 on:
@@ -63,6 +64,8 @@ jobs:
       - name: Apply the settings
         env:
           GH_TOKEN: ${{ secrets.REPOSITORY_SETTINGS_TOKEN }}
+          # The key the run copies to each repository, for its release workflow to sign tags with.
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           OWNER: ${{ github.repository_owner }}
           DOT_GITHUB_REPOSITORY: ${{ github.repository }}
           # Only the apply and remove modes change anything; the other two only report.
