@@ -24,7 +24,7 @@ body:
       options:
         - label: I searched this repository's issues, closed ones included, and this isn't requested yet.
           required: true
-        - label: I read the contributing guidelines, which ask for a yes before anyone writes code.
+        - label: I read the [contributing guidelines](https://github.com/tannergolden/.github/blob/HEAD/.github/CONTRIBUTING.md), which ask for a yes before anyone writes code.
   - type: textarea
     id: problem
     attributes:
