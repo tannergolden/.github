@@ -112,7 +112,7 @@ write the changelog, so the format matters.
 - **Format with this repository's formatter**, which settles layout, so no review argues it.
 - **Update the docs** in the same change when it affects how something is used or set up.
 - **Leave anything people see at least as usable as before**, as the
-  accessibility page
+  [accessibility page](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md)
   says.
 
 ### Test Policy
@@ -265,6 +265,8 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
   report a vulnerability without making it public.
 - [Code Of Conduct](https://github.com/tannergolden/.github/blob/HEAD/.github/CODE_OF_CONDUCT.md):
   how everyone taking part behaves, and how problems are reported.
+- [Accessibility](https://github.com/tannergolden/.github/blob/HEAD/.github/ACCESSIBILITY.md): how
+  to keep a change usable by everyone.
 - [Governance](https://github.com/tannergolden/.github/blob/HEAD/.github/GOVERNANCE.md): who decides,
   and how a change is accepted.
 
