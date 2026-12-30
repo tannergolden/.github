@@ -280,9 +280,16 @@ def repo(public=True, **extra):
         "id": 1,
         "private": not public,
         "default_branch": DEFAULT_BRANCH,
+        "node_id": "R_1",
         "archived": False,
         "fork": False,
         "owner": {"login": OWNER},
+        "has_issues": True,
+        "has_pull_requests": True,
+        "has_wiki": False,
+        "has_projects": False,
+        "has_discussions": True,
+        "pull_request_creation_policy": "collaborators_only",
     }
     data.update(MERGE_OPTIONS)
     data.update(extra)
@@ -292,17 +299,21 @@ def repo(public=True, **extra):
 class Fake:
     """Answers the script's calls and records every call it makes.
 
-    Routes are keyed by the path after repos/{owner}/{repo}/, without its query. A write answers 200
-    unless WRITE_FAILURES holds a (method, path piece) that matches it.
+    Routes are keyed by the path after repos/{owner}/{repo}/, without its query. GraphQL answers are
+    keyed by a piece of the query they answer. A write answers 200 unless WRITE_FAILURES holds a
+    (method, path piece) that matches it.
     """
 
-    def __init__(self, routes=None, write_failures=None):
+    def __init__(self, routes=None, graphql=None, write_failures=None):
         self.routes = base_routes() if routes is None else routes
+        self.graphql_answers = graphql or {}
         self.write_failures = write_failures or {}
         self.calls = []
 
     def call(self, method, path, body=None, accept=None):
         self.calls.append((method, path, body))
+        if path == "graphql":
+            return self._graphql(body["query"])
         if method != "GET":
             for (fail_method, piece), answer in self.write_failures.items():
                 if method == fail_method and piece in path:
@@ -310,6 +321,16 @@ class Fake:
             return (204, None) if method == "DELETE" else (200, {})
         rest = path.partition("?")[0].split("/", 3)[-1]
         return self.routes.get(rest, (404, {"message": "Not Found"}))
+
+    def _graphql(self, query):
+        if "mutation" in query:
+            return self.graphql_answers.get("mutation", (200, {"data": {}}))
+        for piece, answer in self.graphql_answers.items():
+            if piece in query:
+                return answer
+        if "issueCreationPolicy" in query:
+            return 200, {"data": {"repository": {"issueCreationPolicy": "COLLABORATORS_ONLY"}}}
+        return 200, {"data": {"repository": {"projectsV2": {"totalCount": 0}}}}
 
     def get(self, path, accept=None):
         return self.call("GET", path, accept=accept)
@@ -320,9 +341,27 @@ class Fake:
             raise RuntimeError(f"listing failed with {status}: {data['message']}")
         return data
 
+    def graphql(self, query, **variables):
+        status, data = self.call("POST", "graphql", {"query": query, "variables": variables})
+        if status != 200 or data.get("errors"):
+            why = data.get("message") or data["errors"][0]["message"]
+            raise RuntimeError(f"GraphQL failed with {status}: {why}")
+        return data["data"]
+
     def writes(self):
-        """The calls that would change something."""
-        return [(method, path) for method, path, _ in self.calls if method != "GET"]
+        """The REST calls that would change something."""
+        return [
+            (method, path)
+            for method, path, _ in self.calls
+            if method != "GET" and path != "graphql"
+        ]
+
+    def mutations(self):
+        return [
+            body["query"]
+            for method, path, body in self.calls
+            if path == "graphql" and "mutation" in body["query"]
+        ]
 
 
 def area(module, fake, data, *names):
@@ -395,6 +434,9 @@ class Account:
                         raise RuntimeError(account.unlisted)
                     return account.listing()
                 return account.fake.pages(path)
+
+            def graphql(self, query, **variables):
+                return account.fake.graphql(query, **variables)
 
         return Api
 

@@ -1,7 +1,9 @@
-"""What a run changes in a repository, in a dry run and when applying, and what a private
-repository's errors leave out of the public log."""
+"""What a run changes in a repository: its features, who may open issues and pull requests, how it
+merges, and its labels, in a dry run and when applying, and what a private repository's notes and
+errors leave out of the public log."""
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from fake_api import (
@@ -20,19 +22,23 @@ from fake_api import (
 class Applying(unittest.TestCase):
     def test_a_dry_run_reports_and_writes_nothing(self):
         fake = Fake()
-        run = area(load(), fake, repo(delete_branch_on_merge=False), "merging")
+        run = area(load(), fake, repo(delete_branch_on_merge=False), "features_and_merging")
         self.assertEqual(run.changes, ["Would set delete_branch_on_merge = true"])
         self.assertEqual(fake.writes(), [])
 
     def test_applying_makes_the_call_and_says_it_did(self):
         fake = Fake()
-        run = area(load(apply=True), fake, repo(delete_branch_on_merge=False), "merging")
+        run = area(
+            load(apply=True), fake, repo(delete_branch_on_merge=False), "features_and_merging"
+        )
         self.assertEqual(run.changes, ["Did set delete_branch_on_merge = true"])
         self.assertEqual(fake.writes(), [("PATCH", f"repos/{OWNER}/x")])
 
     def test_a_refused_call_is_an_error_with_github_s_reason(self):
         fake = Fake(write_failures={("PATCH", "repos/"): (403, {"message": "Nope"})})
-        run = area(load(apply=True), fake, repo(delete_branch_on_merge=False), "merging")
+        run = area(
+            load(apply=True), fake, repo(delete_branch_on_merge=False), "features_and_merging"
+        )
         self.assertEqual(run.changes, [])
         self.assertEqual(run.errors, ["set delete_branch_on_merge = true: 403 Nope"])
 
@@ -50,7 +56,7 @@ class Applying(unittest.TestCase):
             },
         )
         fake = Fake(write_failures={("PATCH", f"repos/{OWNER}/x"): refused})
-        run = area(m, fake, repo(delete_branch_on_merge=False), "merging")
+        run = area(m, fake, repo(delete_branch_on_merge=False), "features_and_merging")
         self.assertEqual(
             run.errors,
             [
@@ -83,14 +89,17 @@ class Applying(unittest.TestCase):
         m = load()
         fake = Fake({"labels": (200, in_line_labels()[1:])})
         run = m.Repository(fake, repo(), "x")
-        with mock.patch.object(run, "merging", side_effect=KeyError("boom")):
-            run.merging.__name__ = "merging"
+        with mock.patch.object(run, "features_and_merging", side_effect=KeyError("boom")):
+            run.features_and_merging.__name__ = "features_and_merging"
             run.run()
-        self.assertEqual(run.errors, ["merging: 'boom'"])
+        self.assertEqual(run.errors, ["features_and_merging: 'boom'"])
         self.assertEqual(run.changes, ["Would create label 'priority: critical'"])
 
 
-class Merging(unittest.TestCase):
+class FeaturesAndMerging(unittest.TestCase):
+    # git's answer for a wiki with no pages, and for a private wiki the token cannot read.
+    NO_WIKI = SimpleNamespace(returncode=128, stdout="", stderr="remote: Repository not found.")
+
     def test_the_merge_options_are_those_repository_settings_sets(self):
         # Written out in fake_api, and held by every repository the tests give the run, so a change
         # to any of them fails here, and in each test of a repository in line, before an owner's
@@ -104,7 +113,7 @@ class Merging(unittest.TestCase):
             m,
             fake,
             repo(allow_rebase_merge=True, delete_branch_on_merge=False),
-            "merging",
+            "features_and_merging",
         )
         patches = [
             body
@@ -126,7 +135,7 @@ class Merging(unittest.TestCase):
                 squash_merge_commit_message="PR_BODY",
                 delete_branch_on_merge=False,
             ),
-            "merging",
+            "features_and_merging",
         )
         patches = [
             body
@@ -150,7 +159,7 @@ class Merging(unittest.TestCase):
     def test_a_message_alone_goes_with_its_title_in_one_call(self):
         m = load(apply=True)
         fake = Fake()
-        area(m, fake, repo(squash_merge_commit_message="PR_BODY"), "merging")
+        area(m, fake, repo(squash_merge_commit_message="PR_BODY"), "features_and_merging")
         patches = [
             body
             for method, path, body in fake.calls
@@ -164,7 +173,7 @@ class Merging(unittest.TestCase):
     def test_a_title_alone_goes_with_its_message(self):
         m = load(apply=True)
         fake = Fake()
-        area(m, fake, repo(merge_commit_title="MERGE_MESSAGE"), "merging")
+        area(m, fake, repo(merge_commit_title="MERGE_MESSAGE"), "features_and_merging")
         patches = [
             body
             for method, path, body in fake.calls
@@ -178,7 +187,7 @@ class Merging(unittest.TestCase):
         m = load()
         data = repo()
         del data["web_commit_signoff_required"]
-        run = area(m, Fake(), data, "merging")
+        run = area(m, Fake(), data, "features_and_merging")
         self.assertEqual(run.changes, ["Would set web_commit_signoff_required = true"])
         # The same words in a report and an apply, so they claim nothing a report did not do.
         self.assertEqual(
@@ -188,6 +197,133 @@ class Merging(unittest.TestCase):
                 "comparing; the token may lack Contents: write"
             ],
         )
+
+    def test_projects_with_none_the_token_sees_stay_on_with_a_note(self):
+        # A fine-grained token cannot see the projects a personal account owns, so 0 proves nothing.
+        m = load()
+        run = area(m, Fake(), repo(has_projects=True), "features_and_merging")
+        self.assertEqual(run.changes, [])
+        self.assertEqual(
+            run.notes,
+            [
+                "projects stay on, since the token cannot see the projects the account owns: turn "
+                "them off by hand if none is linked (Repository Settings)"
+            ],
+        )
+
+    def test_a_linked_project_turns_projects_on(self):
+        m = load()
+        count = {"data": {"repository": {"projectsV2": {"totalCount": 1}}}}
+        run = area(m, Fake(graphql={"projectsV2": (200, count)}), repo(), "features_and_merging")
+        self.assertEqual(run.changes, ["Would set has_projects = true"])
+        self.assertEqual(run.notes, [])
+
+    def test_a_private_wiki_git_cannot_find_stays_on_until_the_token_reads_one(self):
+        # git gives the same answer for a wiki with no pages and for one the token cannot read,
+        # until the token has read another private repository's wiki in the run.
+        m = load()
+        pages = SimpleNamespace(returncode=0, stdout="0123abc\trefs/heads/master\n", stderr="")
+        answers = {"quince": self.NO_WIKI, "medlar": pages, "loquat": self.NO_WIKI}
+
+        def git(args, **_):
+            return answers[args[-1].rsplit("/", 1)[1].removesuffix(".wiki.git")]
+
+        runs = {}
+        with mock.patch.object(m.subprocess, "run", side_effect=git):
+            for name in answers:
+                data = repo(public=False, has_wiki=True, full_name=f"{OWNER}/{name}", name=name)
+                runs[name] = area(m, Fake(), data, "features_and_merging")
+        self.assertEqual(runs["quince"].changes, [])
+        self.assertEqual(
+            runs["quince"].notes,
+            [
+                "the wiki stays on, since git answers 'not found' both for a wiki with no pages "
+                "and for one the token cannot read: turn it off by hand if it has no pages "
+                "(Repository Settings)"
+            ],
+        )
+        self.assertEqual(runs["medlar"].changes, [])
+        self.assertEqual(runs["loquat"].changes, ["Would set has_wiki = false"])
+        self.assertEqual(runs["loquat"].notes, [])
+
+    def test_a_public_wiki_git_cannot_find_has_no_pages(self):
+        m = load()
+        with mock.patch.object(m.subprocess, "run", return_value=self.NO_WIKI):
+            run = area(m, Fake(), repo(has_wiki=True), "features_and_merging")
+        self.assertEqual(run.changes, ["Would set has_wiki = false"])
+        self.assertEqual(run.notes, [])
+
+    def test_a_failed_projects_count_leaves_projects_as_they_are(self):
+        m = load()
+        fake = Fake(graphql={"projectsV2": (200, {"errors": [{"message": "no"}]})})
+        r = m.Repository(fake, repo(), "x")
+        self.assertEqual(r.uses_features(), {"wiki": False})
+        self.assertTrue(r.notes[0].startswith("could not count its projects"), r.notes)
+
+    def test_the_wiki_check_passes_the_token_to_git_by_environment_only(self):
+        m = load()
+        answer = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with (
+            mock.patch.dict("os.environ", {"GH_TOKEN": "not-a-real-token"}),
+            mock.patch.object(m.subprocess, "run", return_value=answer) as git,
+        ):
+            found = m.Repository(Fake(), repo(has_wiki=True), "x").uses_features()
+        self.assertIs(found["wiki"], False)  # a wiki with no pages has no branches
+        args, kwargs = git.call_args
+        self.assertEqual(
+            args[0], ["git", "ls-remote", "--heads", f"https://github.com/{OWNER}/x.wiki.git"]
+        )
+        self.assertNotIn("not-a-real-token", " ".join(args[0]))
+        self.assertEqual(kwargs["env"]["GIT_CONFIG_KEY_0"], "http.extraHeader")
+        self.assertEqual(kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertTrue(kwargs["env"]["GIT_CONFIG_VALUE_0"].startswith("AUTHORIZATION: basic "))
+
+
+class WhoMayOpen(unittest.TestCase):
+    """Only collaborators open issues and pull requests."""
+
+    def test_pull_requests_are_limited_to_collaborators(self):
+        data = repo(pull_request_creation_policy="all")
+        run = area(load(), Fake(), data, "features_and_merging")
+        self.assertEqual(
+            run.changes, ['Would set pull_request_creation_policy = "collaborators_only"']
+        )
+
+    def test_issues_are_limited_to_collaborators(self):
+        open_to_all = {"data": {"repository": {"issueCreationPolicy": "ALL"}}}
+        fake = Fake(graphql={"issueCreationPolicy": (200, open_to_all)})
+        run = area(load(apply=True), fake, repo(), "features_and_merging")
+        self.assertEqual(run.changes, ["Did let only collaborators open issues"])
+        self.assertEqual(len(fake.mutations()), 1)
+        self.assertIn("issueCreationPolicy: COLLABORATORS_ONLY", fake.mutations()[0])
+
+    def test_an_unreadable_issue_policy_is_left_with_a_note(self):
+        m = load()
+        fake = Fake(graphql={"issueCreationPolicy": (502, {"message": "Bad gateway"})})
+        run = area(m, fake, repo(), "issue_creation")
+        self.assertEqual(run.changes, [])
+        self.assertTrue(run.notes[0].startswith("could not read who may open issues"), run.notes)
+
+
+class Discussions(unittest.TestCase):
+    def test_a_repository_without_them_gets_them(self):
+        run = area(load(), Fake(), repo(has_discussions=False), "features_and_merging")
+        self.assertEqual(run.changes, ["Would set has_discussions = true"])
+
+    def test_a_repository_that_has_them_is_left_as_it_is_and_not_counted(self):
+        m = load()
+        fake = Fake()
+        run = area(m, fake, repo(), "features_and_merging")
+        self.assertFalse(any("has_discussions" in change for change in run.changes))
+        queries = [body["query"] for _, path, body in fake.calls if path == "graphql"]
+        self.assertFalse(any("discussions" in query for query in queries))
+
+    def test_applying_uses_the_graphql_mutation(self):
+        m = load(apply=True)
+        fake = Fake()
+        run = area(m, fake, repo(has_discussions=False), "features_and_merging")
+        self.assertIn("Did set has_discussions = true", run.changes)
+        self.assertTrue(any("hasDiscussionsEnabled" in q for q in fake.mutations()))
 
 
 def light_theme_contrast(color):
@@ -349,8 +485,8 @@ class Labels(unittest.TestCase):
 
 
 class PrivateNames(unittest.TestCase):
-    """A run's errors reach its public summary and its log, so a private repository's never hold its
-    name."""
+    """A run's notes and errors reach its public summary and its log, so a private repository's
+    never hold its name."""
 
     def setUp(self):
         self.m = load(apply=True)
@@ -378,6 +514,28 @@ class PrivateNames(unittest.TestCase):
             ],
         )
 
+    def test_a_name_that_is_a_common_word_leaves_the_script_s_own_words_whole(self):
+        # Anyone can read the script, so a gap in one of its sentences would show the name.
+        data = repo(public=False, full_name=f"{OWNER}/projects", name="projects", has_projects=True)
+        run = self.m.Repository(Fake(), data, "private repository 3")
+        run.features_and_merging()
+        said = "the token cannot see the projects the account owns"
+        self.assertTrue(any(said in note for note in run.notes), run.notes)
+
+    def test_a_note_that_repeats_its_name_gives_its_number(self):
+        data = repo(public=False, full_name=f"{OWNER}/Hollow-Quince", name="Hollow-Quince")
+        locked = (403, {"message": "HOLLOW-QUINCE is locked"})
+        fake = Fake(graphql={"issueCreationPolicy": locked})
+        run = self.m.Repository(fake, data, "private repository 3")
+        run.run()
+        self.assertEqual(
+            run.notes,
+            [
+                "could not read who may open issues, so it stays as it is: GraphQL failed with "
+                "403: private repository 3 is locked"
+            ],
+        )
+
     def test_a_name_among_the_words_the_script_adds_to_an_error_is_not_cleaned_there(self):
         for name, error, shown in (
             ("address", 'Get "https://api.github.com/x": EOF', "Get an address on GitHub: EOF"),
@@ -386,6 +544,7 @@ class PrivateNames(unittest.TestCase):
             ("listing", "listing failed with 502: no listing", "listing failed with 502: no {}"),
             # Only as whole words, so not where a longer name ends in one.
             ("my-listing", "my-listing failed with 5", "{} failed with 5"),
+            ("graphql", "GraphQL failed with 502: Bad", "GraphQL failed with 502: Bad"),
             ("response", "gh failed with no response", "gh failed with no response"),
             # GitHub's own words lose it before an address as after one.
             ("x", 'x: "https://api.github.com/x": x', "{}: an address on GitHub: {}"),
@@ -407,7 +566,9 @@ class PrivateNames(unittest.TestCase):
         run.api.call = drop
         run.run()
         lost = "Patch an address on GitHub: unexpected EOF"
-        self.assertEqual(run.errors, [f"merging: {lost}", f"could not read the labels: {lost}"])
+        self.assertEqual(
+            run.errors, [f"features_and_merging: {lost}", f"could not read the labels: {lost}"]
+        )
 
     def test_only_its_name_as_a_whole_word_is_replaced(self):
         run = self.private("Hollow-Quince is not hollow-quinces or hollow-quince2")
@@ -422,7 +583,7 @@ class PrivateNames(unittest.TestCase):
     def test_a_public_repository_s_error_keeps_its_name(self):
         said = f"Could not resolve to a Repository with the name '{OWNER}/x'."
         fake = Fake(write_failures={("PATCH", "repos/"): (404, {"message": said})})
-        run = area(self.m, fake, repo(delete_branch_on_merge=False), "merging")
+        run = area(self.m, fake, repo(delete_branch_on_merge=False), "features_and_merging")
         self.assertEqual(run.errors, [f"set delete_branch_on_merge = true: 404 {said}"])
 
 
