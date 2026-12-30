@@ -1287,11 +1287,17 @@ class Repository:
         checks, self.reported, noted = set(), [], set()
         self.callers, self.shared_jobs, self.names_known = set(), set(), True
         self.unnamed = None
+        # The other checks of the repository's own that run on pull requests, a filtered workflow's
+        # too, which has no note of its own then, and whether a lint, test or build job runs on
+        # any, which the run requires or says why it does not.
+        self.others, self.judged = [], False
+        self.triggers = []  # each workflow's trigger, with its part of self.reported
         for path, wf in workflows:
             on = wf.get("on", wf.get(True))
             events = on if isinstance(on, (list, dict)) else [on]
             if not any(isinstance(event, str) and event in COUNTED_EVENTS for event in events):
                 continue
+            before = len(self.reported)
             pull_requests = "pull_request" in events
             trigger = on.get("pull_request") if isinstance(on, dict) else None
             filters = sorted(
@@ -1316,6 +1322,7 @@ class Repository:
                     continue
                 caller = str(job.get("name") or key)
                 own = own_check(key, caller)
+                self.judged = self.judged or (own and pull_requests)
                 uses = str(job.get("uses") or "")
                 called = SHARED_CALL.match(uses)
                 # The run reads only a shared workflow whose checks a ruleset requires: a personal
@@ -1423,6 +1430,8 @@ class Repository:
                 # Where the run cannot name them, the job's name stands for its checks.
                 for name in names or [unknown_name(caller, job)]:
                     self.reports(name, where)
+                    if pull_requests and not own:
+                        self.others.append(name)
                 if not pull_requests or filters or not own:
                     continue
                 if names is None:
@@ -1453,6 +1462,7 @@ class Repository:
                         f"{which}, so the run requires none of its checks: {how} (Branch "
                         "Protection)"
                     )
+            self.triggers.append((on, self.reported[before:]))
         return sorted(checks)
 
     def rulesets(self):
@@ -1483,29 +1493,121 @@ class Repository:
                 which = f"'{item.get('name')}'" if self.public else "one of them"
                 self.error(f"{unread}: {status} {self.redact(message(full))} for {which}")
                 return
+        # GitHub lists a branch a ruleset covers as protected too, so ask each one for its classic
+        # protection, which answers 404 where only rulesets hold it. Nothing is written from these
+        # reads, so one that fails is a note, never taken for no classic protection.
+        status, protected = self.api.get(f"{self.path}/branches?protected=true&per_page=100")
+        if status != 200 or not isinstance(protected, list):
+            self.note(
+                f"could not check for classic branch protection ({status} "
+                f"{self.redact(message(protected))})"
+            )
+            protected = []
+        classic, unchecked, answer = [], [], None
+        for branch in protected:
+            quoted = urllib.parse.quote(branch["name"], safe="")
+            held, data = self.api.get(f"{self.path}/branches/{quoted}/protection")
+            if held == 200:
+                classic.append(branch["name"])
+            elif held != 404:
+                unchecked.append(branch["name"])
+                answer = answer or f"{held} {self.redact(message(data))}"
+        if classic:
+            self.note(
+                "classic branch protection still holds "
+                + self.named(classic, "branch", "branches")
+                + ": once an apply has made the rulesets, move any demand of the repository's own "
+                "into them and delete it on each branch they hold, and convert it to a ruleset "
+                "only on another branch (Branch Protection)"
+            )
+        if unchecked:
+            self.note(
+                f"could not check {self.named(unchecked, 'branch', 'branches')} for classic branch "
+                f"protection ({answer})"
+            )
         maintainers = self.maintainers()
         if maintainers is None:
             return  # an error says the maintainers could not be counted
         checks = self.required_checks()
         if checks is None:
             return  # an error names the workflow that could not be read
-        codeql = self.public and self.codeql_languages()
-        if codeql is None:
-            return  # an error says CodeQL default setup could not be read
-        desired = desired_rulesets(checks, maintainers, codeql)
+        ours = {want["name"] for want in desired_rulesets([], 1, False)}
         if not checks and not any(
             rule["type"] == "required_status_checks"
-            for name in {want["name"] for want in desired} & existing.keys()
+            for name in ours & existing.keys()
             for rule in existing[name].get("rules", [])
         ):
             self.note(
                 "no workflow on the default branch reports a required check, so the rulesets leave "
                 "the status checks rule out"
             )
+        codeql = self.public and self.codeql_languages()
+        if codeql is None:
+            return  # an error says CodeQL default setup could not be read
         archiving = self.repo["default_branch"] == "Archived"
         signatures_noted = unnamed_noted = False
+        waits = set()
+        branch_rulesets = [r for r in existing.values() if r.get("target") == "branch"]
+        if checks and self.others and not self.judged:
+            others = [check_pattern(name) for name in self.others]
+            held = [c for ruleset in branch_rulesets for c in contexts(ruleset)]
+            if not any(pattern.fullmatch(c) for pattern in others for c in held):
+                names = sorted({EXPRESSION.sub("…", name) for name in self.others})
+                self.note(
+                    "the rulesets require no check of the repository's own, such as "
+                    f"{self.named(names, 'check it reports', 'checks it reports')}: name a job "
+                    "that runs on every pull request lint, test or build, or add its check to the "
+                    "rulesets by hand (Branch Protection)"
+                )
+        desired = desired_rulesets(checks, maintainers, codeql)
+        # The run knows its rulesets by name and by the branches or tags they name. GitHub applies
+        # every active ruleset of a branch at once, so one the run did not make can still block a
+        # branch the run's own hold. It stays, and a note says so on each run.
+        ours = {want["name"] for want in desired}
+        default = f"refs/heads/{self.repo['default_branch']}"
+        guards = {want["name"]: named_refs(want, default) for want in desired}
+        taken = {
+            name
+            for name, refs in guards.items()
+            if name in existing and not named_refs(existing[name], default) & refs
+        }
+        held = {r for refs in guards.values() for r in refs if r.startswith("refs/heads/")}
+        for name in sorted((existing.keys() - ours) | taken):
+            other = existing[name]
+            # One that holds only other branches, such as gh-pages or release/*, is no concern of
+            # the run's.
+            active = (other.get("target"), other.get("enforcement")) == ("branch", "active")
+            beside = active and holds(other, held, default)
+            if not beside and name not in taken:
+                continue
+            # A private repository's own rulesets are its own, so its note names none but one that
+            # holds one of the run's names.
+            which = f"ruleset '{name}'" if self.public or name in taken else "a ruleset of its own"
+            said = []
+            stale = stale_checks(other, self.reported) if beside else []
+            if stale:
+                said.append(
+                    f"requires {self.named(stale, 'check', 'checks')}, which no workflow on the "
+                    "default branch reports, so a pull request waits on it"
+                )
+            # One line gives one cure, so a ruleset under one of the run's names gets this alone.
+            if name in taken:
+                said.append(
+                    "names none of the branches or tags the run's own of that name does, so the "
+                    "run leaves it and makes none: rename it"
+                    + (", or delete it where the run's would replace it" if beside else "")
+                    + ", then run again"
+                )
+            else:
+                said.append(
+                    "applies beside the run's own on each branch both hold, the stricter rule "
+                    "winning: delete it where the run's replace it"
+                )
+            self.note(f"{which} {', and '.join(said)}")
         for want in desired:
             have = existing.get(want["name"])
+            if want["name"] in taken:
+                continue  # the repository's own, under the run's name, as a note says
             if archiving and want["name"] in ARCHIVE_DISABLED:
                 # Branch Protection's archive steps disable these before the default moves.
                 if have is not None and have.get("enforcement") != "active":
@@ -1578,6 +1680,13 @@ class Repository:
                     "and remove it only where its job is gone and no other app reports it (Branch "
                     "Protection)"
                 )
+            steady = [
+                pattern
+                for on, patterns in self.triggers
+                if runs_on_all(on, guards[want["name"]])
+                for pattern in patterns
+            ]
+            waits.update(c for c in stale_checks(kept, steady) if c not in stale)
             extra = sorted(
                 {r["type"] for r in merged["rules"]}
                 - {r["type"] for r in want["rules"]}
@@ -1607,6 +1716,12 @@ class Repository:
                         + ("it" if len(drop) == 1 else "them")
                         + " in a run that counts for a pull request"
                     )
+        if waits:
+            self.note(
+                f"the rulesets require {self.named(sorted(waits), 'check', 'checks')}, which some "
+                "pull requests never get, since each workflow that reports it filters its trigger: "
+                "run it on every pull request, or take the check out of each ruleset"
+            )
 
     def set_in(self, name, have, merged, new=False):
         """Add a line for what a write sets in the ruleset NAME, a phrase for each part normalize()
@@ -1693,6 +1808,40 @@ class Repository:
                 area()
             except Exception as error:  # one area failing never stops the rest
                 self.error(f"{area.__name__}: {self.redact(str(error))}")
+
+
+def runs_on_all(on, refs):
+    """Whether the trigger ON has an event whose runs report on every pull request into REFS, the
+    branches a ruleset holds: one GitHub counts that names no branches, tags or paths, and no types
+    that leave out a new pull request or a push to one. A pull request event may name branches, the
+    ones pull requests go into, where they take in all of REFS."""
+    for event in on if isinstance(on, (list, dict)) else [on]:
+        if not isinstance(event, str) or event not in COUNTED_EVENTS:
+            continue
+        trigger = on.get(event) if isinstance(on, dict) else None
+        trigger = trigger if isinstance(trigger, dict) else {}
+        into = event in ("pull_request", "pull_request_target")
+        if event.startswith("pull_request") and leaves_out_types(trigger):
+            continue
+        keys = (part + end for part in ("branches", "tags", "paths") for end in ("", "-ignore"))
+        filters = [key for key in keys if key in trigger]
+        if not filters or (
+            into and filters == ["branches"] and takes_in(trigger["branches"], refs)
+        ):
+            return True
+    return False
+
+
+def takes_in(branches, refs):
+    """Whether a trigger's BRANCHES, one or a list, take in each of REFS, by name or by a pattern of
+    asterisks. A list that leaves some out with ! counts as taking in none."""
+    names = [str(b) for b in (branches if isinstance(branches, list) else [branches])]
+    if any(name.startswith("!") for name in names):
+        return False
+    patterns = [
+        re.compile(re.escape(name).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")) for name in names
+    ]
+    return all(any(p.fullmatch(r.removeprefix("refs/heads/")) for p in patterns) for r in refs)
 
 
 def leaves_out_types(trigger):
@@ -1945,6 +2094,34 @@ def desired_rulesets(checks, maintainers, codeql):
     ]
 
 
+def named_refs(ruleset, default, part="include"):
+    """The refs RULESET names, as it writes them, among those it includes or, by PART, excludes. The
+    default branch comes as DEFAULT, its ref, by whichever of its two names the ruleset has it."""
+    named = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get(part) or []
+    return {default if ref == "~DEFAULT_BRANCH" else ref for ref in named}
+
+
+def holds(ruleset, refs, default):
+    """Whether RULESET holds one of the branches REFS, where DEFAULT is the default branch."""
+
+    def matched(ref, part):
+        return any(
+            pattern == "~ALL"
+            # As GitHub's fnmatch reads a pattern: a * stops at a slash, and **/ stands for any
+            # number of folders.
+            or re.fullmatch(
+                re.escape(pattern)
+                .replace(r"\*\*/", "(?:.*/)?")
+                .replace(r"\*", "[^/]*")
+                .replace(r"\?", "[^/]"),
+                ref,
+            )
+            for pattern in named_refs(ruleset, default, part)
+        )
+
+    return any(matched(ref, "include") and not matched(ref, "exclude") for ref in refs)
+
+
 def merge_ruleset(have, want, keep_reviews=False):
     """The wanted ruleset, keeping what the repository added: extra required checks, a higher
     approval count where approvals are required, and rules Branch Protection does not rule out.
@@ -1990,6 +2167,14 @@ def merge_ruleset(have, want, keep_reviews=False):
     ]
     merged["rules"] = rules
     return merged
+
+
+def contexts(ruleset):
+    """The checks RULESET requires."""
+    for rule in ruleset.get("rules", []):
+        if rule["type"] == "required_status_checks":
+            return [c["context"] for c in rule["parameters"].get("required_status_checks", [])]
+    return []
 
 
 def check_pattern(name):
