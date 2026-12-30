@@ -78,6 +78,8 @@ def base_routes():
         # Off. GitHub's docs give 404 for that, but it answers 200 with enabled false.
         "immutable-releases": (200, {"enabled": False}),
         "private-vulnerability-reporting": (200, {"enabled": True}),
+        "rulesets": (200, in_line_rulesets()),
+        "collaborators": (200, [{"type": "User", "permissions": {"push": True}}]),
         "labels": (200, in_line_labels()),
         "contents/.github/workflows": (404, {"message": "Not Found"}),
     }
@@ -288,6 +290,101 @@ def in_line_labels():
     return [{"name": n, "color": c, "description": d} for n, c, d in SHARED_LABELS]
 
 
+# The repository admin role, set to always allow: the whole bypass list of the integration and
+# release tags rulesets.
+ADMIN = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+
+
+def branch_protection(maintainers=1):
+    """Branch Protection's five rulesets, as the run sends them to a repository where MAINTAINERS
+    people can push. They are written out here, not taken from the script, so a change to what the
+    run writes to every repository fails a test."""
+    many = maintainers > 1
+
+    def pull_request(*methods):
+        # Zero approvals while one maintainer works alone. From a second on, one approval, from a
+        # code owner other than the last person to push. A new commit dismisses an approval.
+        return {
+            "type": "pull_request",
+            "parameters": {
+                "allowed_merge_methods": list(methods),
+                "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": many,
+                "require_last_push_approval": many,
+                "required_approving_review_count": 1 if many else 0,
+                "required_review_thread_resolution": False,
+            },
+        }
+
+    def held():
+        # Signed commits, and no force push or deletion.
+        return [{"type": "required_signatures"}, {"type": "non_fast_forward"}, {"type": "deletion"}]
+
+    def branches(*include):
+        return {"ref_name": {"include": list(include), "exclude": []}}
+
+    return [
+        {
+            "name": "Integration",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": branches(
+                "~DEFAULT_BRANCH", "refs/heads/Development", "refs/heads/Experimental"
+            ),
+            "rules": [
+                pull_request("squash", "merge"),
+                *held(),
+            ],
+        },
+        {
+            "name": "Preview",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Preview"),
+            "rules": [pull_request("merge"), *held()],
+        },
+        {
+            "name": "Release",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Release"),
+            "rules": [pull_request("merge", "squash"), *held()],
+        },
+        {
+            "name": "Experimental",
+            "target": "branch",
+            "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": branches("refs/heads/Experimental"),
+            "rules": [{"type": "deletion"}],
+        },
+        {
+            "name": "Release tags",
+            "target": "tag",
+            "enforcement": "active",
+            "bypass_actors": [dict(ADMIN)],
+            "conditions": {"ref_name": {"include": ["refs/tags/v*.*.*"], "exclude": []}},
+            "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+        },
+    ]
+
+
+def in_line_rulesets(maintainers=1):
+    """Branch Protection's five rulesets as GitHub returns them once saved: with ids, and with a
+    parameter GitHub adds that the script does not set, which a comparison must ignore."""
+    saved = []
+    for number, ruleset in enumerate(branch_protection(maintainers), start=1):
+        ruleset.update(id=number, source=f"{OWNER}/x", node_id=f"RRS_{number}")
+        for rule in ruleset["rules"]:
+            if rule["type"] == "pull_request":
+                rule["parameters"]["require_extra_approval_for_unattributed_changes"] = True
+        saved.append(ruleset)
+    return saved
+
+
 # Repository Settings' Merging & Commits, as the run sets them on every repository: squash merges
 # and merge commits, each with the pull request's title and no message, and no rebase merges, no
 # suggestion to update a branch, auto-merge on, head branches deleted once merged, and a sign-off on
@@ -308,14 +405,14 @@ MERGE_OPTIONS = {
 }
 
 
-def repo(public=True, **extra):
+def repo(public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra):
     """A repository as GET repos/{owner}/{repo} returns it, in line with the standards."""
     data = {
         "full_name": f"{OWNER}/x",
         "name": "x",
         "id": 1,
         "private": not public,
-        "default_branch": DEFAULT_BRANCH,
+        "default_branch": default,
         "node_id": "R_1",
         "archived": False,
         "fork": False,
@@ -325,7 +422,7 @@ def repo(public=True, **extra):
         "has_wiki": False,
         "has_projects": False,
         "has_discussions": True,
-        "pull_request_creation_policy": "collaborators_only",
+        "pull_request_creation_policy": "all" if open_pull_requests else "collaborators_only",
     }
     data.update(MERGE_OPTIONS)
     if public:
@@ -393,6 +490,12 @@ class Fake:
             found = self._contents(repository, wanted, query)
             if found:
                 return found
+        if rest.startswith("rulesets/"):
+            wanted = int(rest.split("/")[1])
+            for ruleset in self.routes["rulesets"][1]:
+                if ruleset["id"] == wanted:
+                    return 200, ruleset
+            return 404, {"message": "Not Found"}
         if rest in self.routes:
             return self.routes[rest]
         return 404, {"message": "Not Found"}
