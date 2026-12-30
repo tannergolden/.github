@@ -1,6 +1,6 @@
-"""Issue forms: every issue form and config.yml hold only the keys and element types GitHub's syntax
-permits for their kind. GitHub reports a form with a key it does not permit as invalid, so it fails
-here first."""
+"""Issue and discussion forms: every issue form, config.yml and every discussion category form hold
+only the keys and element types GitHub's syntax permits for their kind. GitHub reports a form with a
+key it does not permit as invalid, so it fails here first."""
 
 import json
 import re
@@ -13,6 +13,8 @@ from fake_gh import needs_yq
 ROOT = Path(__file__).resolve().parents[1]
 
 ISSUE_FORMS = ROOT / ".github" / "ISSUE_TEMPLATE"
+
+DISCUSSION_FORMS = ROOT / ".github" / "DISCUSSION_TEMPLATE"
 
 CHOOSER = ISSUE_FORMS / "config.yml"
 
@@ -40,13 +42,15 @@ VALIDATIONS = {
 }
 
 # What each kind of form may hold: the top-level keys it must hold, those it may, and the element
-# types its body may use. Syntax For Issue Forms lists the keys and takes the element types from the
-# form schema.
+# types its body may use. Syntax For Issue Forms and Syntax For Discussion Category Forms list the
+# keys and take the element types from the form schema.
 ISSUE_SYNTAX = (
     {"name", "description", "body"},
     {"assignees", "labels", "projects", "title", "type"},
     set(ATTRIBUTES),
 )
+
+DISCUSSION_SYNTAX = ({"body"}, {"labels", "title"}, set(ATTRIBUTES))
 
 
 def read(path):
@@ -67,11 +71,15 @@ def read(path):
 
 
 def form_files():
-    """Each form's path and the syntax its kind takes: every issue form but config.yml."""
-    paths = [path for path in sorted(ISSUE_FORMS.glob("*.yml")) if path != CHOOSER]
-    if not paths:
-        raise AssertionError(f"no forms in {ISSUE_FORMS}: check them out with the tests")
-    return [(path, ISSUE_SYNTAX) for path in paths]
+    """Each form's path and the syntax its kind takes: every issue form but config.yml, and every
+    discussion category form."""
+    found = []
+    for folder, syntax in ((ISSUE_FORMS, ISSUE_SYNTAX), (DISCUSSION_FORMS, DISCUSSION_SYNTAX)):
+        paths = [path for path in sorted(folder.glob("*.yml")) if path != CHOOSER]
+        if not paths:
+            raise AssertionError(f"no forms in {folder}: check them out with the tests")
+        found += [(path, syntax) for path in paths]
+    return found
 
 
 def forms():
