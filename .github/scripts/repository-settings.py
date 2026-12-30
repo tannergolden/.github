@@ -1,0 +1,378 @@
+"""Bring every repository the account owns in line with the settings standards.
+
+Repository Settings in tannergolden/standards sets what every repository carries; this script reads
+each repository's settings, reports what differs, and, when APPLY is true, changes it. The
+workflow's repositories input limits a run to the repositories it names. Run by the Settings
+workflow.
+
+Private repositories are named in the log and the summary only by a number, since the logs are
+public. A private repository's number takes the place of its name wherever GitHub's words in a note
+or an error repeat it. Its full name, owner/name, is also masked. Its name alone is not: the runner
+hides a masked value wherever it appears, even inside other words, so a short name masked alone
+would leave gaps across the whole log that show what it is. The repositories input comes from the
+event file, not the step's env: block, which the runner prints before anything is masked, and a
+private repository named there by its own name stops the run.
+"""
+
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def dispatch_input(name):
+    """An input of the run, from the event file GITHUB_EVENT_PATH names, or empty without one. A
+    step's env: block would carry it too, but the runner prints that block in the public log before
+    the script can mask anything."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as event:
+        return str((json.load(event).get("inputs") or {}).get(name) or "")
+
+
+OWNER = os.environ["OWNER"]
+APPLY = os.environ.get("APPLY") == "true"
+# Only these repositories: a public one by its name, alone or after its owner's, and a private one
+# only by the summary's "private repository N", since the log is public. Empty is every one.
+REPOSITORIES = [
+    entry.strip() for entry in re.split(r"[,\n]", dispatch_input("repositories")) if entry.strip()
+]
+SUMMARY = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
+
+# Repository Settings: Merging & Commits.
+MERGE = {
+    "allow_squash_merge": True,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "BLANK",
+    "allow_merge_commit": True,
+    "merge_commit_title": "PR_TITLE",
+    "merge_commit_message": "BLANK",
+    "allow_rebase_merge": False,
+    # No suggestion to update a branch: its button's "Merge branch ..." commit fails Conventional
+    # commits, so a branch is brought up to date by a signed rebase instead.
+    "allow_update_branch": False,
+    "allow_auto_merge": True,
+    "delete_branch_on_merge": True,
+    "web_commit_signoff_required": True,
+}
+# The default messages, set after the merge methods they belong to, each title with its message.
+MERGE_MESSAGES = (
+    "squash_merge_commit_title",
+    "squash_merge_commit_message",
+    "merge_commit_title",
+    "merge_commit_message",
+)
+
+# What the settings workflow leaves to the owner: GitHub offers no API for most of it.
+BY_HAND = [
+    "Dependabot malware alerts: Settings > Advanced Security > Dependabot malware alerts, in "
+    "every repository.",
+    "GitHub's preset Dependabot rule 'Dismiss package malware alerts': "
+    "Settings > Advanced Security > Dependabot > Dependabot rules, kept off in every repository "
+    "(Dependency Management).",
+    "The account's Code security settings: dependency graph, Dependabot alerts and security "
+    "updates for new repositories.",
+    "The default branch, which moves with the repository's phase (Branching Strategy & Workflow).",
+    "Each repository's About box: description, website, topics and social preview.",
+    "Each public repository's Sponsorships switch: Settings > General > Features > Sponsorships, "
+    "on where it should show the Sponsor button (Community Health Files).",
+    "Each repository's Discussions category Show and tell, deleted: no form serves it.",
+    "Push protection for your own account: Settings > Code security > Push protection, kept on "
+    "(Security & Secrets).",
+]
+
+
+class Api:
+    """Calls the REST API through gh, which reads GH_TOKEN."""
+
+    @staticmethod
+    def call(method, path, body=None, accept=None):
+        args = ["gh", "api", "--method", method, "--include", path]
+        if accept:
+            args += ["--header", f"Accept: {accept}"]
+        if body is not None:
+            args += ["--input", "-"]
+        r = subprocess.run(
+            args,
+            input=None if body is None else json.dumps(body),
+            capture_output=True,
+            text=True,
+        )
+        # --include prints the status line and headers, a blank line, then the body.
+        head, payload = (re.split(r"\r?\n\r?\n", r.stdout, maxsplit=1) + [""])[:2]
+        match = re.match(r"HTTP/\S+ (\d{3})", head)
+        status = int(match.group(1)) if match else 0
+        try:
+            data = json.loads(payload) if payload.strip() else None
+        except ValueError:
+            data = payload
+        # gh exits 1 on an answer of 300 or more, which the caller reads from the status line.
+        # After a success it exits 1 where the body is cut off, so the call fails rather than give a
+        # part of the body as the whole. gh gives each error on a line of its own, and the log would
+        # run one that starts with :: as a workflow command, so they join on one.
+        if r.returncode and status < 300:
+            raise RuntimeError(" ".join(r.stderr.split()) or "gh failed with no response")
+        return status, data
+
+    def get(self, path, accept=None):
+        return self.call("GET", path, accept=accept)
+
+    def pages(self, path):
+        """Every item of a list endpoint, a page of 100 at a time."""
+        items, page = [], 1
+        sep = "&" if "?" in path else "?"
+        while True:
+            status, data = self.get(f"{path}{sep}per_page=100&page={page}")
+            if status != 200:
+                raise RuntimeError(f"listing failed with {status}: {message(data)}")
+            items += data
+            if len(data) < 100:
+                return items
+            page += 1
+
+
+# What redact() leaves whole, or puts in place, in an error: the script's own words before GitHub's,
+# and the address gh quotes where a call got no answer, whose path holds the repository's name.
+KEPT_WORDS = re.compile(
+    r"(?<![\w./-])(listing failed with|gh failed with no response)"
+    r'|"https?://[^"]*"?'
+)
+
+
+def message(data):
+    """GitHub's reason for an answer, with the detail a 422 gives under 'errors' beside its bare
+    'Validation Failed'. It comes on one line: the log would run a line of it that starts with :: as
+    a workflow command."""
+    if not isinstance(data, dict):
+        return " ".join(str(data).split())[:300]
+    details = []
+    for error in data.get("errors") or []:
+        if isinstance(error, dict):
+            detail = error.get("message") or " ".join(
+                str(error[k]) for k in ("field", "code") if error.get(k)
+            )
+        else:
+            detail = str(error)
+        if detail:
+            details.append(detail)
+    text = data.get("message") or ""
+    if details:
+        text = f"{text}: {'; '.join(details)}" if text else "; ".join(details)
+    return " ".join((text or json.dumps(data)).split())[:300]
+
+
+class Repository:
+    """One repository's run: what it reads, what differs, and what changed."""
+
+    def __init__(self, api, repo, label):
+        self.api, self.repo, self.label = api, repo, label
+        self.path = f"repos/{repo['full_name']}"
+        self.public = not repo["private"]
+        # Its name, alone or after its owner's, in any case and as a whole word, for redact().
+        owner, _, name = repo["full_name"].partition("/")
+        self.own_name = re.compile(
+            rf"(?<!\w)(?:{re.escape(owner)}/)?{re.escape(name)}(?!\w)", re.IGNORECASE
+        )
+        self.changes, self.notes, self.errors = [], [], []
+
+    # -- reporting -------------------------------------------------------------------------------
+
+    def change(self, what, method, path, body=None, ok=(200, 201, 202, 204)):
+        """Record a difference and, when applying, make the call that fixes it."""
+        if not APPLY:
+            self.changes.append(f"Would {what}")
+            return True
+        status, data = self.api.call(method, path, body)
+        if status in ok:
+            self.changes.append(f"Did {what}")
+            return True
+        self.error(f"{what}: {status} {self.redact(message(data))}")
+        return False
+
+    def note(self, text):
+        self.notes.append(text)
+
+    def error(self, text):
+        self.errors.append(text)
+
+    def redact(self, text):
+        """TEXT, GitHub's own words, as the public log may show them. In a private repository, its
+        label stands in for its name. Only the name as a whole word is replaced, so a longer word
+        that holds it stays as it is. The script's own words, KEPT_WORDS among them, are never
+        cleaned: anyone can read them, so a gap in one would give away a name that is a common
+        word."""
+        if self.public:
+            return text
+        shown, start = "", 0
+        for kept in KEPT_WORDS.finditer(text):
+            shown += self.own_name.sub(lambda _: self.label, text[start : kept.start()])
+            shown += kept[1] or "an address on GitHub"
+            start = kept.end()
+        return shown + self.own_name.sub(lambda _: self.label, text[start:])
+
+    # -- each area -------------------------------------------------------------------------------
+
+    def merging(self):
+        diff = {}
+        for key, value in MERGE.items():
+            if key not in self.repo:
+                self.note(
+                    f"GitHub did not return '{key}', so the run sets it without comparing; the "
+                    "token may lack Contents: write"
+                )
+                diff[key] = value
+            elif self.repo[key] != value:
+                diff[key] = value
+        # The default messages follow in a call of their own, once the merge methods are on. GitHub
+        # checks a title and its message as a pair from the call alone, and refuses a message sent
+        # without its title even where the title already matches, so each pair goes whole.
+        messages = {k: diff.pop(k) for k in MERGE_MESSAGES if k in diff}
+        for title, text in (MERGE_MESSAGES[:2], MERGE_MESSAGES[2:]):
+            if title in messages or text in messages:
+                messages[title], messages[text] = MERGE[title], MERGE[text]
+        for body in (diff, messages):
+            if body:
+                shown = ", ".join(f"{k} = {json.dumps(v)}" for k, v in body.items())
+                self.change(f"set {shown}", "PATCH", self.path, body)
+
+    def run(self):
+        for area in (self.merging,):
+            try:
+                area()
+            except Exception as error:  # one area failing never stops the rest
+                self.error(f"{area.__name__}: {self.redact(str(error))}")
+
+
+def main():
+    if not os.environ.get("GH_TOKEN"):
+        sys.exit(
+            "::error title=Repository settings::The repository-settings environment holds no "
+            "REPOSITORY_SETTINGS_TOKEN, so nothing can be read or changed."
+        )
+    api = Api()
+    try:
+        listed = api.pages("user/repos?affiliation=owner&visibility=all&sort=full_name")
+    except RuntimeError as error:
+        # Only a 401 is the token's own fault. Any other answer, or none, can pass on the next run.
+        what = (
+            "The token expired or was revoked: replace REPOSITORY_SETTINGS_TOKEN."
+            if "failed with 401" in str(error)
+            else "Run it again."
+        )
+        lost = (
+            f"Could not list the account's repositories: {error}. {what} Nothing was read or "
+            "changed."
+        )
+        with open(SUMMARY, "a", encoding="utf-8") as out:
+            out.write(f"## Repository settings\n\n❌ {html.escape(lost, quote=False)}\n")
+        sys.exit(f"::error title=Repository settings::{lost}".replace("%", "%25"))
+    repos = [r for r in listed if r["owner"]["login"].lower() == OWNER.lower()]
+    # Mask each private repository's full name before anything else is printed. Its name alone is
+    # left unmasked: the runner would hide it inside every word that holds it, all through the log,
+    # and the gaps would show it. Repository.redact keeps it out of the notes and errors instead.
+    private_number = {}
+    for repo in sorted((r for r in repos if r["private"]), key=lambda r: r["id"]):
+        private_number[repo["id"]] = len(private_number) + 1
+        print(f"::add-mask::{repo['full_name']}")
+
+    def label(repo):
+        return (
+            f"private repository {private_number[repo['id']]}"
+            if repo["private"]
+            else repo["full_name"]
+        )
+
+    total = len(repos)
+    if REPOSITORIES:
+        wanted = {entry.lower() for entry in REPOSITORIES}
+        # A private repository is named by its number, which keeps its name off the public log. One
+        # named by its own name stops the run, and the error gives only its number.
+        by_name = [
+            label(r)
+            for r in sorted(repos, key=lambda r: r["id"])
+            if r["private"] and wanted & {r["full_name"].lower(), r["name"].lower()}
+        ]
+        if by_name:
+            which = ", ".join(by_name)
+            sys.exit(
+                f"::error title=Repository settings::The repositories input names {which} by "
+                "name, and the public log must never show a private repository's name. Write "
+                f"{which} instead. Nothing was read or changed."
+            )
+
+        def names(repo):
+            return {r.lower() for r in (repo["full_name"], repo["name"], label(repo))}
+
+        # An entry that matches nothing is named by its place in the list: it can hold a private
+        # repository's name, misspelled or run together with another.
+        known = set().union(set(), *(names(r) for r in repos))
+        unknown = [str(n) for n, e in enumerate(REPOSITORIES, 1) if e.lower() not in known]
+        if unknown:
+            sys.exit(
+                "::error title=Repository settings::The repositories input names "
+                f"{'entry' if len(unknown) == 1 else 'entries'} {', '.join(unknown)} of its list, "
+                "which no repository of the account matches. Nothing was read or changed."
+            )
+        repos = [r for r in repos if names(r) & wanted]
+
+    out = open(SUMMARY, "a", encoding="utf-8")
+    mode = "Applied" if APPLY else "Dry run: nothing was changed"
+    out.write(f"## Repository settings\n\n{mode}.\n\n")
+    if REPOSITORIES:
+        out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
+    failed = False
+    for repo in repos:
+        name = label(repo)
+        if repo["archived"] or repo["fork"]:
+            why = (
+                "archived, so read-only"
+                if repo["archived"]
+                else "a fork, which keeps its own project's settings"
+            )
+            out.write(f"### {name}\n\nSkipped: {why}.\n\n")
+            continue
+        # The list omits settings only a single repository's answer carries, such as the merge
+        # messages.
+        try:
+            status, full = api.get(f"repos/{repo['full_name']}")
+        except RuntimeError as error:  # one repository failing never stops the rest
+            status, full = 0, str(error)
+        if status != 200:
+            failed = True
+            why = full if status == 0 else f"{status} {message(full)}"
+            lost = f"could not read it ({Repository(api, repo, name).redact(why)})"
+            out.write(f"### {name}\n\n- ❌ {html.escape(lost, quote=False)}\n\n")
+            print(f"::error title=Repository settings::{name}: {lost}")
+            continue
+        run = Repository(api, full, name)
+        run.run()
+        out.write(f"### {name}\n\n")
+        for line in run.changes:
+            out.write(f"- {line}\n")
+        # A note or an error can hold GitHub's own words, such as an HTML error page, which Markdown
+        # would render.
+        for line in run.notes:
+            out.write(f"- ⚠️ {html.escape(line, quote=False)}\n")
+            print(f"::warning title=Repository settings::{name}: {line}")
+        for line in run.errors:
+            out.write(f"- ❌ {html.escape(line, quote=False)}\n")
+            print(f"::error title=Repository settings::{name}: {line}")
+        if not (run.changes or run.notes or run.errors):
+            out.write("- Already in line.\n")
+        out.write("\n")
+        failed = failed or bool(run.errors)
+    out.write(
+        "### Set by hand\n\nThe run leaves these to the owner: most have no API, and the default "
+        "branch moves only when the repository's phase does:\n\n"
+    )
+    for line in BY_HAND:
+        out.write(f"- {line}\n")
+    out.close()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

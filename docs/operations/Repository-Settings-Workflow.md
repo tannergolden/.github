@@ -1,0 +1,181 @@
+<!--
+title: '⚙️ REPOSITORY SETTINGS WORKFLOW'
+description: 'How the Settings workflow brings every repository the account owns in line with the settings standards: the token it reads, how to start it, what a run reads, reports and changes, and what to do when one fails. Read it before you run the workflow or change its script.'
+type: guide
+keywords: [repository settings, merge settings, workflow_dispatch, fine-grained token, dry run]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# ⚙️ REPOSITORY SETTINGS WORKFLOW
+
+<a name="top"></a>
+
+**How one run brings the settings of every repository in line.**
+
+_Read what would change, then apply it._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+The **⚙️ Settings** workflow,
+[`.github-settings.yml`](../../.github/workflows/.github-settings.yml), runs
+[`repository-settings.py`](../../.github/scripts/repository-settings.py) against every repository
+the account owns. [Repository Settings][repository-settings] sets every value it applies, and the
+reason for each. A change to one takes effect only once the same value changes in that script and is
+merged here.
+
+A person starts it by hand, as [Every Run Has A Cause][every-run] allows, and nothing calls it, so
+no other repository holds a caller for it. A run reports what differs, and changes it only when its
+mode says to apply. This page says how a run works, and the standards say what it sets.
+
+---
+
+## 🔐 The Token
+
+`GITHUB_TOKEN` reaches only the repository its run belongs to, and can never change a repository's
+settings. So the job reads a fine-grained personal access token instead,
+`REPOSITORY_SETTINGS_TOKEN`, from the `repository-settings` environment, which only the default
+branch may use.
+
+| Token setting     | Value                                                                     |
+| :---------------- | :------------------------------------------------------------------------ |
+| Resource owner    | The account                                                               |
+| Expiration        | A date, as [Security & Secrets][security] sets for every token            |
+| Repository access | All repositories, so a repository created later needs no other token      |
+| Administration    | Read and write: the merge settings                                        |
+| Contents          | Read and write: GitHub returns a repository's merge settings only with it |
+| Metadata          | Read-only, which GitHub adds to every token                               |
+
+To set the token up, or to replace one that has expired:
+
+1. Create the token under **Settings > Developer settings > Personal access tokens > Fine-grained
+   tokens**, with the values above.
+2. In this repository, open **Settings > Environments**, and create `repository-settings` if it is
+   missing. Set its **Deployment branches and tags** to **Selected branches and tags**, with one
+   rule of ref type **Branch** that names the default branch. A tag can share the branch's name,
+   and a rule of ref type Branch never matches a tag. Before anyone else gets write access to this
+   repository, also turn on **Required reviewers** and name yourself. Leave **Prevent self-review**
+   off, so you can approve your own runs.
+3. Save the token in that environment as the secret `REPOSITORY_SETTINGS_TOKEN`.
+
+An environment secret reaches only the jobs that name its environment, and only on the branches the
+environment allows, so no pull request's run can read it. Anyone with write access to this
+repository can still start the workflow, and so change every repository the token reaches. With a
+required reviewer, each run waits for your approval before it gets the token.
+
+---
+
+## 🚀 Running It
+
+Only the owner starts a run. An AI agent asks them to.
+
+1. In this repository, open **Actions > ⚙️ Settings > Run workflow**.
+2. Leave **Use workflow from** on the default branch: from any other branch, or from a tag, the job
+   is skipped.
+3. Pick a **Mode**. To cover only some repositories, name them under **Repositories**.
+4. Read the run's summary. When it says what you expect, run it again with **Apply the settings**.
+5. Do what the summary's **Set by hand** list leaves to you.
+
+| Mode                | Changes                                              |
+| :------------------ | :--------------------------------------------------- |
+| Report what differs | Nothing: the summary says what applying would change |
+| Apply the settings  | Whatever differs, and the summary says what it did   |
+
+**Repositories** takes names separated by commas, such as `standards, .github`. Name a private
+repository by the label a run gave it, such as `private repository 2`, so its name stays off the
+public run page. An entry the run cannot find stops it before it reads or changes anything. The
+error gives the entry's place in the list, not its text, which could hold a private repository's
+name. A private repository named by its own name stops the run too, and that error gives only its
+label. The run reads the input from its event, which the runner does not print, so the log never
+shows the name.
+
+The labels follow the order the private repositories were created in, the oldest first, with
+archived ones and forks counted. So a number moves when an older one is deleted or changes
+visibility: take the label from a report made just before.
+
+- **Run it when you create a repository**, and again whenever
+  [Repository Settings][repository-settings] changes, and the script with it.
+- **An apply puts back every value the standards set.** To keep another value, change the standard
+  and the script with it.
+- **One run at a time.** A run started while another is going waits for it, and a later start
+  replaces any run still waiting.
+
+---
+
+## 🔧 What A Run Covers
+
+A run covers every repository the account owns, in name order. It skips each archived repository
+and each fork, as [Repository Settings][repository-settings] sets out, and says why in the summary.
+
+In each repository it reads the merge settings and the two default messages, and compares them with
+[Repository Settings][repository-settings]. A repository that fails is reported, and never stops the
+others.
+
+---
+
+## ✅ Reading A Run
+
+Under its **Repository settings** heading, the summary says `Dry run: nothing was changed.` or
+`Applied.`, then gives each repository a section of its own, with lines of these kinds:
+
+| Line               | Means                                                                  |
+| :----------------- | :--------------------------------------------------------------------- |
+| `Would …`          | What applying would change                                             |
+| `Did …`            | What the run changed                                                   |
+| `⚠️ …`             | Something to read; the run still passes. The log shows it as a warning |
+| `❌ …`             | What failed; the run fails once every repository is done               |
+| `Already in line.` | Nothing differs                                                        |
+| `Skipped: …`       | An archived repository or a fork, with the reason                      |
+
+The summary ends with **Set by hand**: what the run leaves to the owner, since GitHub offers no API
+for most of it, and the default branch moves only with the repository's phase.
+
+This repository's run logs are public, so the summary and the log name a private repository only as
+`private repository` and a number, such as `private repository 2`:
+
+- **Its number stands in for its name** wherever GitHub's words in an error hold it, alone or as
+  `owner/name`. The address of a call that got no answer reads `an address on GitHub`, since it
+  holds the name too.
+- **The log masks its full name**, `owner/name`, but not its name alone. The runner hides a masked
+  value wherever it appears, even inside other words, so a short name masked alone would leave gaps
+  all through the log that show what it is.
+
+---
+
+## 🧯 Troubleshooting
+
+| What you see                                                                 | Why                                                                   | What to do                                                                           |
+| :--------------------------------------------------------------------------- | :-------------------------------------------------------------------- | :----------------------------------------------------------------------------------- |
+| The job shows as skipped                                                     | The run started from a tag, or a branch other than the default branch | Start it again from the default branch                                               |
+| `The repository-settings environment holds no REPOSITORY_SETTINGS_TOKEN`     | The secret is missing from the environment                            | Save the token, as [The Token](#-the-token) sets out                                 |
+| `❌ Could not list the account's repositories: …`                            | GitHub refused the list, or the connection dropped                    | For `listing failed with 401`, replace the token. For any other reason, run it again |
+| A repository is missing from the summary                                     | The token does not reach it                                           | Give the token access to all repositories                                            |
+| `❌ could not read it (…)`                                                   | GitHub answered that repository's read with an error, or not at all   | A 403 or 404 points at the token; for any other reason, run it again                 |
+| `❌ <change>: <code> <message>`                                              | GitHub refused that change                                            | For a 403 or 404, give the access [The Token](#-the-token) lists. A 422 says why     |
+| `The repositories input names …, which no repository of the account matches` | The entry at that place in **Repositories** matches no repository     | Check the name, and name a private repository by its `private repository` label      |
+| `The repositories input names private repository … by name, …`               | **Repositories** names a private repository by its own name           | Write the label the error gives, such as `private repository 2`, in its place        |
+| `⚠️ GitHub did not return '…', so the run sets it without comparing; …`      | The token may lack Contents: write                                    | Give the token Contents: read and write                                              |
+
+[repository-settings]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Repository-Settings.md
+[security]: https://github.com/tannergolden/standards/blob/HEAD/docs/operations/Security-&-Secrets.md
+[every-run]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#every-run-has-a-cause
+
+---
+
+<div align="center">
+
+**Every repository, one reviewed run from its standards.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
