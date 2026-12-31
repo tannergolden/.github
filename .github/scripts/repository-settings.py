@@ -4,7 +4,7 @@ Repository Settings, Branch Protection and Repository Labels in tannergolden/sta
 every repository carries; this script reads each repository's settings, rulesets and labels, reports
 what differs, and, when APPLY is true, changes it. The workflow's repositories input limits a run to
 the repositories it names, and REMOVE_RULESETS deletes the rulesets it creates, except Release tags,
-instead. Run by the Settings workflow.
+instead. An apply also copies the release key to each repository. Run by the Settings workflow.
 
 Private repositories are named in the log and the summary only by a number, since the logs are
 public, and their lines count the workflows, branches, checks and outside actions they would name. A
@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 
@@ -45,6 +46,9 @@ DOT_GITHUB_REPOSITORY = os.environ["DOT_GITHUB_REPOSITORY"]
 APPLY = os.environ.get("APPLY") == "true"
 # Delete the rulesets the run creates, and read or change nothing else.
 REMOVE_RULESETS = os.environ.get("REMOVE_RULESETS") == "true"
+# The key a release's tag is signed with. Taken out of the environment, so no command the run starts
+# is handed it but the one that saves it.
+RELEASE_KEY = os.environ.pop("RELEASE_SIGNING_KEY", "").replace("\r", "").strip()
 ACTIONS_APP = 15368  # GitHub Actions, the source every required check must name
 ADMIN_ROLE = 5  # the repository admin role, the bypass of the integration and tag rulesets
 RETENTION_DAYS = 90  # GitHub's default window for checks, runs, statuses, artifacts and logs
@@ -91,6 +95,15 @@ ARCHIVE_DISABLED = {"Preview", "Release", "Experimental"}
 # It shows a later run that an earlier one set the repository up, so that run keeps an opening the
 # owner made by hand.
 SET_UP_MARKER = "Release tags"
+
+# Where each repository keeps the release key: a secret of an environment that only runs on these
+# branches may use. This repository's repository-settings environment holds the one the run copies.
+RELEASE_ENVIRONMENT = "release"
+RELEASE_BRANCHES = ("Preview", "Release")
+RELEASE_SECRET = "RELEASE_SIGNING_KEY"
+# The repositories whose releases the owner signs by hand, so they get no key. The installer in
+# intelligence trusts only the owner's own.
+SIGNED_BY_HAND = {"intelligence"}
 
 # Repository Settings: Merging & Commits, and the features every repository turns on.
 MERGE = {
@@ -445,6 +458,19 @@ class Api:
                 return items
             page += 1
 
+    @staticmethod
+    def set_secret(repository, environment, name, value):
+        """Save VALUE as the secret NAME of a repository's ENVIRONMENT. gh encrypts it, and reads it
+        from its input, so no list of running commands shows it."""
+        r = subprocess.run(
+            ["gh", "secret", "set", name, "--repo", repository, "--env", environment],
+            input=value,
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode:
+            raise RuntimeError(" ".join(r.stderr.split()) or "gh failed with no response")
+
     def graphql(self, query, **variables):
         body = {"query": query, "variables": variables}
         status, data = self.call("POST", "graphql", body)
@@ -490,6 +516,8 @@ class Repository:
     # Whether the token has read a private repository's wiki earlier in the run, which shows that
     # it reads private wikis.
     reads_private_wikis = False
+    # When the release key the run copies was saved, once main() has checked that key.
+    key_saved = None
 
     def __init__(self, api, repo, label):
         self.api, self.repo, self.label = api, repo, label
@@ -1768,6 +1796,85 @@ class Repository:
             did = "Did" if APPLY else "Would"
             self.changes.append(f"{did} set in ruleset '{name}': {'; '.join(said)}")
 
+    def release_key(self):
+        """Give the repository the release key, in an environment that only runs on Preview and
+        Release may use. The key goes in last, and only once nothing else can read it."""
+        if not self.key_saved or self.repo["name"] in SIGNED_BY_HAND:
+            return
+        path = f"{self.path}/environments/{RELEASE_ENVIRONMENT}"
+        if not self.release_environment(path):
+            return
+        status, secret = self.api.get(f"{path}/secrets/{RELEASE_SECRET}")
+        if status not in (200, 404):
+            self.error(
+                f"could not read whether the {RELEASE_ENVIRONMENT} environment holds the release "
+                f"key, so it was not copied: {status} {self.redact(message(secret))}"
+            )
+            return
+        # GitHub never gives a secret back, so its date says whether it is the key saved last.
+        if status == 200 and secret["updated_at"] >= self.key_saved:
+            return
+        what = "replace the release key with the one saved since" if status == 200 else ""
+        what = what or f"copy the release key into the {RELEASE_ENVIRONMENT} environment"
+        if APPLY:
+            self.api.set_secret(
+                self.repo["full_name"], RELEASE_ENVIRONMENT, RELEASE_SECRET, RELEASE_KEY
+            )
+        self.changes.append(f"{'Did' if APPLY else 'Would'} {what}")
+
+    def release_environment(self, path):
+        """Hold the environment at PATH to RELEASE_BRANCHES, and say whether it is, or would be
+        once applied."""
+        status, found = self.api.get(path)
+        unread = f"could not read the {RELEASE_ENVIRONMENT} environment, so no key was copied"
+        if status not in (200, 404):
+            self.error(f"{unread}: {status} {self.redact(message(found))}")
+            return False
+        found = found if status == 200 else {}
+        policy = {"protected_branches": False, "custom_branch_policies": True}
+        allowed = []
+        if found.get("deployment_branch_policy") == policy:
+            status, answer = self.api.get(f"{path}/deployment-branch-policies?per_page=100")
+            if status != 200:
+                self.error(f"{unread}: {status} {self.redact(message(answer))}")
+                return False
+            allowed = answer["branch_policies"]
+        else:
+            # The call sets every protection, so it repeats those the environment has.
+            body = {"deployment_branch_policy": policy}
+            for rule in found.get("protection_rules") or []:
+                if rule["type"] == "wait_timer":
+                    body["wait_timer"] = rule["wait_timer"]
+                elif rule["type"] == "required_reviewers":
+                    body["prevent_self_review"] = bool(rule.get("prevent_self_review"))
+                    body["reviewers"] = [
+                        {"type": r["type"], "id": r["reviewer"]["id"]} for r in rule["reviewers"]
+                    ]
+            did = "limit" if found else "create"
+            what = f"{did} the {RELEASE_ENVIRONMENT} environment, for runs on named branches alone"
+            if not self.change(what, "PUT", path, body):
+                return False
+        limited, named = True, set()
+        for rule in allowed:
+            if rule.get("type", "branch") == "branch" and rule["name"] in RELEASE_BRANCHES:
+                named.add(rule["name"])
+                continue
+            what = self.named([rule["name"]], "branch or tag", "")
+            limited &= self.change(
+                f"keep {what} out of the {RELEASE_ENVIRONMENT} environment",
+                "DELETE",
+                f"{path}/deployment-branch-policies/{rule['id']}",
+            )
+        for branch in RELEASE_BRANCHES:
+            if branch not in named:
+                limited &= self.change(
+                    f"let runs on {branch} use the {RELEASE_ENVIRONMENT} environment",
+                    "POST",
+                    f"{path}/deployment-branch-policies",
+                    {"name": branch, "type": "branch"},
+                )
+        return limited
+
     def remove_rulesets(self):
         """Delete the rulesets the run creates, by name, and leave a repository's own ones, with a
         note on one that has such a name but guards only other branches. Release tags stays, so
@@ -1846,6 +1953,7 @@ class Repository:
             self.security,
             self.labels,
             self.rulesets,
+            self.release_key,
         ):
             try:
                 area()
@@ -2342,6 +2450,37 @@ def normalize(ruleset):
     )
 
 
+def release_key_saved(api):
+    """When the release key was saved in this repository, or None where it holds none. A ValueError
+    says why the run cannot copy the one it holds."""
+    if not RELEASE_KEY:
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "key")
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as file:
+            file.write(RELEASE_KEY + "\n")
+        # With an empty passphrase given, a key that has one fails rather than asks for it.
+        r = subprocess.run(
+            ["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True, text=True
+        )
+    if r.returncode:
+        raise ValueError(f"{RELEASE_SECRET} is no private SSH key, or it has a passphrase")
+    status, keys = api.get(f"users/{OWNER}/ssh_signing_keys?per_page=100")
+    if status != 200:
+        raise ValueError(f"could not read the account's signing keys: {status} {message(keys)}")
+    if r.stdout.split()[:2] not in [key["key"].split()[:2] for key in keys]:
+        raise ValueError(
+            f"{RELEASE_SECRET} is not one of the account's signing keys, so GitHub would not "
+            "verify a tag it signs"
+        )
+    status, secret = api.get(
+        f"repos/{DOT_GITHUB_REPOSITORY}/environments/repository-settings/secrets/{RELEASE_SECRET}"
+    )
+    if status != 200:
+        raise ValueError(f"could not read when it was saved: {status} {message(secret)}")
+    return secret["updated_at"]
+
+
 def main():
     if not os.environ.get("GH_TOKEN"):
         sys.exit(
@@ -2428,6 +2567,18 @@ def main():
     if REPOSITORIES:
         out.write(f"Only the repositories the run named: {len(repos)} of {total}.\n\n")
     failed = False
+    if not REMOVE_RULESETS:
+        try:
+            Repository.key_saved = release_key_saved(api)
+            if not Repository.key_saved:
+                out.write(
+                    f"No release key to copy: repository-settings holds no {RELEASE_SECRET}.\n\n"
+                )
+        except (ValueError, RuntimeError) as error:
+            failed = True
+            lost = f"The release key was copied nowhere: {error}."
+            out.write(f"❌ {html.escape(lost, quote=False)}\n\n")
+            print(f"::error title=Repository settings::{lost}")
     for repo in repos:
         name = label(repo)
         if repo["archived"] or repo["fork"]:

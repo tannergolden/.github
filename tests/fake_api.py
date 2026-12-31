@@ -23,7 +23,7 @@ DOT_GITHUB = f"{OWNER}/.github"
 DEFAULT_BRANCH = "Development"
 
 
-def load(apply=False, repositories="", remove=False):
+def load(apply=False, repositories="", remove=False, key=""):
     """A fresh copy of the script, imported with this run's inputs. The repositories input comes in
     an event file, as a run started by hand gets it."""
     with tempfile.TemporaryDirectory() as folder:
@@ -35,6 +35,7 @@ def load(apply=False, repositories="", remove=False):
             "DOT_GITHUB_REPOSITORY": DOT_GITHUB,
             "APPLY": "true" if apply else "false",
             "REMOVE_RULESETS": "true" if remove else "false",
+            "RELEASE_SIGNING_KEY": key,
             "GITHUB_EVENT_PATH": event,
         }
         with mock.patch.dict(os.environ, env):
@@ -526,6 +527,7 @@ class Fake:
         self.graphql_answers = graphql or {}
         self.write_failures = write_failures or {}
         self.calls = []
+        self.secrets = []  # each secret saved, as its repository, environment, name and value
 
     def call(self, method, path, body=None, accept=None):
         self.calls.append((method, path, body))
@@ -607,6 +609,10 @@ class Fake:
             raise RuntimeError(f"GraphQL failed with {status}: {why}")
         return data["data"]
 
+    def set_secret(self, repository, environment, name, value):
+        self.calls.append(("SECRET", f"{repository}/{environment}/{name}", None))
+        self.secrets.append((repository, environment, name, value))
+
     def writes(self):
         """The REST calls that would change something."""
         return [
@@ -687,6 +693,9 @@ class Account:
                         delete_branch_on_merge=name not in account.differing,
                     )
                 return account.fake.get(path, accept)
+
+            def set_secret(self, *secret):
+                account.fake.set_secret(*secret)
 
             def pages(self, path):
                 if path.startswith("user/repos"):
