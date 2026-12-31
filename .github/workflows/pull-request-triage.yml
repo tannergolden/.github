@@ -2,8 +2,8 @@ name: Pull Request Triage
 
 # The shared jobs a caller runs on every pull request and on a schedule: Size label sizes a topic
 # branch's pull request by the lines a person reads and the files that hold them, and Type label
-# labels each one by its title and the issues it closes. They share one file so the Actions list
-# stays short, and each keeps its own permissions and inputs.
+# labels each one by its title, the issues it closes and the Dependabot alerts it fixes. They share
+# one file so the Actions list stays short, and each keeps its own permissions and inputs.
 # docs/distribution/Pull-Request-Triage.md sets out how each one works.
 
 on:
@@ -95,7 +95,8 @@ on:
       type-labels:
         description: >-
           Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
-          none, and empty adds none for any title.
+          none, and empty adds none for any title. A Dependabot fix of an alert takes the label
+          security pairs with, or type: security if security is left out.
         type: string
         required: false
         default: |-
@@ -559,20 +560,27 @@ jobs:
 
   pr-type:
     name: Type label
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read # find the latest release's date
       issues: read # read the labels and types of the issues a pull request closes
       pull-requests: write # add and remove the type label and those from the issues
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     steps:
-      - name: Label by the title and the issues it closes
+      - name: Label by the title, the issues closed and the alerts fixed
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
           OLD_TITLE: ${{ github.event.changes.title.from }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -586,10 +594,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          import json, os, re, subprocess, sys, urllib.parse
+          import datetime, json, os, re, secrets, subprocess, sys, urllib.parse
+          from types import SimpleNamespace
 
           repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-          number, title, head = os.environ["NUMBER"], os.environ["TITLE"], os.environ["HEAD_REF"]
           header = re.compile(r"([a-z]+)(?:\([^()]*\))?!?: \S")
           long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
           # A back-merge brings the release branch back into the development branch on a branch
@@ -598,8 +606,9 @@ jobs:
           back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           prerelease_label, promotion_label = (os.environ[k].strip() for k in ("PRERELEASE_LABEL", "PROMOTION_LABEL"))
           inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
-          pull = f"[#{number}]({server}/{repo}/pull/{number})"
+          closes = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+\S*#\d+", re.I)
           warnings = []  # each warning the run printed, as the summary says it
+          rows = {"Open": [], "Merged since the latest release": []}  # what a scheduled run did
 
           def code(value):
               """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
@@ -608,6 +617,13 @@ jobs:
               pad = " " if value[0] == "`" or value[-1] == "`" else ""
               return f"{fence}{pad}{value}{pad}{fence}"
 
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def link(number):
+              return f"[#{number}]({server}/{repo}/pull/{number})"
+
           def names(labels):
               return ", ".join(code(l) for l in sorted(labels)) or "none"
 
@@ -615,17 +631,32 @@ jobs:
               """Text for a workflow command's message, on one line, since the runner turns %25 back into %."""
               return " ".join(str(value).split()).replace("%", "%25")
 
+          def logged(line):
+              """A line that holds outside text, for the log. The runner reads a line that starts with ::
+              as a workflow command, and ##[ anywhere in a line too, so commands stay stopped while it
+              prints, under a random token none can hold."""
+              token = secrets.token_hex(16)
+              print(f"::stop-commands::{token}\n{' '.join(line.split())}\n::{token}::")
+
           def warn(message, shown):
               print(f"::warning title=Pull request type::{escaped(message)}")
               warnings.append(shown)
 
           def summary(icon, outcome, lead, facts=(), changes=()):
+              """The run's summary. A failure's one also shows what a scheduled run did before it."""
               lines = [f"### {icon} Type label: {outcome}", "", lead]
-              for heading, entries in (("", [f"**{fact}:** {value}" for fact, value in facts]),
-                                       ("Changes", changes), ("Warnings", warnings)):
-                  if entries:
-                      lines += ["", f"#### {heading} ({len(entries)})"] if heading else []
-                      lines += [""] + [f"- {entry}" for entry in entries]
+              if facts:
+                  lines += [""] + [f"- **{fact}:** {value}" for fact, value in facts]
+              if changes:
+                  lines += ["", f"#### Changes ({len(changes)})", ""] + [f"- {change}" for change in changes]
+              for heading, found in rows.items():
+                  if found:
+                      lines += ["", f"#### {heading} ({len(found)})", "", "| Pull request | Change | Labels now |", "| --- | --- | --- |"]
+                      lines += [f"| {link(r.number)} | {cell('; '.join(r.changes) or 'none')} | {cell(names(r.now))} |" for r in found[:50]]
+                      lines += ["", f"…and {len(found) - 50} more, listed in the log."] if len(found) > 50 else []
+              if warnings:
+                  lines += ["", f"#### Warnings ({len(warnings)})", ""] + [f"- {w}" for w in warnings[:50]]
+                  lines += ["", f"…and {len(warnings) - 50} more, listed in the log."] if len(warnings) > 50 else []
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
@@ -642,6 +673,17 @@ jobs:
                   sys.exit(1)
               return r.stdout
 
+          def attempt(what, said, *args):
+              """The answer to a call the job can do without: a failed one is a warning and gives None.
+              WHAT may name a pull request, as #7, which the summary links."""
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if r.returncode:
+                  error = " ".join(r.stderr.split())[:300] or f"exit code {r.returncode}"
+                  shown = re.sub(r"#(\d+)", lambda m: link(m[1]), what)
+                  warn(f"{what} could not be read, so {said}. The error: {error}", f"{shown} could not be read, so {said}. The error: {code(error)}")
+                  return None
+              return json.loads(r.stdout)
+
           def quote(label):
               return urllib.parse.quote(label, safe="")
 
@@ -654,27 +696,72 @@ jobs:
               closingIssuesReferences(first: 25) { nodes {
                 repository { nameWithOwner } issueType { name } labels(first: 100) { nodes { name } } } } } } }"""
 
-          def from_issues():
-              """The labels the pull request takes from the issues it closes in this repository, or
-              None when they could not be read. An issue carries no 'type:' label, so its type stands
-              for the one of that name."""
-              if not inherited:
-                  return set()
+          def from_issues(number):
+              """The labels a pull request takes from the issues it closes in this repository, or None
+              when they could not be read. An issue carries no 'type:' label, so its type stands for the
+              one of that name."""
               owner, name = repo.split("/", 1)
-              r = subprocess.run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
-                                  "-F", f"number={number}"], capture_output=True, text=True)
-              if r.returncode:
-                  error = " ".join(r.stderr.split())[:300] or f"exit code {r.returncode}"
-                  said = "closes could not be read, so it takes no label from them. The error:"
-                  warn(f"The issues #{number} {said} {error}", f"The issues {pull} {said} {code(error)}")
+              answer = attempt(f"The issues #{number} closes", "it takes no label from them",
+                               "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}")
+              if answer is None:
                   return None
               found = set()
-              for issue in json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]:
+              for issue in answer["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]:
                   if issue["repository"]["nameWithOwner"].lower() == repo.lower():
                       found |= {l["name"] for l in issue["labels"]["nodes"]}
                       if issue.get("issueType"):
                           found.add(f"type: {issue['issueType']['name'].lower()}")
               return set(filter(takes, found))
+
+          alerts = []  # the open and fixed Dependabot alerts, or None when unread, once a pull request needs them
+
+          def updates(number, title):
+              """{package: new version} for what a Dependabot pull request updates, from the metadata
+              Dependabot writes in each commit message, or else from a 'bump X from A to B' title. A
+              version is None where neither gives one."""
+              found = {}
+              pages = attempt(f"The commits of #{number}", "only its title says what it updates",
+                              "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/commits?per_page=100")
+              for commit in (c for page in pages or [] for c in page):
+                  for block in re.split(r"\n(?=- dependency-name:)", commit["commit"]["message"]):
+                      name, version = (re.search(rf"^-? *dependency-{key}: *['\"]?([^'\"\n]+?)['\"]?\s*$", block, re.M) for key in ("name", "version"))
+                      if name:
+                          found[name[1]] = version[1] if version else None
+              bump = re.search(r"\bbump (\S+) from \S+ to (\S+)", title, re.I)
+              if bump and found.get(bump[1]) is None:
+                  found[bump[1]] = bump[2]
+              return found
+
+          def bare(version):
+              return (version or "").strip().lstrip("vV")
+
+          def when(stamp):
+              return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+          def fixes_alert(pr):
+              """Whether a Dependabot pull request fixes a Dependabot alert, or None when the alerts could
+              not be read. While open, it moves a package to the first version an open alert names as
+              fixed. Once merged, an alert for a package it moves was fixed within a day of the merge."""
+              if not alerts:
+                  pages = attempt("The Dependabot alerts", "no Dependabot pull request is labeled as a security fix. Either they are off here, or GitHub did not answer",
+                                  "--paginate", "--slurp", f"repos/{repo}/dependabot/alerts?state=open,fixed&per_page=100")
+                  alerts.append(None if pages is None else [a for page in pages for a in page])
+              if not alerts[0]:
+                  return None if alerts[0] is None else False
+              moved = updates(pr.number, pr.title)
+              for alert in alerts[0]:
+                  package = ((alert.get("dependency") or {}).get("package") or {}).get("name")
+                  if package not in moved:
+                      continue
+                  if pr.merged_at:
+                      if alert["state"] == "fixed" and alert.get("fixed_at"):
+                          if datetime.timedelta(0) <= when(alert["fixed_at"]) - when(pr.merged_at) <= datetime.timedelta(days=1):
+                              return True
+                  elif alert["state"] == "open":
+                      patched = ((alert.get("security_vulnerability") or {}).get("first_patched_version") or {}).get("identifier")
+                      if patched and bare(patched) == bare(moved[package]):
+                          return True
+              return False
 
           type_labels = {}
           for line in os.environ["TYPE_LABELS"].splitlines():
@@ -686,69 +773,161 @@ jobs:
               if "=" in line:
                   kind, label = line.split("=", 1)
                   type_labels[kind.strip()] = label.strip()
+          security_label = type_labels.get("security") or "type: security"
+          # An issue, an alert or a person can add 'type: security' or an inherited label too, so one
+          # goes only with the title that set it. Any other type label goes when the title calls for
+          # another, so a title changed in a run that could not write is still swapped.
+          swapped = {l for l in type_labels.values() if not takes(l) and l != security_label}
 
+          def decide(pr, old_title=""):
+              """What a pull request's labels rest on: the ones it calls for and those that go, the
+              sentence that says why, and the facts behind them. None where its title says nothing."""
+              if pr.head_repo == repo and (pr.head in long_lived or back_merge.fullmatch(pr.head)):
+                  kind = "promotion" if pr.head in long_lived else "back-merge"
+                  candidate = kind == "promotion" and pr.base == os.environ["PRERELEASE_BRANCH"].strip()
+                  label = prerelease_label if candidate else promotion_label
+                  into = f" into {code(pr.base)}" if kind == "promotion" else ""
+                  lead = (f"{link(pr.number)} is a {kind}{into}, from {code(pr.head)}. The pull requests it carries are labeled already, "
+                          f"so it takes " + (f"only {code(label)}, which keeps it out of the release notes." if label else "no label."))
+                  # A promotion moved to another base swaps the one label for the other.
+                  return SimpleNamespace(wanted={label} - {""}, unwanted={prerelease_label, promotion_label} - {label}, lead=lead, facts=[])
+              m = header.match(pr.title)
+              if not m:
+                  return None
+              label, facts = type_labels.get(m[1]), []
+              facts.append(("Type label", code(label) if label else f"none: {code('type-labels')} pairs no label with {code(m[1])}"))
+              issues = set()
+              if inherited and pr.may_close:
+                  issues = from_issues(pr.number)
+              facts.append(("From closing issues", "unknown: they could not be read" if issues is None else names(issues)
+                            if inherited else f"none read: {code('inherited-labels')} is empty"))
+              wanted = ({label} if label else set()) | (issues or set())
+              if pr.author == "dependabot[bot]":
+                  fix = fixes_alert(pr)
+                  wanted |= {security_label} if fix else set()
+                  facts.append(("Security fix", f"{code(security_label)}: it fixes a Dependabot alert" if fix else
+                                "unknown: the Dependabot alerts could not be read" if fix is None else "none: no Dependabot alert found that it fixes"))
+              old = header.match(old_title)
+              unwanted = swapped | ({type_labels.get(old[1])} if old and old[1] != m[1] else set())
+              return SimpleNamespace(wanted=wanted, unwanted=unwanted - wanted, facts=facts,
+                                     lead=f"Labeled {link(pr.number)} by its title, the issues it closes and, for Dependabot, the alerts it fixes.")
+
+          existing = {}  # whether each label the run looked up exists here
+
+          def apply(pr, add, remove):
+              """Removes and adds the labels. Returns each change in words, the labels the pull request
+              ends with, and whether one is missing here."""
+              changes, now, missing = [], set(pr.current), False
+              for label in remove:
+                  # A label already gone, as when two runs race, needs no removing.
+                  gone = gh("-X", "DELETE", f"repos/{repo}/issues/{pr.number}/labels/{quote(label)}", absent=True) is None
+                  changes.append(f"{code(label)} was already gone" if gone else f"Removed {code(label)}")
+                  now.discard(label)
+              for label in add:
+                  # Only a 404 says the label does not exist here. GitHub would create one it lacks.
+                  if label not in existing:
+                      existing[label] = gh(f"repos/{repo}/labels/{quote(label)}", absent=True) is not None
+                      if not existing[label]:
+                          print(f"::warning title=Pull request type::The label '{escaped(label)}' does not exist here, so it was not added.")
+                  if not existing[label]:
+                      changes.append(f"{code(label)} does not exist here, so it was not added")
+                      missing = True
+                      continue
+                  gh("-X", "POST", f"repos/{repo}/issues/{pr.number}/labels", "-f", f"labels[]={label}")
+                  changes.append(f"Added {code(label)}")
+                  now.add(label)
+              return SimpleNamespace(number=pr.number, changes=changes, now=now, missing=missing)
+
+          def sweep():
+              """Labels every open pull request, a fork's included, and each one merged since the latest
+              full release that lacks a label, so the next release's notes sort them all."""
+              if json.loads(gh(f"repos/{repo}")).get("has_pull_requests", True) is False:
+                  print("This repository has pull requests turned off, so there are none to label.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to label.")
+                  return
+
+              def one(found, heading):
+                  pr = SimpleNamespace(number=found["number"], title=found["title"], base=found["base"]["ref"],
+                                       # A merged pull request whose description names no issue skips the query.
+                                       may_close=not found.get("merged_at") or bool(closes.search(found.get("body") or "")),
+                                       head=found["head"]["ref"], head_repo=(found["head"]["repo"] or {}).get("full_name"),
+                                       author=(found.get("user") or {}).get("login"), merged_at=found.get("merged_at"),
+                                       current={l["name"] for l in found["labels"]})
+                  plan = decide(pr)
+                  if plan is None:
+                      rows[heading].append(SimpleNamespace(number=pr.number, changes=["none: its title is not a Conventional Commit"], now=pr.current, missing=False, same=True))
+                  else:
+                      wanted, unwanted = plan.wanted, plan.unwanted
+                      if pr.merged_at:
+                          # A merged pull request only gains what it lacks: one whose type a person
+                          # corrected keeps that type.
+                          wanted = wanted - swapped if swapped & pr.current else wanted
+                          unwanted = set()
+                      row = apply(pr, sorted(wanted - pr.current), sorted(unwanted & pr.current))
+                      row.same = row.now == pr.current
+                      rows[heading].append(row)
+                  done = rows[heading][-1]
+                  logged(f"#{pr.number}{' (merged)' if pr.merged_at else ''}: {'; '.join(done.changes) or 'no change'}. Labels now: {names(done.now)}.")
+
+              for page in json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100")):
+                  for found in page:
+                      one(found, "Open")
+              since, counted_from = "", "none yet, so every merged pull request counts"
+              latest = gh(f"repos/{repo}/releases/latest", absent=True)
+              if latest is not None:
+                  # The release holds no pull request merged after its tag's commit was made. The
+                  # release's own dates can be hours later.
+                  tag = json.loads(latest)["tag_name"]
+                  since = json.loads(gh(f"repos/{repo}/commits/{quote(tag)}"))["commit"]["committer"]["date"]
+                  counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+              page, more = 1, True
+              while more:
+                  batch = json.loads(gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}"))
+                  # Sorted by last update, which is never before the merge, so the rest are older.
+                  recent = [found for found in batch if found["updated_at"] >= since]
+                  for found in recent:
+                      if found.get("merged_at") and found["merged_at"] >= since:
+                          one(found, "Merged since the latest release")
+                  page, more = page + 1, len(recent) == 100
+              checked = [row for found in rows.values() for row in found]
+              changed, missing = sum(not row.same for row in checked), any(row.missing for row in checked)
+              facts = [(heading, f"{len(found)}, {sum(not row.same for row in found)} changed") for heading, found in rows.items()]
+              summary("⚠️" if missing or warnings else "✅" if checked else "➖",
+                      (f"checked {len(checked)} {'pull request' if len(checked) == 1 else 'pull requests'}, {changed} changed" if checked
+                       else "no pull request to label") + (", a label missing here" if missing else ""),
+                      "Labeled each open pull request, and gave each one merged since the latest release the labels it lacked, so the next "
+                      "release's notes sort them all." if checked else "No pull request is open, and none merged since the latest release.",
+                      facts + [("Latest release", counted_from)])
+
+          if os.environ["EVENT"] != "pull_request":
+              sweep()
+              sys.exit(0)
+
+          number = os.environ["NUMBER"]
           current = {l["name"] for l in json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100"))}
-          facts = [("Pull request", pull), ("Title", code(title[:200]))]
-          here = os.environ["HEAD_REPOSITORY"] == repo
-          if here and (head in long_lived or back_merge.fullmatch(head)):
-              kind = "promotion" if head in long_lived else "back-merge"
-              candidate = kind == "promotion" and os.environ["BASE_REF"] == os.environ["PRERELEASE_BRANCH"].strip()
-              label = prerelease_label if candidate else promotion_label
-              wanted = {label} - {""}
-              # A promotion moved to another base swaps the one label for the other.
-              unwanted = {prerelease_label, promotion_label} - wanted
-              into = f" into {code(os.environ['BASE_REF'])}" if kind == "promotion" else ""
-              lead = (f"{pull} is a {kind}{into}, from {code(head)}. The pull requests it carries are labeled already, so it takes "
-                      + (f"only {code(label)}, which keeps it out of the release notes." if label else "no label."))
-          elif not (m := header.match(title)):
+          pr = SimpleNamespace(number=number, title=os.environ["TITLE"], may_close=True, base=os.environ["BASE_REF"], head=os.environ["HEAD_REF"],
+                               head_repo=os.environ["HEAD_REPOSITORY"], author=os.environ["AUTHOR"], merged_at=os.environ["MERGED_AT"], current=current)
+          facts = [("Pull request", link(number)), ("Title", code(pr.title[:200]))]
+          plan = decide(pr, os.environ["OLD_TITLE"])
+          if plan is None:
               print("::notice title=Pull request type::The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.")
-              summary("⚠️", "title not a Conventional Commit", f"The title of {pull} is not a Conventional Commit, so no label was "
+              summary("⚠️", "title not a Conventional Commit", f"The title of {link(number)} is not a Conventional Commit, so no label was "
                       "added or removed. The Conventional commits check says why.", facts + [("Labels now", names(current))])
               sys.exit(0)
-          else:
-              lead = f"Labeled {pull} by its title and the issues it closes."
-              if head in long_lived:
-                  where = code(os.environ["HEAD_REPOSITORY"]) if os.environ["HEAD_REPOSITORY"] else "a deleted fork"
-                  facts.append(("Promotion", f"no: its branch {code(head)} has a long-lived branch's name, but it is in {where}, not this repository"))
-              kind, issues = m[1], from_issues()
-              label = type_labels.get(kind)
-              wanted = ({label} if label else set()) | (issues or set())
-              # Any type label another title sets goes, so a title changed in a run that could not
-              # write is still swapped. An issue or a person can add 'type: security' or an
-              # inherited label too, so one goes only with the title that set it.
-              shared = {l for l in type_labels.values() if takes(l) or l == type_labels.get("security")}
-              old = header.match(os.environ["OLD_TITLE"])
-              unwanted = set(type_labels.values()) - shared | ({type_labels.get(old[1])} if old and old[1] != kind else set())
-              unwanted -= wanted
-              facts += [("Type label", code(label) if label else f"none: {code('type-labels')} pairs no label with {code(kind)}"),
-                        ("From closing issues", "unknown: they could not be read" if issues is None else names(issues)
-                         if inherited else f"none read: {code('inherited-labels')} is empty")]
-
-          add, remove = sorted(wanted - current), sorted(unwanted & current)
+          if pr.head in long_lived and pr.head_repo != repo:
+              where = code(pr.head_repo) if pr.head_repo else "a deleted fork"
+              facts.append(("Promotion", f"no: its branch {code(pr.head)} has a long-lived branch's name, but it is in {where}, not this repository"))
+          facts += plan.facts
+          add, remove = sorted(plan.wanted - current), sorted(plan.unwanted & current)
           if os.environ["READ_ONLY"] == "true" and (add or remove):
-              print(f"::notice title=Pull request type::This run's token is read-only, so it sets no label; it calls for {escaped(', '.join(sorted(wanted)))}.")
-              summary("⚠️", "labels not set", f"{lead} This run treats its token as read-only, since the pull request comes from "
-                      "a fork, so it changed no label. A person who can write sets them.", facts + [("Labels now", names(current))],
+              print(f"::notice title=Pull request type::This run's token is read-only, so the scheduled run sets the labels: {escaped(', '.join(sorted(plan.wanted)))}.")
+              summary("⚠️", "labels left to the scheduled run", f"{plan.lead} This run treats its token as read-only, since the pull request comes "
+                      "from a fork, so it changed no label: the scheduled run makes these changes.", facts + [("Labels now", names(current))],
                       [f"Add {code(l)}" for l in add] + [f"Remove {code(l)}" for l in remove])
               sys.exit(0)
-          changes, missing = [], 0
-          for label in remove:
-              # A label already gone, as when two runs race, needs no removing.
-              gone = gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", absent=True) is None
-              changes.append(f"{code(label)} was already gone" if gone else f"Removed {code(label)}")
-              current.discard(label)
-          for label in add:
-              # Only a 404 says the label does not exist here. GitHub would create one it lacks.
-              if gh(f"repos/{repo}/labels/{quote(label)}", absent=True) is None:
-                  print(f"::warning title=Pull request type::The label '{escaped(label)}' does not exist here, so it was not added.")
-                  changes.append(f"{code(label)} does not exist here, so it was not added")
-                  missing += 1
-                  continue
-              gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
-              changes.append(f"Added {code(label)}")
-              current.add(label)
-          facts.append(("Labels now", names(current)))
-          done = ("a label missing here" if missing else f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}" if changes
-                  else "already right")
-          summary("⚠️" if missing or warnings else "✅", done, lead, facts, changes)
+          row = apply(pr, add, remove)
+          facts.append(("Labels now", names(row.now)))
+          outcome = ("a label missing here" if row.missing else
+                     f"{len(row.changes)} {'change' if len(row.changes) == 1 else 'changes'}" if row.changes else "already right")
+          summary("⚠️" if row.missing or warnings else "✅", outcome, plan.lead, facts, row.changes)
           PY

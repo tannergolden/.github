@@ -2,7 +2,7 @@
 title: '🔖 PULL REQUEST TRIAGE'
 description: 'How the Pull Request Triage workflow labels each pull request by its size and its type: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a size or type label looks wrong, or before you call the workflow or change it.'
 type: reference
-keywords: [size label, type label, counted lines, lockfile, linguist-generated, split, closing issues, promotion]
+keywords: [size label, type label, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -29,8 +29,9 @@ label each pull request:
 
 - **Size label** labels a topic branch's pull request by the lines a person reads, and by how many
   files hold them, as [Sizing A Pull Request][sizing] and the [size labels][labels-size] set.
-- **Type label** gives it the `type:` label its title calls for, and those it takes from the issues
-  it closes, as [Labeling A Pull Request][labels-pull-request] sets.
+- **Type label** gives it the `type:` label its title calls for, those it takes from the issues it
+  closes, and the security label where Dependabot fixes an alert, as [Labeling A Pull
+  Request][labels-pull-request] sets.
 
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, with no inputs. No ruleset
 requires its checks, as [Required
@@ -140,6 +141,15 @@ Request][labels-pull-request] sets, so the release notes sort it into the right 
   request closes in this repository. An entry that ends in a colon, such as `area:`, takes every
   label that starts with it. An issue carries no `type:` label, so its type counts as the one of
   that name. That is how a fix for an issue of type Accessibility gets `type: accessibility`.
+- **Dependabot's alerts.** A pull request from Dependabot takes the label `type-labels` pairs with
+  `security` when it fixes an alert, by one of these rules:
+  - **While open**, it moves a package to the first version an open alert names as fixed, a leading
+    `v` aside.
+  - **Once merged**, an alert for a package it moves was fixed within a day after the merge.
+
+The job reads which packages a pull request moves from the metadata Dependabot writes in each commit
+message. Where that gives no version, it reads one from a `bump <package> from <version> to
+<version>` title.
 
 A title that is no Conventional Commit changes nothing. The job leaves a notice and passes, and
 [Conventional Commits](Pull-Request-Checks.md#conventional-commits) says what is wrong.
@@ -166,6 +176,17 @@ notes leave out:
 One moved to another base swaps the one for the other. A fork's branch with such a name is labeled
 by its title.
 
+### Forks And The Schedule
+
+- **A pull request from a fork** holds a read-only token. The job lists the changes it would make and
+  leaves a notice, and the scheduled run makes them. A pull request from Dependabot is labeled at
+  once.
+- **On the schedule**, it labels every open pull request, a fork's included. It also reads each one
+  merged since the date of the latest full release's commit, or every one before a first release.
+  Those only gain what they lack, so the release notes sort them all, and one whose type a person
+  corrected keeps that type. With pull requests turned off in the repository, the job passes and
+  says so.
+
 ### What The Summary Shows
 
 The run summary's heading counts the changes, or says the labels were right already. ⚠️ marks a
@@ -173,8 +194,13 @@ label the repository lacks, a warning, a title that is no Conventional Commit, o
 request whose labels are not set. ❌ marks a failed call, with its error.
 
 Below it come the title, the type label, the labels from closing issues and the labels the pull
-request ends with, then a list of the changes and of any warnings. When the closing issues cannot be
-read, the job warns, takes no label from them and passes.
+request ends with, then a list of the changes and of any warnings.
+
+When the closing issues, the alerts or Dependabot's commits cannot be read, the job warns, goes by
+what it could read and passes. A repository with Dependabot alerts off is one such case.
+
+A scheduled run's summary counts the open and merged pull requests it checked, and names the release
+it counted from. A row for each gives its changes and the labels it ends with.
 
 ---
 
@@ -199,7 +225,7 @@ Every input is optional, and a caller passes one under `with:`. Both jobs tell a
 | `size-labels`         | string  | `size: extra small, size: small, size: medium, size: large, size: extra large`           | The five size labels from smallest to largest, comma-separated. Each must already exist in the repository. Any other count, empty included, fails the job.                                                                                                                          |
 | `lockfiles`           | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated file names left out of the count wherever they sit. Empty for none.                                                                                                                                                                                               |
 | `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized and take only their own label. Empty for none.                                                                                                                                                     |
-| `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title.                                                                                                                                                 |
+| `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title. A Dependabot fix of an alert takes the label security pairs with, or type: security if security is left out.                                    |
 | `inherited-labels`    | string  | `type: accessibility, area:`                                                             | Comma-separated labels a pull request takes from the issues it closes. One that ends in a colon, such as 'area:', takes every label that starts with it. An issue's type counts as the label of its name, so one of type Accessibility gives 'type: accessibility'. Empty for none. |
 | `prerelease-branch`   | string  | `Preview`                                                                                | The branch release candidates are tagged on. Empty for none.                                                                                                                                                                                                                        |
 | `prerelease-label`    | string  | `type: pre-release`                                                                      | The one label a promotion into prerelease-branch takes, which the release notes leave out. Empty for none.                                                                                                                                                                          |
@@ -222,17 +248,16 @@ Each job asks only for what the table below shows. The calling job grants what t
 job's token to its fetches on the schedule, which a private repository needs.
 
 A run that a pull request from a fork starts holds a read-only token, as [Pull Requests From
-Forks][forks] sets out, so the scheduled run sets its size label. Its type label waits for a person
-who can write. A run that Dependabot starts holds what the calling job grants, as GitHub's page
-_Troubleshooting Dependabot on GitHub Actions_ explains, so both jobs label its pull request at
-once.
+Forks][forks] sets out, so the scheduled run sets its labels. A run that Dependabot starts holds
+what the calling job grants, as GitHub's page _Troubleshooting Dependabot on GitHub Actions_
+explains, so both jobs label its pull request at once.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: jobs -->
 
-| Job        | ID        | Asks for                                                                                                                                                           |
-| :--------- | :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Size label | `pr-size` | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                               |
-| Type label | `pr-type` | `issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues |
+| Job        | ID        | Asks for                                                                                                                                                                                                                                                                                                               |
+| :--------- | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Size label | `pr-size` | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                   |
+| Type label | `pr-type` | `contents: read`: find the latest release's date<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
 
 <!-- end of generated block -->
 
@@ -253,9 +278,10 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes for generated files
+      contents: read # read .gitattributes for generated files; find the latest release's date
       issues: read # read the labels and types of the issues a pull request closes
       pull-requests: write # add and remove the size label; add and remove the type label and those from the issues
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
 ```
 
@@ -274,8 +300,10 @@ jobs:
 | `The head of #<n> could not be fetched, so the checkout's .gitattributes says which of its files are generated.` | A scheduled run could fetch neither the pull request's merge nor its head, so the default branch's attributes stood in              | Check the row's count. The pull request's next event sizes it from its own checkout                                                                                 |
 | `This run's token is read-only, so the scheduled run sets the label; it is <label>.`                             | The pull request comes from a fork, so the run changed no label and passed                                                          | Wait for the next scheduled run, which makes the change                                                                                                             |
 | `The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.`           | The title does not take the Conventional Commits form, so Type label changed nothing and passed                                     | Correct the title, and its `edited` event sets the labels                                                                                                           |
-| `This run's token is read-only, so it sets no label; it calls for <labels>.`                                     | The pull request comes from a fork, so Type label changed nothing and passed                                                        | Set the labels the summary lists by hand                                                                                                                            |
+| `This run's token is read-only, so the scheduled run sets the labels: <labels>.`                                 | The pull request comes from a fork, so Type label changed nothing and passed                                                        | Wait for the next scheduled run, which makes the changes                                                                                                            |
 | `The issues #<n> closes could not be read, so it takes no label from them. …`                                    | The query for the issues the pull request closes failed                                                                             | Run the job again                                                                                                                                                   |
+| `The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. …`         | Dependabot alerts are off, or GitHub did not answer                                                                                 | Turn the alerts on in the repository's settings, or run the job again                                                                                               |
+| `The commits of #<n> could not be read, so only its title says what it updates. …`                               | GitHub answered the read of a Dependabot pull request's commits with an error                                                       | Run the job again                                                                                                                                                   |
 | `The type-labels line '<line>' holds a comma, but each line is one pair. Write one pair a line.`                 | A `type-labels` line holds a comma: most likely two pairs, read as one                                                              | Write one pair a line                                                                                                                                               |
 | `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
 | `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
