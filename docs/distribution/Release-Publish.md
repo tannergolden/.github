@@ -2,7 +2,7 @@
 title: '📮 RELEASE PUBLISH'
 description: 'How the Release Publish workflow waits for the checks after a merge, signs the tag of a drafted release and publishes it: the key it signs with and who it signs as, the checks it makes first, how a run started again carries on, and what each failure means. Read it when a release stays a draft, or before you call the workflow.'
 type: reference
-keywords: [publish release, build job, deploy job, major version, approval, signed tag, verified tag, SSH signing key, release environment, draft release, latest release]
+keywords: [publish release, build job, deploy job, major version, approval, signed tag, verified tag, SSH signing key, release-signing environment, draft release, latest release]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -84,8 +84,8 @@ repository without a key can still have its releases published by this job.
 
 GitHub does not sign a tag a workflow makes, so the job signs with an SSH key of its own:
 
-- **It comes from the repository's `release` environment,** as the secret `RELEASE_SIGNING_KEY`. Let
-  only the pre-release and release branches use that environment.
+- **It comes from the repository's `release-signing` environment,** as the secret `RELEASE_SIGNING_KEY`. Let
+  only the pre-release and release branches use that environment, and deploy to one of another name, so no deploy can read the key.
 - **It is a key for releases alone,** added to the account as a signing key and not as one to log in
   with. Someone who got hold of it could sign as that account, but not push.
 - **It has no passphrase,** since nobody is there to type one.
@@ -228,7 +228,7 @@ jobs:
 | `❌ Release checks: did not pass`                                                | A workflow the merge started failed or was cancelled. The summary links it          | Run that workflow again if the cause has passed, then this job. Otherwise fix it, and promote the fix |
 | `❌ Release checks: did not finish within <n> minutes`                           | A workflow still runs, or waits for an approval                                     | Let it finish, then run this job again. Raise `wait-minutes` where it always takes longer             |
 | `❌ Major approval: nobody approved it`                                          | The version is a major, and the `major-release` environment has no reviewers        | Add yourself to it as a required reviewer, or sign and push the tag yourself, then run the job again  |
-| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release` environment has no key, or the caller does not pass it                | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again     |
+| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release-signing` environment has no key, or the caller does not pass it        | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again     |
 | `RELEASE_SIGNING_KEY is no private SSH key, or it has a passphrase.`             | The secret holds the public half, was cut short, or needs a passphrase              | Save the whole private half of a key without one, then run the job again                              |
 | `RELEASE_SIGNING_KEY is not one of the signing keys of <account>, …`             | The key's public half is not on that account, or is there only to log in with       | Add it to the account as a signing key, then run the job again                                        |
 | `The labels count to <version> now, and the draft is <tag>. …`                   | A `semver:` label changed after the draft was opened                                | Run every job of the run again, delete the draft of the earlier number                                |

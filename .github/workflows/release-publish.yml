@@ -3,7 +3,7 @@ name: Release Publish
 # Waits for the workflows the merge started and, for a major version, for its approval. Then it signs the tag of the draft Release Draft opened, and
 # publishes it once GitHub verifies the tag.
 # The caller runs it after its own build, so a build that fails leaves no tag and uses up no
-# version. The key that signs comes from the repository's release environment, which only the
+# version. The key that signs comes from the repository's release-signing environment, which only the
 # pre-release and release branches may use.
 # The rules are in release-checks.py and release-publish.py in .github/scripts.
 # docs/distribution/Release-Publish.md sets out how it works.
@@ -52,7 +52,7 @@ on:
       RELEASE_SIGNING_KEY:
         description: >-
           The private SSH key that signs the tag. Pass it by name: GitHub then takes it from the
-          release environment. Without one, the job stops until a person has signed the tag.
+          release-signing environment. Without one, the job stops until a person has signed the tag.
         required: false
     outputs:
       release-url:
@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
-      name: release
+      name: release-signing
       # The job only takes the key from it, so GitHub lists no deployment.
       deployment: false
     permissions:

@@ -226,7 +226,7 @@ class Job(Repository, unittest.TestCase):
                 (checks, status),
             )
         self.assertEqual(self.job["needs"], ["checks", "approval"])
-        self.assertEqual(self.job["environment"], {"name": "release", "deployment": False})
+        self.assertEqual(self.job["environment"], {"name": "release-signing", "deployment": False})
 
     def test_a_failed_setup_step_gives_the_job_its_heading(self):
         script, _ = step(WORKFLOW, "publish", "Summarize a failed setup step")
@@ -283,7 +283,7 @@ class Approval(unittest.TestCase):
         self.assertIn("### ✅ Major approval: signed\n", result.summary)
 
     def test_without_either_nothing_is_tagged(self):
-        other = [self.answer("approved", "release"), self.answer("rejected")]
+        other = [self.answer("approved", "release-signing"), self.answer("rejected")]
         for given in ({}, {"approvals": other}, {"verified": False}):
             with self.subTest(given):
                 result = self.run_job(**given)

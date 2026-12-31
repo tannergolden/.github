@@ -98,7 +98,7 @@ SET_UP_MARKER = "Release tags"
 
 # Where each repository keeps the release key: a secret of an environment that only runs on these
 # branches may use. This repository's repository-settings environment holds the one the run copies.
-RELEASE_ENVIRONMENT = "release"
+RELEASE_ENVIRONMENT = "release-signing"
 RELEASE_BRANCHES = ("Preview", "Release")
 RELEASE_SECRET = "RELEASE_SIGNING_KEY"
 # Runs that use this one wait until the owner approves them, which a release does before the first
