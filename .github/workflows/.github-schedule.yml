@@ -35,6 +35,7 @@ jobs:
   issue-status:
     name: issue-status
     permissions:
+      contents: read # read the commit that closed an issue
       issues: write # set each issue's status label
       pull-requests: read # read the issues a pull request closes
     uses: ./.github/workflows/issue-status.yml
