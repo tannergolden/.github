@@ -35,6 +35,8 @@ def runs(condition, github, inputs=None, status="success", steps=None):
         text = f"success() && ({text})"
     # An input's name may hold a hyphen, which Python would read as a minus.
     text = re.sub(r"\binputs\.([a-z]+-[a-z-]*)", r"getattr(inputs, '\1')", text)
+    # A changed base names the one before it `from`, a word Python keeps for itself.
+    text = re.sub(r"([\w.]+)\.from\b", r"getattr(\1, 'from')", text)
     swaps = {"&&": " and ", "||": " or ", "!": " not "}
     python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
     names = {

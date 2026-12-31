@@ -2,7 +2,7 @@
 title: '🔖 PULL REQUEST TRIAGE'
 description: 'How the Pull Request Triage workflow labels each pull request by its size, its type and how far it moves the version: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a label looks wrong, or before you call the workflow or change it.'
 type: reference
-keywords: [size label, type label, semver label, breaking change, next version, release candidate, start-from, versioning.yml, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
+keywords: [size label, type label, semver label, breaking change, next version, version note, release candidate, start-from, versioning.yml, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -35,7 +35,7 @@ label each pull request:
 - **Semver label** says how far it moves the version, by what its changed files ship, as [Semantic
   Versioning][labels-version] sets.
 - **Next version** counts the version a promotion or a hotfix leads to from those labels, so nobody
-  chooses one.
+  chooses one, and keeps a note of it there.
 
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, with no inputs. No ruleset
 requires its checks, as [Required
@@ -319,8 +319,8 @@ not be read.
 ## 🔢 Next Version
 
 The job runs on a pull request that leads to a release: a promotion into `prerelease-branch` or
-`release-branch`, and a hotfix. On any other it is skipped, a fork's included. It changes nothing,
-and its run summary gives the version.
+`release-branch`, and a hotfix. On any other it is skipped, a fork's included. Its run summary
+and a note on the pull request give the version.
 
 ### How It Counts
 
@@ -348,10 +348,20 @@ nothing.
 
 ### Labels It Checks Again
 
-The job works each label out once more, by the settings in force when that change merged. The summary
-names each one the files disagree with, and it can still be changed before the promotion merges. The
+The job works each label out once more, by the settings in force when that change merged. The note names
+each one the files disagree with, and it can still be changed before the promotion merges. The
 label counts until then. One an administrator set is left alone. A change with no label, or a commit
 no pull request merged, counts by its files.
+
+### The Note
+
+The job keeps one comment on the pull request, and edits it in place. The comment gives the version,
+which way to merge, any label to check, and each change with what it counts as. Where the pull
+request has to wait, as for a hotfix not merged back, it says what to do.
+
+The count can change after the last push, so other runs bring every open note up to date: one when a
+`semver:` label changes on a merged pull request, and the scheduled one. Where a pull request's base
+moves to another branch, its note says it leads to no release.
 
 ### Tags Of Another Style
 
@@ -423,7 +433,7 @@ explains, so every job labels its pull request at once.
 | Size label   | `pr-size`    | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                   |
 | Type label   | `pr-type`    | `contents: read`: find the latest release's date<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
 | Semver label | `pr-semver`  | `contents: read`: read the files each pull request changes, the versioning settings and the last release<br />`pull-requests: write`: read who set each semver label, and add and remove them                                                                                                                          |
-| Next version | `pr-version` | `contents: read`: read the version tags, the releases and the commits the pull request holds<br />`pull-requests: read`: read the merged pull requests, their labels and who set them                                                                                                                                  |
+| Next version | `pr-version` | `contents: read`: read the version tags, the releases and the commits the pull request holds<br />`pull-requests: write`: read the merged pull requests and their labels, and keep the version note                                                                                                                    |
 
 <!-- end of generated block -->
 
@@ -449,7 +459,7 @@ jobs:
     permissions:
       contents: read # read .gitattributes for generated files; find the latest release's date; read the files each pull request changes, the versioning settings and the last release; read the version tags, the releases and the commits the pull request holds
       issues: read # read the labels and types of the issues a pull request closes
-      pull-requests: write # add and remove the size label; add and remove the type label and those from the issues; read who set each semver label, and add and remove them
+      pull-requests: write # add and remove the size label; add and remove the type label and those from the issues; read who set each semver label, and add and remove them; read the merged pull requests and their labels, and keep the version note
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
 ```
@@ -494,6 +504,7 @@ In 🔀 Pull Request, add `if: ${{ !contains(github.event.action, 'label') || st
 | `The last release is <tag>, which is no version such as v1.4.0, …`                                               | The tags have another style, and the settings do not say where to count from                                                                | Set `start-from`, as [Tags Of Another Style](#tags-of-another-style) shows                                                                                          |
 | `The count leads to <version>, but a tag of that name is already there, …`                                       | A version tag sits on a commit `release-branch` does not hold                                                                               | Merge that commit into the branch, or remove the tag                                                                                                                |
 | `There is no branch <branch> here, and a release is made on it.`                                                 | The repository lacks `release-branch`                                                                                                       | Create the branch, or name the right one in the input                                                                                                               |
+| `#<number>: the note could not be written: <error>`                                                              | GitHub refused the comment, as on a locked conversation, so the version stands in the run summary alone                                     | Unlock the conversation, or follow the error, then re-run the job                                                                                                   |
 | `<n> of the changes may have the wrong label. The summary says why.`                                             | The files of those changes call for another label, so the check passed with a warning                                                       | Correct each label that is wrong before the promotion merges                                                                                                        |
 | `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                                       | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
 | `<step> failed, so no label was worked out; the step's log says why.`                                            | A checkout, or finding the commit this workflow runs from, failed before Semver label could start                                           | Read that step's log for the cause                                                                                                                                  |
