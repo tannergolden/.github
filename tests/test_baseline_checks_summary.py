@@ -1083,6 +1083,7 @@ class WorkflowLint(unittest.TestCase):
             "vulnerability-alerts": 'unknown permission scope "vulnerability-alerts"',
             "cache-mode of a workflow": key.format("cache-mode", "workflow"),
             "cache-mode of a job": key.format("cache-mode", "job"),
+            "the queue of a concurrency group": key.format("queue", "concurrency"),
             "the repository's own action": action.format("$/.github/actions/setup"),
             "the repository's own workflow": called.format("$/.github/workflows/build.yml"),
         }
@@ -1095,6 +1096,7 @@ class WorkflowLint(unittest.TestCase):
         refused = {
             "a misspelled key": key.format("cache-mod", "job"),
             "the key of a step": key.format("cache-mode", "step"),
+            "the queue of a job": key.format("queue", "job"),
             "another repository's action without a ref": action.format("actions/checkout"),
             "another repository's workflow without a ref": called.format("o/r/.github/w.yml"),
         }
