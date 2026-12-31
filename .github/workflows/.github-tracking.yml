@@ -1,7 +1,8 @@
 name: 🔔 Tracking
 
 # Keeps each issue's status label true as its work moves: when a pull request that closes it opens,
-# turns draft or ready, or closes, and when the issue itself closes or reopens.
+# turns draft or ready, or closes, and when the issue itself closes or reopens. Closing the issue
+# of a release puts it off, and reopening it undoes that.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
 # so a change is checked by the versions it changes.
 
@@ -29,3 +30,12 @@ jobs:
       issues: write # set each issue's status label
       pull-requests: read # read the issues a pull request closes
     uses: ./.github/workflows/issue-status.yml
+
+  release-suggestion:
+    name: release-suggestion
+    if: github.event_name == 'issues'
+    permissions:
+      contents: write # read the branches and the tags, and note a skipped candidate in its release
+      issues: write # open, update and close the release's issue
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-suggestion.yml

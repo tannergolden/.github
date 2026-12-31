@@ -44,6 +44,9 @@ FIRST = (0, 0, 0)
 # The comment this job keeps on each promotion and hotfix, as the account of GITHUB_TOKEN.
 MARKER = "<!-- next-version -->"
 BOT = "github-actions[bot]"
+# The step the release's issue names, which release-suggestion.py writes there. It ends in "closed"
+# once a person closed the issue and the job has seen to it.
+STEP = re.compile(r"<!-- release-suggestion: ([a-z-]+) (\S+)( closed)? -->")
 
 
 class Refused(Exception):
@@ -353,11 +356,36 @@ class Counted(NamedTuple):
         return [change for change in self.changes if change.note]
 
 
+def suggested(repo, state):
+    """The issues Release Suggestion opened, the latest first, each with the step it names."""
+    query = urllib.parse.urlencode({"state": state, "creator": BOT, "per_page": 100})
+    found = json.loads(gh(f"repos/{repo}/issues?{query}"))
+    named_in = [(issue, STEP.match(issue.get("body") or "")) for issue in found]
+    return [(issue, step) for issue, step in named_in if step and "pull_request" not in issue]
+
+
+def not_skipped(repo, tag):
+    """Raises Refused where a person skipped the full release of this candidate."""
+    if json.loads(gh(f"repos/{repo}")).get("has_issues", True) is False:
+        return
+    for issue, step in suggested(repo, "closed"):
+        if step.groups() == ("release", tag, " closed"):
+            raise Refused(
+                "The full release of {} was skipped, by closing its issue. Reopen "
+                f"#{issue['number']} to release it, or promote a later candidate.",
+                tag,
+            )
+
+
 def counted(repo, pull, branches):
     """What the pull request leads to. What stops the count, such as settings nobody can read, ends
     the job."""
     try:
-        return Counted(*lead_to(repo, pull, branches, semver.read_settings(pull.commit)))
+        found = Counted(*lead_to(repo, pull, branches, semver.read_settings(pull.commit)))
+        if found.tag and pull.base == branches[1] and pull.head in branches[2]:
+            for name in git("tag", "--points-at", pull.commit).decode().split():
+                not_skipped(repo, name)
+        return found
     except Refused as refused:
         return Counted(refused=refused)
     except semver.Unreadable as e:

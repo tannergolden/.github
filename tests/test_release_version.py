@@ -96,6 +96,8 @@ class Count(unittest.TestCase):
 class Job(Repository, unittest.TestCase):
     """The job, over a made-up repository with the four branches."""
 
+    closed, tracked = [], True
+
     @classmethod
     def setUpClass(cls):
         cls.job = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["pr-version"]
@@ -126,7 +128,8 @@ class Job(Repository, unittest.TestCase):
             },
             [
                 *routes,
-                route(r"repo$", {"has_pull_requests": True}),
+                route(r"repo$", {"has_pull_requests": True, "has_issues": self.tracked}),
+                route(r"/issues\?state=closed&", self.closed),
                 *(
                     route(
                         rf"/pulls\?state=open&base={base}&",
@@ -177,6 +180,28 @@ class Job(Repository, unittest.TestCase):
     def test_these_tests_set_what_the_step_reads(self):
         read_here = set(re.findall(r'env\["(\w+)"\]', SCRIPT.read_text(encoding="utf-8")))
         self.assertEqual(set(self.step_env) - {"GH_TOKEN"}, read_here)
+
+    def test_a_candidate_whose_issue_was_closed_is_not_released(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.1-rc.1")
+        mark = "<!-- release-suggestion: release v0.0.1-rc.1{} -->\n\nText"
+        self.closed = [{"number": 40, "body": mark.format("")}, {"number": 39, "body": None}]
+        self.leads_to("v0.0.1", "Preview", "Release")
+        self.closed[0]["body"] = mark.format(" closed")
+        self.clock, self.tracked = self.clock + 1, False
+        self.leads_to("v0.0.1", "Preview", "Release")
+        self.clock, self.tracked = self.clock + 1, True
+        result = self.run_job("Preview", "Release")
+        self.clone.rename(self.clone.with_name(f"clone-{self.clock}"))
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("The full release of `v0.0.1-rc.1` was skipped", result.summary)
+        self.assertIn("Reopen #40 to release it, or promote a later candidate.", result.summary)
+        # A later candidate has an issue of its own.
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.2-rc.1")
+        self.leads_to("v0.0.2", "Preview", "Release")
 
     def test_a_repository_from_its_first_candidate_to_a_hotfix(self):
         self.topic("minor", "feat(x): ✨ a")

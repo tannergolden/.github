@@ -342,7 +342,8 @@ nothing.
 
 - **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its number
   never goes below an earlier candidate's. Where the number stays the same, the next `-rc.N` follows.
-- **A promotion into `release-branch`** leads to the version of the published candidate it holds.
+- **A promotion into `release-branch`** leads to the version of the published candidate it holds. The
+  check fails where a person [skipped](Release-Suggestion.md#skipping-a-candidate) that one.
 - **A hotfix** leads to the next patch no tag has taken, a candidate's included. Where the release
   branch holds a promotion whose release failed, the hotfix counts from that one's version, and
   releases both. One that ships nothing itself then goes out under that version.
@@ -435,7 +436,7 @@ explains, so every job labels its pull request at once.
 | Size label   | `pr-size`    | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                                   |
 | Type label   | `pr-type`    | `contents: read`: find the first commit the latest release lacks<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
 | Semver label | `pr-semver`  | `contents: read`: read the files each pull request changes, the versioning settings and the last release<br />`pull-requests: write`: read who set each semver label, and add and remove them                                                                                                                                          |
-| Next version | `pr-version` | `contents: read`: read the version tags, the releases and the commits the pull request holds<br />`pull-requests: write`: read the merged pull requests and their labels, and keep the version note                                                                                                                                    |
+| Next version | `pr-version` | `contents: read`: read the version tags, the releases and the commits the pull request holds<br />`issues: read`: read whether a person skipped the candidate's full release<br />`pull-requests: write`: read the merged pull requests and their labels, and keep the version note                                                    |
 
 <!-- end of generated block -->
 
@@ -460,7 +461,7 @@ jobs:
     name: pull-request-triage
     permissions:
       contents: read # read .gitattributes for generated files; find the first commit the latest release lacks; read the files each pull request changes, the versioning settings and the last release; read the version tags, the releases and the commits the pull request holds
-      issues: read # read the labels and types of the issues a pull request closes
+      issues: read # read the labels and types of the issues a pull request closes; read whether a person skipped the candidate's full release
       pull-requests: write # add and remove the size label; add and remove the type label and those from the issues; read who set each semver label, and add and remove them; read the merged pull requests and their labels, and keep the version note
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
@@ -500,6 +501,7 @@ In 🔀 Pull Request, add `if: ${{ !contains(github.event.action, 'label') || st
 | `The checkout is not the merge of this pull request's latest commit.`                                            | GitHub had not merged the last push into the base again when the run started                                                                | Push again, or close and reopen the pull request                                                                                                                    |
 | `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed         | Run the job again. The summary lists what the run did before the call failed                                                                                        |
 | `It lacks a hotfix <branch> holds: <title>. …`                                                                   | A hotfix has not been merged back, so the next release would lose it                                                                        | Merge the release branch back into the development branch with a merge commit, then promote that                                                                    |
+| `The full release of <tag> was skipped, by closing its issue. …`                                                 | An administrator closed the issue that offered the candidate's promotion                                                                    | Reopen the issue to release it, or promote a later candidate                                                                                                        |
 | `The latest commit of <branch> is no release candidate, …` or `<tag> is not published yet. …`                    | A promotion into `release-branch` holds no published candidate, so nobody has tried what it would release                                   | Wait until the candidate is published                                                                                                                               |
 | `A hotfix is a patch, and this one is labeled semver: <label>. …`                                                | The hotfix adds or breaks something                                                                                                         | Make the change on the development branch, and release it with the next promotion                                                                                   |
 | `Nothing is released yet, so <branch> holds nothing to fix.`                                                     | A topic pull request goes into `release-branch` before a first release                                                                      | Change its base to the development branch                                                                                                                           |

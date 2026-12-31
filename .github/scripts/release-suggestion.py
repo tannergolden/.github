@@ -6,7 +6,9 @@ worked out again on each run, from the branches and the tags, and the issue foll
 offered before the first promotion into the pre-release branch is opened, since the owner decides
 what a first release holds.
 
-A person who closes the issue puts its step off, and it is not offered again as it was."""
+An administrator who closes the issue puts its step off, and it is not offered again as it was. On a
+candidate, that skips its full release: the check on its promotion fails until the issue is open
+again or a later candidate takes its place. Anyone else's close is undone."""
 
 import importlib.util
 import json
@@ -27,9 +29,10 @@ semver = version.semver
 semver.JOB = "Release suggestion"
 code, gh, git, named = semver.code, semver.gh, semver.git, version.named
 
-# The step an issue names, so a later run knows its own issue and what a person closed.
-MARKER = re.compile(r"<!-- release-suggestion: ([a-z-]+) (\S+) -->")
+# What this job adds to a candidate's notes, so it can take it out again.
+NOTE = re.compile(r"<!-- release-suggestion -->.*?<!-- /release-suggestion -->\n*", re.S)
 ENOUGH = 5  # changes that ship and wait, for an ordinary release to be offered
+BACK = "five more changes that ship wait, or a security fix"
 LONG = 4 * 7 * 24 * 60 * 60  # how long one may wait before fewer are enough
 RUN = 2 * 60 * 60  # how long a release run may take before it counts as failed
 PAGE = "https://github.com/tannergolden/.github/blob/HEAD/docs/distribution/Release-Suggestion.md"
@@ -45,6 +48,7 @@ class Step(NamedTuple):
     why: str = ""  # what offers a promotion at once, whatever the count
     soon: bool = False  # whether a security fix waits
     beyond: str = ""  # the candidate that promoting what waits would lead to
+    since: float = 0  # when what it holds was promoted
 
     @property
     def release(self):
@@ -60,6 +64,7 @@ class Standing(NamedTuple):
     steps: list = []
     running: bool = False
     behind: bool = False  # whether the development branch lacks a hotfix
+    coming: str = ""  # the candidate a run is about to publish
 
 
 class Issue(NamedTuple):
@@ -69,6 +74,7 @@ class Issue(NamedTuple):
     title: str
     body: str
     closed: float
+    seen: bool  # whether the job has seen to a person's closing it
 
 
 def ships(changes):
@@ -120,10 +126,11 @@ def stand(repo, branches, development, ended, now):
             why = f"{code(waiting)} lacks the hotfix in {code(last)}, so it cannot be released"
         else:
             beyond = named(*tag) if tag else ""
-            steps.append(Step("release", waiting, tried, later, beyond=beyond))
+            since = merged_at(tips[prerelease])
+            steps.append(Step("release", waiting, tried, later, beyond=beyond, since=since))
     elif ships(tried):
         if running(prerelease):
-            return Standing(last, running=True)
+            return Standing(last, running=True, coming=named(*tag))
         why = f"The last promotion into {code(prerelease)} published no candidate"
         if not ahead:
             return Standing(last, [Step("failed-candidate", named(*tag), tried)])
@@ -297,7 +304,7 @@ class Writer(NamedTuple):
         title = f"Release {code(step.release)}: {self.waiting(step)} waits in {dev}"
         if step.later:
             title = f"Release {code(step.release)}: {count_of(step.later)} {wait} in {dev}"
-        off = "It comes back once five more changes that ship wait, or a security fix."
+        off = f"It comes back once {BACK}."
         return title, " ".join(what), steps, step.later, off
 
     def release(self, step, number):
@@ -320,7 +327,8 @@ class Writer(NamedTuple):
                 f"candidate takes the place of {code(step.tag)}, which is then never released."
             )
         title = f"Release {code(step.release)}: {code(step.tag)} waits in {pre}"
-        off = f"{code(step.tag)} is then not offered again, and its changes wait for the next one."
+        off = f"That skips the full release: {code(step.tag)} stays a pre-release, and its changes "
+        off += "go into the next one."
         return title, what, steps, step.changes, off
 
     def back_merge(self, step, number):
@@ -396,6 +404,7 @@ class Writer(NamedTuple):
             if step.kind != "back-merge"
             else f"This issue moves on or closes by itself once {code(self.development)} holds it.",
             "💬 Anything Else?": f"- **To set this aside, close the issue.** {off}\n"
+            "- **Only an administrator's close counts.** Reopening the issue undoes it.\n"
             f"- **How it works:** [Release Suggestion]({PAGE}) says when a release is offered, and "
             "what each step does.",
         }
@@ -419,13 +428,11 @@ def seconds(date):
 
 def issues(repo, state):
     """The issues this job opened, the latest first."""
-    query = {"state": state, "creator": version.BOT, "per_page": 100}
-    found = json.loads(gh(f"repos/{repo}/issues?{urllib.parse.urlencode(query)}"))
-    marked = [(each, MARKER.match(each.get("body") or "")) for each in found]
     return [
-        Issue(i["number"], m[1], m[2], i["title"], i["body"], seconds(i.get("closed_at")))
-        for i, m in marked
-        if m and "pull_request" not in i
+        Issue(
+            i["number"], *m.groups()[:2], i["title"], i["body"], seconds(i["closed_at"]), bool(m[3])
+        )
+        for i, m in version.suggested(repo, state)
     ]
 
 
@@ -436,9 +443,121 @@ def say(repo, number, text):
 def close(repo, issue, why, reason="completed"):
     """Closes the issue with a word on why. Its marker then says a run closed it, not a person."""
     say(repo, issue.number, why)
-    body = MARKER.sub(f"<!-- release-suggestion: done {issue.tag} -->", issue.body, count=1)
+    body = version.STEP.sub(f"<!-- release-suggestion: done {issue.tag} -->", issue.body, count=1)
     done = ("-f", "state=closed", "-f", f"state_reason={reason}", "-f", f"body={body}")
     gh("-X", "PATCH", f"repos/{repo}/issues/{issue.number}", *done)
+
+
+def annotate(repo, tag, text=""):
+    """Puts a word at the top of a candidate's notes, or takes it out again. The issue is what
+    counts, so a release GitHub will not let a workflow edit is only reported."""
+    release = json.loads(gh(f"repos/{repo}/releases/tags/{tag}", absent=True) or "null")
+    if release is None:
+        return
+    body = NOTE.sub("", release["body"] or "")
+    if text:
+        note = f"> [!NOTE]\n> {text}"
+        body = f"<!-- release-suggestion -->\n\n{note}\n\n<!-- /release-suggestion -->\n\n{body}"
+    if body == release["body"]:
+        return
+    edit = ["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{release['id']}", "-f"]
+    r = subprocess.run([*edit, f"body={body}"], capture_output=True, text=True)
+    if r.returncode:
+        said = semver.escaped(f"The notes of {tag} could not be changed: {r.stderr.strip()}")
+        print(f"::warning title={semver.JOB}::{said}")
+
+
+CLOSER = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent {
+      closer { __typename ... on PullRequest { number } } } } } } } }"""
+
+
+def why_not(repo, number, who):
+    """Why a close does not count, in words, or None where an administrator closed the issue by
+    hand."""
+    owner, name = repo.split("/")
+    asked = ("-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}")
+    answer = json.loads(gh("graphql", "-f", f"query={CLOSER}", *asked))
+    events = answer["data"]["repository"]["issue"]["timelineItems"]["nodes"]
+    closer = events[-1]["closer"] if events else None
+    if closer:
+        by = f"#{closer['number']}" if closer.get("number") else "A commit"
+        return f"{by} closed this as it merged, and only a person can put a release off."
+    role = (
+        None
+        if not who or who.endswith("[bot]")
+        else gh(f"repos/{repo}/collaborators/{who}/permission", absent=True)
+    )
+    if role is None or json.loads(role)["permission"] != "admin":
+        return f"{code(who)} closed this, and only an administrator can put a release off."
+    return None
+
+
+def settle(repo, writer, issue, standing):
+    """Sees to an issue a person closed: opens it again where the close does not count, and
+    otherwise records what it means. Returns the issue as it is then, and what was done."""
+    one = f"repos/{repo}/issues/{issue.number}"
+    who = (json.loads(gh(one)).get("closed_by") or {}).get("login") or ""
+    no = why_not(repo, issue.number, who)
+    if no:
+        gh("-X", "PATCH", one, "-f", "state=open")
+        if gh(f"repos/{repo}/labels/{urllib.parse.quote('status: ready')}", absent=True):
+            gh("-X", "POST", f"{one}/labels", "-f", "labels[]=status: ready")
+        say(repo, issue.number, f"{no} So this issue is open again.")
+        return issue._replace(closed=0), "opened again"
+    kind, tag = issue.kind, issue.tag
+    if kind == "promote":
+        # Closed once its promotion had merged, it speaks of the candidate that came of it.
+        out = next((step for step in standing.steps if step.kind == "release"), None)
+        coming = standing.coming or (out.tag if out and issue.closed > out.since else "")
+        kind, tag = ("release", coming) if coming else (kind, tag)
+    full = code(tag.split("-")[0])
+    said = f"{code(who)} set this step aside, so it is not offered again as it was."
+    if kind == "promote":
+        said = f"{code(who)} put this release off. It comes back once {BACK}."
+    if kind == "release":
+        stays = f"{code(tag)} stays a pre-release, and is never released as {full}"
+        said = (
+            f"{code(who)} skipped this release. {stays}. Its changes go into the next candidate, "
+            "which gets an issue of its own. Reopen this one to undo it."
+        )
+        when = datetime.fromtimestamp(issue.closed, timezone.utc).strftime("%-d %B %Y")
+        at = f"[#{issue.number}]({writer.page('issues', str(issue.number))})"
+        annotate(repo, tag, f"Skipped by {code(who)} on {when}: {stays}. See {at}.")
+    body = version.STEP.sub(
+        f"<!-- release-suggestion: {kind} {tag} closed -->", issue.body, count=1
+    )
+    done = ("-f", "state=closed", "-f", "state_reason=not_planned", "-f", f"body={body}")
+    gh("-X", "PATCH", one, *done)
+    say(repo, issue.number, said)
+    return issue._replace(kind=kind, tag=tag, body=body, seen=True), "set aside"
+
+
+def settled(repo, writer, standing, facts):
+    """The open issues and the closed ones, once each one a person closed is seen to."""
+    opened, closed = issues(repo, "open"), []
+    for issue in issues(repo, "closed"):
+        if issue.kind != "done" and not issue.seen:
+            issue, done = settle(repo, writer, issue, standing)
+            facts.append(("Closed by hand", f"#{issue.number}, {done}"))
+        (closed if issue.closed else opened).append(issue)
+    return opened, closed
+
+
+def the_one(repo, opened, standing, facts):
+    """The one issue to keep, or None. One a person opened again counts, where its step is still
+    there to take. Any other closes, so two are never open at once."""
+    steps = {(step.kind, step.tag) for step in standing.steps}
+    again = [issue for issue in opened if issue.seen and (issue.kind, issue.tag) in steps]
+    issue = next(iter([*again, *sorted(opened, reverse=True)]), None)
+    for each in opened:
+        if each != issue:
+            close(repo, each, f"#{issue.number} names the next step now.", "not_planned")
+            facts.append(("Closed", f"#{each.number}, since #{issue.number} names the next step"))
+    if issue and issue.seen and issue.kind == "release":
+        annotate(repo, issue.tag)
+    return issue
 
 
 def keep(repo, writer, step, issue):
@@ -454,7 +573,11 @@ def keep(repo, writer, step, issue):
         if (issue.kind, issue.tag) != (step.kind, step.tag) and (
             step.kind != "promote" or issue.kind != "promote"
         ):
-            say(repo, issue.number, NEWS[step.kind].format(tag=code(step.tag)))
+            news = NEWS[step.kind].format(tag=code(step.tag))
+            if issue.kind == step.kind == "release":
+                news += f" It takes the place of {code(issue.tag)}, which is never released."
+                annotate(repo, issue.tag, f"{code(step.tag)} takes its place.")
+            say(repo, issue.number, news)
             return issue.number, "moved on to this step"
         return issue.number, "brought up to date"
     title, body = writer.issue(step, None)
@@ -508,21 +631,23 @@ def main():
         )
     except subprocess.CalledProcessError as error:
         semver.stop_at(error)
+    about = json.loads(gh(f"repos/{repo}"))
+    owner = about["owner"]["login"] if about["owner"]["type"] == "User" else ""
+    writer = Writer(repo, development, *branches[:2], owner, standing.last)
+    last = f"[{code(standing.last)}]({writer.page('releases', 'tag', standing.last or '')})"
+    facts = [("Last release", last if standing.last else "none yet")]
+    tracked = about.get("has_issues", True) is not False
+    opened, closed = settled(repo, writer, standing, facts) if tracked else ([], [])
     if standing.running:
         on_its_way = "A release is on its way, so the next step is named once its run ends."
-        semver.summary("⏸️", "a release is on its way", on_its_way)
+        semver.summary("⏸️", "a release is on its way", on_its_way, facts)
         return
     if not begun(repo, branches, development, standing):
         first = f"Nothing is offered before the first promotion into {code(branches[0])} is opened."
         semver.summary("➖", "not started", first)
         return
 
-    about = json.loads(gh(f"repos/{repo}"))
-    owner = about["owner"]["login"] if about["owner"]["type"] == "User" else ""
-    writer = Writer(repo, development, *branches[:2], owner, standing.last)
-    last = f"[{code(standing.last)}]({writer.page('releases', 'tag', standing.last or '')})"
-    facts = [("Last release", last if standing.last else "none yet")]
-    if about.get("has_issues", True) is False:
+    if not tracked:
         step = choose(standing, None, [], now, True)
         if step is None:
             semver.summary("➖", "nothing to offer", "No release has a step to take now.", facts)
@@ -532,13 +657,13 @@ def main():
         semver.summary("✅", title.removeprefix("✨ "), off, facts, table=body.splitlines())
         return
 
-    issue = next(iter(issues(repo, "open")), None)
+    issue = the_one(repo, opened, standing, facts)
     if issue and issue.kind != "back-merge" and standing.last:
         if version.parse(issue.tag).core <= version.parse(standing.last).core:
             close(repo, issue, f"{last} is published, and holds what this issue was for.")
             facts.append(("Closed", f"#{issue.number}, since {last} is out"))
             issue = None
-    step = choose(standing, issue, issues(repo, "closed"), now, weekly)
+    step = choose(standing, issue, closed, now, weekly)
     if step:
         number, done = keep(repo, writer, step, issue)
         at = f"[#{number}]({semver.SERVER}/{repo}/issues/{number})"

@@ -489,7 +489,7 @@ def gh(*args, absent=False):
         if absent and "(HTTP 404)" in r.stderr:
             return None
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
-        call = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/')))}"
+        call = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/', 'graphql')))}"
         error = r.stderr.strip() or f"exit code {r.returncode}"
         stop(f"The call {call} failed: {error}", f"The call {code(call)} failed: {code(error)}")
     return r.stdout
