@@ -33,9 +33,12 @@ def runs(condition, github, inputs=None, status="success", steps=None):
         text = text[3:-2]
     if not re.search(r"\b(?:always|success|failure|cancelled)\(\)", text):
         text = f"success() && ({text})"
+    # An input's name may hold a hyphen, which Python would read as a minus.
+    text = re.sub(r"\binputs\.([a-z]+-[a-z-]*)", r"getattr(inputs, '\1')", text)
     swaps = {"&&": " and ", "||": " or ", "!": " not "}
     python = re.sub(r"'[^']*'|&&|\|\||!(?!=)", lambda m: swaps.get(m.group(0), m.group(0)), text)
     names = {
+        "getattr": getattr,
         "github": github,
         "inputs": inputs or Context(),
         "steps": steps or Context(),

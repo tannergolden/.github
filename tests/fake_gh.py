@@ -226,8 +226,9 @@ def run(script, env, routes=(), cwd=None):
         return Run(process, folder)
 
 
-def git(folder, *args):
-    """git in folder, with an identity and no global settings."""
+def git(folder, *args, when=None):
+    """git in folder, with an identity and no global settings. WHEN is the time any commit it makes
+    has, in seconds."""
     env = {
         "GIT_AUTHOR_NAME": "Test",
         "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -236,6 +237,8 @@ def git(folder, *args):
         "HOME": str(folder),
         "PATH": os.environ["PATH"],
     }
+    if when:
+        env |= dict.fromkeys(("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), f"@{when} +0000")
     return subprocess.run(
         ["git", *args], cwd=folder, env=env, check=True, capture_output=True, text=True
     ).stdout
