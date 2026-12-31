@@ -212,18 +212,20 @@ class Job(Repository, unittest.TestCase):
         self.assertEqual((result.code, result.outputs), (1, ""))
         self.assertIn("is tagged, but its release could not be published: `gh:", result.summary)
 
-    def test_it_runs_only_where_a_draft_was_opened(self):
-        names = {"prerelease-branch": "Preview", "release-branch": "Release"}
-        for event, branch, tag, expected in (
-            ("push", "Preview", "v0.0.1-rc.1", True),
-            ("push", "Release", "v0.0.1", True),
-            ("push", "Release", "", False),
-            ("push", "Development", "v0.0.1", False),
-            ("pull_request", "Release", "v0.0.1", False),
+    def test_it_runs_once_the_checks_and_any_approval_have_passed(self):
+        for checks, status, expected in (
+            ("success", "success", True),
+            ("skipped", "success", False),
+            ("success", "failure", False),
+            ("success", "cancelled", False),
         ):
-            github = Context(event_name=event, ref_name=branch)
-            inputs = Context(tag=tag, **names)
-            self.assertEqual(runs(self.job["if"], github, inputs), expected, (event, branch, tag))
+            needs = Context(checks=Context(result=checks))
+            self.assertEqual(
+                runs(self.job["if"], Context(), status=status, needs=needs),
+                expected,
+                (checks, status),
+            )
+        self.assertEqual(self.job["needs"], ["checks", "approval"])
         self.assertEqual(self.job["environment"], {"name": "release", "deployment": False})
 
     def test_a_failed_setup_step_gives_the_job_its_heading(self):
@@ -238,6 +240,68 @@ class Job(Repository, unittest.TestCase):
                 self.assertEqual(result.code, 0, result.log)
                 self.assertIn("### ❌ Release publish: could not finish\n", result.summary)
                 self.assertIn(said, result.summary)
+
+
+@needs_yq
+class Approval(unittest.TestCase):
+    """The job a major's first candidate waits in, which GitHub starts once someone approves it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.job = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["approval"]
+        cls.script, _ = step(WORKFLOW, "approval", "Find who approved it")
+
+    def run_job(self, approvals=(), verified=None):
+        sha = "b" * 64
+        refs = [
+            {"ref": "refs/tags/v2.0.0-rc.10", "object": {"type": "tag", "sha": "c" * 64}},
+            {"ref": "refs/tags/v2.0.0-rc.1", "object": {"type": "tag", "sha": sha}},
+        ]
+        return run(
+            self.script,
+            {"REPOSITORY": "owner/repo", "RUN_ID": "9", "TAG": "v2.0.0-rc.1"},
+            [
+                route(r"/actions/runs/9/approvals$", list(approvals)),
+                route(r"/git/matching-refs/tags/v2", refs[: 1 if verified is None else 2]),
+                route(rf"/git/tags/{sha}$", {"verification": {"verified": verified}}),
+            ],
+        )
+
+    def answer(self, state, name="major-release"):
+        return {"state": state, "environments": [{"name": name}], "user": {"login": "ada"}}
+
+    def test_an_approval_lets_it_go_on(self):
+        result = self.run_job([self.answer("rejected"), self.answer("approved")])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "### ✅ Major approval: approved\n\n`ada` approved `v2.0.0-rc.1`.\n", result.summary
+        )
+
+    def test_a_tag_a_person_signed_counts_as_one(self):
+        result = self.run_job(verified=True)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("### ✅ Major approval: signed\n", result.summary)
+
+    def test_without_either_nothing_is_tagged(self):
+        other = [self.answer("approved", "release"), self.answer("rejected")]
+        for given in ({}, {"approvals": other}, {"verified": False}):
+            with self.subTest(given):
+                result = self.run_job(**given)
+                self.assertEqual(result.code, 1)
+                self.assertIn("### ❌ Major approval: nobody approved it\n", result.summary)
+
+    def test_only_a_major_s_first_candidate_waits(self):
+        for tag, expected in (
+            ("v1.0.0-rc.1", True),
+            ("v12.0.0-rc.1", True),
+            ("v2.0.0-rc.2", False),
+            ("v2.0.0", False),
+            ("v1.10.0-rc.1", False),
+            ("v0.1.0-rc.1", False),
+            ("", False),
+        ):
+            self.assertEqual(runs(self.job["if"], Context(), Context(tag=tag)), expected, tag)
+        self.assertEqual(self.job["environment"], {"name": "major-release", "deployment": False})
 
 
 if __name__ == "__main__":

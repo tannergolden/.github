@@ -127,16 +127,18 @@ class Job(unittest.TestCase):
         self.passed(FAILS, FAILS, [OWN, one(1)])
         self.refused(FAILS, said="could not finish")
 
-    def test_the_tag_waits_for_it(self):
-        jobs = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]
-        self.assertEqual(jobs["publish"]["needs"], "checks")
-        inputs = Context(
-            tag="v1.0.0", **{"prerelease-branch": "Preview", "release-branch": "Release"}
-        )
-        for event, branch in (("push", "Release"), ("push", "Development"), ("release", "Release")):
+    def test_it_runs_only_where_a_draft_was_opened(self):
+        names = {"prerelease-branch": "Preview", "release-branch": "Release"}
+        for event, branch, tag, expected in (
+            ("push", "Preview", "v0.0.1-rc.1", True),
+            ("push", "Release", "v0.0.1", True),
+            ("push", "Release", "", False),
+            ("push", "Development", "v0.0.1", False),
+            ("pull_request", "Release", "v0.0.1", False),
+        ):
             github = Context(event_name=event, ref_name=branch)
-            both = [runs(jobs[name]["if"], github, inputs) for name in ("checks", "publish")]
-            self.assertEqual(both, [event == "push" and branch == "Release"] * 2)
+            inputs = Context(tag=tag, **names)
+            self.assertEqual(runs(self.job["if"], github, inputs), expected, (event, branch, tag))
 
     def test_a_failed_setup_step_gives_the_job_its_heading(self):
         script, _ = step(WORKFLOW, "checks", "Summarize a failed setup step")

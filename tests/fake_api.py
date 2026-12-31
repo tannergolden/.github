@@ -86,6 +86,20 @@ def base_routes():
         "branches": (200, []),
         "collaborators": (200, [{"type": "User", "permissions": {"push": True}}]),
         "labels": (200, in_line_labels()),
+        "environments/major-release": (
+            200,
+            {
+                "deployment_branch_policy": {
+                    "protected_branches": False,
+                    "custom_branch_policies": True,
+                },
+                "protection_rules": [{"type": "required_reviewers", "reviewers": []}],
+            },
+        ),
+        "environments/major-release/deployment-branch-policies": (
+            200,
+            {"branch_policies": [{"name": "Preview"}, {"name": "Release"}]},
+        ),
         "contents/.github/workflows": (404, {"message": "Not Found"}),
     }
 
@@ -483,7 +497,7 @@ def repo(public=True, open_pull_requests=False, default=DEFAULT_BRANCH, **extra)
         "node_id": "R_1",
         "archived": False,
         "fork": False,
-        "owner": {"login": OWNER},
+        "owner": {"login": OWNER, "id": 42},
         "has_issues": True,
         "has_pull_requests": True,
         "has_wiki": False,
@@ -668,7 +682,7 @@ class Account:
                 "id": number,
                 "archived": self.skipped.get(name) == "archived",
                 "fork": self.skipped.get(name) == "fork",
-                "owner": {"login": OWNER},
+                "owner": {"login": OWNER, "id": 42},
             }
             for number, name in enumerate(self.names, start=1)
         ]
