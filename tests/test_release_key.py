@@ -15,9 +15,9 @@ SAVED = "2027-01-02T10:00:00Z"  # when the key the run copies was saved
 LIMITED = {"protected_branches": False, "custom_branch_policies": True}
 PREVIEW = {"id": 1, "name": "Preview", "type": "branch"}
 RELEASE = {"id": 2, "name": "Release", "type": "branch"}
-PATH = f"repos/{OWNER}/x/environments/release"
+PATH = f"repos/{OWNER}/x/environments/release-signing"
 RULES = f"{PATH}/deployment-branch-policies"
-COPY = ("SECRET", f"{OWNER}/x/release/{SECRET}")
+COPY = ("SECRET", f"{OWNER}/x/release-signing/{SECRET}")
 
 
 def make_key(passphrase=""):
@@ -35,14 +35,14 @@ def make_key(passphrase=""):
 
 
 def release(rules=(PREVIEW, RELEASE), saved="2027-01-02T10:05:00Z", **environment):
-    """The routes of a repository whose release environment allows RULES, with a key from SAVED."""
+    """A repository's routes, whose key environment allows RULES, with a key from SAVED."""
     routes = base_routes()
     environment = {"deployment_branch_policy": LIMITED, "protection_rules": [], **environment}
-    routes["environments/release"] = (200, environment)
+    routes["environments/release-signing"] = (200, environment)
     policies = {"total_count": len(rules), "branch_policies": list(rules)}
-    routes["environments/release/deployment-branch-policies"] = (200, policies)
+    routes["environments/release-signing/deployment-branch-policies"] = (200, policies)
     if saved:
-        routes[f"environments/release/secrets/{SECRET}"] = (200, {"updated_at": saved})
+        routes[f"environments/release-signing/secrets/{SECRET}"] = (200, {"updated_at": saved})
     return routes
 
 
@@ -58,10 +58,10 @@ class Copying(unittest.TestCase):
         self.assertEqual(
             run.changes,
             [
-                "Did create the release environment, for runs on named branches alone",
-                "Did let runs on Preview use the release environment",
-                "Did let runs on Release use the release environment",
-                "Did copy the release key into the release environment",
+                "Did create the release-signing environment, for runs on named branches alone",
+                "Did let runs on Preview use the release-signing environment",
+                "Did let runs on Release use the release-signing environment",
+                "Did copy the release key into the release-signing environment",
             ],
         )
         self.assertEqual(fake.writes(), [("PUT", PATH), ("POST", RULES), ("POST", RULES), COPY])
@@ -74,7 +74,7 @@ class Copying(unittest.TestCase):
                 {"name": "Release", "type": "branch"},
             ],
         )
-        self.assertEqual(fake.secrets, [(f"{OWNER}/x", "release", SECRET, "the key")])
+        self.assertEqual(fake.secrets, [(f"{OWNER}/x", "release-signing", SECRET, "the key")])
         self.assertEqual(run.errors, [])
 
     def test_a_report_says_the_same_and_writes_nothing(self):
@@ -113,7 +113,7 @@ class Copying(unittest.TestCase):
                 run = self.go(fake)
                 self.assertEqual(
                     run.changes[0],
-                    "Did limit the release environment, for runs on named branches alone",
+                    "Did limit the release-signing environment, for runs on named branches alone",
                 )
                 self.assertEqual(
                     next(body for method, _, body in fake.calls if method == "PUT"),
@@ -135,9 +135,9 @@ class Copying(unittest.TestCase):
         self.assertEqual(
             run.changes,
             [
-                "Did keep Release out of the release environment",
-                "Did keep Development out of the release environment",
-                "Did let runs on Release use the release environment",
+                "Did keep Release out of the release-signing environment",
+                "Did keep Development out of the release-signing environment",
+                "Did let runs on Release use the release-signing environment",
             ],
         )
         self.assertEqual(
@@ -145,7 +145,7 @@ class Copying(unittest.TestCase):
         )
         private = self.go(Fake(release(rules=(PREVIEW, RELEASE, other))), public=False)
         self.assertEqual(
-            private.changes, ["Did keep 1 branch or tag out of the release environment"]
+            private.changes, ["Did keep 1 branch or tag out of the release-signing environment"]
         )
 
     def test_the_key_goes_nowhere_the_run_could_not_limit(self):
@@ -157,7 +157,9 @@ class Copying(unittest.TestCase):
             ("DELETE", release(rules=(PREVIEW, RELEASE, other), saved=None)),
         ):
             with self.subTest(method=method):
-                fake = Fake(routes, write_failures={(method, "environments/release"): refused})
+                fake = Fake(
+                    routes, write_failures={(method, "environments/release-signing"): refused}
+                )
                 run = self.go(fake)
                 self.assertTrue(run.errors)
                 self.assertEqual(fake.secrets, [])
@@ -165,17 +167,17 @@ class Copying(unittest.TestCase):
     def test_an_answer_it_cannot_read_copies_nothing(self):
         for route, said in (
             (
-                "environments/release",
-                "could not read the release environment, so no key was copied",
+                "environments/release-signing",
+                "could not read the release-signing environment, so no key was copied",
             ),
             (
-                "environments/release/deployment-branch-policies",
-                "could not read the release environment, so no key was copied",
+                "environments/release-signing/deployment-branch-policies",
+                "could not read the release-signing environment, so no key was copied",
             ),
             (
-                f"environments/release/secrets/{SECRET}",
-                "could not read whether the release environment holds the release key, so it was "
-                "not copied",
+                f"environments/release-signing/secrets/{SECRET}",
+                "could not read whether the release-signing environment holds the release key, "
+                "so it was not copied",
             ),
         ):
             with self.subTest(route=route):
@@ -214,8 +216,10 @@ class TheKeyItself(unittest.TestCase):
         # As pasted from Windows, with no line at the end.
         code, summary, log, fake = self.go(self.private.strip().replace("\n", "\r\n"))
         self.assertEqual(code, 0)
-        self.assertIn("- Did copy the release key into the release environment\n", summary)
-        self.assertEqual(fake.secrets, [(f"{OWNER}/a", "release", SECRET, self.private.strip())])
+        self.assertIn("- Did copy the release key into the release-signing environment\n", summary)
+        self.assertEqual(
+            fake.secrets, [(f"{OWNER}/a", "release-signing", SECRET, self.private.strip())]
+        )
         said = summary + log + json.dumps(fake.calls)
         self.assertFalse([line for line in self.private.splitlines() if line in said])
         asked = [path for method, path, _ in fake.calls if path.endswith(self.HERE)]
@@ -226,22 +230,24 @@ class TheKeyItself(unittest.TestCase):
         m = load()
         answer = mock.Mock(returncode=0, stderr="")
         with mock.patch.object(m.subprocess, "run", return_value=answer) as run:
-            m.Api.set_secret(f"{OWNER}/a", "release", SECRET, "the key")
+            m.Api.set_secret(f"{OWNER}/a", "release-signing", SECRET, "the key")
             (command,), said = run.call_args
             self.assertEqual(
                 command,
-                ["gh", "secret", "set", SECRET, "--repo", f"{OWNER}/a", "--env", "release"],
+                ["gh", "secret", "set", SECRET, "--repo", f"{OWNER}/a", "--env", "release-signing"],
             )
             self.assertEqual(said["input"], "the key")
             answer.returncode, answer.stderr = 1, "failed to set secret:\nHTTP 403\n"
             with self.assertRaisesRegex(RuntimeError, "^failed to set secret: HTTP 403$"):
-                m.Api.set_secret(f"{OWNER}/a", "release", SECRET, "the key")
+                m.Api.set_secret(f"{OWNER}/a", "release-signing", SECRET, "the key")
 
     def test_without_a_key_it_says_so_and_goes_on(self):
         code, summary, _, fake = self.go("")
         self.assertIn(f"No release key to copy: repository-settings holds no {SECRET}.\n", summary)
         self.assertIn(f"### {OWNER}/a\n", summary)
-        self.assertFalse([path for _, path, _ in fake.calls if "environments/release" in path])
+        self.assertFalse(
+            [path for _, path, _ in fake.calls if "environments/release-signing" in path]
+        )
         self.assertEqual(code, 0)
 
     def test_a_key_that_cannot_sign_is_copied_nowhere_and_fails_the_run(self):
