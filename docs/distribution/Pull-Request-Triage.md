@@ -2,7 +2,7 @@
 title: '🔖 PULL REQUEST TRIAGE'
 description: 'How the Pull Request Triage workflow labels each pull request by its size, its type and how far it moves the version: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a label looks wrong, or before you call the workflow or change it.'
 type: reference
-keywords: [size label, type label, semver label, versioning.yml, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
+keywords: [size label, type label, semver label, breaking change, versioning.yml, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -216,11 +216,12 @@ goes by the files that change, and by the title only where they cannot say.
 
 The first rule that holds gives the label:
 
-| The pull request                                         | Takes           |
-| :------------------------------------------------------- | :-------------- |
-| Changes nothing that ships                               | `semver: none`  |
-| Adds something others can rely on, or has a `feat` title | `semver: minor` |
-| Changes anything else that ships                         | `semver: patch` |
+| The pull request                                                               | Takes           |
+| :----------------------------------------------------------------------------- | :-------------- |
+| Changes nothing that ships                                                     | `semver: none`  |
+| Breaks something others rely on, as [Breaking Changes](#breaking-changes) says | `semver: minor` |
+| Adds something others can rely on, or has a `feat` title                       | `semver: minor` |
+| Changes anything else that ships                                               | `semver: patch` |
 
 It never works out `semver: major`, since only an administrator picks a major version.
 
@@ -241,9 +242,41 @@ A changed file mode counts, and a renamed file is one removed and one added. The
 stands for any text, folders included. Without the file, only the files that serve GitHub, an editor
 or an AI agent count for nothing.
 
+### Breaking Changes
+
+A change breaks something when it takes away what the last release gave its users. The job compares
+the pull request with the latest full release, so anything not released yet can still be renamed or
+removed freely. These break:
+
+- **A file `offers` lists**, or a workflow others call, that is removed or renamed.
+- **An input or a secret** that is removed, renamed or newly required, or an input of another type.
+- **An output** that is removed or renamed.
+- **A permission** the calling job must newly grant.
+- **A job** that is removed, or whose name or matrix changes, since a caller's rulesets require its
+  check by name.
+
+A `!` in the title or a `BREAKING CHANGE:` footer counts as a break too, since an author can know of
+one no file shows. A bot's footer does not, as it quotes the notes of what it updates.
+
+| The last release | What a break does                              |
+| :--------------- | :--------------------------------------------- |
+| None yet         | Only sets the label of one marked as breaking  |
+| Before v1.0.0    | Warns, and the check passes                    |
+| v1.0.0 or later  | Fails the check until one of the answers below |
+
+- **Make the change without breaking anything**, such as with a new input beside the old one.
+- **Say why it breaks nobody**, on a line of the description's Validation section that starts with
+  `Not breaking:`, such as a job no caller requires. The label then follows the other rules.
+- **An administrator sets `semver: major`.** The title then needs its `!`, and the description a
+  `BREAKING CHANGE:` footer that says what breaks and why it has to.
+
+A changed default and a changed job ID are only pointed out, since a person has to judge them. The
+scheduled run labels by these rules and fails no pull request.
+
 ### When It Fails
 
-The title and the files have to agree, since the release notes go by the title:
+A breaking change without an answer fails, as above. The title and the files also have to agree,
+since the release notes go by the title:
 
 - **A `feat`, `fix` or `perf` that ships nothing** needs another type, such as `docs` or `ci`.
 - **An addition others can rely on** needs a `feat` title. An added page may have a `docs` title.
@@ -272,8 +305,8 @@ removes it. The job swaps one that anyone else sets, a bot included, for the lab
 ### What Its Summary Shows
 
 The run summary's heading gives the label, or ❌ and what is wrong. Below it come the title, the
-label worked out with the reason, and any label set by hand. A collapsed table says what each
-changed file counts as.
+label worked out with the reason, and any label set by hand. A table lists each breaking change and
+each one to judge, and a collapsed table says what each changed file counts as.
 
 A scheduled run's summary counts the open and merged pull requests, and names the release it counted
 from. A row for each one judged gives its change and the label it calls for, or why its files could
@@ -285,7 +318,8 @@ not be read.
 
 Every input is optional, and a caller passes one under `with:`. Every job tells a promotion by
 `long-lived-branches`, and a back-merge by its head branch's name. Size label reads the repository's
-`.gitattributes` files, and Semver label its `.github/versioning.yml`.
+`.gitattributes` files, and Semver label its `.github/versioning.yml` and the files of its latest
+full release.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: inputs -->
 
@@ -335,7 +369,7 @@ explains, so every job labels its pull request at once.
 | :----------- | :---------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Size label   | `pr-size`   | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                   |
 | Type label   | `pr-type`   | `contents: read`: find the latest release's date<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
-| Semver label | `pr-semver` | `contents: read`: read the files each pull request changes, and the versioning settings<br />`pull-requests: write`: read who set each semver label, and add and remove them                                                                                                                                           |
+| Semver label | `pr-semver` | `contents: read`: read the files each pull request changes, the versioning settings and the last release<br />`pull-requests: write`: read who set each semver label, and add and remove them                                                                                                                          |
 
 <!-- end of generated block -->
 
@@ -359,7 +393,7 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes for generated files; find the latest release's date; read the files each pull request changes, and the versioning settings
+      contents: read # read .gitattributes for generated files; find the latest release's date; read the files each pull request changes, the versioning settings and the last release
       issues: read # read the labels and types of the issues a pull request closes
       pull-requests: write # add and remove the size label; add and remove the type label and those from the issues; read who set each semver label, and add and remove them
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
@@ -374,29 +408,34 @@ In 🔀 Pull Request, add `if: ${{ !contains(github.event.action, 'label') || st
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                                                     | Because                                                                                                                             | Do this                                                                                                                                                             |
-| :--------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `size-labels must name exactly five labels.`                                                                     | The `size-labels` input names more or fewer than five labels, so Size label sized nothing and failed                                | Pass five comma-separated size labels in `size-labels`, smallest first                                                                                              |
-| `The lockfiles line '<line>' holds a comma, but each line is one file name. Write one file name a line.`         | A `lockfiles` line holds a comma: most likely two names, read as one                                                                | Write one name a line. A name that holds a comma on purpose matches as written                                                                                      |
-| `The label '<label>' does not exist here, so none was added.` or `… so it was not added.`                        | The repository lacks the label the job meant to add, so it passed without one                                                       | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
-| `<n> counted lines is more than <limit>, past which a pull request is hard to review. …`                         | The counted lines pass `split-above`. With `require-split` on, the check fails too                                                  | Split the pull request, as [Sizing A Pull Request][sizing] sets out                                                                                                 |
-| `The head of #<n> could not be fetched, so the checkout's .gitattributes says which of its files are generated.` | A scheduled run could fetch neither the pull request's merge nor its head, so the default branch's attributes stood in              | Check the row's count. The pull request's next event sizes it from its own checkout                                                                                 |
-| `This run's token is read-only, so the scheduled run sets the label; it is <label>.`                             | The pull request comes from a fork, so the run changed no label and passed                                                          | Wait for the next scheduled run, which makes the change                                                                                                             |
-| `The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.`           | The title does not take the Conventional Commits form, so Type label changed nothing and passed                                     | Correct the title, and its `edited` event sets the labels                                                                                                           |
-| `This run's token is read-only, so the scheduled run sets the labels: <labels>.`                                 | The pull request comes from a fork, so Type label changed nothing and passed                                                        | Wait for the next scheduled run, which makes the changes                                                                                                            |
-| `The issues #<n> closes could not be read, so it takes no label from them. …`                                    | The query for the issues the pull request closes failed                                                                             | Run the job again                                                                                                                                                   |
-| `The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. …`         | Dependabot alerts are off, or GitHub did not answer                                                                                 | Turn the alerts on in the repository's settings, or run the job again                                                                                               |
-| `The commits of #<n> could not be read, so only its title says what it updates. …`                               | GitHub answered the read of a Dependabot pull request's commits with an error                                                       | Run the job again                                                                                                                                                   |
-| `The type-labels line '<line>' holds a comma, but each line is one pair. Write one pair a line.`                 | A `type-labels` line holds a comma: most likely two pairs, read as one                                                              | Write one pair a line                                                                                                                                               |
-| `A <type> title says that something users get has changed, but nothing this pull request changes ships. …`       | The title is a `feat`, `fix` or `perf`, and every changed file counts for nothing                                                   | Give the title another type, or take the file off `not-shipped` where it does ship                                                                                  |
-| `It adds something others can rely on, <path>, so its title must be a feat.` or `It adds a page …`               | A file `offers` lists is new, or a called workflow gives its callers something more                                                 | Give the title the type the message names                                                                                                                           |
-| `<path> cannot be read, so no label was worked out: …`                                                           | A workflow file or `.github/versioning.yml` is not valid YAML, or the settings hold something other than lists                      | Fix the file at the place the error names                                                                                                                           |
-| `The label '<label>' does not exist here. The settings workflow creates it.`                                     | The repository lacks a `semver:` label, and the version cannot be counted without it, so the job failed                             | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), then run the job again                                                                  |
-| `The checkout is not the merge of this pull request's latest commit.`                                            | GitHub had not merged the last push into the base again when the run started                                                        | Push again, or close and reopen the pull request                                                                                                                    |
-| `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
-| `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
-| `<step> failed, so no label was worked out; the step's log says why.`                                            | A checkout, or finding the commit this workflow runs from, failed before Semver label could start                                   | Read that step's log for the cause                                                                                                                                  |
-| `Checking out the repository failed, so no pull request was sized; the step's log says why.`                     | The checkout failed, so the job sized nothing                                                                                       | Read that step's log for the cause                                                                                                                                  |
+| The run says                                                                                                     | Because                                                                                                                                     | Do this                                                                                                                                                             |
+| :--------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `size-labels must name exactly five labels.`                                                                     | The `size-labels` input names more or fewer than five labels, so Size label sized nothing and failed                                        | Pass five comma-separated size labels in `size-labels`, smallest first                                                                                              |
+| `The lockfiles line '<line>' holds a comma, but each line is one file name. Write one file name a line.`         | A `lockfiles` line holds a comma: most likely two names, read as one                                                                        | Write one name a line. A name that holds a comma on purpose matches as written                                                                                      |
+| `The label '<label>' does not exist here, so none was added.` or `… so it was not added.`                        | The repository lacks the label the job meant to add, so it passed without one                                                               | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
+| `<n> counted lines is more than <limit>, past which a pull request is hard to review. …`                         | The counted lines pass `split-above`. With `require-split` on, the check fails too                                                          | Split the pull request, as [Sizing A Pull Request][sizing] sets out                                                                                                 |
+| `The head of #<n> could not be fetched, so the checkout's .gitattributes says which of its files are generated.` | A scheduled run could fetch neither the pull request's merge nor its head, so the default branch's attributes stood in                      | Check the row's count. The pull request's next event sizes it from its own checkout                                                                                 |
+| `This run's token is read-only, so the scheduled run sets the label; it is <label>.`                             | The pull request comes from a fork, so the run changed no label and passed                                                                  | Wait for the next scheduled run, which makes the change                                                                                                             |
+| `The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.`           | The title does not take the Conventional Commits form, so Type label changed nothing and passed                                             | Correct the title, and its `edited` event sets the labels                                                                                                           |
+| `This run's token is read-only, so the scheduled run sets the labels: <labels>.`                                 | The pull request comes from a fork, so Type label changed nothing and passed                                                                | Wait for the next scheduled run, which makes the changes                                                                                                            |
+| `The issues #<n> closes could not be read, so it takes no label from them. …`                                    | The query for the issues the pull request closes failed                                                                                     | Run the job again                                                                                                                                                   |
+| `The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. …`         | Dependabot alerts are off, or GitHub did not answer                                                                                         | Turn the alerts on in the repository's settings, or run the job again                                                                                               |
+| `The commits of #<n> could not be read, so only its title says what it updates. …`                               | GitHub answered the read of a Dependabot pull request's commits with an error                                                               | Run the job again                                                                                                                                                   |
+| `The type-labels line '<line>' holds a comma, but each line is one pair. Write one pair a line.`                 | A `type-labels` line holds a comma: most likely two pairs, read as one                                                                      | Write one pair a line                                                                                                                                               |
+| `A <type> title says that something users get has changed, but nothing this pull request changes ships. …`       | The title is a `feat`, `fix` or `perf`, and every changed file counts for nothing                                                           | Give the title another type, or take the file off `not-shipped` where it does ship                                                                                  |
+| `It adds something others can rely on, <path>, so its title must be a feat.` or `It adds a page …`               | A file `offers` lists is new, or a called workflow gives its callers something more                                                         | Give the title the type the message names                                                                                                                           |
+| `It breaks something the users of <tag> rely on, which takes a major version. …`                                 | A breaking change with no answer yet, and the last release is v1.0.0 or later                                                               | Give one of the answers under [Breaking Changes](#breaking-changes)                                                                                                 |
+| `It breaks something the users of <tag> rely on, and the description does not say so. …`                         | An administrator set `semver: major`, but the title has no `!` and the description no `BREAKING CHANGE:` footer                             | Add both, and say what breaks and why                                                                                                                               |
+| `It breaks something the users of <tag> rely on. Before v1.0.0 the check lets it pass, …`                        | A breaking change before v1.0.0, so the check passed                                                                                        | Avoid the break where you can                                                                                                                                       |
+| `<path>: input '<name>' changed its default …` or `<path>: job ID '<id>' is gone: …`                             | A change that only a person can judge, so the check passed                                                                                  | Decide whether anyone who relied on it now fails                                                                                                                    |
+| `git fetch … failed: <error>`                                                                                    | The last release's tag could not be fetched, so no label was worked out                                                                     | Run the job again. If the tag is gone, restore it or delete its release                                                                                             |
+| `<path> cannot be read, so no label was worked out: …`                                                           | A workflow file or `.github/versioning.yml` is not valid YAML, GitHub refuses the workflow, or the settings hold something other than lists | Fix the file at the place the error names                                                                                                                           |
+| `The label '<label>' does not exist here. The settings workflow creates it.`                                     | The repository lacks a `semver:` label, and the version cannot be counted without it, so the job failed                                     | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), then run the job again                                                                  |
+| `The checkout is not the merge of this pull request's latest commit.`                                            | GitHub had not merged the last push into the base again when the run started                                                                | Push again, or close and reopen the pull request                                                                                                                    |
+| `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed         | Run the job again. The summary lists what the run did before the call failed                                                                                        |
+| `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                                       | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
+| `<step> failed, so no label was worked out; the step's log says why.`                                            | A checkout, or finding the commit this workflow runs from, failed before Semver label could start                                           | Read that step's log for the cause                                                                                                                                  |
+| `Checking out the repository failed, so no pull request was sized; the step's log says why.`                     | The checkout failed, so the job sized nothing                                                                                               | Read that step's log for the cause                                                                                                                                  |
 
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
 [sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request

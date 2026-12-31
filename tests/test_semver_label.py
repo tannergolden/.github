@@ -233,6 +233,7 @@ ENV = {
     "EVENT": "pull_request",
     "NUMBER": "7",
     "TITLE": "fix(x): 🐛 a",
+    "BODY": "",
     "AUTHOR_TYPE": "User",
     "HEAD_REF": "fix/x",
     "HEAD_REPOSITORY": "owner/repo",
@@ -245,6 +246,9 @@ LABELS = [
     route(r"/issues/\d+/labels/", method="DELETE"),
     route(r"/issues/\d+/labels$", method="POST"),
 ]
+
+
+NO_RELEASE = route(r"/releases/latest$", status=1, stderr="gh: Not Found (HTTP 404)")
 
 
 def event(who, label, kind="labeled"):
@@ -303,6 +307,7 @@ class Job(Step):
                     route(r"/collaborators/owner/permission$", {"permission": "admin"}),
                     route(r"/collaborators/helper/permission$", {"permission": "write"}),
                     route(r"/collaborators/", status=1, stderr="gh: Not Found (HTTP 404)"),
+                    NO_RELEASE,
                     *LABELS,
                 ],
                 cwd=folder,
@@ -498,20 +503,189 @@ def pull(number, title="fix(x): 🐛 a", head="fix/x", labels=(), repo="owner/re
     }
 
 
+@needs_yq
+class Breaks(Step):
+    """A pull request that takes something from the users of the last release: what counts, what it
+    needs from v1.0.0 on, and what it only warns of before."""
+
+    def change(self, release, base, files, body="", chosen=None, tag="v1.2.0", latest=None, **env):
+        """Runs the job's step for a pull request that changes FILES, {path: text, or None for one
+        it removes}, where the last release held RELEASE and the pull request's base adds BASE.
+        TAG is that release's tag, and LATEST the one GitHub names, where that is another."""
+        with tempfile.TemporaryDirectory() as folder:
+            origin, clone = Path(folder, "origin"), Path(folder, "clone")
+            origin.mkdir()
+            self.start(origin)
+            self.commit(origin, release)
+            git(origin, "tag", "-a", "-m", "a", tag)
+            self.commit(origin, {"src/later.js": "a", **base})
+            git(origin, "checkout", "-q", "-b", "topic")
+            for path in [path for path, text in files.items() if text is None]:
+                (origin / path).unlink()
+            self.commit(origin, {path: text for path, text in files.items() if text is not None})
+            head = git(origin, "rev-parse", "HEAD").strip()
+            git(origin, "checkout", "-q", "main")
+            git(origin, "merge", "-q", "--no-ff", "-m", "b", "topic")
+            # As the job's checkout leaves it: the merge and its parents, and no tag.
+            git(folder, "clone", "-q", "--no-tags", "--depth", "2", f"file://{origin}", str(clone))
+            events = [event("owner", chosen)] if chosen else []
+            result = run(
+                self.script,
+                {**ENV, "TITLE": "fix(x): 🐛 a", "HEAD_SHA": head, "BODY": body, **env},
+                [
+                    route(r"/releases/latest$", {"tag_name": latest or tag}),
+                    route(LABELED, []),
+                    route(EVENTS, [events]),
+                    route(r"/collaborators/owner/permission$", {"permission": "admin"}),
+                    *LABELS,
+                ],
+                cwd=clone,
+            )
+        added = {a for call in result.calls for a in call if a.startswith("labels[]=")}
+        return result, "".join(added).removeprefix("labels[]=semver: ")
+
+    RENAMED = CALLED.replace("size:", "width:")
+    WIDER = CALLED.replace("      size:", "      width: {type: string}\n      size:")
+    CASES = (
+        # What it does, what the release held, what the base adds, the change, and what it breaks.
+        ("renames an input", {SHARED: CALLED}, {}, {SHARED: RENAMED}, "input 'size' is removed"),
+        ("removes a workflow", {SHARED: CALLED}, {}, {SHARED: None}, "is removed or renamed"),
+        ("removes a file", {"guides/a.md": "a"}, {}, {"guides/a.md": None}, "is removed or renam"),
+        ("the same, not released", {}, {SHARED: CALLED}, {SHARED: RENAMED}, None),
+        ("an unreleased file", {}, {"guides/a.md": "a"}, {"guides/a.md": None}, None),
+        ("an unreleased input", {SHARED: CALLED}, {SHARED: WIDER}, {SHARED: CALLED}, None),
+        # An earlier pull request renamed it, and was asked then.
+        ("one already gone", {SHARED: CALLED}, {SHARED: RENAMED}, {SHARED: CALLED + "#"}, None),
+        ("a file nobody relies on", {"src/b.js": "a"}, {}, {"src/b.js": None}, None),
+        ("a file that never shipped", {"docs/b.md": "a"}, {}, {"docs/b.md": None}, None),
+    )
+
+    def test_only_what_the_last_release_held_can_break(self):
+        for name, release, base, files, breaks in self.CASES:
+            with self.subTest(name):
+                title = "docs: 📝 a" if "docs/b.md" in files else "feat(x): ✨ a"
+                result, label = self.change(release, base, files, TITLE=title)
+                self.assertEqual(result.code, 1 if breaks else 0, result.log)
+                self.assertIn("**Last release:** `v1.2.0`", result.summary)
+                if breaks:
+                    self.assertEqual(label, "minor")
+                    self.assertIn(breaks, result.summary)
+                    self.assertIn("since it breaks something others rely on", result.summary)
+                else:
+                    self.assertNotIn("| Verdict |", result.summary)
+
+    def test_taking_a_file_off_the_settings_hides_no_break(self):
+        # What shipped with the last release is what its own settings say.
+        for settings in ({"not-shipped": ["*"]}, {"offers": []}):
+            with self.subTest(settings=settings):
+                hidden = {"guides/a.md": None, ".github/versioning.yml": json.dumps(settings)}
+                result, label = self.change({"guides/a.md": "a"}, {}, hidden)
+                self.assertEqual((result.code, label), (1, "minor"), result.log)
+        # The base's settings stand in for a release that has none.
+        bare = {"guides/a.md": "a", ".github/versioning.yml": ""}
+        again = {".github/versioning.yml": json.dumps(SETTINGS)}
+        self.assertEqual(self.change(bare, again, {"guides/a.md": None})[0].code, 1)
+
+    def test_from_v1_a_break_needs_an_answer(self):
+        release, files = {SHARED: CALLED}, {SHARED: self.RENAMED}
+        reason = "Why.\n\n## ✅ Validation\n\nNot breaking: no caller sets it.\n"
+        footer = "Why.\n\nBREAKING CHANGE: size is now width\n"
+        fix, bang = "fix(x): 🐛 a", "fix(x)!: 🐛 a"
+        feat = {"TITLE": "feat(x): ✨ a"}
+        for name, body, title, chosen, code, says in (
+            ("no answer", "Why.", feat["TITLE"], None, 1, "start a line of the description's"),
+            ("a patch by hand", "Why.", feat["TITLE"], "patch", 1, "has to set 'semver: major'"),
+            ("a reason", reason, feat["TITLE"], None, 0, "**Not breaking:** `no caller sets it.`"),
+            ("its own mark", footer, "feat(x)!: ✨ a", None, 1, "also takes no breaking mark"),
+            ("a mark and a reason", reason, "feat(x)!: ✨ a", None, 1, "takes no breaking mark"),
+            ("a major, not said", "Why.", feat["TITLE"], "major", 1, "does not say so"),
+            (
+                "a major",
+                footer,
+                "feat(x)!: ✨ a",
+                "major",
+                0,
+                "### ✅ Semver label: `semver: major`",
+            ),
+        ):
+            with self.subTest(name):
+                result, _ = self.change(release, {}, files, body, chosen, TITLE=title)
+                self.assertEqual(result.code, code, result.log)
+                self.assertIn(says, result.summary)
+                self.assertIn("input 'size' is removed or renamed` | breaking |", result.summary)
+                if code:
+                    self.assertIn("Semver label: a breaking change needs an answer", result.summary)
+        # A mark alone counts where the change ships, though no file shows what breaks.
+        for title, path, by, code in (
+            (bang, "src/a.js", "User", 1),
+            (fix, "src/a.js", "User", 1),
+            ("chore(x)!: 🔧 a", "docs/a.md", "User", 0),
+            (fix, "src/a.js", "Bot", 0),
+            (bang, "src/a.js", "Bot", 1),
+        ):
+            with self.subTest(title=title, path=path, by=by):
+                result, label = self.change(
+                    {}, {}, {path: "b"}, footer, TITLE=title, AUTHOR_TYPE=by
+                )
+                self.assertEqual(result.code, code, result.log)
+                expected = "minor" if code else "none" if path == "docs/a.md" else "patch"
+                self.assertEqual(label, expected)
+
+    def test_before_v1_it_only_warns(self):
+        for tag, code in (("v0.9.12", 0), ("0.1.0", 0), ("v10.0.1", 1), ("spring", 1)):
+            with self.subTest(tag=tag):
+                result, label = self.change(
+                    {SHARED: CALLED}, {}, {SHARED: self.RENAMED}, tag=tag, TITLE="feat(x): ✨ a"
+                )
+                self.assertEqual((result.code, label), (code, "minor"), result.log)
+                if not code:
+                    warned = f"::warning title=Semver label::It breaks something the users of {tag}"
+                    self.assertIn(warned, result.log)
+                    self.assertIn("- **Breaking:** `It breaks something", result.summary)
+
+    def test_a_changed_default_is_left_to_a_person(self):
+        old, new = (
+            CALLED.replace("{type: string}", f"{{type: string, default: {size}}}")
+            for size in ("small", "'| ::error::large'")
+        )
+        result, label = self.change({SHARED: old}, {}, {SHARED: new})
+        self.assertEqual((result.code, label), (0, "patch"), result.log)
+        self.assertIn(
+            "::warning title=Semver label::.github/workflows/check.yml: input", result.log
+        )
+        self.assertIn("| for you to judge |", result.summary)
+        self.assertIn("\\| ::error::large", result.summary)
+
+    def test_a_workflow_github_refuses_or_a_missing_tag_stops_it(self):
+        broken = CALLED + "  empty:\n"
+        result, label = self.change({SHARED: CALLED}, {}, {SHARED: broken}, TITLE="feat(x): ✨ a")
+        self.assertEqual((result.code, label), (1, ""), result.log)
+        self.assertIn("job 'empty' has nothing under it", result.summary)
+        # The base held it so, which the change that mends it cannot be blamed for.
+        mended = self.change({SHARED: broken}, {}, {SHARED: self.RENAMED}, TITLE="feat(x): ✨ a")
+        self.assertEqual(mended[0].code, 0, mended[0].log)
+        result, label = self.change({}, {}, {"src/a.js": "b"}, latest="v9.9.9")
+        self.assertEqual((result.code, label), (1, ""), result.log)
+        self.assertIn("### ❌ Semver label: could not finish\n\n`git fetch", result.summary)
+
+
 class ScheduledRun(Step):
     """The job on the schedule, over the open pull requests and those since the last release."""
 
-    def sweep(self, pulls, *routes, released=None):
+    def sweep(self, pulls, *routes, released=None, held=None):
         """Runs the step over PULLS, each a pull() and its files, or None for a head GitHub does
-        not hold. RELEASED is the day of November
-        the latest release's commit was made, and without one there is no release yet."""
-        latest = route(r"/releases/latest$", status=1, stderr="gh: Not Found (HTTP 404)")
+        not hold. RELEASED is the day of November the latest release's commit was made, and without
+        one there is no release yet. HELD is what that release and each base hold."""
+        latest = NO_RELEASE
         if released:
             latest = route(r"/releases/latest$", {"tag_name": "v1.2.0"})
         date = f"2026-11-{released or 1:02}T12:00:00Z"
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             self.start(folder)
+            if held:
+                self.commit(folder, held)
+            git(folder, "tag", "v1.2.0")
             cut = git(folder, "rev-parse", "HEAD").strip()
             for found, files in pulls:
                 if files is None:
@@ -627,6 +801,29 @@ class ScheduledRun(Step):
         self.assertIn(
             "- **Latest release:** `v1.2.0`, counted from its commit's date", result.summary
         )
+
+    def test_a_breaking_change_is_a_minor_and_fails_nothing(self):
+        breaks = {SHARED: CALLED.replace("size:", "width:")}
+        reason = "## Validation\r\n\r\nNot breaking: no caller sets it."
+        chore = "chore: 🔧 a"
+        gone = {SHARED: CALLED.replace("    inputs:\n      size: {type: string}\n", "")}
+        pulls = [
+            (pull(1, chore), gone),
+            ({**pull(2, chore), "body": reason}, gone),
+            ({**pull(3, chore), "body": "BREAKING CHANGE: a"}, {"src/a.js": "b"}),
+            (
+                {**pull(4, chore), "body": "BREAKING CHANGE: a", "user": {"type": "Bot"}},
+                {"src/a.js": "b"},
+            ),
+            (pull(5, chore, merged=20), breaks),
+        ]
+        result = self.sweep(pulls, released=10, held={SHARED: CALLED})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            self.changed,
+            {1: {"+minor"}, 2: {"+patch"}, 3: {"+minor"}, 4: {"+patch"}, 5: {"+minor"}},
+        )
+        self.assertIn("since it breaks something others rely on", result.summary)
 
     def test_a_head_that_cannot_be_fetched_is_named_and_the_rest_go_on(self):
         ships = {"src/a.js": "b"}

@@ -4,8 +4,11 @@ say, how far it moves the version, and sets that 'semver:' label.
 The version is counted from these labels, so the rules are strict. The first that holds decides:
 
 1. Nothing it changes ships: 'semver: none'.
-2. It adds something others can rely on, or its title is a feat: 'semver: minor'.
-3. It changes anything else that ships: 'semver: patch'.
+2. It breaks something the users of the last release rely on, or says it does: 'semver: minor'.
+   Once that release is v1.0.0 or later, the check also fails until an administrator sets
+   'semver: major' or the description gives a reason on a 'Not breaking:' line.
+3. It adds something others can rely on, or its title is a feat: 'semver: minor'.
+4. It changes anything else that ships: 'semver: patch'.
 
 .github/versioning.yml says what ships and what others rely on, and every changed file counts unless
 that file lists it. A change of only comments counts for nothing in two places, where the format
@@ -16,11 +19,12 @@ On the schedule it labels every open pull request, a fork's included, and each o
 latest release that has no label.
 
 Reads the files with git, from the merge of the pull request into its base that the job checks out,
-or on the schedule from the head it fetches,
-and YAML with the yq GitHub's runners carry. Runs none of the pull request's code."""
+or on the schedule from the head it fetches, and the last release's from its tag. It reads YAML with
+the yq GitHub's runners carry, and runs none of the pull request's code."""
 
 import ast
 import fnmatch
+import importlib.util
 import io
 import json
 import os
@@ -32,6 +36,7 @@ import sys
 import textwrap
 import tokenize
 import urllib.parse
+from pathlib import Path
 from types import SimpleNamespace
 
 SETTINGS = ".github/versioning.yml"
@@ -55,6 +60,11 @@ WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 PAGE = re.compile(r"\.(?:md|mdx|rst|adoc|html?|txt|tex|ipynb|pdf|typ)", re.I)
 NUMBER = re.compile(rb"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 SERVER = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+# The checkout keeps no credentials, so gh lends a fetch the job's token.
+FETCH = (
+    *("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"),
+    *("fetch", "--quiet", "--no-tags"),
+)
 BACK_MERGE = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
 
 
@@ -265,9 +275,87 @@ def adds_to_workflow(path, before, after):
     return ", ".join(found) or None
 
 
-def work_out(settings, files, title):
-    """The label the changed files and the title call for. Returns the label, why in words, a
-    problem with the title or None, and a row for each file: its path, and what it counts as."""
+def beside(name):
+    """The script of this name beside this one, as a module. python3 -I looks for none there."""
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+wi = beside("workflow-interface")
+
+
+def given(side, path):
+    """What the workflow in one side of a file gives those who call it, or None where nobody can
+    call it. Raises Unreadable for a file GitHub refuses."""
+    try:
+        return wi.interface(parse(contents(side), path))
+    except ValueError as e:
+        raise Unreadable(path, str(e)) from None
+
+
+def called(before, held, path):
+    """What the base and the last release gave those who call this workflow, or None where either
+    had nothing to call, as in a file GitHub refused."""
+    try:
+        both = given(before, path), given(held, path)
+    except Unreadable:
+        return None
+    return both if all(both) else None
+
+
+def find_breaks(settings, files, released):
+    """The changes that take something from the users of the last release, and those only a person
+    can judge, each as its path and the change in words. What no release holds yet cannot break,
+    so a change counts only where both the base and the release had what it takes away."""
+    found, notes = [], []
+    if released is None:
+        return found, notes
+    # What shipped then is what the release's own settings say.
+    settings_then = released.settings or settings
+    not_shipped = settings_then.get("not-shipped", NOT_SHIPPED)
+    offers = [*settings_then.get("offers", []), *settings.get("offers", [])]
+    for path, (before, after) in sorted(files.items()):
+        held = released.files.get(path)
+        if not before or not held or matches(path, not_shipped):
+            continue
+        both = called(before, held, path) if WORKFLOW.fullmatch(path) else None
+        if after is None:
+            if both or matches(path, offers):
+                found.append((path, "is removed or renamed"))
+        elif both:
+            now = given(after, path)
+            here_and_since = (wi.compare(then, now) for then in both)
+            for kept, here, since in zip((found, notes), *here_and_since, strict=True):
+                broken = {touched for touched, _ in since}
+                kept += [(path, words) for touched, words in here if touched in broken]
+    return found, notes
+
+
+def judge_breaks(settings, files, released, title, body, by_bot):
+    """What a pull request breaks, and what it says of that: whether it is marked as breaking, the
+    reason it gives for breaking nobody, or None, and whether a break is left without one."""
+    # A description written on github.com ends its lines with CRLF.
+    body = (body or "").replace("\r\n", "\n")
+    found, notes = find_breaks(settings, files, released)
+    # A bot's description quotes the release notes of what it updates, footers included.
+    marked = wi.declared(title, "" if by_bot else body)
+    reason = wi.not_breaking(body)
+    return SimpleNamespace(
+        found=found,
+        notes=notes,
+        marked=marked,
+        reason=reason,
+        broken=bool(found and not reason),
+    )
+
+
+def work_out(settings, files, title, change=None):
+    """The label the changed files and the title call for, where CHANGE is what
+    judge_breaks() found. Returns the label, why in words, a problem with the title or None, and a
+    row for each file: its path, and what it counts as."""
     not_shipped = settings.get("not-shipped", NOT_SHIPPED)
     offers, version_files = settings.get("offers", []), settings.get("version-files", [])
     kind = TITLE.match(title)
@@ -295,8 +383,12 @@ def work_out(settings, files, title):
                 is_page = PAGE.fullmatch(os.path.splitext(path)[1])
                 (pages if is_page else added).append(path)
             rows.append((path, f"adds {gives}" if gives else "counts"))
-    if not shipped:
+    if change and change.broken:
+        label, why = "semver: minor", "it breaks something others rely on"
+    elif not shipped:
         label, why = "semver: none", "nothing it changes ships"
+    elif change and change.marked:
+        label, why = "semver: minor", "it says that it is a breaking change"
     elif added or pages:
         label, why = "semver: minor", "it adds something others can rely on"
     elif kind == "feat":
@@ -378,6 +470,16 @@ def stop(message, lead):
     sys.exit(1)
 
 
+def stop_at(error):
+    """Ends the job as failed on a git command that failed."""
+    said = error.stderr.decode(errors="replace").strip()
+    call = " ".join(
+        next((error.cmd[i:] for i, a in enumerate(error.cmd) if a == "fetch"), error.cmd)
+    )
+    call = f"git {call.removeprefix('git ')}"
+    stop(f"{call} failed: {said}", f"{code(call)} failed: {code(said)}")
+
+
 def gh(*args, absent=False):
     """The answer to an API call. A failed one ends the job, but with absent a 404 gives None."""
     r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
@@ -444,9 +546,7 @@ def pull_request_files(pull):
     """What the pull request changes, as changed_files() gives it, and the commit whose settings
     judge it. It fetches the head, a fork's included, and compares it with the commit it was cut
     from, so what its base gained since is no change of its own."""
-    # The checkout keeps no credentials, so gh lends this fetch the job's token.
-    helper = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
-    git(*helper, "fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{pull['number']}/head")
+    git(*FETCH, "origin", f"refs/pull/{pull['number']}/head")
     head = git("rev-parse", "FETCH_HEAD").decode().strip()
     # The base branch of a merged one holds the change, so its base is the merge's first parent.
     base = f"{pull['merge_commit_sha']}^1" if pull.get("merged_at") else pull["base"]["sha"]
@@ -454,7 +554,7 @@ def pull_request_files(pull):
     return files, head if SETTINGS in files else "HEAD"
 
 
-def judge(repo, pull, long_lived):
+def judge(repo, pull, long_lived, released):
     """Labels one pull request on the schedule. Returns what it did, and what it called for, both
     in words, or None for a merged one that has its label or needs none."""
     number, current = pull["number"], {label["name"] for label in pull["labels"]}
@@ -467,8 +567,11 @@ def judge(repo, pull, long_lived):
         kind = "promotion" if head in long_lived else "back-merge"
         return swap(repo, number, current, None), f"none: a {kind}"
     try:
-        files, settings = pull_request_files(pull)
-        label, why, _, _ = work_out(read_settings(settings), files, pull["title"])
+        files, commit = pull_request_files(pull)
+        settings, title = read_settings(commit), pull["title"]
+        by_bot = (pull.get("user") or {}).get("type") == "Bot"
+        change = judge_breaks(settings, files, released, title, pull.get("body"), by_bot)
+        label, why, _, _ = work_out(settings, files, title, change)
     except Unreadable as e:
         return "none", f"{code(e.args[0])} cannot be read: {code(e.args[1])}"
     except subprocess.CalledProcessError as e:
@@ -480,14 +583,72 @@ def judge(repo, pull, long_lived):
     return swap(repo, number, current, label), f"{code(label)}, since {why}"
 
 
-def merged_since_release(repo):
+def latest_release(repo):
+    """The latest full release as GitHub gives it, or None where there is none."""
+    latest = gh(f"repos/{repo}/releases/latest", absent=True)
+    return None if latest is None else json.loads(latest)
+
+
+def last_release(latest, depth=()):
+    """What the latest full release held: its tag, its files as {path: (mode, object ID)} and its
+    settings, and whether it is v1.0.0 or later. None where there is no release."""
+    if latest is None:
+        return None
+    tag = latest["tag_name"]
+    git(*FETCH, *depth, "origin", f"refs/tags/{tag}")
+    commit = git("rev-parse", "FETCH_HEAD^{commit}").decode().strip()
+    files = {}
+    for entry in filter(None, git("ls-tree", "-r", "-z", commit).split(b"\0")):
+        info, path = entry.split(b"\t", 1)
+        mode, _, blob = info.decode().split(" ")
+        files[path.decode(errors="surrogateescape")] = (mode, blob)
+    try:
+        settings = read_settings(commit)
+    except Unreadable:
+        settings = {}
+    # A tag of another style tells no version, so its users count as those of a stable one.
+    stable = not re.match(r"[^0-9]*0\.\d+\.\d+", tag)
+    return SimpleNamespace(tag=tag, files=files, settings=settings, stable=stable)
+
+
+def answer_to_breaks(change, label, released, chosen):
+    """What a pull request that breaks something still needs: what to say, and whether the check
+    fails until then. None where it needs nothing."""
+    if released is None or not (change.broken or (change.marked and label != "semver: none")):
+        return None
+    breaks = f"It breaks something the users of {released.tag} rely on"
+    if not released.stable:
+        return (
+            f"{breaks}. Before v1.0.0 the check lets it pass, but avoid it where you can.",
+            False,
+        )
+    if chosen != "semver: major":
+        ways = ["Make the change without breaking anything."]
+        if change.broken:
+            ways.append(
+                "Or, where nobody depends on what changed, start a line of the description's "
+                "Validation section with 'Not breaking:' and give the reason."
+            )
+        if change.marked:
+            ways.append("A change that breaks nobody also takes no breaking mark.")
+        ways.append("Otherwise an administrator has to set 'semver: major'.")
+        return f"{breaks}, which takes a major version. {' '.join(ways)}", True
+    if not change.marked:
+        return (
+            f"{breaks}, and the description does not say so. Put a '!' before the title's colon, "
+            "and add a 'BREAKING CHANGE:' footer that says what breaks and why it has to.",
+            True,
+        )
+    return None
+
+
+def merged_since(repo, latest):
     """Each pull request merged since the latest full release, and that release in words."""
     since, counted_from, found = "", "none yet, so every merged pull request counts", []
-    latest = gh(f"repos/{repo}/releases/latest", absent=True)
     if latest is not None:
         # The release holds no pull request merged after its tag's commit was made. The release's
         # own dates can be hours later.
-        tag = json.loads(latest)["tag_name"]
+        tag = latest["tag_name"]
         commit = json.loads(gh(f"repos/{repo}/commits/{urllib.parse.quote(tag, safe='')}"))
         since = commit["commit"]["committer"]["date"]
         counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
@@ -512,10 +673,15 @@ def sweep(repo, long_lived):
         return
     pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100"))
     pulls = [pull for page in pages for pull in page]
-    merged, counted_from = merged_since_release(repo)
+    latest = latest_release(repo)
+    merged, counted_from = merged_since(repo, latest)
+    try:
+        released = last_release(latest)
+    except subprocess.CalledProcessError as e:
+        stop_at(e)
     rows, changed = [], 0
     for pull in pulls + merged:
-        judged = judge(repo, pull, long_lived)
+        judged = judge(repo, pull, long_lived, released)
         if judged is None:
             continue
         done, called_for = judged
@@ -568,6 +734,7 @@ def main():
             [("Labels", done if done != "already right" else "none to remove")],
         )
         return
+    by_bot = env["AUTHOR_TYPE"] == "Bot"
     try:
         # A merge GitHub has not made again since the last push would label the wrong change.
         if git("rev-parse", "HEAD^2").decode().strip() != env["HEAD_SHA"]:
@@ -576,7 +743,10 @@ def main():
                 "The checkout is not the merge of the latest commit, so no label was worked out.",
             )
         files = changed_files("HEAD^1", "HEAD")
-        label, why, problem, rows = work_out(read_settings("HEAD"), files, title)
+        settings = read_settings("HEAD")
+        released = last_release(latest_release(repo), ("--depth=1",))
+        change = judge_breaks(settings, files, released, title, env["BODY"], by_bot)
+        label, why, problem, rows = work_out(settings, files, title, change)
     except Unreadable as e:
         path, reason = e.args
         stop(
@@ -584,10 +754,8 @@ def main():
             f"{code(path)} cannot be read, so no label was worked out: {code(reason)}",
         )
     except subprocess.CalledProcessError as e:
-        error = e.stderr.decode(errors="replace").strip()
-        call = " ".join(e.cmd[:2])
-        stop(f"{call} failed: {error}", f"{code(call)} failed: {code(error)}")
-    if env["AUTHOR_TYPE"] == "Bot":
+        stop_at(e)
+    if by_bot:
         # A bot writes its titles by its own rules, and nobody can ask it for another.
         problem = None
     logged([f"{path}: {what}" for path, what in rows])
@@ -597,6 +765,10 @@ def main():
         ("Title", code(title[:200])),
         ("Worked out", f"{code(label)}, since {why}"),
     ]
+    if released:
+        facts.append(("Last release", code(released.tag)))
+    if change.found and change.reason and not change.marked:
+        facts.append(("Not breaking", code(change.reason[:300])))
     if chosen:
         facts.append(
             (
@@ -620,12 +792,35 @@ def main():
             )
         )
     lead = f"{pull} moves the version by {code(wanted)}."
-    if problem:
-        print(f"::error title=Semver label::{escaped(problem)}")
-        facts.insert(2, ("Problem", code(problem)))
-        summary("❌", "the title does not match the files", lead, facts, rows)
+    # Each change that breaks something, and each only a person can judge.
+    judged = [(path, words, "breaking") for path, words in change.found]
+    judged += [(path, words, "for you to judge") for path, words in change.notes]
+    if judged:
+        logged([f"{path}: {words} ({verdict})" for path, words, verdict in judged])
+    for path, words in change.notes:
+        print(f"::warning title=Semver label::{escaped(f'{path}: {words}')}")
+    table = ["| File | Change | Verdict |", "| --- | --- | --- |"] if judged else []
+    table += [f"| {cell(code(p))} | {cell(code(w))} | {verdict} |" for p, w, verdict in judged[:50]]
+    if len(judged) > 50:
+        table += ["", f"…and {len(judged) - 50} more, listed in the log."]
+    problems = [problem] if problem else []
+    outcome = "the title does not match the files"
+    answer = answer_to_breaks(change, label, released, chosen)
+    if answer:
+        needs, fails = answer
+        if fails:
+            outcome = outcome if problem else "a breaking change needs an answer"
+            problems.append(needs)
+        else:
+            print(f"::warning title=Semver label::{escaped(needs)}")
+            facts.append(("Breaking", code(needs)))
+    for at, said in enumerate(problems):
+        print(f"::error title=Semver label::{escaped(said)}")
+        facts.insert(2 + at, ("Problem", code(said)))
+    if problems:
+        summary("❌", outcome, lead, facts, rows, table)
         sys.exit(1)
-    summary("✅", code(wanted), lead, facts, rows)
+    summary("✅", code(wanted), lead, facts, rows, table)
 
 
 if __name__ == "__main__":
