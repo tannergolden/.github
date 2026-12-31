@@ -7,14 +7,18 @@ from fake_gh import HOSTILE, needs_yq, route, run, step
 from test_issue_status import (
     ENV,
     PROGRESS,
+    RELEASE,
     REVIEW,
     SWEEP,
     graphql as answer,
     issue as ref,
+    issue_labels,
     pull,
 )
 from workflow_files import Context, runs
 
+CLOSED = {"EVENT": "issues", "ACTION": "closed", "ISSUE_NUMBER": "5", "STATE_REASON": "completed"}
+REOPENED = {**CLOSED, "ACTION": "reopened", "STATE_REASON": "reopened"}
 # Every label exists, every label change goes through, and no open issue is in review.
 LABELS = route(r"^repos/owner/repo/labels/", {})
 WRITES = [
@@ -25,6 +29,16 @@ NONE_IN_REVIEW = route(r"/issues\?state=open", [[]])
 # HOSTILE as code() writes it, and as cell() then writes it in a table: no link, tag or mention.
 SHOWN = "`` x](https://evil.example)|<img src=x>@someone` ``"
 IN_CELL = "`` x](https://evil.example)\\|<img src=x>@someone` ``"
+
+
+def merged(number, oid, repository="owner/repo"):
+    return {
+        "__typename": "PullRequest",
+        "merged": True,
+        "mergeCommit": {"oid": oid},
+        "number": number,
+        "repository": {"nameWithOwner": repository},
+    }
 
 
 def link(kind, number, repository="owner/repo"):
@@ -198,8 +212,8 @@ class IssueStatus(unittest.TestCase):
             ),
             "merged, left to the issues": (
                 {"ACTION": "closed", "PR_MERGED": "true"},
-                f"{link('pull', 12)} merged, so the issues it closes close too, and only open "
-                "ones take a status here.",
+                f"{link('pull', 12)} merged, so the issues it closes close too, and their own "
+                "closed event labels them.",
             ),
             "pull requests turned off": (
                 SWEEP,
@@ -312,6 +326,210 @@ class IssueStatus(unittest.TestCase):
                 self.assertIn("#### Changes (1)", result.summary)
                 self.assertIn(row, result.summary)
                 self.assertIn(line, result.log)
+
+    def test_an_issue_closed_as_not_planned_loses_every_status_label(self):
+        for reason, how in (("not_planned", "as not planned"), ("duplicate", "as a duplicate")):
+            with self.subTest(reason):
+                labels = issue_labels(5, REVIEW, "type: bug")
+                result = self.status([labels, *WRITES], **{**CLOSED, "STATE_REASON": reason})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith("### ✅ Issue status: 1 issue updated\n"),
+                    result.summary,
+                )
+                self.assertIn(
+                    f"{link('issues', 5)} closed {how}, so no pull request will finish it: it "
+                    "loses every status label, `status: blocked` and `status: on hold` included.",
+                    result.summary,
+                )
+                self.assertIn(f"- **Issue:** {link('issues', 5)}, closed {how}", result.summary)
+                self.assertIn(
+                    f"| {link('issues', 5)} | `status: needs review` | none | closed {how} |",
+                    result.summary,
+                )
+
+    def test_an_issue_closed_as_not_planned_with_no_status_label_says_so(self):
+        found = [issue_labels(5, "type: bug"), *WRITES]
+        result = self.status(found, **{**CLOSED, "STATE_REASON": "not_planned"})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("DELETE", "labels"))
+        self.assertTrue(
+            result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+        )
+        self.assertIn("`status: on hold` included. It carries none.\n", result.summary)
+
+    def test_an_issue_closed_without_a_merge_loses_a_hold_and_any_other_status(self):
+        closes = {
+            "as not planned": ([], {"STATE_REASON": "not_planned"}),
+            "as completed by hand": ([answer(), LABELS], {}),
+        }
+        for how, (found, env) in closes.items():
+            for labels in (["status: needs triage"], ["status: on hold", PROGRESS]):
+                with self.subTest(how=how, labels=labels):
+                    read = [*found, issue_labels(5, *labels), *WRITES]
+                    result = self.status(read, **{**CLOSED, **env})
+                    self.assertEqual(result.code, 0, result.log)
+                    self.assertTrue(
+                        result.summary.startswith("### ✅ Issue status: 1 issue updated\n"),
+                        result.summary,
+                    )
+                    self.assertNotIn("Kept by hand", result.summary)
+                    shown = ", ".join(f"`{label}`" for label in labels)
+                    self.assertIn(
+                        f"| {link('issues', 5)} | {shown} | none | closed {how} |", result.summary
+                    )
+
+    def issue_closed(self, closer, labels=(REVIEW,)):
+        found = [answer(closer=closer), issue_labels(5, *labels), LABELS, *WRITES]
+        return self.status(found, **CLOSED)
+
+    def test_an_issue_closed_by_a_merged_pull_request_awaits_release(self):
+        oid = "a1" * 32
+        result = self.issue_closed(merged(12, oid))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.summary.startswith("### ✅ Issue status: 1 issue updated\n"))
+        cause = (
+            f"closed by {link('pull', 12)}, merged as "
+            f"[`{oid[:7]}`](https://github.com/owner/repo/commit/{oid})"
+        )
+        self.assertIn(
+            f"{link('issues', 5)} was closed by a change merged here, so the work is done: it "
+            "takes `status: awaiting release` in place of every other status label, "
+            "`status: blocked` and `status: on hold` included, until a release ships it.",
+            result.summary,
+        )
+        self.assertIn(f"- **Issue:** {link('issues', 5)}, {cause}", result.summary)
+        self.assertIn(
+            f"| {link('issues', 5)} | `status: needs review` | `status: awaiting release` | "
+            f"{cause} |",
+            result.summary,
+        )
+
+    def test_an_issue_marked_by_hand_and_closed_by_a_merged_change_loses_the_mark(self):
+        oid = "a1" * 32
+        for marked in ("status: blocked", "status: on hold"):
+            with self.subTest(marked):
+                result = self.issue_closed(merged(12, oid), labels=(marked, REVIEW, "type: bug"))
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith("### ✅ Issue status: 1 issue updated\n"),
+                    result.summary,
+                )
+                self.assertNotIn("Kept by hand", result.summary)
+                self.assertIn(
+                    f"| {link('issues', 5)} | `{marked}`, `status: needs review` | "
+                    f"`status: awaiting release` | closed by {link('pull', 12)}, merged as "
+                    f"[`{oid[:7]}`](https://github.com/owner/repo/commit/{oid}); the work is "
+                    f"done, so `{marked}` goes too |",
+                    result.summary,
+                )
+
+    def test_an_issue_closed_by_a_commit_links_the_commit(self):
+        oid = "c3" * 32
+        commit = {"__typename": "Commit", "oid": oid, "repository": {"nameWithOwner": "owner/repo"}}
+        result = self.issue_closed(commit, labels=())
+        self.assertIn(
+            f"| {link('issues', 5)} | none | `status: awaiting release` | closed by commit "
+            f"[`{oid[:7]}`](https://github.com/owner/repo/commit/{oid}) |",
+            result.summary,
+        )
+
+    def test_an_issue_closed_by_a_change_elsewhere_keeps_its_labels_and_links_it(self):
+        oid = "b2" * 32
+        result = self.issue_closed(merged(3, oid, repository="other/lib.js"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Issue status: not closed by a change here, labels kept\n\n"
+                f"{link('issues', 5)} was not closed by a change merged here, so no release here "
+                "ships it, and its labels stay.\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            f"- **Issue:** {link('issues', 5)}, closed by {link('pull', 3, 'other/lib.js')} in "
+            f"other/lib\\.js, merged as [`{oid[:7]}`](https://github.com/other/lib.js/commit/{oid})",
+            result.summary,
+        )
+
+    def test_a_web_address_in_a_repository_s_name_comes_out_as_plain_text(self):
+        result = self.issue_closed(merged(3, "b2" * 32, repository="https://evil.example/<b>"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("in https\\://evil\\.example/\\<b\\>, ", result.summary)
+
+    def test_an_issue_closed_as_completed_by_hand_loses_every_status_label(self):
+        result = self.issue_closed(None, labels=(REVIEW, "type: bug"))
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "issues/5/labels/status%3A%20needs%20review"))
+        self.assertFalse(result.called("POST", "labels"))
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Issue status: 1 issue updated\n\n"
+                f"{link('issues', 5)} closed as completed by hand, with no commit or pull request "
+                "behind it, so the work is done and no release here ships it: it loses every "
+                "status label, `status: blocked` and `status: on hold` included.\n"
+            ),
+            result.summary,
+        )
+        self.assertIn(
+            f"- **Issue:** {link('issues', 5)}, closed as completed by hand", result.summary
+        )
+        self.assertIn(
+            f"| {link('issues', 5)} | `status: needs review` | none | "
+            "closed as completed by hand |",
+            result.summary,
+        )
+
+    def test_a_reopened_issue_loses_awaiting_release_and_names_its_pull_requests(self):
+        cases = {
+            "none": (answer(), "`status: needs triage` | reopened |"),
+            link("pull", 13): (
+                answer(open_pulls=[pull(13, ref(5, RELEASE))]),
+                f"`status: needs review` | reopened; {link('pull', 13)} is open for review |",
+            ),
+        }
+        for closing, (found, change) in cases.items():
+            with self.subTest(closing):
+                labels = issue_labels(5, RELEASE, "type: bug")
+                result = self.status([found, labels, LABELS, *WRITES], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        "### ✅ Issue status: 1 issue updated\n\n"
+                        f"{link('issues', 5)} reopened, so its work goes on and no release waits "
+                        "to ship it: it loses `status: awaiting release`. While an open pull "
+                        "request closes it, it takes the status those pull requests would set: "
+                        "`status: needs review` while one is open for review, else "
+                        "`status: in progress`. While none does, it keeps any status label it has "
+                        "left, or else takes `status: needs triage`.\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn(
+                    f"- **Event:** `issues`, `reopened`\n- **Issue:** {link('issues', 5)}, "
+                    f"reopened\n- **Open pull requests closing it:** {closing}\n",
+                    result.summary,
+                )
+                self.assertIn(
+                    f"| {link('issues', 5)} | `status: awaiting release` | {change}", result.summary
+                )
+
+    def test_a_reopened_issue_with_nothing_to_change_says_why(self):
+        cases = {
+            "It has one, so none is added.": [],
+            "It has that status already.": [pull(13, ref(5, REVIEW))],
+        }
+        for quiet, open_pulls in cases.items():
+            with self.subTest(quiet):
+                found = [answer(open_pulls=open_pulls), issue_labels(5, "status: ready")]
+                result = self.status([*found, LABELS, *WRITES], **REOPENED)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual([call for call in result.calls if "-X" in call], [])
+                self.assertTrue(
+                    result.summary.startswith("### ➖ Issue status: no change\n"), result.summary
+                )
+                self.assertIn(f"else takes `status: needs triage`. {quiet}\n", result.summary)
 
     def test_the_catch_up_sets_each_issue_from_its_open_pull_requests(self):
         open_pulls = [
