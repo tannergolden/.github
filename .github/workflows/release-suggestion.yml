@@ -2,7 +2,8 @@ name: Release Suggestion
 
 # Keeps one issue that names the next step of the release under way, with a link that opens its pull
 # request: promote what waits, release the candidate, bring a hotfix back, or see to a run that
-# failed. The issue closes by itself once the release is out. The rules are in
+# failed. The issue closes by itself once the release is out. Closed by an administrator while a
+# candidate waits, it skips that candidate's full release. The rules are in
 # .github/scripts/release-suggestion.py. docs/distribution/Release-Suggestion.md sets out how it
 # works.
 
@@ -37,7 +38,11 @@ permissions: {}
 jobs:
   suggest:
     name: Release suggestion
-    if: contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+    # Of the issues, only its own: it opens them as GITHUB_TOKEN's account, with its mark first.
+    if: >-
+      contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+      || (github.event_name == 'issues' && github.event.issue.user.login == 'github-actions[bot]'
+      && startsWith(github.event.issue.body, '<!-- release-suggestion: '))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -46,7 +51,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     permissions:
-      contents: read # read the branches, the tags and the published releases
+      contents: write # read the branches and the tags, and note a skipped candidate in its release
       issues: write # open, update and close the release's issue
       pull-requests: read # read the merged pull requests, their labels and who set them
     steps:

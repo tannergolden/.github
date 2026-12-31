@@ -62,7 +62,7 @@ jobs:
     # The issue names the next step, or says that this run failed.
     if: ${{ !cancelled() }}
     permissions:
-      contents: read # read the branches, the tags and the published releases
+      contents: write # read the branches and the tags, and note a skipped candidate in its release
       issues: write # open, update and close the release's issue
       pull-requests: read # read the merged pull requests, their labels and who set them
     uses: ./.github/workflows/release-suggestion.yml

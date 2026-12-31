@@ -38,7 +38,8 @@ class Job(Repository, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        self.issues, self.said, self.runs = [], [], 0
+        self.issues, self.said, self.runs, self.notes = [], [], 0, {}
+        self.admins = {"ada"}
         self.about = {"owner": {"login": "ada", "type": "User"}, "has_issues": True}
 
     def now(self, later=0):
@@ -86,9 +87,24 @@ class Job(Repository, unittest.TestCase):
                 route(r"/pulls\?state=all&base=Preview&head=owner%3ADevelopment&", into),
                 route(r"/issues/\d+/events", [[]]),
                 *(
-                    route(rf"/releases/tags/{re.escape(name)}$", {"assets": []})
-                    for name in self.published
+                    route(
+                        rf"/releases/tags/{re.escape(name)}$",
+                        {"id": number, "body": self.notes.get(name, "What changed"), "assets": []},
+                    )
+                    for number, name in enumerate(sorted(self.published), 1)
                 ),
+                route(r"/releases/\d+$", {}, method="PATCH"),
+                *(
+                    route(rf"/issues/{issue['number']}$", issue)
+                    for issue in self.issues
+                    if issue.get("closed_by")
+                ),
+                route(r"graphql$", self.closer(), method="POST"),
+                *(
+                    route(rf"/collaborators/{name}/permission$", {"permission": "admin"})
+                    for name in self.admins
+                ),
+                route(r"/collaborators/\w+/permission$", {"permission": "write"}),
                 route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
                 route(r"/commits/\w+/pulls", []),
                 *(route(rf"/issues\?state={state}&", found) for state, found in by_state.items()),
@@ -96,7 +112,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/issue-types$", [{"name": "Bug"}, {"name": "Feature"}]),
                 route(r"/issues$", {"number": 40 + len(self.issues)}, method="POST"),
                 route(r"/issues/\d+", {}, method="PATCH"),
-                route(r"/issues/\d+/comments$", {}, method="POST"),
+                route(r"/issues/\d+/(comments|labels)$", {}, method="POST"),
                 route(r"repos/owner/repo$", self.about),
             ],
             cwd=clone,
@@ -110,6 +126,12 @@ class Job(Repository, unittest.TestCase):
             ]
             if method_of(call[1:]) == "GET":
                 continue
+            if "/releases/" in path:
+                name = sorted(self.published)[int(path.rpartition("/")[2]) - 1]
+                self.notes[name] = dict(fields)["body"]
+                continue
+            if path.endswith("/labels") or "graphql" in call:
+                continue
             if path.endswith("/issues"):
                 more = {"number": 40 + len(self.issues), "state": "open", "closed_at": None}
                 self.issues.append({**more, "sent": fields, **dict(fields)})
@@ -120,12 +142,32 @@ class Job(Repository, unittest.TestCase):
                 continue
             issue.update(fields)
             if dict(fields).get("state") == "closed":
-                issue["closed_at"] = date(self.now())
+                issue["closed_at"] = issue["closed_at"] or date(self.now())
+            if dict(fields).get("state") == "open":
+                issue["closed_at"] = None
         return result
 
-    def close(self):
-        """A person closes the open issue."""
-        self.issue.update(state="closed", closed_at=date(self.now()))
+    def close(self, by="ada", closer=None):
+        """A person closes the open issue, or CLOSER does, as a pull request does as it merges."""
+        self.issue.update(
+            state="closed", closed_at=date(self.now()), closed_by={"login": by}, closer=closer
+        )
+
+    def closer(self):
+        """What GitHub's GraphQL gives of the last issue a person closed."""
+        found = [issue.get("closer") for issue in self.issues if issue.get("closed_by")]
+        nodes = [{"closer": found[-1] if found else None}]
+        return {"data": {"repository": {"issue": {"timelineItems": {"nodes": nodes}}}}}
+
+    def skipped(self):
+        """A candidate whose issue an administrator closed."""
+        self.begin()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.1.1-rc.1")
+        self.names("✨ Release `v0.1.1`: `v0.1.1-rc.1` waits in `Preview`", "push", "Preview")
+        self.close()
+        return self.names(None, "issues")
 
     @property
     def issue(self):
@@ -278,16 +320,123 @@ class Job(Repository, unittest.TestCase):
         self.pulls[-1]["labels"].append({"name": "type: security"})
         self.names("✨ Release `v0.1.11`: 11 changes wait in `Development`", "push")
 
-    def test_a_candidate_whose_issue_was_closed_is_not_offered_again(self):
+    def test_closing_a_candidate_s_issue_skips_its_full_release(self):
+        result = self.skipped()
+        self.assertIn("- **Closed by hand:** #40, set aside\n", result.summary)
+        mark = "<!-- release-suggestion: release v0.1.1-rc.1 closed -->\n"
+        self.assertTrue(self.issues[0]["body"].startswith(mark))
+        self.assertEqual(self.issues[0]["state_reason"], "not_planned")
+        self.assertIn(
+            "`ada` skipped this release. `v0.1.1-rc.1` stays a pre-release, and is never released "
+            "as `v0.1.1`.",
+            self.said[-1],
+        )
+        note = self.notes["v0.1.1-rc.1"]
+        self.assertRegex(note, r"\n> Skipped by `ada` on \d+ September 2026: .* See \[#40\]\(")
+        self.assertTrue(note.endswith("\n\nWhat changed"))
+        # It is seen to once, and its changes go out with the next candidate, in its own issue.
+        said = len(self.said)
+        self.names(None)
+        self.assertEqual(len(self.said), said)
+        self.waiting(5)
+        self.names("✨ Release `v0.1.6`: 5 changes wait in `Development`")
+        self.assertEqual(self.issue["number"], 41)
+
+    def test_reopening_the_issue_undoes_the_skip(self):
+        self.skipped()
+        self.issues[0].update(state="open", closed_at=None)
+        self.names("✨ Release `v0.1.1`: `v0.1.1-rc.1` waits in `Preview`", "issues")
+        self.assertNotIn(" closed -->", self.issue["body"])
+        self.assertEqual(self.notes["v0.1.1-rc.1"], "What changed")
+
+    def test_an_issue_reopened_too_late_closes_again(self):
+        self.skipped()
+        self.waiting(5)
+        self.merge("Development", "Preview")
+        self.tag("v0.1.6-rc.1")
+        self.names("✨ Release `v0.1.6`: `v0.1.6-rc.1` waits in `Preview`", "push", "Preview")
+        self.issues[0].update(state="open", closed_at=None)
+        self.names("✨ Release `v0.1.6`: `v0.1.6-rc.1` waits in `Preview`", "issues")
+        self.assertEqual(
+            (self.issue["number"], self.said[-1]), (41, "#41 names the next step now.")
+        )
+        self.assertIn("Skipped by", self.notes["v0.1.1-rc.1"])
+
+    def test_a_skipped_issue_reopened_beside_an_offer_wins(self):
+        self.skipped()
+        self.waiting(5)
+        self.names("✨ Release `v0.1.6`: 5 changes wait in `Development`")
+        self.issues[0].update(state="open", closed_at=None)
+        self.suggest("issues")
+        self.assertEqual(self.issue["number"], 40)
+
+    def test_only_an_administrator_s_own_close_counts(self):
+        self.begin()
+        self.waiting(5)
+        title = "✨ Release `v0.1.5`: 5 changes wait in `Development`"
+        self.names(title)
+        for close, said in (
+            ({"by": "bob"}, "`bob` closed this, and only an administrator can"),
+            ({"by": "stale[bot]"}, "`stale[bot]` closed this, and only an administrator can"),
+            (
+                {"closer": {"__typename": "PullRequest", "number": 9}},
+                "#9 closed this as it merged, and only a person can",
+            ),
+            ({"closer": {"__typename": "Commit"}}, "A commit closed this as it merged"),
+        ):
+            with self.subTest(said):
+                self.close(**close)
+                result = self.names(title, "issues")
+                self.assertIn(said, self.said[-1])
+                self.assertIn("#40, opened again", result.summary)
+                self.assertTrue(result.called("POST", "/issues/40/labels"))
+
+    def test_an_issue_closed_while_its_candidate_is_built_skips_that_one(self):
+        self.begin()
+        self.waiting(5)
+        self.suggest()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.close()
+        result = self.names(None, "issues", now=self.now(60))
+        self.assertIn("a release is on its way", result.summary)
+        self.assertIn("release v0.1.6-rc.1 closed", self.issues[0]["body"])
+        self.tag("v0.1.6-rc.1")
+        self.names(None, "push", "Preview")
+        # A run GitHub dropped is made up for by the next one, though the candidate is out by then.
+        self.issues[0]["body"] = self.issues[0]["body"].replace(
+            "release v0.1.6-rc.1 closed", "promote v0.1.5-rc.1"
+        )
+        self.names(None)
+        self.assertIn("release v0.1.6-rc.1 closed", self.issues[0]["body"])
+        self.assertIn("Skipped by", self.notes["v0.1.6-rc.1"])
+
+    def test_a_later_candidate_takes_the_place_of_one_that_waits(self):
+        self.begin()
+        for number, name in ((1, "v0.1.1-rc.1"), (2, "v0.1.2-rc.1")):
+            self.topic("patch")
+            self.merge("Development", "Preview")
+            self.tag(name)
+            self.names(
+                f"✨ Release `v0.1.{number}`: `{name}` waits in `Preview`", "push", "Preview"
+            )
+        self.assertIn(
+            "It takes the place of `v0.1.1-rc.1`, which is never released.", self.said[-1]
+        )
+        self.assertIn("\n> `v0.1.2-rc.1` takes its place.\n", self.notes["v0.1.1-rc.1"])
+        self.assertNotIn("v0.1.2-rc.1", self.notes)
+
+    def test_notes_github_keeps_a_workflow_from_are_no_failure(self):
         self.begin()
         self.topic("patch")
         self.merge("Development", "Preview")
         self.tag("v0.1.1-rc.1")
-        self.names("✨ Release `v0.1.1`: `v0.1.1-rc.1` waits in `Preview`", "push", "Preview")
+        self.suggest("push", "Preview")
         self.close()
-        self.names(None)
-        self.waiting(5)
-        self.names("✨ Release `v0.1.6`: 5 changes wait in `Development`")
+        no = route(r"/releases/\d+$", method="PATCH", status=1, stderr="gh: Forbidden (HTTP 403)")
+        result = self.suggest("issues", routes=[no])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("::warning title=Release suggestion::The notes of v0.1.1-rc.1", result.log)
 
     def test_a_hotfix_goes_back_first(self):
         self.begin()
@@ -439,13 +588,21 @@ class Job(Repository, unittest.TestCase):
         self.assertLess(len(writer.issue(step, 12345)[1]), 65_536)
 
     def test_it_runs_on_what_its_callers_send(self):
-        for event, expected in (
-            ("push", True),
-            ("schedule", True),
-            ("workflow_dispatch", True),
-            ("pull_request", False),
+        ours = Context(
+            user=Context(login="github-actions[bot]"),
+            body="<!-- release-suggestion: promote v0.1.0-rc.1 -->",
+        )
+        for event, issue, expected in (
+            ("push", None, True),
+            ("schedule", None, True),
+            ("workflow_dispatch", None, True),
+            ("pull_request", None, False),
+            ("issues", ours, True),
+            ("issues", Context(user=Context(login="ada"), body=ours.body), False),
+            ("issues", Context(user=ours.user, body="a"), False),
         ):
-            self.assertEqual(runs(self.job["if"], Context(event_name=event)), expected, event)
+            github = Context(event_name=event, event=Context(issue=issue))
+            self.assertEqual(runs(self.job["if"], github), expected, (event, issue))
 
     def test_a_failed_setup_step_gives_the_job_its_heading(self):
         script, _ = step(WORKFLOW, "suggest", "Summarize a failed setup step")

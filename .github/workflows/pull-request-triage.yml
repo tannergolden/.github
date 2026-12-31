@@ -1048,6 +1048,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # read the version tags, the releases and the commits the pull request holds
+      issues: read # read whether a person skipped the candidate's full release
       pull-requests: write # read the merged pull requests and their labels, and keep the version note
     steps:
       - name: Check out the full history and the tags
