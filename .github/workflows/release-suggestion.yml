@@ -1,9 +1,10 @@
 name: Release Suggestion
 
 # Keeps one issue that names the next step of the release under way, with a link that opens its pull
-# request: promote what waits, then release the candidate. The issue closes by itself once the
-# release is out. The rules are in .github/scripts/release-suggestion.py.
-# docs/distribution/Release-Suggestion.md sets out how it works.
+# request: promote what waits, release the candidate, bring a hotfix back, or see to a run that
+# failed. The issue closes by itself once the release is out. The rules are in
+# .github/scripts/release-suggestion.py. docs/distribution/Release-Suggestion.md sets out how it
+# works.
 
 on:
   workflow_call:

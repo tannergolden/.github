@@ -38,7 +38,7 @@ PAGE = "https://github.com/tannergolden/.github/blob/HEAD/docs/distribution/Rele
 class Step(NamedTuple):
     """The next step of a release: what to do, and the tag it is about."""
 
-    kind: str  # promote or release
+    kind: str  # promote, release, back-merge, failed-candidate or failed-release
     tag: str
     changes: list = []  # what the release would hold
     later: list = []  # what waits in the development branch, and is not promoted yet
@@ -54,11 +54,12 @@ class Step(NamedTuple):
 
 class Standing(NamedTuple):
     """Where the branches stand: the last full release's tag, and each step open now, the first
-    first. RUNNING says something merged is not out yet, so nothing is certain."""
+    first. RUNNING says a release is on its way, so nothing is certain yet."""
 
     last: str | None = None
     steps: list = []
     running: bool = False
+    behind: bool = False  # whether the development branch lacks a hotfix
 
 
 class Issue(NamedTuple):
@@ -95,13 +96,13 @@ def stand(repo, branches, development, ended, now):
     tags = {tag for tag in map(version.parse, git("tag").decode().split()) if tag}
     landed = version.changes_since(repo, last, tips[release], long_lived, settings)
     if ships(landed):
-        return Standing(last, running=True)
+        if running(release):
+            return Standing(last, running=True)
+        first = version.unreleased(base, last, tips[release])
+        tag = version.Tag(first.core, 0) if first else version.next_patch(base, tags)
+        return Standing(last, [Step("failed-release", named(*tag), landed)])
     if version.lacks(repo, release, tips[release], tips[development], long_lived):
-        raise version.Refused(
-            "{} holds a hotfix that {} lacks, so nothing can be promoted until it is merged back.",
-            release,
-            development,
-        )
+        return Standing(last, [Step("back-merge", last)] if last else [], behind=True)
 
     changes = version.changes_since(repo, last, tips[development], long_lived, settings)
     span = f"{tips[prerelease]}..{tips[development]}"
@@ -121,9 +122,11 @@ def stand(repo, branches, development, ended, now):
             beyond = named(*tag) if tag else ""
             steps.append(Step("release", waiting, tried, later, beyond=beyond))
     elif ships(tried):
-        if running(prerelease) or not ahead:
+        if running(prerelease):
             return Standing(last, running=True)
         why = f"The last promotion into {code(prerelease)} published no candidate"
+        if not ahead:
+            return Standing(last, [Step("failed-candidate", named(*tag), tried)])
     if tag and ahead and (why or ships(later)):
         soon = any("type: security" in labels_of(change) for change in later)
         steps.append(Step("promote", named(*tag), changes, later, why, soon))
@@ -320,11 +323,67 @@ class Writer(NamedTuple):
         off = f"{code(step.tag)} is then not offered again, and its changes wait for the next one."
         return title, what, steps, step.changes, off
 
+    def back_merge(self, step, number):
+        dev, out, tag = code(self.development), code(self.published), code(step.tag)
+        branch = "chore/back-merge-" + step.tag[1:].replace(".", "-")
+        title = f"chore(back-merge): 🪢 merge the {step.tag} hotfix back"
+        why = (
+            f"The hotfix in {tag} went into {out} alone. This merge brings it into {dev}, so no "
+            "later release loses it. One commit: the merge."
+        )
+        body = described(
+            why,
+            "",
+            "nothing beyond these checks.",
+            f"{dev}, which the next release is made from.",
+            "revert the merge commit, and the next promotion is refused until the fix is back.",
+            number,
+        )
+        page = link(self.repo, self.development, branch, title, body, self.owner)
+        steps = [
+            f"""In a clone of this repository, merge {out} into a branch cut from {dev}:
+
+   ```bash
+   git fetch origin
+   git switch --no-track -c {branch} origin/{self.development}
+   git merge --no-ff --signoff -m "{title}" \\
+     -m "No later release may lose the fix." origin/{self.published}
+   git push -u origin {branch}
+   ```
+""",
+            "Where Git stops on a conflict, correct the files it names and add them. Then run "
+            "`git commit --signoff --no-edit`, and push.",
+            f"[Open its pull request]({page}). Its title and description are filled in.",
+            self.merge(self.development),
+        ]
+        what = f"{tag} went out as a hotfix, from {out} alone, and {dev} lacks what it fixed. The "
+        what += "next release would bring the defect back, so no promotion passes until then."
+        off = f"The promotions still wait until {dev} holds the hotfix."
+        return f"Bring {tag} back into {dev}", what, steps, [], off
+
+    def failed(self, step, number):
+        candidate = step.kind == "failed-candidate"
+        branch = self.prerelease if candidate else self.published
+        runs = self.page("actions") + "?query=" + urllib.parse.quote(f"branch:{branch}")
+        fix = f"in {code(self.development)}. This issue then offers its promotion at once"
+        if not candidate:
+            fix = f"with a hotfix into {code(branch)}. It takes this release's changes out too"
+        steps = [
+            f"[Open the runs on {code(branch)}]({runs}), and read the log of the job that failed. "
+            "A run that waits for your approval needs only that.",
+            "Where the cause has passed, such as an outage, run the failed jobs again. This issue "
+            "then follows by itself.",
+            f"Where the project has to change, correct it {fix}.",
+        ]
+        what = f"{code(step.tag)} is merged into {code(branch)}, and no run has published it, so "
+        what += "nobody can try it." if candidate else "nobody has it yet."
+        off = "It comes back only with something that has changed."
+        return f"Publish {code(step.tag)}, which no run has yet", what, steps, step.changes, off
+
     def issue(self, step, number):
         """The issue's title and text: the Feature Request form, with what a run can answer."""
-        title, what, steps, changes, off = (
-            self.promote if step.kind == "promote" else self.release
-        )(step, number)
+        write = {"promote": self.promote, "release": self.release, "back-merge": self.back_merge}
+        title, what, steps, changes, off = write.get(step.kind, self.failed)(step, number)
         answers = {
             "🎯 What Problem Would This Solve?": "\n".join([what, "", *version.table(changes)]),
             "🚦 How Much Would It Matter To You?": "I can't use it for my purpose without this"
@@ -333,7 +392,9 @@ class Writer(NamedTuple):
             "💡 What Should Change?": "\n".join(f"{n}. {said}" for n, said in enumerate(steps, 1)),
             "🏁 How Would You Know It Works?": "This issue closes by itself once "
             f"{code(step.release)} "
-            f"is on the [releases page]({self.page('releases')}).",
+            f"is on the [releases page]({self.page('releases')})."
+            if step.kind != "back-merge"
+            else f"This issue moves on or closes by itself once {code(self.development)} holds it.",
             "💬 Anything Else?": f"- **To set this aside, close the issue.** {off}\n"
             f"- **How it works:** [Release Suggestion]({PAGE}) says when a release is offered, and "
             "what each step does.",
@@ -346,6 +407,9 @@ class Writer(NamedTuple):
 NEWS = {
     "promote": "{tag} can be made now. The steps above are up to date.",
     "release": "{tag} is published. Try it, then promote it: the steps above are up to date.",
+    "back-merge": "{tag} went out as a hotfix, and has to go back first. The steps above say how.",
+    "failed-candidate": "No run has published {tag}. The steps above say what to do.",
+    "failed-release": "No run has published {tag}. The steps above say what to do.",
 }
 
 
@@ -469,7 +533,7 @@ def main():
         return
 
     issue = next(iter(issues(repo, "open")), None)
-    if issue and standing.last:
+    if issue and issue.kind != "back-merge" and standing.last:
         if version.parse(issue.tag).core <= version.parse(standing.last).core:
             close(repo, issue, f"{last} is published, and holds what this issue was for.")
             facts.append(("Closed", f"#{issue.number}, since {last} is out"))
@@ -483,7 +547,10 @@ def main():
         title = writer.issue(step, number)[0].removeprefix("✨ ")
         semver.summary("✅", title, f"{at} names the next step, with a link to take it.", facts)
         return
-    if issue:
+    if issue and issue.kind == "back-merge" and not standing.behind:
+        close(repo, issue, f"{code(development)} holds {code(issue.tag)} again.")
+        facts.append(("Closed", f"#{issue.number}, since the hotfix is back"))
+    elif issue:
         close(repo, issue, "Nothing that ships waits here any more.", "not_planned")
         facts.append(("Closed", f"#{issue.number}, since nothing waits"))
     print("No step to offer.")
