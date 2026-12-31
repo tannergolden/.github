@@ -1,9 +1,11 @@
 """Issue Status: the step that keeps each issue's status label true, run as the workflow runs it
 with a fake gh, and the summary it writes for each event and outcome."""
 
+import json
+import subprocess
 import unittest
 
-from fake_gh import HOSTILE, needs_yq, route, run, step
+from fake_gh import HOSTILE, WORKFLOWS, needs_yq, route, run, step
 from test_issue_status import (
     ENV,
     PROGRESS,
@@ -11,6 +13,7 @@ from test_issue_status import (
     REVIEW,
     SWEEP,
     graphql as answer,
+    history,
     issue as ref,
     issue_labels,
     pull,
@@ -214,6 +217,15 @@ class IssueStatus(unittest.TestCase):
                 {"ACTION": "closed", "PR_MERGED": "true"},
                 f"{link('pull', 12)} merged, so the issues it closes close too, and their own "
                 "closed event labels them.",
+            ),
+            "a prerelease, labels kept": (
+                {
+                    "EVENT": "release",
+                    "ACTION": "published",
+                    "PRERELEASE": "true",
+                    "TAG": "v2.0.0-rc",
+                },
+                "`v2.0.0-rc` is a prerelease, which ships nothing, so no status label changes.",
             ),
             "pull requests turned off": (
                 SWEEP,
@@ -531,6 +543,131 @@ class IssueStatus(unittest.TestCase):
                 )
                 self.assertIn(f"else takes `status: needs triage`. {quiet}\n", result.summary)
 
+    def tagged(self, shipped):
+        """A repository with a tag, and one closed issue awaiting release, closed by the fix the tag
+        holds or by a later one."""
+        path, fix, later = history(self)
+        oid = fix if shipped else later
+        issue = {"number": 5, "labels": [{"name": RELEASE}, {"name": "bug"}]}
+        found = [
+            route(r"/issues\?state=closed&labels=", [[issue, {"number": 6, "pull_request": {}}]]),
+            answer(closer=merged(12, oid)),
+            *WRITES,
+        ]
+        return path, found, oid
+
+    def test_a_release_clears_the_status_of_each_issue_it_ships(self):
+        path, found, oid = self.tagged(shipped=True)
+        env = {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false", "TAG": "v1.2.0"}
+        result = self.status(found, cwd=path, **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.called("DELETE", "issues/5/labels/status%3A%20awaiting%20release"))
+        self.assertTrue(result.summary.startswith("### ✅ Issue status: 1 issue updated\n"))
+        self.assertIn(
+            "Release `v1.2.0` is published, so each closed issue carrying "
+            "`status: awaiting release` whose closing commit it holds loses its status label.",
+            result.summary,
+        )
+        self.assertIn("- **Release:** `v1.2.0`", result.summary)
+        self.assertIn(
+            "- **Checked:** 1 closed issue carrying `status: awaiting release`", result.summary
+        )
+        self.assertIn("- **Shipped in it:** 1 of them, by their closing commit", result.summary)
+        self.assertIn(
+            f"| {link('issues', 5)} | `status: awaiting release` | none | `v1.2.0` holds "
+            f"[`{oid[:7]}`](https://github.com/owner/repo/commit/{oid}) |",
+            result.summary,
+        )
+
+    def test_a_release_that_ships_none_of_them_says_so(self):
+        path, found, _ = self.tagged(shipped=False)
+        env = {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false", "TAG": "v1.2.0"}
+        result = self.status(found, cwd=path, **env)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertFalse(result.called("DELETE", "labels"))
+        self.assertTrue(result.summary.startswith("### ➖ Issue status: no change\n"))
+        self.assertIn("It holds the closing commit of none of them.", result.summary)
+        self.assertIn("- **Shipped in it:** 0 of them", result.summary)
+
+    def test_a_tag_push_with_its_release_published_clears_what_it_ships(self):
+        path, found, oid = self.tagged(shipped=True)
+        published = route(r"/releases/tags/v1\.2\.0$", {"draft": False, "prerelease": False})
+        result = self.status([published, *found], cwd=path, EVENT="push", ACTION="", TAG="v1.2.0")
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(result.summary.startswith("### ✅ Issue status: 1 issue updated\n"))
+        self.assertIn(
+            "Release `v1.2.0` is published, so each closed issue "
+            "carrying `status: awaiting release` whose closing commit it holds loses its status "
+            "label.",
+            result.summary,
+        )
+        self.assertIn("- **Event:** `push`\n- **Release:** `v1.2.0`\n", result.summary)
+        self.assertIn(
+            f"| {link('issues', 5)} | `status: awaiting release` | none | ", result.summary
+        )
+
+    def test_a_tag_push_with_no_published_release_or_a_prerelease_changes_nothing(self):
+        cases = {
+            "no release": (
+                route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
+                "no published release yet, labels kept",
+                "`v1.2.0` has no published release yet, so no status label "
+                "changes. Publishing its release runs this again.",
+            ),
+            "a draft": (
+                route(r"/releases/tags/", {"draft": True, "prerelease": False}),
+                "no published release yet, labels kept",
+                "`v1.2.0` has no published release yet",
+            ),
+            "a prerelease": (
+                route(r"/releases/tags/", {"draft": False, "prerelease": True}),
+                "a prerelease, labels kept",
+                "`v1.2.0` is a prerelease, which ships nothing, so no status label changes.",
+            ),
+        }
+        for case, (release, outcome, lead) in cases.items():
+            with self.subTest(case):
+                result = self.status([release], EVENT="push", ACTION="", TAG="v1.2.0")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("GET", "issues?state=closed"))
+                self.assertTrue(
+                    result.summary.startswith(f"### ➖ Issue status: {outcome}\n\n{lead}"),
+                    result.summary,
+                )
+                self.assertIn("- **Release:** `v1.2.0`", result.summary)
+
+    def test_an_empty_release_label_changes_nothing_on_a_release_and_says_so(self):
+        events = {
+            "release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "tag push": {"EVENT": "push", "ACTION": ""},
+        }
+        for shown, env in events.items():
+            with self.subTest(shown):
+                result = self.status([], RELEASE="", TAG="v1.2.0", **env)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertTrue(
+                    result.summary.startswith(
+                        "### ➖ Issue status: no release label, labels kept\n\nThe `release-label` "
+                        "input is empty, so no issue waits for a release, and no status label "
+                        "changes.\n"
+                    ),
+                    result.summary,
+                )
+                self.assertIn("- **Release:** `v1.2.0`", result.summary)
+
+    def test_a_tag_push_whose_release_cannot_be_read_fails_and_says_so(self):
+        failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.status([failed], EVENT="push", ACTION="", TAG="v1.2.0")
+        self.assertEqual(result.code, 1)
+        self.assertTrue(
+            result.summary.startswith("### ❌ Issue status: could not finish\n"), result.summary
+        )
+        self.assertIn(
+            "The call `GET repos/owner/repo/releases/tags/v1.2.0` failed: "
+            "`gh: Server Error (HTTP 502)`",
+            result.summary,
+        )
+
     def test_the_catch_up_sets_each_issue_from_its_open_pull_requests(self):
         open_pulls = [
             pull(20, ref(5), draft=True),
@@ -616,14 +753,40 @@ class IssueStatus(unittest.TestCase):
         self.assertIn("…and 1 more, listed in the log.", result.summary)
         self.assertIn("#51: put on 'status: needs review'.", result.log)
 
-    def test_hostile_labels_come_out_escaped(self):
+    def test_hostile_labels_and_tags_come_out_escaped(self):
         result = self.status([answer([ref(5, HOSTILE)]), LABELS, *WRITES], PREFIX="x")
         self.assertIn(
             f"| {link('issues', 5)} | {IN_CELL} | `status: needs review` | ", result.summary
         )
+        result = self.status([], EVENT="release", PRERELEASE="true", TAG=HOSTILE)
+        self.assertIn(f"{SHOWN} is a prerelease", result.summary)
         result = self.status([answer([ref(5)])], REVIEW=HOSTILE)
         self.assertIn(f"- **Missing label:** {SHOWN} does not exist here", result.summary)
         self.assertEqual(result.summary.count("evil.example"), result.summary.count(SHOWN))
+
+
+@needs_yq
+class FailedCheckout(unittest.TestCase):
+    """A failed checkout skips the step that writes the job's summary, so a last step writes it."""
+
+    def test_a_failed_checkout_of_the_history_leaves_a_summary(self):
+        out = subprocess.run(
+            ["yq", "--output-format=json", ".", str(WORKFLOWS / "issue-status.yml")],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        steps = json.loads(out)["jobs"]["status"]["steps"]
+        self.assertEqual(steps[0]["id"], "checkout")
+        last = steps[-1]
+        self.assertEqual(last["if"], "${{ failure() && steps.checkout.outcome == 'failure' }}")
+        result = run(last["run"], {})
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ❌ Issue status: could not finish\n\nChecking out the history failed, so no "
+            "issue's status was changed; that step's log says why.\n",
+        )
 
 
 if __name__ == "__main__":
