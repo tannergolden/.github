@@ -64,8 +64,8 @@ class Tag(NamedTuple):
 
 class Change(NamedTuple):
     """One pull request the version counts, or one commit no pull request merged, with number None:
-    its title, the last word of its label, how that was found, a note for a person or None, and what
-    GitHub's API gives of the pull request, or None."""
+    its title, the last word of its label, how that was found, a note for a person or None, what
+    GitHub's API gives of the pull request, or None, and the commit it left."""
 
     number: int | None
     title: str
@@ -73,6 +73,7 @@ class Change(NamedTuple):
     found: str
     note: str | None
     pull: dict | None = None
+    commit: str = ""
 
 
 def parse(name):
@@ -205,7 +206,11 @@ def changes_since(repo, last, head, long_lived, settings):
                 note = None if chosen else f"its files call for {said}"
                 how = "its label, set by an administrator" if chosen else how
         found.append(
-            (pull["merged_at"], number, Change(number, pull["title"], label, how, note, pull))
+            (
+                pull["merged_at"],
+                number,
+                Change(number, pull["title"], label, how, note, pull, commit),
+            )
         )
     for commit, (when, parents) in commits.items():
         # A merge brings nothing of its own, and the first commit of a repository is no change.
@@ -217,7 +222,7 @@ def changes_since(repo, last, head, long_lived, settings):
         title = git("log", "-1", "--format=%s", commit).decode(errors="replace").strip()
         label, note = rules_say(commit, {"title": title}, released, settings)
         how = "its files, since no pull request merged it"
-        found.append((date(when), 0, Change(None, title, label, how, note)))
+        found.append((date(when), 0, Change(None, title, label, how, note, None, commit)))
     return [change for _, _, change in sorted(found, key=lambda item: item[:2])]
 
 
