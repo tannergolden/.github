@@ -343,7 +343,9 @@ nothing.
 - **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its number
   never goes below an earlier candidate's. Where the number stays the same, the next `-rc.N` follows.
 - **A promotion into `release-branch`** leads to the version of the published candidate it holds.
-- **A hotfix** leads to the next patch no tag has taken, a candidate's included.
+- **A hotfix** leads to the next patch no tag has taken, a candidate's included. Where the release
+  branch holds a promotion whose release failed, the hotfix counts from that one's version, and
+  releases both. One that ships nothing itself then goes out under that version.
 - **Where every change counts as nothing**, it leads to no release, and the check passes.
 
 ### Labels It Checks Again
