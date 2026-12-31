@@ -12,7 +12,11 @@ that file lists it. A change of only comments counts for nothing in two places, 
 leaves no doubt: workflow files and Python. A label an administrator set stands. A title that does
 not match the files fails the check, as does a workflow file that cannot be read.
 
+On the schedule it labels every open pull request, a fork's included, and each one merged since the
+latest release that has no label.
+
 Reads the files with git, from the merge of the pull request into its base that the job checks out,
+or on the schedule from the head it fetches,
 and YAML with the yq GitHub's runners carry. Runs none of the pull request's code."""
 
 import ast
@@ -50,6 +54,7 @@ WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 # A page added for others to rely on may come with a docs title, and any other file needs a feat.
 PAGE = re.compile(r"\.(?:md|mdx|rst|adoc|html?|txt|tex|ipynb|pdf|typ)", re.I)
 NUMBER = re.compile(rb"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+SERVER = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
 BACK_MERGE = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
 
 
@@ -335,10 +340,12 @@ def escaped(value):
     return " ".join(str(value).encode(errors="replace").decode().split()).replace("%", "%25")
 
 
-def summary(icon, outcome, lead, facts=(), rows=()):
+def summary(icon, outcome, lead, facts=(), rows=(), table=()):
     lines = [f"### {icon} Semver label: {outcome}", "", lead]
     if facts:
         lines += [""] + [f"- **{fact}:** {value}" for fact, value in facts]
+    if table:
+        lines += ["", *table]
     if rows:
         files = "file" if len(rows) == 1 else "files"
         lines += ["", f"<details><summary>{len(rows)} changed {files}</summary>", ""]
@@ -433,11 +440,118 @@ def swap(repo, number, current, wanted):
     return ", ".join(done) or "already right"
 
 
+def pull_request_files(pull):
+    """What the pull request changes, as changed_files() gives it, and the commit whose settings
+    judge it. It fetches the head, a fork's included, and compares it with the commit it was cut
+    from, so what its base gained since is no change of its own."""
+    # The checkout keeps no credentials, so gh lends this fetch the job's token.
+    helper = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+    git(*helper, "fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{pull['number']}/head")
+    head = git("rev-parse", "FETCH_HEAD").decode().strip()
+    # The base branch of a merged one holds the change, so its base is the merge's first parent.
+    base = f"{pull['merge_commit_sha']}^1" if pull.get("merged_at") else pull["base"]["sha"]
+    files = changed_files(git("merge-base", base, head).decode().strip(), head)
+    return files, head if SETTINGS in files else "HEAD"
+
+
+def judge(repo, pull, long_lived):
+    """Labels one pull request on the schedule. Returns what it did, and what it called for, both
+    in words, or None for a merged one that has its label or needs none."""
+    number, current = pull["number"], {label["name"] for label in pull["labels"]}
+    head, merged = pull["head"]["ref"], bool(pull.get("merged_at"))
+    here = (pull["head"]["repo"] or {}).get("full_name") == repo
+    carries = here and (head in long_lived or BACK_MERGE.fullmatch(head))
+    if merged and (carries or current & set(LABELS)):
+        return None
+    if carries:
+        kind = "promotion" if head in long_lived else "back-merge"
+        return swap(repo, number, current, None), f"none: a {kind}"
+    try:
+        files, settings = pull_request_files(pull)
+        label, why, _, _ = work_out(read_settings(settings), files, pull["title"])
+    except Unreadable as e:
+        return "none", f"{code(e.args[0])} cannot be read: {code(e.args[1])}"
+    except subprocess.CalledProcessError as e:
+        error = e.stderr.decode(errors="replace").strip()
+        return "none", f"its changes could not be read: {code(error)}"
+    chosen = set_by_admin(repo, number)
+    if chosen:
+        label, why = chosen, "an administrator set it"
+    return swap(repo, number, current, label), f"{code(label)}, since {why}"
+
+
+def merged_since_release(repo):
+    """Each pull request merged since the latest full release, and that release in words."""
+    since, counted_from, found = "", "none yet, so every merged pull request counts", []
+    latest = gh(f"repos/{repo}/releases/latest", absent=True)
+    if latest is not None:
+        # The release holds no pull request merged after its tag's commit was made. The release's
+        # own dates can be hours later.
+        tag = json.loads(latest)["tag_name"]
+        commit = json.loads(gh(f"repos/{repo}/commits/{urllib.parse.quote(tag, safe='')}"))
+        since = commit["commit"]["committer"]["date"]
+        counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+    page, more = 1, True
+    while more:
+        closed = f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+        batch = json.loads(gh(f"{closed}&page={page}"))
+        # Sorted by last update, which is never before the merge, so the rest are older.
+        recent = [pull for pull in batch if pull["updated_at"] >= since]
+        found += [pull for pull in recent if pull.get("merged_at") and pull["merged_at"] >= since]
+        page, more = page + 1, len(recent) == 100
+    return found, counted_from
+
+
+def sweep(repo, long_lived):
+    """Labels every open pull request, a fork's included, and each one merged since the latest full
+    release that has no label, since the next version is counted from them."""
+    if json.loads(gh(f"repos/{repo}")).get("has_pull_requests", True) is False:
+        none = "This repository has pull requests turned off, so there are none to label."
+        print(none)
+        summary("➖", "pull requests turned off", none)
+        return
+    pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100"))
+    pulls = [pull for page in pages for pull in page]
+    merged, counted_from = merged_since_release(repo)
+    rows, changed = [], 0
+    for pull in pulls + merged:
+        judged = judge(repo, pull, long_lived)
+        if judged is None:
+            continue
+        done, called_for = judged
+        where = " (merged)" if pull.get("merged_at") else ""
+        logged([f"#{pull['number']}{where}: {done}; calls for {called_for}"])
+        link = f"[#{pull['number']}]({SERVER}/{repo}/pull/{pull['number']}){where}"
+        changed += "added" in done or "removed" in done
+        rows.append(f"| {link} | {cell(done)} | {cell(called_for)} |")
+    lead = (
+        "Labeled each open pull request, and each one merged since the latest release that had "
+        "no label, so the next version counts them all."
+    )
+    table = ["| Pull request | Change | Calls for |", "| --- | --- | --- |", *rows[:50]]
+    if len(rows) > 50:
+        table += ["", f"…and {len(rows) - 50} more, listed in the log."]
+    summary(
+        "✅" if rows else "➖",
+        f"checked {len(rows)}, {changed} changed" if rows else "no pull request to label",
+        lead if rows else "No pull request is open, and none merged without a label.",
+        [
+            ("Open", len(pulls)),
+            ("Merged since the latest release", len(merged)),
+            ("Latest release", counted_from),
+        ],
+        table=table if rows else (),
+    )
+
+
 def main():
     env = os.environ
     repo, number, title, head = (env[k] for k in ("REPOSITORY", "NUMBER", "TITLE", "HEAD_REF"))
-    pull = f"[#{number}]({env.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/pull/{number})"
     long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
+    if env["EVENT"] != "pull_request":
+        sweep(repo, long_lived)
+        return
+    pull = f"[#{number}]({SERVER}/{repo}/pull/{number})"
     current = {
         label["name"]
         for label in json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100"))
@@ -495,14 +609,14 @@ def main():
         facts.append(("Label", swap(repo, number, current, wanted)))
     elif current & set(LABELS) != {wanted}:
         print(
-            "::notice title=Semver label::This run's token is read-only, so it sets no label; it "
-            f"calls for {wanted}."
+            "::notice title=Semver label::This run's token is read-only, so the scheduled run sets "
+            f"the label; it is {wanted}."
         )
         facts.append(
             (
                 "Label",
-                f"{code(wanted)}, not set: the pull request comes from a fork, so this run's token "
-                "is read-only",
+                f"{code(wanted)}, left to the scheduled run, since the pull request comes from a "
+                "fork and this run's token is read-only",
             )
         )
     lead = f"{pull} moves the version by {code(wanted)}."

@@ -935,19 +935,22 @@ jobs:
 
   pr-semver:
     name: Semver label
-    if: github.event_name == 'pull_request' && github.event.pull_request.state == 'open'
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.state == 'open')
+      || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # read the files the pull request changes, and the versioning settings
+      contents: read # read the files each pull request changes, and the versioning settings
       pull-requests: write # read who set each semver label, and add and remove them
     steps:
-      - name: Check out the pull request's merge into its base
+      - name: Check out the pull request's merge, or the full history
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The merge and its two parents, so git compares the base with the merge.
-          fetch-depth: 2
+          # On a pull request, the merge and its two parents, so git compares the base with the
+          # merge. On the schedule, the full history, to find where each pull request was cut.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: Find the commit this workflow runs from
@@ -979,6 +982,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
