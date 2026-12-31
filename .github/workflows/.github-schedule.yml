@@ -1,0 +1,38 @@
+name: ⏰ Schedule
+
+# The daily sweeps: scans the whole history for secrets, checks the workflows and root files again,
+# and sizes each open pull request, a fork's included, whose own run has a read-only token.
+# It runs at 12:41 pm UTC. Run it by hand, from the Actions tab, after a run that failed or that
+# GitHub dropped.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
+# so a change is checked by the versions it changes.
+
+on:
+  schedule:
+    - cron: '41 12 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # One run at a time, scheduled or by hand and from any branch, since every sweep acts on the
+  # whole repository: a run waits for the one before it rather than repeat its sweeps alongside
+  # it, and none is cancelled midway.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  baseline-checks:
+    name: baseline-checks
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/baseline-checks.yml
+    with:
+      zizmor-online: true
+
+  pull-request-triage:
+    name: pull-request-triage
+    permissions:
+      contents: read # read .gitattributes
+      pull-requests: write # set the size label
+    uses: ./.github/workflows/pull-request-triage.yml

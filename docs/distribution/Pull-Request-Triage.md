@@ -28,9 +28,10 @@ The **Pull Request Triage** workflow,
 label**. It labels a topic branch's pull request by the lines a person reads, and by how many files
 hold them, as [Sizing A Pull Request][sizing] and the [size labels][labels-size] set.
 
-In this repository, the 🔀 Pull Request caller calls it, with no inputs. No ruleset requires its
-check, as [Required Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists.
-This page says how the job works, and the standards say why.
+In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, with no inputs. No ruleset
+requires its check, as [Required
+Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists. This page says how the
+job works, and the standards say why.
 
 ---
 
@@ -88,18 +89,29 @@ check fails instead. The job still sets the label first, where its token may.
   repository, brings the release branch's changes, already reviewed, back down after a hotfix, as
   [Hotfixes][hotfixes] sets out. The job passes it as it does a promotion. A fork's branch of that
   name is sized.
-- **A pull request from a fork** holds a read-only token. The job reports the label it would set,
-  leaves a notice and passes. A pull request from Dependabot is sized and labeled as any other.
+- **A pull request from a fork** holds a read-only token. The job reports the label it would set
+  and leaves a notice, and the scheduled run sets the label. A pull request from Dependabot is
+  sized and labeled at once, as any other.
+- **On the schedule**, it sizes every open pull request but promotions and back-merges, a fork's
+  included, and never fails on size. The checkout there is the default branch. So for each pull
+  request, it fetches the commit that pull request's own run checks out. That is its merge into the
+  base, or its head where GitHub keeps no merge. It reads `.gitattributes` from that commit, and
+  from the checkout when it can fetch neither, with a notice. With pull requests turned off in the
+  repository, it passes and says there are none to size.
 
 ### What It Reports
 
 The run summary's heading gives the label and the lines counted, and the files where they raised the
-label. ⚠️ marks a pull request past `split-above`, a label the repository lacks, or one a
-fork's run may not set. ➖ marks a promotion or a back-merge, and ❌ a failure.
+label. ⚠️ marks a pull request past `split-above`, a label the repository lacks, or one left to the
+scheduled run. ➖ marks a promotion or a back-merge, and ❌ a failure.
 
 Below it, the summary gives the lines counted, the files that hold them, and the test lines counted
 at half. It gives the lines left out by kind, the thresholds, and what the job did to the label. A
 collapsed table lists each file left out, with why and its lines.
+
+A scheduled run's summary counts the pull requests sized and relabeled. It names the promotions and
+back-merges it passed over, and any pull request it could not fetch. A row for each pull request
+gives its counted lines and files, the lines left out and its label.
 
 Text from a branch, a path or a label shows as code, so it cannot add a link, a tag or a mention. A
 list longer than 50 stops there, and the log holds every entry.
@@ -146,10 +158,11 @@ Every input is optional, and a caller passes one under `with:`. The job tells a 
 ## 🔐 Permissions
 
 The job asks only for what the table below shows. The calling job grants what it asks for, as [The
-Universal Rules][rules] set out. The checkout keeps no credentials.
+Universal Rules][rules] set out. The checkout keeps no credentials, so `gh` lends the job's token to
+its fetches on the schedule, which a private repository needs.
 
 A run that a pull request from a fork starts holds a read-only token, as [Pull Requests From
-Forks][forks] sets out, so the job sets no label there. A run that Dependabot starts holds
+Forks][forks] sets out, so the scheduled run sets that label. A run that Dependabot starts holds
 what the calling job grants, as GitHub's page _Troubleshooting Dependabot on GitHub Actions_
 explains, so the job labels its pull request at once.
 
@@ -165,7 +178,7 @@ explains, so the job labels its pull request at once.
 
 ## 📞 Calling It
 
-Another repository calls it from its own callers for pull requests, at a
+Another repository calls it from its own callers for pull requests and for the schedule, at a
 release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. This is the
 calling job, and its name is the first half of the check's name, `pull-request-triage / Size label`.
 
@@ -187,16 +200,17 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                                             | Because                                                                                                                             | Do this                                                                                                                                                             |
-| :------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `size-labels must name exactly five labels.`                                                             | The `size-labels` input names more or fewer than five labels, so Size label sized nothing and failed                                | Pass five comma-separated size labels in `size-labels`, smallest first                                                                                              |
-| `The lockfiles line '<line>' holds a comma, but each line is one file name. Write one file name a line.` | A `lockfiles` line holds a comma: most likely two names, read as one                                                                | Write one name a line. A name that holds a comma on purpose matches as written                                                                                      |
-| `The label '<label>' does not exist here, so none was added.`                                            | The repository lacks the label the job meant to add, so it passed without one                                                       | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
-| `<n> counted lines is more than <limit>, past which a pull request is hard to review. …`                 | The counted lines pass `split-above`. With `require-split` on, the check fails too                                                  | Split the pull request, as [Sizing A Pull Request][sizing] sets out                                                                                                 |
-| `This run's token is read-only, so no label is set; it calls for <label>.`                               | The pull request comes from a fork, so the run changed no label and passed                                                          | Add the label by hand, if it helps the review                                                                                                                       |
-| `The call <call> failed: <error>`                                                                        | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again.                                                                                                                                                  |
-| `git check-attr failed: <error>`                                                                         | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
-| `Checking out the repository failed, so no pull request was sized; the step's log says why.`             | The checkout failed, so the job sized nothing                                                                                       | Read that step's log for the cause                                                                                                                                  |
+| The run says                                                                                                     | Because                                                                                                                             | Do this                                                                                                                                                             |
+| :--------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `size-labels must name exactly five labels.`                                                                     | The `size-labels` input names more or fewer than five labels, so Size label sized nothing and failed                                | Pass five comma-separated size labels in `size-labels`, smallest first                                                                                              |
+| `The lockfiles line '<line>' holds a comma, but each line is one file name. Write one file name a line.`         | A `lockfiles` line holds a comma: most likely two names, read as one                                                                | Write one name a line. A name that holds a comma on purpose matches as written                                                                                      |
+| `The label '<label>' does not exist here, so none was added.`                                                    | The repository lacks the label the job meant to add, so it passed without one                                                       | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
+| `<n> counted lines is more than <limit>, past which a pull request is hard to review. …`                         | The counted lines pass `split-above`. With `require-split` on, the check fails too                                                  | Split the pull request, as [Sizing A Pull Request][sizing] sets out                                                                                                 |
+| `The head of #<n> could not be fetched, so the checkout's .gitattributes says which of its files are generated.` | A scheduled run could fetch neither the pull request's merge nor its head, so the default branch's attributes stood in              | Check the row's count. The pull request's next event sizes it from its own checkout                                                                                 |
+| `This run's token is read-only, so the scheduled run sets the label; it is <label>.`                             | The pull request comes from a fork, so the run changed no label and passed                                                          | Wait for the next scheduled run, which makes the change                                                                                                             |
+| `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
+| `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
+| `Checking out the repository failed, so no pull request was sized; the step's log says why.`                     | The checkout failed, so the job sized nothing                                                                                       | Read that step's log for the cause                                                                                                                                  |
 
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
 [sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request
