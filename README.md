@@ -48,6 +48,8 @@ Merging a promotion or a hotfix starts its release.
 [Release Draft](docs/distribution/Release-Draft.md) opens it with its version and its notes, and
 [Release Publish](docs/distribution/Release-Publish.md) waits for the checks after the merge, then
 signs its tag and publishes it.
+[Release Suggestion](docs/distribution/Release-Suggestion.md) keeps one issue that names the next
+step, with a link to take it.
 
 [`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
 releases nothing.

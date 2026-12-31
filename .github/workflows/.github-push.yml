@@ -2,7 +2,8 @@ name: 📤 Push
 
 # Checks every commit that lands on a long-lived branch. A topic branch is checked through its pull
 # request, so its pushes run nothing here. A push also relabels the open pull requests that a change
-# to their base puts in conflict. This repository's own lint and test run on the same pushes in
+# to their base puts in conflict, and one to Development
+# brings the release's issue up to date. This repository's own lint and test run on the same pushes in
 # .github-integration.yml.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
 # so a change is checked by the versions it changes.
@@ -33,3 +34,12 @@ jobs:
     uses: ./.github/workflows/content-checks.yml
     with:
       expected-license: none
+
+  release-suggestion:
+    name: release-suggestion
+    if: github.ref_name == 'Development'
+    permissions:
+      contents: read # read the branches, the tags and the published releases
+      issues: write # open, update and close the release's issue
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-suggestion.yml

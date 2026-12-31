@@ -55,3 +55,14 @@ jobs:
     uses: ./.github/workflows/issue-status.yml
     with:
       release-tag: ${{ needs.release-draft.outputs.tag }}
+
+  release-suggestion:
+    name: release-suggestion
+    needs: [release-draft, release-publish]
+    # The issue names the next step, or says that this run failed.
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read # read the branches, the tags and the published releases
+      issues: write # open, update and close the release's issue
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-suggestion.yml
