@@ -4,7 +4,7 @@ name: Pull Request Triage
 # branch's pull request by the lines a person reads and the files that hold them, Type label labels
 # each one by its title, the issues it closes and the Dependabot alerts it fixes, Semver label says
 # how far it moves the version, by what its changed files ship, and Next version counts the version
-# a promotion or a hotfix leads to from those labels. They share one file so the Actions list stays
+# a promotion or a hotfix leads to from those labels, and notes it there. They share one file so the Actions list stays
 # short, and each keeps its own permissions and inputs.
 # docs/distribution/Pull-Request-Triage.md sets out how each one works.
 
@@ -1024,28 +1024,36 @@ jobs:
 
   pr-version:
     name: Next version
-    # After Semver label, so a hotfix's own label is there to read. It runs whatever that job ended
-    # in, short of a cancelled run, and only where a pull request leads to a release: a promotion
-    # into the pre-release or the release branch, and a hotfix.
+    # After Semver label, so the labels it sets in the same run count. It runs whatever that job
+    # ended in, short of a cancelled run. A pull request that leads to a release, a promotion or a
+    # hotfix, gets its own note, and one whose base moved elsewhere has the note it had say so. The
+    # schedule, and a change to a merged pull request's label, bring every open note up to date.
     needs: pr-semver
     if: >-
-      ${{ !cancelled() && github.event_name == 'pull_request'
-      && github.event.pull_request.state == 'open'
+      ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.pull_request.merged
+      || (github.event.pull_request.state == 'open'
       && (github.event.pull_request.base.ref == inputs.release-branch
-      || github.event.pull_request.base.ref == inputs.prerelease-branch) }}
+      || github.event.pull_request.base.ref == inputs.prerelease-branch
+      || github.event.changes.base.ref.from == inputs.release-branch
+      || github.event.changes.base.ref.from == inputs.prerelease-branch))))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read # read the version tags, the releases and the commits the pull request holds
-      pull-requests: read # read the merged pull requests, their labels and who set them
+      pull-requests: write # read the merged pull requests and their labels, and keep the version note
     steps:
       - name: Check out the full history and the tags
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The branch itself, not its merge, since the version is counted from what it holds.
-          ref: ${{ github.event.pull_request.head.sha }}
+          # The branch itself, not its merge, since the version is counted from what it holds. A
+          # run for every note starts anywhere, and GitHub keeps no merge of a closed pull request.
+          ref: >-
+            ${{ github.event.pull_request.state == 'open' && github.event.pull_request.head.sha
+            || github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -1074,7 +1082,7 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
-      - name: Count the version from the labels
+      - name: Count the version and keep the note
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -1082,6 +1090,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STATE: ${{ github.event.pull_request.state }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
           RELEASE_BRANCH: ${{ inputs.release-branch }}

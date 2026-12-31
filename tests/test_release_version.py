@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fake_gh import HOSTILE, git, needs_yq, route, run, step
+from fake_gh import HOSTILE, git, method_of, needs_yq, route, run, step
 from workflow_files import Context, read, runs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location("release_version", SCRIPT)
 version = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(version)
 
+BOT = {"login": "github-actions[bot]"}
 LONG_LIVED = "Experimental, Development, Preview, Release"
 SETTINGS = {"not-shipped": ["docs/*", ".github/*"], "offers": ["forms/*"]}
 
@@ -100,7 +101,7 @@ class Job(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.job = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["pr-version"]
-        script, cls.step_env = step(WORKFLOW, "pr-version", "Count the version from the labels")
+        script, cls.step_env = step(WORKFLOW, "pr-version", "Count the version and keep the note")
         cls.script = script.replace(
             "python3 -I .release-workflow/.github/scripts/release-version.py",
             f"{sys.executable} -I {SCRIPT}",
@@ -112,6 +113,7 @@ class Job(unittest.TestCase):
         self.origin, self.clone = Path(folder.name, "origin"), Path(folder.name, "clone")
         self.origin.mkdir()
         self.pulls, self.events, self.published, self.clock = [], {}, set(), 0
+        self.opened, self.comments = [], []
         self.git("init", "-q", "-b", "Development")
         self.commit("chore: 🌱 a", {".github/versioning.yml": json.dumps(SETTINGS)})
         for branch in ("Preview", "Release"):
@@ -168,8 +170,9 @@ class Job(unittest.TestCase):
         if publish:
             self.published.add(name)
 
-    def run_job(self, head, base, label=None, *routes):
-        """Runs the step for a pull request that would merge one branch into another."""
+    def run_job(self, head, base, label=None, *routes, state="open"):
+        """Runs the step for a pull request that would merge one branch into another, or with
+        STATE '' or 'closed' for every open one."""
         git(self.origin.parent, "clone", "-q", str(self.origin), str(self.clone))
         commit = self.git("rev-parse", head).strip()
         listed = sorted(self.pulls, key=lambda pull: pull["updated_at"], reverse=True)
@@ -181,12 +184,24 @@ class Job(unittest.TestCase):
                 "BASE_REF": base,
                 "HEAD_REF": head,
                 "HEAD_SHA": commit,
+                "STATE": state,
                 "LONG_LIVED": LONG_LIVED,
                 "PRERELEASE_BRANCH": "Preview",
                 "RELEASE_BRANCH": "Release",
             },
             [
                 *routes,
+                route(r"repo$", {"has_pull_requests": True}),
+                *(
+                    route(
+                        rf"/pulls\?state=open&base={base}&",
+                        [pull for pull in self.opened if pull["base"]["ref"] == base],
+                    )
+                    for base in ("Preview", "Release")
+                ),
+                route(r"/issues/\d+/comments\?", [self.comments]),
+                route(r"/issues/\d+/comments$", method="POST"),
+                route(r"/issues/comments/\d+$", method="PATCH"),
                 route(r"/issues/99/labels", [{"name": f"semver: {label}"}] if label else []),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 *(route(rf"/issues/{n}/events", [[e]]) for n, e in self.events.items()),
@@ -208,6 +223,20 @@ class Job(unittest.TestCase):
         # The clone goes, so the next question starts from what the repository holds then.
         self.clone.rename(self.clone.with_name(f"clone-{self.clock}"))
         return result
+
+    def notes(self, result):
+        """Each note the run wrote, as (method, path, body)."""
+        return [
+            (method_of(call), next(a for a in call if a.startswith("repos/")), json.loads(call[-1]))
+            for call in result.calls
+            if "--input" in call
+        ]
+
+    def open(self, number, head, base, repo="owner/repo"):
+        """Opens a pull request a run for every note finds."""
+        commit = self.git("rev-parse", head).strip()
+        branch = {"ref": head, "sha": commit, "repo": {"full_name": repo}}
+        self.opened.append({"number": number, "base": {"ref": base}, "head": branch, "labels": []})
 
     def test_these_tests_set_what_the_step_reads(self):
         read_here = set(re.findall(r'env\["(\w+)"\]', SCRIPT.read_text(encoding="utf-8")))
@@ -246,7 +275,7 @@ class Job(unittest.TestCase):
         result = self.run_job("Development", "Preview")
         self.assertEqual(result.code, 1)
         self.assertIn(
-            "It lacks a hotfix Release holds: fix(x): 🐛 a. Merge Release", result.summary
+            "It lacks a hotfix `Release` holds: `fix(x): 🐛 a`. Merge `Release`", result.summary
         )
         self.clone.rename(self.clone.with_name("clone-hotfix"))
         self.git("switch", "-q", "-c", "chore/back-merge-0-1-3", "Development")
@@ -261,12 +290,12 @@ class Job(unittest.TestCase):
         result = self.run_job("Preview", "Release")
         self.assertEqual(result.code, 1)
         self.assertIn("### ❌ Next version: not yet\n", result.summary)
-        self.assertIn("The latest commit of Preview is no release candidate", result.summary)
+        self.assertIn("The latest commit of `Preview` is no release candidate", result.summary)
         self.clone.rename(self.clone.with_name("clone-1"))
         self.tag("v0.1.0-rc.1", publish=False)
         result = self.run_job("Preview", "Release")
         self.assertEqual(result.code, 1)
-        self.assertIn("v0.1.0-rc.1 is not published yet.", result.summary)
+        self.assertIn("`v0.1.0-rc.1` is not published yet.", result.summary)
 
     def test_a_label_the_files_disagree_with_is_named(self):
         self.topic("patch", "feat(x): ✨ a")
@@ -310,7 +339,7 @@ class Job(unittest.TestCase):
         self.topic("patch")
         result = self.run_job("Development", "Preview")
         self.assertEqual(result.code, 1)
-        self.assertIn("The last release is 2026.12.1, which is no version", result.summary)
+        self.assertIn("The last release is `2026.12.1`, which is no version", result.summary)
         self.clone.rename(self.clone.with_name("clone-1"))
         settings = json.dumps({**SETTINGS, "start-from": "v3.1.4"})
         self.topic("none", "chore: 🔧 a", {".github/versioning.yml": settings})
@@ -326,7 +355,9 @@ class Job(unittest.TestCase):
         self.git("tag", "v1.0.0", "Release")
         result = self.run_job("hotfix/x", "Release", "minor")
         self.assertEqual(result.code, 1)
-        self.assertIn("A hotfix is a patch, and this one is labeled semver: minor", result.summary)
+        self.assertIn(
+            "A hotfix is a patch, and this one is labeled `semver: minor`", result.summary
+        )
 
     def test_hostile_titles_come_out_as_code(self):
         self.topic("patch", HOSTILE)
@@ -341,26 +372,129 @@ class Job(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn("### ❌ Next version: could not finish\n\nThe call `GET", result.summary)
 
-    def test_it_runs_where_a_pull_request_leads_to_a_release(self):
-        inputs = Context(**{"prerelease-branch": "Preview", "release-branch": "Release"})
-        for base, repo, state, expected in (
-            ("Preview", "owner/repo", "open", True),
-            ("Release", "owner/repo", "open", True),
-            ("Development", "owner/repo", "open", False),
-            ("Release", "ada/repo", "open", False),
-            ("Release", "owner/repo", "closed", False),
+    def test_the_note_follows_the_count(self):
+        self.topic("patch", "feat(x): ✨ a")
+        self.topic("minor", "feat(x): ✨ b @someone")
+        result = self.leads_to("v0.1.0-rc.1")
+        [(method, path, body)] = self.notes(result)
+        self.assertEqual((method, path), ("POST", "repos/owner/repo/issues/99/comments"))
+        body = body["body"]
+        self.assertTrue(body.startswith("<!-- next-version -->\n### 🏷️ Next version: `v0.1.0-rc.1`"))
+        self.assertIn("since the first commit. Merge it with **Create a merge commit**:", body)
+        self.assertIn("**To check before it merges:** 1 of the changes may have the wrong", body)
+        self.assertIn("<details><summary>2 changes counted</summary>", body)
+        self.assertIn("| #2 `feat(x): ✨ b @someone` | `minor`, by its label |", body)
+        self.assertIn("- **Note:** added\n", result.summary)
+        # The same note is left alone, and another person's comment that quotes it always is.
+        quoted = {"id": 7, "user": {"login": "ada"}, "body": body}
+        self.comments = [quoted, {"id": 8, "user": BOT, "body": body.replace("\n", "\r\n")}]
+        result = self.leads_to("v0.1.0-rc.1")
+        self.assertEqual(self.notes(result), [])
+        self.assertIn("- **Note:** already right\n", result.summary)
+        self.topic("minor", "feat(x): ✨ c")
+        result = self.leads_to("v0.2.0-rc.1")
+        [(method, path, body)] = self.notes(result)
+        self.assertEqual((method, path), ("PATCH", "repos/owner/repo/issues/comments/8"))
+        self.assertIn("- **Note:** updated\n", result.summary)
+
+    def test_the_note_says_why_a_promotion_has_to_wait(self):
+        self.topic("minor", "feat(x): ✨ a")
+        self.merge("Development", "Preview")
+        result = self.run_job("Preview", "Release")
+        [(_, _, body)] = self.notes(result)
+        self.assertIn("### ⏸️ Next version: not yet\n\nThe latest commit of `Preview`", body["body"])
+        self.assertEqual(result.code, 1)
+
+    def test_the_note_of_a_hotfix_asks_for_a_squash(self):
+        self.git("tag", "v1.0.0", "Release")
+        self.git("switch", "-q", "-c", "hotfix/x", "Release")
+        self.commit("fix(x): 🐛 b", {"src/b.js": "b"})
+        result = self.leads_to("v1.0.1", "hotfix/x", "Release", "patch")
+        [(_, _, body)] = self.notes(result)
+        self.assertIn(
+            "The next free patch after `v1.0.0`. Merge it with **Squash and", body["body"]
+        )
+
+    def test_a_base_that_moved_away_retires_the_note(self):
+        for comments, wrote, said in (
+            ([], 0, "none to change"),
+            ([{"id": 8, "user": BOT, "body": "<!-- next-version -->\na"}], 1, "updated"),
         ):
-            with self.subTest(base=base, repo=repo, state=state):
+            with self.subTest(said):
+                self.comments = comments
+                result = self.run_job("Development", "Experimental")
+                self.assertEqual(result.code, 0, result.log)
+                notes = self.notes(result)
+                self.assertEqual(len(notes), wrote)
+                self.assertIn(f"- **Note:** {said}\n", result.summary)
+                self.clone.rename(self.clone.with_name(f"clone-{wrote}"))
+        self.assertIn("### ➖ Next version: none\n\nThis pull request merges", notes[0][2]["body"])
+
+    def test_every_open_note_is_brought_up_to_date(self):
+        self.topic("minor", "feat(x): ✨ a")
+        self.open(5, "Development", "Preview")
+        self.open(6, "Preview", "Release")
+        self.open(7, "Development", "Preview", repo="ada/repo")
+        self.open(8, "Development", "Preview")
+        self.opened[-1]["head"]["sha"] = "0" * 40
+        for state in ("", "closed"):
+            with self.subTest(state=state):
+                result = self.run_job("Development", "Preview", state=state)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(
+                    [path for _, path, _ in self.notes(result)],
+                    [f"repos/owner/repo/issues/{number}/comments" for number in (5, 6)],
+                )
+                self.assertIn("### ✅ Next version: checked 3\n", result.summary)
+                self.assertRegex(result.summary, r"\| \[#5\]\S+ \| `v0\.1\.0-rc\.1` \| added \|")
+                self.assertRegex(result.summary, r"\| \[#6\]\S+ \| nothing to release \| added \|")
+                self.assertRegex(result.summary, r"\| \[#8\]\S+ \| left to its own run \| \|")
+                self.clone.rename(self.clone.with_name(f"clone-{state}"))
+        self.opened = []
+        result = self.run_job("Development", "Preview", state="")
+        self.assertIn("### ➖ Next version: none open\n", result.summary)
+        self.clone.rename(self.clone.with_name("clone-none"))
+        off = route(r"repo$", {"has_pull_requests": False})
+        result = self.run_job("Development", "Preview", None, off, state="")
+        self.assertIn("### ➖ Next version: pull requests turned off\n", result.summary)
+
+    def test_a_note_that_cannot_be_written_leaves_the_version(self):
+        locked = "gh: Unable to create comment because issue is locked. (HTTP 403)"
+        refused = route(r"/issues/99/comments$", method="POST", status=1, stderr=locked)
+        self.topic("patch")
+        result = self.run_job("Development", "Preview", None, refused)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("### 🏷️ Next version: `v0.0.1-rc.1`\n", result.summary)
+        self.assertIn(f"- **Note:** not written: `{locked}`\n", result.summary)
+        self.assertIn("::warning title=Next version::#99: the note could not", result.log)
+
+    def test_it_runs_where_a_note_may_change(self):
+        inputs = Context(**{"prerelease-branch": "Preview", "release-branch": "Release"})
+        for base, before, repo, state, merged, expected in (
+            ("Preview", None, "owner/repo", "open", False, True),
+            ("Release", None, "owner/repo", "open", False, True),
+            ("Development", None, "owner/repo", "open", False, False),
+            ("Development", "Preview", "owner/repo", "open", False, True),
+            ("Development", "Experimental", "owner/repo", "open", False, False),
+            ("Release", None, "ada/repo", "open", False, False),
+            ("Release", None, "owner/repo", "closed", False, False),
+            ("Development", None, "owner/repo", "closed", True, True),
+        ):
+            with self.subTest(base=base, before=before, repo=repo, state=state, merged=merged):
                 head = Context(repo=Context(full_name=repo))
-                pull = Context(state=state, base=Context(ref=base), head=head)
+                pull = Context(state=state, merged=merged, base=Context(ref=base), head=head)
+                change = Context(base=Context(ref=Context(**{"from": before})))
                 github = Context(
                     event_name="pull_request",
                     repository="owner/repo",
-                    event=Context(pull_request=pull),
+                    event=Context(pull_request=pull, changes=change),
                 )
                 self.assertEqual(runs(self.job["if"], github, inputs), expected)
                 # A failed Semver label, such as one asking for another title, stops no count.
                 self.assertEqual(runs(self.job["if"], github, inputs, "failure"), expected)
+        for event, expected in (("schedule", True), ("workflow_dispatch", True), ("push", False)):
+            github = Context(event_name=event, event=Context())
+            self.assertEqual(runs(self.job["if"], github, inputs), expected, event)
         self.assertEqual(self.job["needs"], "pr-semver")
 
     def test_a_failed_setup_step_gives_the_job_its_heading(self):

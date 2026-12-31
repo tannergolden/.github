@@ -15,7 +15,10 @@ holds. A hotfix leads to the next free patch.
 
 A pull request with no label yet counts by the rules of semver-label.py, as does a commit no pull
 request merged. The summary names each label those rules disagree with, unless an administrator set
-it."""
+it.
+
+A note on the pull request gives the version, and the note follows each change to a label that
+counts."""
 
 import importlib.util
 import json
@@ -24,6 +27,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
 
@@ -37,10 +41,18 @@ code, cell, gh, git = semver.code, semver.cell, semver.gh, semver.git
 
 VERSION = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?")
 FIRST = (0, 0, 0)
+# The comment this job keeps on each promotion and hotfix, as the account of GITHUB_TOKEN.
+MARKER = "<!-- next-version -->"
+BOT = "github-actions[bot]"
 
 
 class Refused(Exception):
-    """A rule the promotion or hotfix breaks: which one, and what to do."""
+    """A rule the promotion or hotfix breaks: which one, and what to do. Each {} in the text takes
+    one of the names, which come from outside."""
+
+    def __init__(self, text, *names):
+        super().__init__(text.format(*names))
+        self.marked = text.format(*map(code, names))
 
 
 class Tag(NamedTuple):
@@ -94,8 +106,9 @@ def next_candidate(base, labels, tags):
     core = max([core, *(tag.core for tag in tags if tag.candidate and tag.core > base)])
     if Tag(core, 0) in tags:
         raise Refused(
-            f"The count leads to {named(core)}, but a tag of that name is already there, and the "
-            "release branch does not hold it. Merge what it holds back, or remove the tag."
+            "The count leads to {}, but a tag of that name is already there, and the release "
+            "branch does not hold it. Merge what it holds back, or remove the tag.",
+            named(core),
         )
     return Tag(core, 1 + max((tag.candidate for tag in tags if tag.core == core), default=0))
 
@@ -126,8 +139,10 @@ def last_release(branch, settings):
     start = parse(str(settings.get("start-from", "")))
     if start is None or start.candidate:
         raise Refused(
-            f"The last release is {last}, which is no version such as v1.4.0, so there is none to "
-            f"count from. Set start-from in {semver.SETTINGS} to the version it stands for."
+            "The last release is {}, which is no version such as v1.4.0, so there is none to count "
+            "from. Set start-from in {} to the version it stands for.",
+            last,
+            semver.SETTINGS,
         )
     return start.core, last
 
@@ -213,27 +228,31 @@ def lead_to(repo, pull, branches, settings):
     prerelease, release, long_lived = branches
     found = git("branch", "--remotes", "--format=%(refname:lstrip=3)").decode().split()
     if release not in found:
-        raise Refused(f"There is no branch {release} here, and a release is made on it.")
+        raise Refused("There is no branch {} here, and a release is made on it.", release)
     base, last = last_release(release, settings)
     tags = {tag for tag in map(parse, git("tag").decode().split()) if tag}
     if pull.base == release and pull.head not in long_lived:
         label = pull.label
         if last is None:
-            raise Refused(f"Nothing is released yet, so {release} holds nothing to fix.")
+            raise Refused("Nothing is released yet, so {} holds nothing to fix.", release)
         if label == "none":
             return None, last, []
         if label != "patch":
             raise Refused(
-                f"A hotfix is a patch, and this one is labeled semver: {label}. Make the change on "
-                "the development branch, and release it with the next promotion."
+                "A hotfix is a patch, and this one is labeled {}. Make the change on the "
+                "development branch, and release it with the next promotion.",
+                f"semver: {label}",
             )
         return next_patch(base, tags), last, []
     missing = lacks(release, pull.commit)
     if missing:
         more = f" and {len(missing) - 1} more" if len(missing) > 1 else ""
         raise Refused(
-            f"It lacks a hotfix {release} holds: {missing[0]}{more}. Merge {release} back into the "
-            "development branch with a merge commit, then promote that, so no release loses it."
+            f"It lacks a hotfix {{}} holds: {{}}{more}. Merge {{}} back into the development "
+            "branch with a merge commit, then promote that, so no release loses it.",
+            release,
+            missing[0],
+            release,
         )
     changes = changes_since(repo, last, pull.commit, long_lived, settings)
     if pull.base == prerelease:
@@ -244,45 +263,52 @@ def lead_to(repo, pull, branches, settings):
         if count(base, [change.label for change in changes]) == base:
             return None, last, changes
         raise Refused(
-            f"The latest commit of {prerelease} is no release candidate, so nobody has tried what "
-            "this would release. Wait until its candidate is published."
+            "The latest commit of {} is no release candidate, so nobody has tried what this would "
+            "release. Wait until its candidate is published.",
+            prerelease,
         )
     tag = max(candidates)
     if gh(f"repos/{repo}/releases/tags/{named(*tag)}", absent=True) is None:
-        raise Refused(f"{named(*tag)} is not published yet. Wait until it is.")
+        raise Refused("{} is not published yet. Wait until it is.", named(*tag))
     return Tag(tag.core, 0), last, changes
 
 
 class Pull(NamedTuple):
+    number: str
     base: str
     head: str
     commit: str
     label: str
 
 
-def main():
-    env = os.environ
-    repo, number = env["REPOSITORY"], env["NUMBER"]
-    long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
-    branches = (env["PRERELEASE_BRANCH"], env["RELEASE_BRANCH"], long_lived)
-    link = f"[#{number}]({semver.SERVER}/{repo}/pull/{number})"
-    facts = [("Pull request", link)]
+class Counted(NamedTuple):
+    """What a pull request leads to: the Tag, or None for no release, the tag of the last release
+    and the changes, or the Refused that says why it cannot be released as it is."""
+
+    tag: Tag | None = None
+    last: str | None = None
+    changes: list = []
+    refused: Refused | None = None
+
+    @property
+    def outcome(self):
+        if self.refused:
+            return "not yet"
+        return code(named(*self.tag)) if self.tag else "nothing to release"
+
+    @property
+    def wrong(self):
+        """The changes a person should look at."""
+        return [change for change in self.changes if change.note]
+
+
+def counted(repo, pull, branches):
+    """What the pull request leads to. What stops the count, such as settings nobody can read, ends
+    the job."""
     try:
-        settings = semver.read_settings(env["HEAD_SHA"])
-        labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100"))
-        labels = [label["name"] for label in labels if label["name"] in semver.LABELS]
-        label = max(labels, key=semver.LABELS.index, default="semver: patch").split()[1]
-        pull = Pull(env["BASE_REF"], env["HEAD_REF"], env["HEAD_SHA"], label)
-        tag, last, changes = lead_to(repo, pull, branches, settings)
-    except Refused as refusal:
-        print(f"::error title={semver.JOB}::{semver.escaped(refusal)}")
-        semver.summary(
-            "❌",
-            "not yet",
-            f"{link} cannot be released as it is.",
-            [*facts, ("Problem", code(refusal))],
-        )
-        sys.exit(1)
+        return Counted(*lead_to(repo, pull, branches, semver.read_settings(pull.commit)))
+    except Refused as refused:
+        return Counted(refused=refused)
     except semver.Unreadable as e:
         path, reason = e.args
         semver.stop(
@@ -291,14 +317,92 @@ def main():
         )
     except subprocess.CalledProcessError as e:
         semver.stop_at(e)
-    facts.append(
-        ("Last release", code(last) if last else "none yet, so the count starts at v0.0.0")
-    )
+
+
+def table(changes):
+    """The changes and what each counts as, in Markdown."""
+    if not changes:
+        return []
     rows = [
         f"| {f'#{c.number} ' if c.number else ''}{cell(code(c.title[:200]))} | "
         f"{code(c.label)}, by {c.found}{f'; {cell(code(c.note))}' if c.note else ''} |"
-        for c in changes
+        for c in changes[-100:]
     ]
+    if len(changes) > 100:
+        rows += ["", f"…after {len(changes) - 100} earlier ones, listed in the log."]
+    return ["| Change | Counts as |", "| --- | --- |", *rows]
+
+
+def note(pull, found, branches):
+    """The comment that tells a promotion's or a hotfix's readers what merging it leads to."""
+    icon = "⏸️" if found.refused else "🏷️" if found.tag else "➖"
+    lines = [MARKER, f"### {icon} Next version: {found.outcome}", ""]
+    if found.refused:
+        return "\n".join([*lines, found.refused.marked]) + "\n"
+    hotfix = pull.base == branches[1] and pull.head not in branches[2]
+    since = code(found.last) if found.last else "the first commit"
+    if found.tag is None:
+        lines += [f"Nothing it holds since {since} changes what ships, so it leads to no release."]
+    elif hotfix:
+        lines += [f"The next free patch after {since}. Merge it with **Squash and merge**."]
+    else:
+        lines += [
+            f"Counted from the `semver:` labels of what merged since {since}. Merge it with "
+            "**Create a merge commit**: a squash would lose the commits the count goes by."
+        ]
+    if found.wrong:
+        lines += [
+            "",
+            f"**To check before it merges:** {len(found.wrong)} of the changes may have the wrong "
+            "label. Correct one on its own pull request, and this note follows.",
+            "",
+            *table(found.wrong),
+        ]
+    if found.changes:
+        changes = "change" if len(found.changes) == 1 else "changes"
+        lines += ["", f"<details><summary>{len(found.changes)} {changes} counted</summary>", ""]
+        lines += [*table(found.changes), "", "</details>"]
+    return "\n".join(lines) + "\n"
+
+
+def post(repo, number, body, add=True):
+    """Adds the note to a pull request, or brings the one there up to date, and says which. With
+    ADD false, a pull request with no note stays without one."""
+    pages = json.loads(
+        gh("--paginate", "--slurp", f"repos/{repo}/issues/{number}/comments?per_page=100")
+    )
+    # Anyone may quote the marker, so only this job's own account counts.
+    ours = [
+        comment
+        for page in pages
+        for comment in page
+        if (comment["body"] or "").startswith(MARKER)
+        and (comment["user"] or {}).get("login") == BOT
+    ]
+    if not ours and not add:
+        return "none to change"
+    if ours and ours[0]["body"].replace("\r\n", "\n").strip() == body.strip():
+        return "already right"
+    method, path = (
+        ("PATCH", f"comments/{ours[0]['id']}") if ours else ("POST", f"{number}/comments")
+    )
+    r = subprocess.run(
+        ["gh", "api", "-X", method, f"repos/{repo}/issues/{path}", "--input", "-", "--silent"],
+        input=json.dumps({"body": body}),
+        capture_output=True,
+        text=True,
+    )
+    if not r.returncode:
+        return "updated" if ours else "added"
+    # The version stands without its note, as on a pull request whose conversation is locked.
+    error = r.stderr.strip() or f"exit code {r.returncode}"
+    said = semver.escaped(f"#{number}: the note could not be written: {error}")
+    print(f"::warning title={semver.JOB}::{said}")
+    return f"not written: {code(error)}"
+
+
+def report(changes):
+    """The changes for the log, which holds them all."""
     semver.logged(
         [
             f"{f'#{c.number}' if c.number else 'commit'} {c.title}: {c.label}, by {c.found}"
@@ -306,24 +410,94 @@ def main():
             for c in changes
         ]
     )
-    noted = sum(change.note is not None for change in changes)
-    if changes:
-        facts.append(("Changes", f"{len(changes)}, in the order they merged"))
-    if noted:
-        facts.append(("To check", f"{noted}, as the table says"))
-        look = f"{noted} of the changes may have the wrong label. The summary says why."
-        print(f"::warning title={semver.JOB}::{look}")
-    table = ["| Change | Counts as |", "| --- | --- |", *rows[-100:]] if rows else []
-    if len(rows) > 100:
-        table += ["", f"…after {len(rows) - 100} earlier ones, listed in the log."]
-    if tag is None:
-        lead = f"Nothing {link} holds changes what ships, so it leads to no release."
-        semver.summary("➖", "nothing to release", lead, facts, table=table)
+
+
+def label_of(names):
+    """The last word of the furthest semver label among NAMES, or patch where there is none."""
+    ours = [name for name in names if name in semver.LABELS]
+    return max(ours, key=semver.LABELS.index, default="semver: patch").split()[1]
+
+
+def refresh(repo, branches):
+    """Brings the note of every open promotion and hotfix up to date."""
+    rows = []
+    if json.loads(gh(f"repos/{repo}")).get("has_pull_requests", True) is False:
+        none = "This repository has pull requests turned off, so there is no note to keep."
+        semver.summary("➖", "pull requests turned off", none)
         return
-    name = named(*tag)
-    lead = f"{link} leads to {code(name)}."
-    print(f"Leads to {name}.")
-    semver.summary("🏷️", code(name), lead, facts, table=table)
+    for base in dict.fromkeys(branches[:2]):
+        query = urllib.parse.urlencode({"state": "open", "base": base, "per_page": 100})
+        for each in json.loads(gh(f"repos/{repo}/pulls?{query}")):
+            if (each["head"]["repo"] or {}).get("full_name") != repo:
+                continue
+            number, head = each["number"], each["head"]
+            link = f"[#{number}]({semver.SERVER}/{repo}/pull/{number})"
+            try:
+                git("cat-file", "-e", f"{head['sha']}^{{commit}}")
+            except subprocess.CalledProcessError:
+                # It was pushed after the checkout, and the push started a run of its own.
+                rows.append(f"| {link} | left to its own run | |")
+                continue
+            label = label_of(name["name"] for name in each["labels"])
+            pull = Pull(number, base, head["ref"], head["sha"], label)
+            found = counted(repo, pull, branches)
+            report(found.changes)
+            done = post(repo, number, note(pull, found, branches))
+            print(f"#{number}: {found.outcome}; the note is {done}.")
+            rows.append(f"| {link} | {found.outcome} | {cell(done)} |")
+    if not rows:
+        none = "No promotion or hotfix is open, so there is no note to keep."
+        print(none)
+        semver.summary("➖", "none open", none)
+        return
+    head = ["| Pull request | Leads to | Note |", "| --- | --- | --- |"]
+    lead = "Counted the version of each open promotion and hotfix again."
+    semver.summary("✅", f"checked {len(rows)}", lead, table=[*head, *rows])
+
+
+def main():
+    env = os.environ
+    repo, number = env["REPOSITORY"], env["NUMBER"]
+    long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
+    branches = (env["PRERELEASE_BRANCH"], env["RELEASE_BRANCH"], long_lived)
+    if env["STATE"] != "open":
+        refresh(repo, branches)
+        return
+    link = f"[#{number}]({semver.SERVER}/{repo}/pull/{number})"
+    if env["BASE_REF"] not in branches[:2]:
+        base = code(env["BASE_REF"])
+        gone = f"This pull request merges into {base} now, so it leads to no release."
+        body = f"{MARKER}\n### ➖ Next version: none\n\n{gone}\n"
+        facts = [("Note", post(repo, number, body, add=False))]
+        lead = f"{link} merges into {base} now, so it leads to no release."
+        semver.summary("➖", "none", lead, facts)
+        return
+    labels = json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100"))
+    label = label_of(each["name"] for each in labels)
+    pull = Pull(number, env["BASE_REF"], env["HEAD_REF"], env["HEAD_SHA"], label)
+    found = counted(repo, pull, branches)
+    facts = [("Pull request", link), ("Note", post(repo, number, note(pull, found, branches)))]
+    if found.refused:
+        print(f"::error title={semver.JOB}::{semver.escaped(found.refused)}")
+        facts.append(("Problem", found.refused.marked))
+        semver.summary("❌", found.outcome, f"{link} cannot be released as it is.", facts)
+        sys.exit(1)
+    last = code(found.last) if found.last else "none yet, so the count starts at v0.0.0"
+    facts.append(("Last release", last))
+    report(found.changes)
+    if found.changes:
+        facts.append(("Changes", f"{len(found.changes)}, in the order they merged"))
+    if found.wrong:
+        facts.append(("To check", f"{len(found.wrong)}, as the table says"))
+        look = f"{len(found.wrong)} of the changes may have the wrong label. The summary says why."
+        print(f"::warning title={semver.JOB}::{look}")
+    if found.tag is None:
+        lead = f"Nothing {link} holds changes what ships, so it leads to no release."
+    else:
+        lead = f"{link} leads to {found.outcome}."
+        print(f"Leads to {named(*found.tag)}.")
+    icon = "🏷️" if found.tag else "➖"
+    semver.summary(icon, found.outcome, lead, facts, table=table(found.changes))
 
 
 if __name__ == "__main__":
