@@ -1,0 +1,144 @@
+name: Release Publish
+
+# Signs the tag of the draft Release Draft opened, and publishes it once GitHub verifies the tag.
+# The caller runs it after its own build, so a build that fails leaves no tag and uses up no
+# version. The key that signs comes from the repository's release environment, which only the
+# pre-release and release branches may use.
+# The rules are in .github/scripts/release-publish.py. docs/distribution/Release-Publish.md sets out
+# how it works.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag of the draft, as Release Draft gives it.
+        type: string
+        required: true
+      release-id:
+        description: The draft's number, as Release Draft gives it.
+        type: string
+        required: true
+      signer:
+        description: >-
+          The account the tag is signed as, which holds the key's public half as a signing key.
+          Empty for the repository's owner.
+        type: string
+        required: false
+        default: ''
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests, from this repository, are promotions: the
+          changes they carry count, and they do not.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+      prerelease-branch:
+        description: The branch release candidates are tagged on.
+        type: string
+        required: false
+        default: Preview
+      release-branch:
+        description: The branch full releases are tagged on, and hotfixes merge into.
+        type: string
+        required: false
+        default: Release
+    secrets:
+      RELEASE_SIGNING_KEY:
+        description: >-
+          The private SSH key that signs the tag. Pass it by name: GitHub then takes it from the
+          release environment. Without one, the job stops until a person has signed the tag.
+        required: false
+    outputs:
+      release-url:
+        description: The address of the published release.
+        value: ${{ jobs.publish.outputs.release-url }}
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Release publish
+    if: >-
+      github.event_name == 'push' && inputs.tag != ''
+      && (github.ref_name == inputs.prerelease-branch || github.ref_name == inputs.release-branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      # The job only takes the key from it, so GitHub lists no deployment.
+      deployment: false
+    permissions:
+      contents: write # push the signed tag, and publish the draft
+      pull-requests: read # count the version again from the merged pull requests' labels
+    outputs:
+      release-url: ${{ steps.publish.outputs.release-url }}
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release publish::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Sign the tag and publish
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release-id }}
+          SIGNER: ${{ inputs.signer }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: python3 -I .release-workflow/.github/scripts/release-publish.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the release script"
+          fi
+          printf '%s\n' "### ❌ Release publish: could not finish" "" \
+            "${failed} failed, so nothing was published; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"

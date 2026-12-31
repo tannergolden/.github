@@ -50,7 +50,7 @@ if args and args[0] == "api":
 named = next((args[n + 1] for n, a in enumerate(args[:-1]) if a in ("-X", "--method")), None)
 sends = {"--input", "-f", "-F", "--raw-field", "--field"} & set(args)
 method = named or ("POST" if sends else "GET")
-path = next((a for a in args if re.match(r"(repos/|graphql$|search/|user$)", a)), "")
+path = next((a for a in args if re.match(r"(repos/|graphql$|search/|users/|user$)", a)), "")
 flag = next((a for a in args if a in ("--jq", "-q")), None)
 
 

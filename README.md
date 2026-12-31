@@ -45,7 +45,8 @@ release's too. That one goes out once the foundation is in place. The labels mea
 `v1.0.0` as after it.
 
 Merging a promotion or a hotfix starts its release.
-[Release Draft](docs/distribution/Release-Draft.md) opens it with its version and its notes.
+[Release Draft](docs/distribution/Release-Draft.md) opens it with its version and its notes, and
+[Release Publish](docs/distribution/Release-Publish.md) signs its tag and publishes it.
 
 [`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
 releases nothing.
