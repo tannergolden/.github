@@ -55,16 +55,6 @@ def tags_of(*args):
     return sorted(tag for tag in map(version.parse, git("tag", *args).decode().split()) if tag)
 
 
-def unreleased(commit, settings):
-    """The candidate of an earlier promotion this commit of the release branch holds, where its full
-    release is not out, or None."""
-    base, last = version.last_release(commit, settings, commit)
-    span = [commit, *([f"^refs/tags/{last}"] if last else [])]
-    merges = git("log", "--first-parent", "--merges", "--format=%P", *span).decode().splitlines()
-    held = [tag for merge in merges for tag in tags_of("--points-at", merge.split()[1])]
-    return max((tag for tag in held if tag.candidate and tag.core > base), default=None)
-
-
 def landed(repo, commit, branch, branches):
     """What the merge that left COMMIT on BRANCH leads to. Raises Refused."""
     prerelease, release, long_lived = branches
@@ -86,14 +76,6 @@ def landed(repo, commit, branch, branches):
     if pull is None and branch == release and len(parents) > 1:
         # Merged by hand: only a promotion brings a candidate.
         promoted = any(tag.candidate for tag in tags_of("--points-at", parents[1]))
-    if branch == release and not promoted and not wanted:
-        first = unreleased(commit, settings)
-        if first:
-            raise Refused(
-                "{} is not released yet, and this hotfix sits on it. Run the release of that "
-                "promotion again until it is out, then this one.",
-                version.named(first.core),
-            )
     head, tip = (prerelease, parents[1]) if promoted and not to_candidate else ("", commit)
     label = version.label_of(label["name"] for label in (pull or {"labels": []})["labels"])
     merged = version.Pull(0, branch, head, tip, label, commit if branch == release else "")

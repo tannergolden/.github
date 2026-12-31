@@ -341,6 +341,18 @@ class Job(Repository, unittest.TestCase):
         self.assertIn("### ⏸️ Next version: not yet\n\nThe latest commit of `Preview`", body["body"])
         self.assertEqual(result.code, 1)
 
+    def test_the_note_of_a_hotfix_names_what_it_takes_along(self):
+        self.tag("v1.0.0")
+        self.topic("patch", base="Release")
+        self.git("switch", "-q", "-c", "hotfix/x", "Release")
+        self.commit("fix(x): 🐛 b", {"src/b.js": "b"})
+        result = self.leads_to("v1.0.1", "hotfix/x", "Release", "patch")
+        said = (
+            "It also releases what `Release` holds and no release does yet, counted since `v1.0.0`."
+        )
+        [(_, _, body)] = self.notes(result)
+        self.assertIn(said, body["body"])
+
     def test_the_note_of_a_hotfix_asks_for_a_squash(self):
         self.git("tag", "v1.0.0", "Release")
         self.git("switch", "-q", "-c", "hotfix/x", "Release")

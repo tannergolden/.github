@@ -239,6 +239,40 @@ def lacks(repo, branch, tip, head, long_lived):
     return [title for commit, _, title in found if commit not in squashed]
 
 
+def unreleased(base, last, tip):
+    """The candidate of a promotion the release branch holds at TIP, where its full release never
+    went out, or None."""
+    span = [tip, *([f"^refs/tags/{last}"] if last else [])]
+    merges = git("log", "--first-parent", "--merges", "--format=%P", *span).decode().splitlines()
+    held = [
+        parse(name)
+        for merge in merges
+        for name in git("tag", "--points-at", merge.split()[1]).decode().split()
+    ]
+    return max((tag for tag in held if tag and tag.candidate and tag.core > base), default=None)
+
+
+def fix(repo, pull, long_lived, settings, base, last, tags, tip):
+    """What a hotfix leads to, on the release branch as it is at TIP without it: the Tag or None,
+    and the changes there that no release holds yet. A release that failed is passed over, and the
+    next one takes its changes along."""
+    first = unreleased(base, last, tip)
+    if last is None and first is None:
+        raise Refused("Nothing is released yet, so {} holds nothing to fix.", pull.base)
+    if pull.label not in ("none", "patch"):
+        raise Refused(
+            "A hotfix is a patch, and this one is labeled {}. Make the change on the "
+            "development branch, and release it with the next promotion.",
+            f"semver: {pull.label}",
+        )
+    waiting = changes_since(repo, last, tip, long_lived, settings)
+    since = changes_since(repo, named(*first), tip, long_lived, settings) if first else waiting
+    if pull.label == "patch" or any(change.label != "none" for change in since):
+        return next_patch(first.core if first else base, tags), waiting
+    # With nothing added that ships, what goes out is what the candidate was.
+    return (Tag(first.core, 0) if first else None), waiting
+
+
 def lead_to(repo, pull, branches, settings):
     """What a promotion or a hotfix leads to: the Tag or None, the name of the last release's tag
     or None, and the changes. PULL holds its base, head and commit. Raises Refused."""
@@ -251,18 +285,9 @@ def lead_to(repo, pull, branches, settings):
     base, last = last_release(tip, settings, pull.at)
     tags = {tag for tag in map(parse, git("tag").decode().split()) if tag}
     if pull.base == release and pull.head not in long_lived:
-        label = pull.label
-        if last is None:
-            raise Refused("Nothing is released yet, so {} holds nothing to fix.", release)
-        if label == "none":
-            return None, last, []
-        if label != "patch":
-            raise Refused(
-                "A hotfix is a patch, and this one is labeled {}. Make the change on the "
-                "development branch, and release it with the next promotion.",
-                f"semver: {label}",
-            )
-        return next_patch(base, tags), last, []
+        before = f"{pull.at}^1" if pull.at else tip
+        tag, waiting = fix(repo, pull, long_lived, settings, base, last, tags, before)
+        return tag, last, waiting
     missing = lacks(repo, release, tip, pull.commit, long_lived)
     if missing:
         more = f" and {len(missing) - 1} more" if len(missing) > 1 else ""
@@ -365,7 +390,13 @@ def note(pull, found, branches):
     if found.tag is None:
         lines += [f"Nothing it holds since {since} changes what ships, so it leads to no release."]
     elif hotfix:
-        lines += [f"The next free patch after {since}. Merge it with **Squash and merge**."]
+        lead = f"The next free patch after {since}."
+        if found.changes:
+            lead = (
+                f"It also releases what {code(pull.base)} holds and no release does yet, counted "
+                f"since {since}."
+            )
+        lines += [f"{lead} Merge it with **Squash and merge**."]
     else:
         lines += [
             f"Counted from the `semver:` labels of what merged since {since}. Merge it with "

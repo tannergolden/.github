@@ -230,16 +230,34 @@ class Job(Repository, unittest.TestCase):
         self.git("tag", "v0.0.1", promoted)
         self.drafted("v0.0.2", "Release")
 
-    def test_a_hotfix_waits_for_the_release_it_sits_on(self):
+    def test_a_hotfix_takes_out_the_promotion_whose_release_failed(self):
         self.topic("minor", "feat(x): ✨ a")
         self.merge("Development", "Preview")
         self.tag("v0.1.0-rc.1")
         self.merge("Preview", "Release")
         promoted = self.git("rev-parse", "Release").strip()
+        # One that ships nothing, such as a fix to the workflow, leaves what the candidate was.
+        self.topic("none", "ci: 🤖 a", {".github/a.yml": "a"}, base="Release")
+        _, sent, _ = self.drafted("v0.1.0", "Release")
+        self.assertEqual(sent["body"].count("\n* "), 2)
         self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
-        self.refused("Release", "`v0.1.0` is not released yet, and this hotfix sits on it.")
-        self.git("tag", "v0.1.0", promoted)
-        self.drafted("v0.1.1", "Release")
+        self.topic("none", "ci: 🤖 b", {".github/a.yml": "b"}, base="Release")
+        _, sent, _ = self.drafted("v0.1.1", "Release")
+        self.assertEqual(sent["body"].count("\n* "), 4)
+        self.tag("v0.1.1")
+        result = self.run_job("Release", commit=promoted)
+        self.assertIn("`v0.1.1` holds this commit already.", result.summary)
+
+    def test_a_hotfix_takes_out_one_before_it_that_failed(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.1-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.topic("none", "ci: 🤖 a", {".github/a.yml": "a"}, base="Release")
+        _, sent, _ = self.drafted("v0.0.2", "Release")
+        self.assertIn("urgent", sent["body"])
 
     def test_the_repository_s_groups_sort_the_notes(self):
         self.git("switch", "-q", "Development")
