@@ -1,5 +1,6 @@
 """Discussion posts: announces each full release in the repository's discussions, so its readers
-learn of it, what it changes for them and whether they have to act.
+learn of it, what it changes for them and whether they have to act. On the daily schedule, it closes
+each post nobody has replied to for a while, so what is open is what people still talk about.
 
 The post fills in the category's own discussion form, as GitHub lays out one a person submits: the
 repository's form, or else its owner's default. Each field is found by its id, so a form can reword
@@ -280,23 +281,29 @@ def forum(repo, slug):
     return home["id"], category[slug], found["viewer"]["login"]
 
 
-def find(repo, category, me, marker):
-    """The discussion of the category that this job's own account wrote with the marker, open or
-    closed, or None. It reads 100 at a time, the newest first, until it finds one."""
+# What tells how long a post has been quiet. A reply shows under the comment it answers, and not
+# among the post's own comments.
+TALK = "comments(last: 20) { nodes { createdAt replies(last: 1) { nodes { createdAt } } } }"
+
+
+def posts_of(repo, category, me, marker, still_open=False):
+    """The discussions of the category that this job's own account wrote with the marker, the newest
+    first, 100 to a call. Those still open come with what was said in them."""
     owner, name = repo.split("/")
     # A bot's login ends in [bot] as the viewer, but not as an author.
     mine, after = {me, me.removesuffix("[bot]")}, None
+    states, talk = ("states: [OPEN],", TALK) if still_open else ("", "")
     while True:
         page = graphql(
-            """query($owner: String!, $name: String!, $category: ID!, $after: String) {
-              repository(owner: $owner, name: $name) {
-                discussions(first: 100, after: $after, categoryId: $category,
-                            orderBy: {field: CREATED_AT, direction: DESC}) {
-                  pageInfo { hasNextPage endCursor }
-                  nodes { number body author { login } }
-                }
-              }
-            }""",
+            f"""query($owner: String!, $name: String!, $category: ID!, $after: String) {{
+              repository(owner: $owner, name: $name) {{
+                discussions(first: 100, after: $after, categoryId: $category, {states}
+                            orderBy: {{field: CREATED_AT, direction: DESC}}) {{
+                  pageInfo {{ hasNextPage endCursor }}
+                  nodes {{ id number body createdAt author {{ login }} {talk} }}
+                }}
+              }}
+            }}""",
             owner=owner,
             name=name,
             category=category,
@@ -304,9 +311,9 @@ def find(repo, category, me, marker):
         )["repository"]["discussions"]
         for post in page["nodes"]:
             if marker in post["body"] and (post["author"] or {}).get("login") in mine:
-                return post
+                yield post
         if not page["pageInfo"]["hasNextPage"]:
-            return None
+            return
         after = page["pageInfo"]["endCursor"]
 
 
@@ -370,6 +377,34 @@ def linked(repo, number, me, marker):
         marker in reply["body"] and (reply["author"] or {}).get("login") in mine
         for reply in replies
     )
+
+
+def comment(discussion, body):
+    graphql(
+        """mutation($id: ID!, $body: String!) {
+          addDiscussionComment(input: {discussionId: $id, body: $body}) { comment { id } }
+        }""",
+        id=discussion,
+        body=body,
+    )
+
+
+def close(discussion):
+    graphql(
+        """mutation($id: ID!) {
+          closeDiscussion(input: {discussionId: $id, reason: OUTDATED}) { discussion { id } }
+        }""",
+        id=discussion,
+    )
+
+
+def quiet_days(post):
+    """The days since a post was made, or since anyone last commented on it or replied there."""
+    times = [post["createdAt"]]
+    for said in post["comments"]["nodes"]:
+        times += [said["createdAt"], *(reply["createdAt"] for reply in said["replies"]["nodes"])]
+    # GitHub writes each time in one form, so the latest sorts last.
+    return (datetime.datetime.now(datetime.UTC) - datetime.datetime.fromisoformat(max(times))).days
 
 
 def previous(repo, release):
@@ -673,7 +708,7 @@ def announce(repo, tag, env, facts):
     repository, category, me = forum(repo, slug)
     marker = MARKER.format("release", tag)
     link = f"[#{{0}}]({semver.SERVER}/{repo}/discussions/{{0}})"
-    post = find(repo, category, me, marker)
+    post = next(posts_of(repo, category, me, marker), None)
     if post:
         return "nothing to post", f"The post is up already: {link.format(int(post['number']))}.", []
     # Somebody who linked a discussion to the release gets the post there, as a reply.
@@ -700,13 +735,7 @@ def announce(repo, tag, env, facts):
     # Text the post copies brings no marker of its own.
     body = body.replace("<!-- discussion-posts:", "<!-- discussion-posts\u200b:")
     if talk:
-        graphql(
-            """mutation($id: ID!, $body: String!) {
-              addDiscussionComment(input: {discussionId: $id, body: $body}) { comment { id } }
-            }""",
-            id=talk["id"],
-            body=f"{body}\n\n{marker}",
-        )
+        comment(talk["id"], f"{body}\n\n{marker}")
         lead = f"Replied on {link.format(int(talk['number']))}, which the release links."
         return "posted the release", lead, form.warnings
     post, warnings = start(repo, repository, category, title, f"{body}\n\n{marker}", form.labels)
@@ -714,16 +743,51 @@ def announce(repo, tag, env, facts):
     return "posted the release", lead, form.warnings + warnings
 
 
+def sweep(repo, env, facts):
+    """Closes each post that has been quiet long enough. Returns what announce() does. A repository
+    with no category has no post either, so it needs no warning each day."""
+    days = int(float(env["CLOSE_AFTER_DAYS"]))
+    if days < 0:
+        return "nothing to close", f"{code('close-after-days')} is below 0, so no post closes.", []
+    try:
+        _, category, me = forum(repo, env["ANNOUNCEMENTS_CATEGORY"])
+    except Skipped as skipped:
+        raise Skipped(str(skipped), warns=False) from None
+    # Closing one moves the pages, so the list is read to its end first.
+    posts = list(posts_of(repo, category, me, "<!-- discussion-posts: release ", still_open=True))
+    done = [post for post in posts if quiet_days(post) >= days]
+    for post in done:
+        # The note comes second. A run cut short between the two leaves the post closed without it,
+        # where a note alone would count as something said, and keep the post open.
+        close(post["id"])
+        comment(
+            post["id"],
+            f"This announcement has had no new comment or reply for {plural(days, 'day')}, so it "
+            "is closed to keep the open discussions current. You can still reply here with a "
+            "question about it.",
+        )
+    facts += [("Open posts", str(len(posts))), ("Closes after", f"{plural(days, 'quiet day')}")]
+    if not done:
+        return "nothing to close", "No open post has been quiet long enough to close.", []
+    shown = [
+        f"[#{int(p['number'])}]({semver.SERVER}/{repo}/discussions/{p['number']})" for p in done
+    ]
+    more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
+    return f"closed {plural(len(done), 'post')}", f"Closed {listed(shown[:SHOWN])}{more}.", []
+
+
 def main():
     env = os.environ
     repo, tag = env["REPOSITORY"], env["TAG"]
-    facts = [("Release", code(tag))]
+    facts = [("Release", code(tag))] if tag else []
     try:
-        outcome, lead, warnings = announce(repo, tag, env, facts)
-        icon = "⚠️" if warnings else "✅" if outcome.startswith("posted") else "➖"
+        outcome, lead, warnings = (
+            announce(repo, tag, env, facts) if tag else sweep(repo, env, facts)
+        )
+        icon = "⚠️" if warnings else "➖" if outcome.startswith("nothing") else "✅"
     except Skipped as skipped:
-        why = str(skipped)
-        outcome, lead = "nothing posted", f"{why[0].upper()}{why[1:]}, so nothing was posted."
+        why, done = str(skipped), "posted" if tag else "closed"
+        outcome, lead = f"nothing {done}", f"{why[0].upper()}{why[1:]}, so nothing was {done}."
         icon, warnings = ("⚠️", [lead]) if skipped.warns else ("➖", [])
     except semver.Unreadable as e:
         path, reason = e.args

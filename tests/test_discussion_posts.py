@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fake_gh import HOSTILE, git, needs_yq, route, run, step
@@ -31,14 +32,34 @@ def forum(categories=CATEGORIES, on=True):
     return {"data": {"viewer": {"login": "github-actions[bot]"}, "repository": home}}
 
 
-def page(*bodies, author="github-actions", after=None):
-    """A page of a category's discussions, each with one of the bodies."""
+def page(*bodies, author="github-actions", after=None, quiet=0, comments=()):
+    """A page of a category's discussions, each with one of the bodies, made QUIET days ago and with
+    these comments."""
     nodes = [
-        {"number": 40 + at, "body": body, "author": {"login": author}}
+        {
+            "id": f"D{40 + at}",
+            "number": 40 + at,
+            "body": body,
+            "createdAt": ago(quiet),
+            "author": {"login": author},
+            "comments": {"nodes": list(comments)},
+        }
         for at, body in enumerate(bodies)
     ]
     info = {"hasNextPage": bool(after), "endCursor": after}
     return {"data": {"repository": {"discussions": {"pageInfo": info, "nodes": nodes}}}}
+
+
+def ago(days):
+    """The time this many days ago, as GitHub writes one."""
+    then = datetime.now(timezone.utc) - timedelta(days=days, hours=1)
+    return then.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def said(days, *replies):
+    """A comment made this many days ago, with a reply made as many days ago as each of REPLIES."""
+    nodes = [{"createdAt": ago(each)} for each in replies]
+    return {"createdAt": ago(days), "replies": {"nodes": nodes}}
 
 
 STARTED = {"data": {"createDiscussion": {"discussion": {"id": "D1", "number": 50}}}}
@@ -49,7 +70,7 @@ class Job(Repository, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.job = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["posts"]
-        script, cls.step_env = step(WORKFLOW, "posts", "Post the release")
+        script, cls.step_env = step(WORKFLOW, "posts", "Post the release, or close what is done")
         cls.script = script.replace(
             "python3 -I .discussion-posts/.github/scripts/discussion-posts.py",
             f"{sys.executable} -I {SCRIPT}",
@@ -97,6 +118,7 @@ class Job(Repository, unittest.TestCase):
                 "SCRIPT_REPOSITORY": source,
                 "TAG": tag,
                 "ANNOUNCEMENTS_CATEGORY": "announcements",
+                "CLOSE_AFTER_DAYS": "30",
                 "LONG_LIVED": LONG_LIVED,
                 **env,
             },
@@ -524,13 +546,77 @@ body:
                 change = posts.version.Change(1, f"feat(x)!: {emoji} add it", "minor", "", None)
                 self.assertEqual(posts.subject(change), "Add it")
 
-    def test_it_runs_on_a_tag_it_is_given_or_a_release_a_person_publishes(self):
+    def closed(self, *answers, **env):
+        """Runs the job as the schedule does. Returns the numbers of the discussions it closed, in
+        order, and the run."""
+        result = self.run_job("", answers=[*answers, *[{"data": {}}] * 6], **env)
+        self.assertEqual(result.code, 0, result.log)
+        sent = self.sent(result)
+        self.assertEqual([each["id"] for each in sent[::2]], [each["id"] for each in sent[1::2]])
+        self.assertFalse([each for each in sent[::2] if "body" in each])
+        return [
+            int(each["id"][1:]) for each in sent[1::2] if "no new comment" in each["body"]
+        ], result
+
+    def test_the_schedule_closes_the_posts_that_went_quiet(self):
+        mark = "Hi\n\n<!-- discussion-posts: release v0.0.{} -->"
+        pages = (
+            page(mark.format(2), "A person's", quiet=40, after="x"),
+            page(mark.format(1), quiet=30),
+        )
+        numbers, result = self.closed(forum(), *pages)
+        self.assertEqual(numbers, [40, 40])
+        self.assertIn("### ✅ Discussion posts: closed 2 posts\n", result.summary)
+        self.assertIn(f"Closed [#40]({HOME}/discussions/40) and [#40]", result.summary)
+        self.assertIn("- **Closes after:** 30 quiet days\n", result.summary)
+        # Only what is open counts, and the note asks for nothing.
+        asked = [json.loads(call[-1])["query"] for call in result.calls if "graphql" in call]
+        self.assertIn("states: [OPEN]", asked[1])
+
+    def test_a_post_people_still_talk_about_stays_open(self):
+        mark = "<!-- discussion-posts: release v0.0.1 -->"
+        for found in (
+            page(mark, quiet=29),
+            page(mark, quiet=90, comments=[said(80), said(5)]),
+            page(mark, quiet=90, comments=[said(80, 3), said(70)]),
+            page(mark, quiet=90, author="ada"),
+            page("<!-- discussion-posts: summary 2026-12 -->", quiet=90),
+            page(),
+        ):
+            numbers, result = self.closed(forum(), found)
+            self.assertEqual(numbers, [])
+            self.assertIn("### ➖ Discussion posts: nothing to close\n", result.summary)
+        quiet = page(mark, quiet=90, comments=[said(80, 70), said(31)])
+        self.assertEqual(self.closed(forum(), quiet)[0], [40])
+
+    def test_how_long_a_post_stays_open_is_an_input(self):
+        found = page("<!-- discussion-posts: release v0.0.1 -->", quiet=0)
+        self.assertEqual(self.closed(forum(), found, CLOSE_AFTER_DAYS="0")[0], [40])
+        _, result = self.closed(CLOSE_AFTER_DAYS="-1")
+        self.assertIn("`close-after-days` is below 0, so no post closes.", result.summary)
+        self.assertFalse(result.called("POST", "graphql"))
+
+    def test_a_repository_without_the_category_gets_no_daily_warning(self):
+        for answer in (forum(on=False), forum([])):
+            _, result = self.closed(answer)
+            self.assertIn("### ➖ Discussion posts: nothing closed\n", result.summary)
+            self.assertIn(", so nothing was closed.", result.summary)
+            self.assertNotIn("::warning ", result.log)
+
+    def test_the_schedule_caller_grants_what_the_job_asks_for(self):
+        caller = read(ROOT / ".github/workflows/.github-schedule.yml")["jobs"]["discussion-posts"]
+        self.assertEqual(caller["permissions"], self.job["permissions"])
+
+    def test_it_runs_on_a_tag_a_release_a_person_publishes_and_the_schedule(self):
         for tag, event, action, expected in (
             ("v1.0.0", "push", None, True),
             ("", "push", None, False),
             ("", "release", "released", True),
             # GitHub sends this one too, which would start a second run beside the first.
             ("", "release", "published", False),
+            ("", "schedule", None, True),
+            ("", "workflow_dispatch", None, True),
+            ("", "pull_request", "opened", False),
         ):
             github = Context(event_name=event, event=Context(action=action))
             inputs = Context(**{"release-tag": tag})
