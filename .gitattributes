@@ -1,0 +1,6 @@
+# Store every text file with LF line endings, and check it out with LF.
+* text=auto eol=lf
+
+# GitHub's language detection skips everything under .github/ as vendored, so it found no language
+# here and CodeQL's default setup never analyzed the settings script. Count the scripts again.
+.github/scripts/** -linguist-vendored

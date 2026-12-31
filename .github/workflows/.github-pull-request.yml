@@ -1,0 +1,70 @@
+name: 🔀 Pull Request
+
+# Every shared gate a pull request passes before it merges, and its size, type and semver labels. It
+# runs on 'edited' too, so a title or base changed after the last push is checked again. A changed
+# label starts pull-request-triage alone, and only for a semver label, which an administrator may set
+# by hand. On a closed pull request no merge is left to gate, so each job that gates one skips there,
+# and pull-request-triage still runs. A caller holds only calling jobs: this repository's own lint
+# and test run in .github-integration.yml.
+# It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
+# so a change is checked by the versions it changes.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  # One group per pull request, so its next event cancels the run it supersedes. Label changes have
+  # a group of their own and cancel nothing: one can come in the same second as the opening, and
+  # GitHub may then judge the pull request by the checks it cancelled.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}${{
+    contains(github.event.action, 'label') && '-label' || '' }}
+  cancel-in-progress: ${{ !contains(github.event.action, 'label') }}
+
+jobs:
+  baseline-checks:
+    name: baseline-checks
+    if: github.event.pull_request.state == 'open' && !contains(github.event.action, 'label')
+    permissions:
+      contents: read # check out the repository
+    uses: ./.github/workflows/baseline-checks.yml
+
+  dependency-review:
+    name: dependency-review
+    if: github.event.pull_request.state == 'open' && !contains(github.event.action, 'label')
+    permissions:
+      contents: read # compare the dependency manifests
+    uses: ./.github/workflows/dependency-review.yml
+
+  pull-request-checks:
+    name: pull-request-checks
+    if: github.event.pull_request.state == 'open' && !contains(github.event.action, 'label')
+    permissions:
+      contents: read # read the repository's commits
+      pull-requests: read # list the pull request's commits
+    uses: ./.github/workflows/pull-request-checks.yml
+
+  content-checks:
+    name: content-checks
+    if: github.event.pull_request.state == 'open' && !contains(github.event.action, 'label')
+    permissions:
+      contents: read # check out the repository
+      pull-requests: write # read each pull request and set its conflict label
+    uses: ./.github/workflows/content-checks.yml
+    with:
+      expected-license: none
+
+  pull-request-triage:
+    name: pull-request-triage
+    if: >-
+      ${{ !contains(github.event.action, 'label')
+      || startsWith(github.event.label.name, 'semver: ') }}
+    permissions:
+      contents: read # read the changed files, the latest release and its commit
+      issues: read # read the labels and types of the issues a pull request closes
+      pull-requests: write # set the size, type and semver labels, and those from the issues
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
+    uses: ./.github/workflows/pull-request-triage.yml

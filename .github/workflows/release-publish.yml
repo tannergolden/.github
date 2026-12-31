@@ -1,0 +1,265 @@
+name: Release Publish
+
+# Waits for the workflows the merge started and, for a major version, for its approval. Then it signs the tag of the draft Release Draft opened, and
+# publishes it once GitHub verifies the tag.
+# The caller runs it after its own build, so a build that fails leaves no tag and uses up no
+# version. The key that signs comes from the repository's release-signing environment, which only the
+# pre-release and release branches may use.
+# The rules are in release-checks.py and release-publish.py in .github/scripts.
+# docs/distribution/Release-Publish.md sets out how it works.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag of the draft, as Release Draft gives it.
+        type: string
+        required: true
+      release-id:
+        description: The draft's number, as Release Draft gives it.
+        type: string
+        required: true
+      signer:
+        description: >-
+          The account the tag is signed as, which holds the key's public half as a signing key.
+          Empty for the repository's owner.
+        type: string
+        required: false
+        default: ''
+      wait-minutes:
+        description: How long the workflows the merge started may take before the release stops.
+        type: number
+        required: false
+        default: 60
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests, from this repository, are promotions: the
+          changes they carry count, and they do not.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+      prerelease-branch:
+        description: The branch release candidates are tagged on.
+        type: string
+        required: false
+        default: Preview
+      release-branch:
+        description: The branch full releases are tagged on, and hotfixes merge into.
+        type: string
+        required: false
+        default: Release
+    secrets:
+      RELEASE_SIGNING_KEY:
+        description: >-
+          The private SSH key that signs the tag. Pass it by name: GitHub then takes it from the
+          release-signing environment. Without one, the job stops until a person has signed the tag.
+        required: false
+    outputs:
+      release-url:
+        description: The address of the published release.
+        value: ${{ jobs.publish.outputs.release-url }}
+
+permissions: {}
+
+jobs:
+  checks:
+    name: Release checks
+    # Without !cancelled(), GitHub would skip every job here where the caller skipped its build.
+    if: >-
+      !cancelled() && !failure() && github.event_name == 'push' && inputs.tag != ''
+      && (github.ref_name == inputs.prerelease-branch || github.ref_name == inputs.release-branch)
+    runs-on: ubuntu-24.04
+    # The longest a job may take. wait-minutes ends it sooner, with a summary that says why.
+    timeout-minutes: 360
+    permissions:
+      actions: read # read the runs the merge started
+      contents: read # check out the script
+    steps:
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release checks::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Wait for the merge's workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          WAIT_MINUTES: ${{ inputs.wait-minutes }}
+        run: python3 -I .release-workflow/.github/scripts/release-checks.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: ${{ failure() && (steps.source.outcome == 'failure' || steps.script.outcome == 'failure') }}
+        env:
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          failed="Checking out the release script"
+          if [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          fi
+          printf '%s\n' "### ❌ Release checks: could not finish" "" \
+            "${failed} failed, so nothing was tagged; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  approval:
+    name: Major approval
+    needs: checks
+    # A major version is always X.0.0, and the approval of its first candidate holds for the rest.
+    if: >-
+      !cancelled() && !failure() && needs.checks.result == 'success'
+      && endsWith(inputs.tag, '.0.0-rc.1') && !startsWith(inputs.tag, 'v0.')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      # GitHub starts the job once one of this environment's reviewers approves it.
+      name: major-release
+      deployment: false
+    permissions:
+      actions: read # read who approved the run
+      contents: read # read the tag a person signed in place of an approval
+    steps:
+      - name: Find who approved it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Without reviewers, GitHub lets the job run unasked. So it goes on only where GitHub names
+          # who approved it, or where the tag is there already, signed by a person.
+          summarize() {
+            printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
+          }
+          who="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/approvals" --jq '
+            [.[] | select(.state == "approved" and any(.environments[]; .name == "major-release"))]
+            | last | .user.login // empty')"
+          if [ -n "$who" ]; then
+            echo "${TAG} is approved by ${who}."
+            summarize "### ✅ Major approval: approved" "" "\`${who}\` approved \`${TAG}\`."
+            exit 0
+          fi
+          ref="$(gh api "repos/${REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '
+            .[] | select(.ref == "refs/tags/" + env.TAG and .object.type == "tag") | .object.sha')"
+          if [ -n "$ref" ] && [ "$(gh api "repos/${REPOSITORY}/git/tags/${ref}" --jq .verification.verified)" = true ]; then
+            echo "${TAG} is signed already."
+            summarize "### ✅ Major approval: signed" "" "\`${TAG}\` is there already, on a signature GitHub verifies."
+            exit 0
+          fi
+          echo "::error title=Major approval::Nobody approved ${TAG}, a major version."
+          summarize "### ❌ Major approval: nobody approved it" "" \
+            "\`${TAG}\` is a major version, and nothing was tagged." "" \
+            "Add a required reviewer to this repository's \`major-release\` environment, or sign and push the tag yourself where GitHub offers none, as in a private repository on a personal account. Then run this job again."
+          exit 1
+
+  publish:
+    name: Release publish
+    needs: [checks, approval]
+    # The approval is skipped for every version but a major's first candidate.
+    if: ${{ !cancelled() && !failure() && needs.checks.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release-signing
+      # The job only takes the key from it, so GitHub lists no deployment.
+      deployment: false
+    permissions:
+      contents: write # push the signed tag, and publish the draft
+      pull-requests: read # count the version again from the merged pull requests' labels
+    outputs:
+      release-url: ${{ steps.publish.outputs.release-url }}
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release publish::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Sign the tag and publish
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release-id }}
+          SIGNER: ${{ inputs.signer }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: python3 -I .release-workflow/.github/scripts/release-publish.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the release script"
+          fi
+          printf '%s\n' "### ❌ Release publish: could not finish" "" \
+            "${failed} failed, so nothing was published; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"

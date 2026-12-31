@@ -1,0 +1,33 @@
+# What this repository ships, which decides the version each change leads to. Every repository keeps
+# its own copy of this file at .github/versioning.yml.
+#
+# Everything a pull request changes counts toward the next version, unless not-shipped lists it. So a
+# folder nobody listed is released, never missed. In a pattern, * stands for any text, folders
+# included. A change to a workflow others call is read from the workflow itself.
+
+# Files that only support the work here. A change to these alone releases nothing.
+not-shipped:
+  - '.github/workflows/.github-*.yml' # this repository's own callers
+  - '.github/dependabot.yml'
+  - '.github/release.yml'
+  - '.github/versioning.yml'
+  - '.github/zizmor.yml'
+  - '.agents/*'
+  - 'docs/*'
+  - 'tests/*'
+  - 'AGENTS.md'
+  - 'README.md'
+  - 'CODEOWNERS'
+  - '.editorconfig'
+  - '.gitattributes'
+  - '.gitignore'
+
+# Files other repositories rely on by name. One added is a feature, and one removed or renamed breaks
+# whoever relies on it.
+offers:
+  - '.github/ISSUE_TEMPLATE/*'
+  - '.github/DISCUSSION_TEMPLATE/*'
+
+# Files that hold the version itself. A change to the version alone counts as nothing. This
+# repository has none, since its tag is the version.
+version-files: []

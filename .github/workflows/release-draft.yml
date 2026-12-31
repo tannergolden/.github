@@ -1,0 +1,141 @@
+name: Release Draft
+
+# Opens the draft release a merged promotion or hotfix leads to, with the version its labels count
+# to and its notes, before anything is built or tagged. The caller's build can then add its files.
+# The rules are in .github/scripts/release-draft.py. docs/distribution/Release-Draft.md sets out how
+# it works.
+
+on:
+  workflow_call:
+    inputs:
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests, from this repository, are promotions: the
+          changes they carry count, and they do not.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+      prerelease-branch:
+        description: The branch release candidates are tagged on.
+        type: string
+        required: false
+        default: Preview
+      release-branch:
+        description: The branch full releases are tagged on, and hotfixes merge into.
+        type: string
+        required: false
+        default: Release
+    outputs:
+      tag:
+        description: >-
+          The tag the release gets, such as v1.4.0-rc.1. Empty where the merge leads to no release,
+          so the caller's later jobs have nothing to do.
+        value: ${{ jobs.draft.outputs.tag }}
+      version:
+        description: >-
+          The version a build writes into its files, such as 1.4.0. A candidate's has no -rc.N,
+          since its files ship as the release's.
+        value: ${{ jobs.draft.outputs.version }}
+      prerelease:
+        description: Whether the release is a candidate, true or false. Empty where the tag is.
+        value: ${{ jobs.draft.outputs.prerelease }}
+      previous-tag:
+        description: The tag of the full release before it, empty before a first one.
+        value: ${{ jobs.draft.outputs.previous-tag }}
+      release-id:
+        description: The number GitHub's API knows the draft by.
+        value: ${{ jobs.draft.outputs.release-id }}
+
+      build:
+        description: >-
+          Whether the caller has files to build, true or false: true for a candidate and a hotfix,
+          and false for the release a candidate became, whose files are on the draft already. Empty
+          where the tag is.
+        value: ${{ jobs.draft.outputs.build }}
+
+permissions: {}
+
+jobs:
+  draft:
+    name: Release draft
+    if: >-
+      github.event_name == 'push'
+      && (github.ref_name == inputs.prerelease-branch || github.ref_name == inputs.release-branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # open the draft release, and read the tags and the commits it holds
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+      version: ${{ steps.draft.outputs.version }}
+      prerelease: ${{ steps.draft.outputs.prerelease }}
+      previous-tag: ${{ steps.draft.outputs.previous-tag }}
+      release-id: ${{ steps.draft.outputs.release-id }}
+      build: ${{ steps.draft.outputs.build }}
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release draft::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Open the draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: python3 -I .release-workflow/.github/scripts/release-draft.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the release script"
+          fi
+          printf '%s\n' "### ❌ Release draft: could not finish" "" \
+            "${failed} failed, so nothing was drafted; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
