@@ -2,9 +2,10 @@ name: Pull Request Triage
 
 # The shared jobs a caller runs on every pull request and on a schedule: Size label sizes a topic
 # branch's pull request by the lines a person reads and the files that hold them, Type label labels
-# each one by its title, the issues it closes and the Dependabot alerts it fixes, and Semver label
-# says how far it moves the version, by what its changed files ship. They share one file so the
-# Actions list stays short, and each keeps its own permissions and inputs.
+# each one by its title, the issues it closes and the Dependabot alerts it fixes, Semver label says
+# how far it moves the version, by what its changed files ship, and Next version counts the version
+# a promotion or a hotfix leads to from those labels. They share one file so the Actions list stays
+# short, and each keeps its own permissions and inputs.
 # docs/distribution/Pull-Request-Triage.md sets out how each one works.
 
 on:
@@ -127,6 +128,11 @@ on:
         type: string
         required: false
         default: Preview
+      release-branch:
+        description: The branch full releases are tagged on, and hotfixes merge into.
+        type: string
+        required: false
+        default: Release
       prerelease-label:
         description: >-
           The one label a promotion into prerelease-branch takes, which the release notes leave out.
@@ -1014,4 +1020,91 @@ jobs:
           fi
           printf '%s\n' "### ❌ Semver label: could not finish" "" \
             "${failed} failed, so no label was worked out; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  pr-version:
+    name: Next version
+    # After Semver label, so a hotfix's own label is there to read. It runs whatever that job ended
+    # in, short of a cancelled run, and only where a pull request leads to a release: a promotion
+    # into the pre-release or the release branch, and a hotfix.
+    needs: pr-semver
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request'
+      && github.event.pull_request.state == 'open'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.pull_request.base.ref == inputs.release-branch
+      || github.event.pull_request.base.ref == inputs.prerelease-branch) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the version tags, the releases and the commits the pull request holds
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The branch itself, not its merge, since the version is counted from what it holds.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Next version::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Count the version from the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: python3 -I .release-workflow/.github/scripts/release-version.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the version script"
+          fi
+          printf '%s\n' "### ❌ Next version: could not finish" "" \
+            "${failed} failed, so no version was counted; the step's log says why." \
             >> "$GITHUB_STEP_SUMMARY"

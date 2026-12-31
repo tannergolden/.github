@@ -39,6 +39,8 @@ import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 
+# The check this reports as. release-version.py, which shares the reports, sets its own.
+JOB = "Semver label"
 SETTINGS = ".github/versioning.yml"
 # What ships nothing where the settings file does not say: GitHub's, the editor's and agents' files.
 NOT_SHIPPED = [
@@ -433,7 +435,7 @@ def escaped(value):
 
 
 def summary(icon, outcome, lead, facts=(), rows=(), table=()):
-    lines = [f"### {icon} Semver label: {outcome}", "", lead]
+    lines = [f"### {icon} {JOB}: {outcome}", "", lead]
     if facts:
         lines += [""] + [f"- **{fact}:** {value}" for fact, value in facts]
     if table:
@@ -465,7 +467,7 @@ def logged(lines):
 
 def stop(message, lead):
     """Ends the job as failed, with the message as its error."""
-    print(f"::error title=Semver label::{escaped(message)}")
+    print(f"::error title={JOB}::{escaped(message)}")
     summary("❌", "could not finish", lead)
     sys.exit(1)
 
@@ -554,16 +556,23 @@ def pull_request_files(pull):
     return files, head if SETTINGS in files else "HEAD"
 
 
+def carries(repo, pull, long_lived):
+    """Whether a pull request is a promotion or a back-merge, which carries the changes of others.
+    A fork's branch of such a name is neither."""
+    head = pull["head"]["ref"]
+    here = (pull["head"]["repo"] or {}).get("full_name") == repo
+    return here and (head in long_lived or BACK_MERGE.fullmatch(head) is not None)
+
+
 def judge(repo, pull, long_lived, released):
     """Labels one pull request on the schedule. Returns what it did, and what it called for, both
     in words, or None for a merged one that has its label or needs none."""
     number, current = pull["number"], {label["name"] for label in pull["labels"]}
     head, merged = pull["head"]["ref"], bool(pull.get("merged_at"))
-    here = (pull["head"]["repo"] or {}).get("full_name") == repo
-    carries = here and (head in long_lived or BACK_MERGE.fullmatch(head))
-    if merged and (carries or current & set(LABELS)):
+    brings_others = carries(repo, pull, long_lived)
+    if merged and (brings_others or current & set(LABELS)):
         return None
-    if carries:
+    if brings_others:
         kind = "promotion" if head in long_lived else "back-merge"
         return swap(repo, number, current, None), f"none: a {kind}"
     try:
@@ -596,7 +605,11 @@ def last_release(latest, depth=()):
         return None
     tag = latest["tag_name"]
     git(*FETCH, *depth, "origin", f"refs/tags/{tag}")
-    commit = git("rev-parse", "FETCH_HEAD^{commit}").decode().strip()
+    return what_it_held(tag, git("rev-parse", "FETCH_HEAD^{commit}").decode().strip())
+
+
+def what_it_held(tag, commit):
+    """What the release of this tag held, as last_release() gives it."""
     files = {}
     for entry in filter(None, git("ls-tree", "-r", "-z", commit).split(b"\0")):
         info, path = entry.split(b"\t", 1)
@@ -642,17 +655,9 @@ def answer_to_breaks(change, label, released, chosen):
     return None
 
 
-def merged_since(repo, latest):
-    """Each pull request merged since the latest full release, and that release in words."""
-    since, counted_from, found = "", "none yet, so every merged pull request counts", []
-    if latest is not None:
-        # The release holds no pull request merged after its tag's commit was made. The release's
-        # own dates can be hours later.
-        tag = latest["tag_name"]
-        commit = json.loads(gh(f"repos/{repo}/commits/{urllib.parse.quote(tag, safe='')}"))
-        since = commit["commit"]["committer"]["date"]
-        counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
-    page, more = 1, True
+def merged_after(repo, since):
+    """Each pull request merged at the time SINCE or later, or every one where it is empty."""
+    page, more, found = 1, True, []
     while more:
         closed = f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"
         batch = json.loads(gh(f"{closed}&page={page}"))
@@ -660,7 +665,20 @@ def merged_since(repo, latest):
         recent = [pull for pull in batch if pull["updated_at"] >= since]
         found += [pull for pull in recent if pull.get("merged_at") and pull["merged_at"] >= since]
         page, more = page + 1, len(recent) == 100
-    return found, counted_from
+    return found
+
+
+def merged_since(repo, latest):
+    """Each pull request merged since the latest full release, and that release in words."""
+    since, counted_from = "", "none yet, so every merged pull request counts"
+    if latest is not None:
+        # The release holds no pull request merged after its tag's commit was made. The release's
+        # own dates can be hours later.
+        tag = latest["tag_name"]
+        commit = json.loads(gh(f"repos/{repo}/commits/{urllib.parse.quote(tag, safe='')}"))
+        since = commit["commit"]["committer"]["date"]
+        counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+    return merged_after(repo, since), counted_from
 
 
 def sweep(repo, long_lived):
