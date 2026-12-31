@@ -2,7 +2,7 @@
 title: '📮 RELEASE PUBLISH'
 description: 'How the Release Publish workflow waits for the checks after a merge, signs the tag of a drafted release and publishes it: the key it signs with and who it signs as, the checks it makes first, how a run started again carries on, and what each failure means. Read it when a release stays a draft, or before you call the workflow.'
 type: reference
-keywords: [publish release, major version, approval, signed tag, verified tag, SSH signing key, release environment, draft release, latest release]
+keywords: [publish release, build job, deploy job, major version, approval, signed tag, verified tag, SSH signing key, release environment, draft release, latest release]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -163,6 +163,61 @@ jobs:
 ```
 
 <!-- end of generated block -->
+
+---
+
+## 🏗️ A Project That Builds Or Deploys
+
+A release published by a workflow starts no other workflow, by GitHub's own rule. So a project's
+build and deploy jobs go in the same workflow, between and after the two shared ones:
+
+```yaml
+jobs:
+  release-draft:
+    # As Release Draft's page shows
+
+  build:
+    needs: release-draft
+    if: needs.release-draft.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # add the files to the draft
+    steps:
+      - uses: actions/checkout@<commit> # <version>
+        with:
+          persist-credentials: false
+      - run: ./build.sh "$VERSION"
+        env:
+          VERSION: ${{ needs.release-draft.outputs.version }}
+      - run: gh release upload "$TAG" dist/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-draft.outputs.tag }}
+
+  release-publish:
+    needs: [release-draft, build]
+    if: ${{ !cancelled() && !failure() && needs.release-draft.outputs.tag != '' }}
+    # The rest as above
+
+  deploy:
+    needs: [release-draft, release-publish]
+    if: >-
+      ${{ !cancelled() && !failure() && needs.release-publish.result == 'success'
+      && needs.release-draft.outputs.prerelease == 'false' }}
+    # The project's own steps, such as to a registry, a store or a website
+```
+
+- **`build` is skipped for a full release,** whose files come from its candidate. GitHub then skips
+  the jobs after it too, unless their `if` says otherwise, so those two name `!cancelled()` and
+  `!failure()`.
+- **The build comes before the tag.** For a Go module and others installed by tag, the tag is the
+  publication, so a build that fails must leave none.
+- **`deploy` runs for full releases alone.** To try candidates on a test site, add a job of its own
+  for `prerelease == 'true'`.
+- **A website that deploys from a branch** goes live at the merge, before the checks and the tag. Turn
+  that off, and use the `deploy` job.
+- **A project with nothing to build or deploy** needs neither job.
 
 ---
 

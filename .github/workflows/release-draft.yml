@@ -46,6 +46,13 @@ on:
         description: The number GitHub's API knows the draft by.
         value: ${{ jobs.draft.outputs.release-id }}
 
+      build:
+        description: >-
+          Whether the caller has files to build, true or false: true for a candidate and a hotfix,
+          and false for the release a candidate became, whose files are on the draft already. Empty
+          where the tag is.
+        value: ${{ jobs.draft.outputs.build }}
+
 permissions: {}
 
 jobs:
@@ -55,7 +62,7 @@ jobs:
       github.event_name == 'push'
       && (github.ref_name == inputs.prerelease-branch || github.ref_name == inputs.release-branch)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write # open the draft release, and read the tags and the commits it holds
       pull-requests: read # read the merged pull requests, their labels and who set them
@@ -65,6 +72,7 @@ jobs:
       prerelease: ${{ steps.draft.outputs.prerelease }}
       previous-tag: ${{ steps.draft.outputs.previous-tag }}
       release-id: ${{ steps.draft.outputs.release-id }}
+      build: ${{ steps.draft.outputs.build }}
     steps:
       - name: Check out the full history and the tags
         id: checkout
