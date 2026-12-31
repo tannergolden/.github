@@ -1,9 +1,10 @@
 name: Pull Request Triage
 
 # The shared jobs a caller runs on every pull request and on a schedule: Size label sizes a topic
-# branch's pull request by the lines a person reads and the files that hold them, and Type label
-# labels each one by its title, the issues it closes and the Dependabot alerts it fixes. They share
-# one file so the Actions list stays short, and each keeps its own permissions and inputs.
+# branch's pull request by the lines a person reads and the files that hold them, Type label labels
+# each one by its title, the issues it closes and the Dependabot alerts it fixes, and Semver label
+# says how far it moves the version, by what its changed files ship. They share one file so the
+# Actions list stays short, and each keeps its own permissions and inputs.
 # docs/distribution/Pull-Request-Triage.md sets out how each one works.
 
 on:
@@ -87,8 +88,8 @@ on:
           .terraform.lock.hcl
       long-lived-branches:
         description: >-
-          Comma-separated branches whose pull requests are promotions, which are not sized and take
-          only their own label. Empty for none.
+          Comma-separated branches whose pull requests are promotions, which are not sized, take no
+          semver label and take only their own type label. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
@@ -931,3 +932,81 @@ jobs:
                      f"{len(row.changes)} {'change' if len(row.changes) == 1 else 'changes'}" if row.changes else "already right")
           summary("⚠️" if row.missing or warnings else "✅", outcome, plan.lead, facts, row.changes)
           PY
+
+  pr-semver:
+    name: Semver label
+    if: github.event_name == 'pull_request' && github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the files the pull request changes, and the versioning settings
+      pull-requests: write # read who set each semver label, and add and remove them
+    steps:
+      - name: Check out the pull request's merge into its base
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge and its two parents, so git compares the base with the merge.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Semver label::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .semver-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Label by what the changed files ship
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: python3 -I .semver-workflow/.github/scripts/semver-label.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the label script"
+          fi
+          printf '%s\n' "### ❌ Semver label: could not finish" "" \
+            "${failed} failed, so no label was worked out; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"

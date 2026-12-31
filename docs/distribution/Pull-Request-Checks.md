@@ -334,7 +334,7 @@ jobs:
     uses: tannergolden/.github/.github/workflows/pull-request-checks.yml@<version>
 ```
 
-In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request.
+In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open' && !contains(github.event.action, 'label')`, so it skips on a closed pull request and on a changed label.
 
 <!-- end of generated block -->
 

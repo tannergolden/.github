@@ -23,8 +23,9 @@ class Context(SimpleNamespace):
 
 def runs(condition, github, inputs=None, status="success", steps=None):
     """Whether a job's `if:` lets it run, for the small part of GitHub's expression syntax the
-    workflows here use: comparisons, `!`, `&&`, `||`, contains(), format(), fromJSON() and the
-    status functions, after the jobs before it ended in this status: success, failure or cancelled.
+    workflows here use: comparisons, `!`, `&&`, `||`, contains(), startsWith(), format(), fromJSON()
+    and the status functions, after the jobs before it ended in this status: success, failure or
+    cancelled.
     A condition that names no status function gets success() added, as GitHub adds it. A step's
     condition reads the outputs of the steps before it from STEPS."""
     text = "success()" if condition is None else str(condition).strip()
@@ -43,7 +44,8 @@ def runs(condition, github, inputs=None, status="success", steps=None):
         "failure": lambda: status == "failure",
         "cancelled": lambda: status == "cancelled",
         "fromJSON": json.loads,
-        "contains": lambda within, item: item in within,
+        "contains": lambda within, item: item in (within or ""),
+        "startsWith": lambda text, start: (text or "").startswith(start),
         # {0} takes the first value, and null reads as an empty string.
         "format": lambda text, *values: text.format(*("" if v is None else v for v in values)),
         "true": True,

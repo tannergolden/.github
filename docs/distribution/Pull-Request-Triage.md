@@ -1,8 +1,8 @@
 <!--
 title: '🔖 PULL REQUEST TRIAGE'
-description: 'How the Pull Request Triage workflow labels each pull request by its size and its type: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a size or type label looks wrong, or before you call the workflow or change it.'
+description: 'How the Pull Request Triage workflow labels each pull request by its size, its type and how far it moves the version: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a label looks wrong, or before you call the workflow or change it.'
 type: reference
-keywords: [size label, type label, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
+keywords: [size label, type label, semver label, versioning.yml, counted lines, lockfile, linguist-generated, split, closing issues, dependabot alerts, promotion]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,9 +13,9 @@ keywords: [size label, type label, counted lines, lockfile, linguist-generated, 
 
 <a name="top"></a>
 
-**Labels each pull request by its size and its type.**
+**Labels each pull request by its size, its type and its version change.**
 
-_So a reviewer knows what to expect before opening it, and the release notes know where it goes._
+_So a reviewer knows what to expect, and the next version and its notes come from the labels._
 
 </div>
 
@@ -32,6 +32,8 @@ label each pull request:
 - **Type label** gives it the `type:` label its title calls for, those it takes from the issues it
   closes, and the security label where Dependabot fixes an alert, as [Labeling A Pull
   Request][labels-pull-request] sets.
+- **Semver label** says how far it moves the version, by what its changed files ship, as [Semantic
+  Versioning][labels-version] sets.
 
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, with no inputs. No ruleset
 requires its checks, as [Required
@@ -204,11 +206,77 @@ it counted from. A row for each gives its changes and the labels it ends with.
 
 ---
 
+## 🧮 Semver Label
+
+The job gives a pull request the one `semver:` label that says how far it moves the version, as
+[Semantic Versioning][labels-version] sets. The version is counted from these labels, so the job
+goes by the files that change, and by the title only where they cannot say.
+
+### How It Decides
+
+The first rule that holds gives the label:
+
+| The pull request                                         | Takes           |
+| :------------------------------------------------------- | :-------------- |
+| Changes nothing that ships                               | `semver: none`  |
+| Adds something others can rely on, or has a `feat` title | `semver: minor` |
+| Changes anything else that ships                         | `semver: patch` |
+
+It never works out `semver: major`, since only an administrator picks a major version.
+
+Others can rely on a file `offers` lists, and on a workflow other repositories call. In such a
+workflow, a new input, output, secret or check counts as an addition.
+
+### What Ships
+
+Every changed file counts, unless one of these holds:
+
+- **`not-shipped` lists it**, in the repository's `.github/versioning.yml`.
+- **Only the version in it changed**, and `version-files` lists it.
+- **Only comments or layout changed**, in a workflow file or a Python file. Any other format counts
+  whatever changed in it, since a comment there may be what a reader gets.
+
+A changed file mode counts, and a renamed file is one removed and one added. The repository's
+[`.github/versioning.yml`](../../.github/versioning.yml) shows the three lists. In a pattern, `*`
+stands for any text, folders included. Without the file, only the files that serve GitHub, an editor
+or an AI agent count for nothing.
+
+### When It Fails
+
+The title and the files have to agree, since the release notes go by the title:
+
+- **A `feat`, `fix` or `perf` that ships nothing** needs another type, such as `docs` or `ci`.
+- **An addition others can rely on** needs a `feat` title. An added page may have a `docs` title.
+
+The job sets the label first, then fails until the title is right. A bot's title is never held to
+this. A workflow file that cannot be read fails the job too, with no label set.
+
+### A Label Set By Hand
+
+A `semver:` label an administrator sets stands, whatever the files say, until an administrator
+removes it. The job swaps one that anyone else sets, a bot included, for the label it works out.
+
+### Which Pull Requests It Labels
+
+- **A topic branch's pull request**, while it is open. Once merged, its label stays as it is.
+- **A promotion or a back-merge takes none**, and loses one it carries. The pull requests it brings
+  hold their own labels, and each counts once.
+- **A pull request from a fork** holds a read-only token, so the job reports the label it calls for
+  and leaves a notice.
+
+### What Its Summary Shows
+
+The run summary's heading gives the label, or ❌ and what is wrong. Below it come the title, the
+label worked out with the reason, and any label set by hand. A collapsed table says what each
+changed file counts as.
+
+---
+
 ## 🎛️ Inputs & Outputs
 
-Every input is optional, and a caller passes one under `with:`. Both jobs tell a promotion by
+Every input is optional, and a caller passes one under `with:`. Every job tells a promotion by
 `long-lived-branches`, and a back-merge by its head branch's name. Size label reads the repository's
-`.gitattributes` files, and no other file of the repository changes either.
+`.gitattributes` files, and Semver label its `.github/versioning.yml`.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: inputs -->
 
@@ -224,7 +292,7 @@ Every input is optional, and a caller passes one under `with:`. Both jobs tell a
 | `require-split`       | boolean | `false`                                                                                  | Fail the check, rather than warn, on a pull request past split-above.                                                                                                                                                                                                               |
 | `size-labels`         | string  | `size: extra small, size: small, size: medium, size: large, size: extra large`           | The five size labels from smallest to largest, comma-separated. Each must already exist in the repository. Any other count, empty included, fails the job.                                                                                                                          |
 | `lockfiles`           | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated file names left out of the count wherever they sit. Empty for none.                                                                                                                                                                                               |
-| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized and take only their own label. Empty for none.                                                                                                                                                     |
+| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized, take no semver label and take only their own type label. Empty for none.                                                                                                                          |
 | `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title. A Dependabot fix of an alert takes the label security pairs with, or type: security if security is left out.                                    |
 | `inherited-labels`    | string  | `type: accessibility, area:`                                                             | Comma-separated labels a pull request takes from the issues it closes. One that ends in a colon, such as 'area:', takes every label that starts with it. An issue's type counts as the label of its name, so one of type Accessibility gives 'type: accessibility'. Empty for none. |
 | `prerelease-branch`   | string  | `Preview`                                                                                | The branch release candidates are tagged on. Empty for none.                                                                                                                                                                                                                        |
@@ -244,20 +312,21 @@ Every input is optional, and a caller passes one under `with:`. Both jobs tell a
 ## 🔐 Permissions
 
 Each job asks only for what the table below shows. The calling job grants what they all ask for, as
-[The Universal Rules][rules] set out. Size label's checkout keeps no credentials, so `gh` lends the
-job's token to its fetches on the schedule, which a private repository needs.
+[The Universal Rules][rules] set out. No checkout keeps credentials, so `gh` lends the job's token
+to Size label's fetches on the schedule, which a private repository needs.
 
 A run that a pull request from a fork starts holds a read-only token, as [Pull Requests From
-Forks][forks] sets out, so the scheduled run sets its labels. A run that Dependabot starts holds
-what the calling job grants, as GitHub's page _Troubleshooting Dependabot on GitHub Actions_
-explains, so both jobs label its pull request at once.
+Forks][forks] sets out, so the scheduled run sets its size and type labels. A run that Dependabot
+starts holds what the calling job grants, as GitHub's page _Troubleshooting Dependabot on GitHub
+Actions_ explains, so every job labels its pull request at once.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: jobs -->
 
-| Job        | ID        | Asks for                                                                                                                                                                                                                                                                                                               |
-| :--------- | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Size label | `pr-size` | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                   |
-| Type label | `pr-type` | `contents: read`: find the latest release's date<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
+| Job          | ID          | Asks for                                                                                                                                                                                                                                                                                                               |
+| :----------- | :---------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Size label   | `pr-size`   | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                                                                                                                                                                                   |
+| Type label   | `pr-type`   | `contents: read`: find the latest release's date<br />`issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues<br />`vulnerability-alerts: read`: find the Dependabot alerts a Dependabot pull request fixes |
+| Semver label | `pr-semver` | `contents: read`: read the files the pull request changes, and the versioning settings<br />`pull-requests: write`: read who set each semver label, and add and remove them                                                                                                                                            |
 
 <!-- end of generated block -->
 
@@ -267,9 +336,12 @@ explains, so both jobs label its pull request at once.
 
 Another repository calls it from its own callers for pull requests and for the schedule, at a
 release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. A caller for
-pull requests runs on `edited` too, so a changed title swaps the label at once. This is the calling
-job, and its name is the first half of each check's name, such as `pull-request-triage / Type
-label`.
+pull requests runs on `edited` too, so a changed title swaps the labels at once. It also runs on
+`labeled` and `unlabeled`, so a `semver:` label set by hand is judged at once, in a concurrency
+group of its own, as [`.github-pull-request.yml`](../../.github/workflows/.github-pull-request.yml)
+shows. A pull request can open and be labeled in the same second, and a run cancelled then can leave
+its checks standing. This is the calling job, and its name is the first half of each check's name,
+such as `pull-request-triage / Type label`.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: calling-job -->
 
@@ -278,12 +350,14 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes for generated files; find the latest release's date
+      contents: read # read .gitattributes for generated files; find the latest release's date; read the files the pull request changes, and the versioning settings
       issues: read # read the labels and types of the issues a pull request closes
-      pull-requests: write # add and remove the size label; add and remove the type label and those from the issues
+      pull-requests: write # add and remove the size label; add and remove the type label and those from the issues; read who set each semver label, and add and remove them
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
 ```
+
+In 🔀 Pull Request, add `if: ${{ !contains(github.event.action, 'label') || startsWith(github.event.label.name, 'semver: ') }}`, so a changed label runs it only for a `semver:` label.
 
 <!-- end of generated block -->
 
@@ -305,13 +379,21 @@ jobs:
 | `The Dependabot alerts could not be read, so no Dependabot pull request is labeled as a security fix. …`         | Dependabot alerts are off, or GitHub did not answer                                                                                 | Turn the alerts on in the repository's settings, or run the job again                                                                                               |
 | `The commits of #<n> could not be read, so only its title says what it updates. …`                               | GitHub answered the read of a Dependabot pull request's commits with an error                                                       | Run the job again                                                                                                                                                   |
 | `The type-labels line '<line>' holds a comma, but each line is one pair. Write one pair a line.`                 | A `type-labels` line holds a comma: most likely two pairs, read as one                                                              | Write one pair a line                                                                                                                                               |
+| `A <type> title says that something users get has changed, but nothing this pull request changes ships. …`       | The title is a `feat`, `fix` or `perf`, and every changed file counts for nothing                                                   | Give the title another type, or take the file off `not-shipped` where it does ship                                                                                  |
+| `It adds something others can rely on, <path>, so its title must be a feat.` or `It adds a page …`               | A file `offers` lists is new, or a called workflow gives its callers something more                                                 | Give the title the type the message names                                                                                                                           |
+| `<path> cannot be read, so no label was worked out: …`                                                           | A workflow file or `.github/versioning.yml` is not valid YAML, or the settings hold something other than lists                      | Fix the file at the place the error names                                                                                                                           |
+| `The label '<label>' does not exist here. The settings workflow creates it.`                                     | The repository lacks a `semver:` label, and the version cannot be counted without it, so the job failed                             | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), then run the job again                                                                  |
+| `This run's token is read-only, so it sets no label; it calls for <label>.`                                      | The pull request comes from a fork, so Semver label changed nothing                                                                 | Set the label by hand before the merge                                                                                                                              |
+| `The checkout is not the merge of this pull request's latest commit.`                                            | GitHub had not merged the last push into the base again when the run started                                                        | Push again, or close and reopen the pull request                                                                                                                    |
 | `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
 | `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
+| `<step> failed, so no label was worked out; the step's log says why.`                                            | A checkout, or finding the commit this workflow runs from, failed before Semver label could start                                   | Read that step's log for the cause                                                                                                                                  |
 | `Checking out the repository failed, so no pull request was sized; the step's log says why.`                     | The checkout failed, so the job sized nothing                                                                                       | Read that step's log for the cause                                                                                                                                  |
 
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
 [sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request
 [labels-pull-request]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#labeling-a-pull-request
+[labels-version]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#semantic-versioning
 [labels-size]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#size
 [coping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#coping-with-every-repository
 [rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
