@@ -6,14 +6,19 @@ change since the last full release, sorted into the groups of .github/release.ym
 sorts its own notes by. GitHub's notes start at the release before, a candidate too, so those of a
 first release would hold nothing, while these always hold what the version counts.
 
+A full release ships the files of the candidate it was, so they are copied onto its draft, and the
+caller builds only what no candidate built: a candidate itself, or a hotfix.
+
 A run started again finds the draft of the first one, or the tag, and makes no second."""
 
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -36,12 +41,14 @@ LIMIT = 120_000
 
 class Landed(NamedTuple):
     """What a merge into the pre-release or the release branch leads to: the Tag, or None for no
-    release, why there is none, the tag of the last full release and the changes since."""
+    release, why there is none, the tag of the last full release, the changes since, and the tag of
+    the candidate a full release was, empty for any other."""
 
     tag: version.Tag | None
     why: str = ""
     last: str | None = None
     changes: list = []
+    candidate: str = ""
 
 
 def merged_by(repo, commit, branch):
@@ -86,7 +93,9 @@ def landed(repo, commit, branch, branches):
         return Landed(None, "nothing it holds changes what ships", last, changes)
     if not to_candidate and not promoted:
         changes = version.changes_since(repo, last, commit, long_lived, settings)
-    return Landed(tag, "", last, changes)
+    tried = tags_of("--points-at", tip) if promoted and not to_candidate else []
+    tried = [version.named(*one) for one in tried if one.candidate and one.core == tag.core]
+    return Landed(tag, "", last, changes, tried[-1] if tried else "")
 
 
 def groups(commit):
@@ -196,6 +205,41 @@ def draft(repo, name, body, prerelease):
     )
 
 
+def copy(repo, name, release, candidate):
+    """Copies the files of the candidate's release onto the draft, but for those already there.
+    Returns how many the candidate has."""
+    held = {asset["name"]: asset.get("digest") for asset in release.get("assets") or []}
+    assets = json.loads(gh(f"repos/{repo}/releases/tags/{candidate}"))["assets"]
+    for asset in assets:
+        digest = asset.get("digest")
+        if asset["name"] in held and digest and held[asset["name"]] == digest:
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, asset["name"])
+            address = f"repos/{repo}/releases/assets/{asset['id']}"
+            get = ["gh", "api", "-H", "Accept: application/octet-stream", address]
+            with open(path, "wb") as file:
+                r = subprocess.run(get, stdout=file, stderr=subprocess.PIPE)
+            with open(path, "rb") as file:
+                got = f"sha256:{hashlib.file_digest(file, 'sha256').hexdigest()}"
+            if not r.returncode and digest and got != digest:
+                semver.stop(
+                    f"{asset['name']} arrived damaged from {candidate}, so it was not copied.",
+                    f"{code(asset['name'])} arrived damaged from {code(candidate)}, so it was not "
+                    "copied. Run the job again.",
+                )
+            if not r.returncode:
+                put = ["gh", "release", "upload", name, str(path), "--repo", repo, "--clobber"]
+                r = subprocess.run(put, capture_output=True)
+        if r.returncode:
+            error = r.stderr.decode(errors="replace").strip() or f"exit code {r.returncode}"
+            semver.stop(
+                f"{asset['name']} could not be copied from {candidate}: {error}",
+                f"{code(asset['name'])} could not be copied from {code(candidate)}: {code(error)}",
+            )
+    return len(assets)
+
+
 def main():
     env = os.environ
     repo, commit, branch = env["REPOSITORY"], env["COMMIT"], env["BRANCH"]
@@ -213,6 +257,8 @@ def main():
         name = version.named(*found.tag)
         body = notes(repo, name, found, groups(commit))
         release, done = draft(repo, name, body, bool(found.tag.candidate))
+        copied = found.candidate and release["draft"]
+        files = copy(repo, name, release, found.candidate) if copied else 0
     except Refused as refused:
         print(f"::error title={semver.JOB}::{semver.escaped(refused)}")
         lead = "This merge cannot be released as it is."
@@ -233,6 +279,7 @@ def main():
             f"tag={name}\nversion={version.named(found.tag.core)[1:]}\n"
             f"prerelease={'true' if found.tag.candidate else 'false'}\n"
             f"previous-tag={found.last or ''}\nrelease-id={release['id']}\n"
+            f"build={'false' if found.candidate else 'true'}\n"
         )
     # Only an address on this repository's releases becomes a link.
     ours = f"{semver.SERVER}/{repo}/releases/"
@@ -244,6 +291,8 @@ def main():
         ("Last release", code(found.last) if found.last else "none yet"),
         ("Changes", f"{len(found.changes)}, in the notes by group"),
     ]
+    if copied:
+        facts.append(("Files", f"{files or 'none'}, as {code(found.candidate)} has them"))
     semver.summary("✅", code(name), f"{code(name)} is ready to build, tag and publish.", facts)
 
 

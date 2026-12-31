@@ -77,6 +77,16 @@ The groups come from the repository's own `.github/release.yml`, the file GitHub
 A repository copies [`release.yml`](../../.github/release.yml) from this one. The [shared
 labels][labels] it sorts by are the same in both.
 
+### Files
+
+A full release ships what its candidate shipped, so nobody gets a file that was never tried. The job
+copies the candidate's files onto the draft, and `build` is `false`. A candidate and a hotfix have
+none yet, so there `build` is `true`, and the repository's own job makes them, as
+[A Project That Builds Or Deploys](Release-Publish.md#-a-project-that-builds-or-deploys) shows.
+
+Files that go into a candidate hold the release's version, such as `1.4.0`, and never `-rc.1`. That
+is what the `version` output gives.
+
 ### Runs Started Again
 
 A run started again brings its draft up to date, and makes no second one. Notes a person has written
@@ -103,6 +113,7 @@ in the draft are left as they are, and so is a release that is published.
 - `prerelease`: Whether the release is a candidate, true or false. Empty where the tag is.
 - `previous-tag`: The tag of the full release before it, empty before a first one.
 - `release-id`: The number GitHub's API knows the draft by.
+- `build`: Whether the caller has files to build, true or false: true for a candidate and a hotfix, and false for the release a candidate became, whose files are on the draft already. Empty where the tag is.
 
 <!-- end of generated block -->
 
@@ -153,6 +164,7 @@ jobs:
 | `➖ Release draft: nothing to release`                                                                                | The merge holds only changes labeled `semver: none`, or a later tag holds it already              | Nothing. The summary says which                                                                                 |
 | `The promotion into <branch> was squashed, …`                                                                         | A squash leaves the branch without the commits it promoted, which later versions are counted from | Open the promotion again, and merge it with **Create a merge commit**                                           |
 | `It lacks a hotfix <branch> holds: <title>. …`, `The latest commit of <branch> is no release candidate, …` and others | The pull request had to wait, and merged all the same                                             | Do what [Pull Request Triage](Pull-Request-Triage.md#-troubleshooting) says for that message, and promote again |
+| `<file> could not be copied from <candidate>: <error>`, `<file> arrived damaged from <candidate>, …`                  | GitHub's API failed, or cut the file short                                                        | Run the job again                                                                                               |
 | `<n> drafts name <tag>, and only one can be published. …`                                                             | Someone made another draft of that name by hand                                                   | Keep the one that holds the right files, delete the others, then run the job again                              |
 | `The draft could not be written: <error>`                                                                             | GitHub refused the draft, or its API failed                                                       | Follow the error, then run the job again                                                                        |
 | `.github/release.yml cannot be read, so nothing was drafted: <reason>`                                                | The file is not valid YAML, or is not laid out as GitHub's release notes are                      | Correct the file on the development branch, and promote the fix                                                 |

@@ -300,7 +300,10 @@ class Approval(unittest.TestCase):
             ("v0.1.0-rc.1", False),
             ("", False),
         ):
-            self.assertEqual(runs(self.job["if"], Context(), Context(tag=tag)), expected, tag)
+            for checks in ("success", "skipped"):
+                needs = Context(checks=Context(result=checks))
+                held = runs(self.job["if"], Context(), Context(tag=tag), needs=needs)
+                self.assertEqual(held, expected and checks == "success", (tag, checks))
         self.assertEqual(self.job["environment"], {"name": "major-release", "deployment": False})
 
 

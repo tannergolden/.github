@@ -1,6 +1,7 @@
 """release-draft.py: the draft release a merged promotion or hotfix leads to, with its notes, and
 how the Release draft job reports it."""
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -53,7 +54,7 @@ class Job(Repository, unittest.TestCase):
         clone = self.clone.with_name(f"clone-{self.clock}")
         git(self.origin.parent, "clone", "-q", str(self.origin), str(clone))
         listed = sorted(self.pulls, key=lambda pull: pull["updated_at"], reverse=True)
-        saved = {"id": 7, "html_url": "https://github.com/owner/repo/releases/tag/untagged-1"}
+        saved = {"id": 7, "draft": True, "html_url": "https://github.com/owner/repo/releases/1"}
         return run(
             self.script,
             {
@@ -75,7 +76,10 @@ class Job(Repository, unittest.TestCase):
                 ),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 route(r"/issues/\d+/events", [[]]),
-                *(route(rf"/releases/tags/{re.escape(name)}$", {}) for name in self.published),
+                *(
+                    route(rf"/releases/tags/{re.escape(name)}$", {"assets": []})
+                    for name in self.published
+                ),
                 route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
                 route(r"/commits/\w+/pulls", []),
                 route(r"/releases\?", [self.releases]),
@@ -258,6 +262,63 @@ class Job(Repository, unittest.TestCase):
         self.topic("none", "ci: 🤖 a", {".github/a.yml": "a"}, base="Release")
         _, sent, _ = self.drafted("v0.0.2", "Release")
         self.assertIn("urgent", sent["body"])
+
+    def shipped(self, *assets, held=(), damaged=False, **more):
+        """Drafts the release of a candidate that holds ASSETS, by name and text, on a draft that
+        has HELD. Returns the names it copied and the run."""
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.1-rc.1")
+        self.merge("Preview", "Release")
+        named = {
+            name: f"sha256:{hashlib.sha256(text.encode()).hexdigest()}" for name, text in assets
+        }
+        listed = [
+            {"id": number, "name": name, "digest": named[name]}
+            for number, (name, _) in enumerate(assets, 1)
+        ]
+        draft = {"id": 7, "html_url": "https://a", "draft": True}
+        draft["assets"] = [{"name": name, "digest": named[name]} for name in held]
+        routes = [
+            route(r"/releases/tags/v0\.0\.1-rc\.1$", {"assets": listed}),
+            route(r"/releases$", draft, method="POST"),
+            *(
+                route(rf"/releases/assets/{number}$", "cut short" if damaged else text)
+                for number, (_, text) in enumerate(assets, 1)
+            ),
+        ]
+        routes.append(route(r"^$", more.get("upload", ""), status=more.get("status", 0)))
+        result = self.run_job("Release", *routes)
+        sent = [call for call in result.calls if call[:2] == ["release", "upload"]]
+        self.assertTrue(all(call[2] == "v0.0.1" for call in sent))
+        return [Path(call[3]).name for call in sent], result
+
+    def test_a_release_ships_its_candidate_s_files(self):
+        sent, result = self.shipped(("a.zip", "a"), ("b.zip", "b"), held=["b.zip"])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(sent, ["a.zip"])
+        self.assertIn("build=false\n", result.outputs)
+        self.assertIn("- **Files:** 2, as `v0.0.1-rc.1` has them\n", result.summary)
+
+    def test_only_what_no_candidate_built_is_built(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.assertIn("build=true\n", self.run_job("Preview").outputs)
+        self.tag("v0.0.1-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.assertIn("build=true\n", self.run_job("Release").outputs)
+
+    def test_a_file_that_arrives_damaged_or_not_at_all_stops_it(self):
+        sent, result = self.shipped(("a.zip", "a"), damaged=True)
+        self.assertEqual((sent, result.code, result.outputs), ([], 1, ""))
+        self.assertIn("`a.zip` arrived damaged from `v0.0.1-rc.1`", result.summary)
+
+    def test_an_upload_github_refuses_stops_it(self):
+        _, result = self.shipped(("a.zip", "a"), status=1)
+        self.assertEqual((result.code, result.outputs), (1, ""))
+        self.assertIn("`a.zip` could not be copied from `v0.0.1-rc.1`: `", result.summary)
 
     def test_the_repository_s_groups_sort_the_notes(self):
         self.git("switch", "-q", "Development")
