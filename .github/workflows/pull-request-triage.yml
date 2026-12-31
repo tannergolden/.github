@@ -1,8 +1,10 @@
 name: Pull Request Triage
 
-# The shared job a caller runs on every pull request and on a schedule: Size label sizes a topic
-# branch's pull request by the lines a person reads and the files that hold them.
-# docs/distribution/Pull-Request-Triage.md sets out how it works.
+# The shared jobs a caller runs on every pull request and on a schedule: Size label sizes a topic
+# branch's pull request by the lines a person reads and the files that hold them, and Type label
+# labels each one by its title and the issues it closes. They share one file so the Actions list
+# stays short, and each keeps its own permissions and inputs.
+# docs/distribution/Pull-Request-Triage.md sets out how each one works.
 
 on:
   workflow_call:
@@ -85,11 +87,58 @@ on:
           .terraform.lock.hcl
       long-lived-branches:
         description: >-
-          Comma-separated branches whose pull requests are promotions, which are not sized. Empty
-          for none.
+          Comma-separated branches whose pull requests are promotions, which are not sized and take
+          only their own label. Empty for none.
         type: string
         required: false
         default: Experimental, Development, Preview, Release
+      type-labels:
+        description: >-
+          Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds
+          none, and empty adds none for any title.
+        type: string
+        required: false
+        default: |-
+          feat=type: feature
+          fix=type: bug
+          docs=type: documentation
+          style=type: style
+          refactor=type: refactor
+          perf=type: performance
+          test=type: tests
+          build=type: build
+          ci=type: ci
+          chore=type: chore
+          revert=type: revert
+          security=type: security
+      inherited-labels:
+        description: >-
+          Comma-separated labels a pull request takes from the issues it closes. One that ends in a
+          colon, such as 'area:', takes every label that starts with it. An issue's type counts as
+          the label of its name, so one of type Accessibility gives 'type: accessibility'. Empty for
+          none.
+        type: string
+        required: false
+        default: 'type: accessibility, area:'
+      prerelease-branch:
+        description: The branch release candidates are tagged on. Empty for none.
+        type: string
+        required: false
+        default: Preview
+      prerelease-label:
+        description: >-
+          The one label a promotion into prerelease-branch takes, which the release notes leave out.
+          Empty for none.
+        type: string
+        required: false
+        default: 'type: pre-release'
+      promotion-label:
+        description: >-
+          The one label any other promotion and a back-merge take, which the release notes leave
+          out. Empty for none.
+        type: string
+        required: false
+        default: 'type: release'
     outputs:
       size-label:
         description: On a pull request event, the size label its counted lines call for; empty for a promotion or a back-merge and on other events.
@@ -507,3 +556,199 @@ jobs:
           printf '%s\n' "### ❌ Size label: could not finish" "" \
             "Checking out the repository failed, so no pull request was sized; the step's log says why." \
             >> "$GITHUB_STEP_SUMMARY"
+
+  pr-type:
+    name: Type label
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: read # read the labels and types of the issues a pull request closes
+      pull-requests: write # add and remove the type label and those from the issues
+    steps:
+      - name: Label by the title and the issues it closes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          OLD_TITLE: ${{ github.event.changes.title.from }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          TYPE_LABELS: ${{ inputs.type-labels }}
+          INHERITED: ${{ inputs.inherited-labels }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          PRERELEASE_LABEL: ${{ inputs.prerelease-label }}
+          PROMOTION_LABEL: ${{ inputs.promotion-label }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys, urllib.parse
+
+          repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          number, title, head = os.environ["NUMBER"], os.environ["TITLE"], os.environ["HEAD_REF"]
+          header = re.compile(r"([a-z]+)(?:\([^()]*\))?!?: \S")
+          long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries pull requests already labeled, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
+          prerelease_label, promotion_label = (os.environ[k].strip() for k in ("PRERELEASE_LABEL", "PROMOTION_LABEL"))
+          inherited = [l.strip() for l in os.environ["INHERITED"].split(",") if l.strip()]
+          pull = f"[#{number}]({server}/{repo}/pull/{number})"
+          warnings = []  # each warning the run printed, as the summary says it
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def names(labels):
+              return ", ".join(code(l) for l in sorted(labels)) or "none"
+
+          def escaped(value):
+              """Text for a workflow command's message, on one line, since the runner turns %25 back into %."""
+              return " ".join(str(value).split()).replace("%", "%25")
+
+          def warn(message, shown):
+              print(f"::warning title=Pull request type::{escaped(message)}")
+              warnings.append(shown)
+
+          def summary(icon, outcome, lead, facts=(), changes=()):
+              lines = [f"### {icon} Type label: {outcome}", "", lead]
+              for heading, entries in (("", [f"**{fact}:** {value}" for fact, value in facts]),
+                                       ("Changes", changes), ("Warnings", warnings)):
+                  if entries:
+                      lines += ["", f"#### {heading} ({len(entries)})"] if heading else []
+                      lines += [""] + [f"- {entry}" for entry in entries]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          def gh(*args, absent=False):
+              """The answer to an API call. A failed one ends the job, but with absent a 404 gives None."""
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if r.returncode:
+                  if absent and "(HTTP 404)" in r.stderr:
+                      return None
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  print(f"::error title=Pull request type::The call {escaped(call)} failed: {escaped(error)}")
+                  summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
+                  sys.exit(1)
+              return r.stdout
+
+          def quote(label):
+              return urllib.parse.quote(label, safe="")
+
+          def takes(label):
+              """Whether inherited-labels names the label, or how it starts."""
+              return any(label.startswith(i) if i.endswith(":") else label == i for i in inherited)
+
+          query = """query($owner: String!, $name: String!, $number: Int!) {
+            repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+              closingIssuesReferences(first: 25) { nodes {
+                repository { nameWithOwner } issueType { name } labels(first: 100) { nodes { name } } } } } } }"""
+
+          def from_issues():
+              """The labels the pull request takes from the issues it closes in this repository, or
+              None when they could not be read. An issue carries no 'type:' label, so its type stands
+              for the one of that name."""
+              if not inherited:
+                  return set()
+              owner, name = repo.split("/", 1)
+              r = subprocess.run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}",
+                                  "-F", f"number={number}"], capture_output=True, text=True)
+              if r.returncode:
+                  error = " ".join(r.stderr.split())[:300] or f"exit code {r.returncode}"
+                  said = "closes could not be read, so it takes no label from them. The error:"
+                  warn(f"The issues #{number} {said} {error}", f"The issues {pull} {said} {code(error)}")
+                  return None
+              found = set()
+              for issue in json.loads(r.stdout)["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]:
+                  if issue["repository"]["nameWithOwner"].lower() == repo.lower():
+                      found |= {l["name"] for l in issue["labels"]["nodes"]}
+                      if issue.get("issueType"):
+                          found.add(f"type: {issue['issueType']['name'].lower()}")
+              return set(filter(takes, found))
+
+          type_labels = {}
+          for line in os.environ["TYPE_LABELS"].splitlines():
+              if "," in line:
+                  # Each line is one pair, so a comma most likely joins two, and the type then takes
+                  # the rest of the line as its label.
+                  said = "holds a comma, but each line is one pair. Write one pair a line."
+                  warn(f"The type-labels line '{line.strip()}' {said}", f"The {code('type-labels')} line {code(line)} {said}")
+              if "=" in line:
+                  kind, label = line.split("=", 1)
+                  type_labels[kind.strip()] = label.strip()
+
+          current = {l["name"] for l in json.loads(gh(f"repos/{repo}/issues/{number}/labels?per_page=100"))}
+          facts = [("Pull request", pull), ("Title", code(title[:200]))]
+          here = os.environ["HEAD_REPOSITORY"] == repo
+          if here and (head in long_lived or back_merge.fullmatch(head)):
+              kind = "promotion" if head in long_lived else "back-merge"
+              candidate = kind == "promotion" and os.environ["BASE_REF"] == os.environ["PRERELEASE_BRANCH"].strip()
+              label = prerelease_label if candidate else promotion_label
+              wanted = {label} - {""}
+              # A promotion moved to another base swaps the one label for the other.
+              unwanted = {prerelease_label, promotion_label} - wanted
+              into = f" into {code(os.environ['BASE_REF'])}" if kind == "promotion" else ""
+              lead = (f"{pull} is a {kind}{into}, from {code(head)}. The pull requests it carries are labeled already, so it takes "
+                      + (f"only {code(label)}, which keeps it out of the release notes." if label else "no label."))
+          elif not (m := header.match(title)):
+              print("::notice title=Pull request type::The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.")
+              summary("⚠️", "title not a Conventional Commit", f"The title of {pull} is not a Conventional Commit, so no label was "
+                      "added or removed. The Conventional commits check says why.", facts + [("Labels now", names(current))])
+              sys.exit(0)
+          else:
+              lead = f"Labeled {pull} by its title and the issues it closes."
+              if head in long_lived:
+                  where = code(os.environ["HEAD_REPOSITORY"]) if os.environ["HEAD_REPOSITORY"] else "a deleted fork"
+                  facts.append(("Promotion", f"no: its branch {code(head)} has a long-lived branch's name, but it is in {where}, not this repository"))
+              kind, issues = m[1], from_issues()
+              label = type_labels.get(kind)
+              wanted = ({label} if label else set()) | (issues or set())
+              # Any type label another title sets goes, so a title changed in a run that could not
+              # write is still swapped. An issue or a person can add 'type: security' or an
+              # inherited label too, so one goes only with the title that set it.
+              shared = {l for l in type_labels.values() if takes(l) or l == type_labels.get("security")}
+              old = header.match(os.environ["OLD_TITLE"])
+              unwanted = set(type_labels.values()) - shared | ({type_labels.get(old[1])} if old and old[1] != kind else set())
+              unwanted -= wanted
+              facts += [("Type label", code(label) if label else f"none: {code('type-labels')} pairs no label with {code(kind)}"),
+                        ("From closing issues", "unknown: they could not be read" if issues is None else names(issues)
+                         if inherited else f"none read: {code('inherited-labels')} is empty")]
+
+          add, remove = sorted(wanted - current), sorted(unwanted & current)
+          if os.environ["READ_ONLY"] == "true" and (add or remove):
+              print(f"::notice title=Pull request type::This run's token is read-only, so it sets no label; it calls for {escaped(', '.join(sorted(wanted)))}.")
+              summary("⚠️", "labels not set", f"{lead} This run treats its token as read-only, since the pull request comes from "
+                      "a fork, so it changed no label. A person who can write sets them.", facts + [("Labels now", names(current))],
+                      [f"Add {code(l)}" for l in add] + [f"Remove {code(l)}" for l in remove])
+              sys.exit(0)
+          changes, missing = [], 0
+          for label in remove:
+              # A label already gone, as when two runs race, needs no removing.
+              gone = gh("-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label)}", absent=True) is None
+              changes.append(f"{code(label)} was already gone" if gone else f"Removed {code(label)}")
+              current.discard(label)
+          for label in add:
+              # Only a 404 says the label does not exist here. GitHub would create one it lacks.
+              if gh(f"repos/{repo}/labels/{quote(label)}", absent=True) is None:
+                  print(f"::warning title=Pull request type::The label '{escaped(label)}' does not exist here, so it was not added.")
+                  changes.append(f"{code(label)} does not exist here, so it was not added")
+                  missing += 1
+                  continue
+              gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}")
+              changes.append(f"Added {code(label)}")
+              current.add(label)
+          facts.append(("Labels now", names(current)))
+          done = ("a label missing here" if missing else f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}" if changes
+                  else "already right")
+          summary("⚠️" if missing or warnings else "✅", done, lead, facts, changes)
+          PY

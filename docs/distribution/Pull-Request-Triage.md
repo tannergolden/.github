@@ -1,8 +1,8 @@
 <!--
 title: '🔖 PULL REQUEST TRIAGE'
-description: 'How the Pull Request Triage workflow sizes each pull request: what it counts, what it leaves out, what its run summary shows, and how to fix what it reports. Read it when a size label looks wrong, or before you call the workflow or change it.'
+description: 'How the Pull Request Triage workflow labels each pull request by its size and its type: what each job reads, sets and leaves alone, what its run summary shows, and how to fix what it reports. Read it when a size or type label looks wrong, or before you call the workflow or change it.'
 type: reference
-keywords: [size label, counted lines, changed files, tests, lockfile, linguist-generated, split]
+keywords: [size label, type label, counted lines, lockfile, linguist-generated, split, closing issues, promotion]
 -->
 
 <!-- markdownlint-disable MD041 -->
@@ -13,9 +13,9 @@ keywords: [size label, counted lines, changed files, tests, lockfile, linguist-g
 
 <a name="top"></a>
 
-**Labels each pull request by its size.**
+**Labels each pull request by its size and its type.**
 
-_The lines a person reads, so a reviewer knows what to expect before opening it._
+_So a reviewer knows what to expect before opening it, and the release notes know where it goes._
 
 </div>
 
@@ -24,14 +24,18 @@ _The lines a person reads, so a reviewer knows what to expect before opening it.
 ## 💡 What It Does
 
 The **Pull Request Triage** workflow,
-[`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml), holds one job, **Size
-label**. It labels a topic branch's pull request by the lines a person reads, and by how many files
-hold them, as [Sizing A Pull Request][sizing] and the [size labels][labels-size] set.
+[`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml), holds the jobs that
+label each pull request:
+
+- **Size label** labels a topic branch's pull request by the lines a person reads, and by how many
+  files hold them, as [Sizing A Pull Request][sizing] and the [size labels][labels-size] set.
+- **Type label** gives it the `type:` label its title calls for, and those it takes from the issues
+  it closes, as [Labeling A Pull Request][labels-pull-request] sets.
 
 In this repository, the 🔀 Pull Request and ⏰ Schedule callers call it, with no inputs. No ruleset
-requires its check, as [Required
-Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists. This page says how the
-job works, and the standards say why.
+requires its checks, as [Required
+Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists. This page says how
+each job works, and the standards say why.
 
 ---
 
@@ -123,27 +127,83 @@ call, and the summary keeps what the job did before.
 
 ---
 
+## 🏷️ Type Label
+
+The job gives a pull request the `type:` label its title calls for, as [Labeling A Pull
+Request][labels-pull-request] sets, so the release notes sort it into the right group.
+
+### Where Its Labels Come From
+
+- **The title.** `type-labels` pairs each Conventional Commits type with a label, so a `fix` title
+  gives `type: bug`. A type the list leaves out adds none.
+- **The issues it closes.** It takes each label `inherited-labels` names from the issues the pull
+  request closes in this repository. An entry that ends in a colon, such as `area:`, takes every
+  label that starts with it. An issue carries no `type:` label, so its type counts as the one of
+  that name. That is how a fix for an issue of type Accessibility gets `type: accessibility`.
+
+A title that is no Conventional Commit changes nothing. The job leaves a notice and passes, and
+[Conventional Commits](Pull-Request-Checks.md#conventional-commits) says what is wrong.
+
+### Which Labels It Removes
+
+A changed title swaps the label. The job removes the type label of every other title type, so the
+previous one goes even where the run that saw the edit could not write.
+
+A person or an issue can also set `type: security`, or a label `inherited-labels` names. So each of
+those stays until an edit changes the title away from its type. A label taken from an issue the pull
+request no longer closes stays until a person removes it.
+
+### Promotions And Back-Merges
+
+A promotion carries pull requests that are labeled already, so it takes one label, which the release
+notes leave out:
+
+| The pull request                                                   | Takes              |
+| :----------------------------------------------------------------- | :----------------- |
+| A promotion into `prerelease-branch`, to try its release candidate | `prerelease-label` |
+| Any other promotion, or a back-merge                               | `promotion-label`  |
+
+One moved to another base swaps the one for the other. A fork's branch with such a name is labeled
+by its title.
+
+### What The Summary Shows
+
+The run summary's heading counts the changes, or says the labels were right already. ⚠️ marks a
+label the repository lacks, a warning, a title that is no Conventional Commit, or a fork's pull
+request whose labels are not set. ❌ marks a failed call, with its error.
+
+Below it come the title, the type label, the labels from closing issues and the labels the pull
+request ends with, then a list of the changes and of any warnings. When the closing issues cannot be
+read, the job warns, takes no label from them and passes.
+
+---
+
 ## 🎛️ Inputs & Outputs
 
-Every input is optional, and a caller passes one under `with:`. The job tells a promotion by
-`long-lived-branches`, and a back-merge by its head branch's name. It reads the repository's
-`.gitattributes` files, and no other file of the repository changes it.
+Every input is optional, and a caller passes one under `with:`. Both jobs tell a promotion by
+`long-lived-branches`, and a back-merge by its head branch's name. Size label reads the repository's
+`.gitattributes` files, and no other file of the repository changes either.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: inputs -->
 
-| Input                 | Type    | Default                                                                                  | Description                                                                                                                                                |
-| :-------------------- | :------ | :--------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `small-at`            | number  | `50`                                                                                     | The fewest counted lines that make a pull request small.                                                                                                   |
-| `medium-at`           | number  | `100`                                                                                    | The fewest counted lines that make a pull request medium.                                                                                                  |
-| `large-at`            | number  | `250`                                                                                    | The fewest counted lines that make a pull request large.                                                                                                   |
-| `extra-large-at`      | number  | `500`                                                                                    | The fewest counted lines that make a pull request extra large.                                                                                             |
-| `medium-files-at`     | number  | `20`                                                                                     | The fewest counted files that make a pull request at least medium.                                                                                         |
-| `large-files-at`      | number  | `50`                                                                                     | The fewest counted files that make a pull request at least large.                                                                                          |
-| `split-above`         | number  | `1000`                                                                                   | The most counted lines before the job asks for a split. 0 never asks.                                                                                      |
-| `require-split`       | boolean | `false`                                                                                  | Fail the check, rather than warn, on a pull request past split-above.                                                                                      |
-| `size-labels`         | string  | `size: extra small, size: small, size: medium, size: large, size: extra large`           | The five size labels from smallest to largest, comma-separated. Each must already exist in the repository. Any other count, empty included, fails the job. |
-| `lockfiles`           | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated file names left out of the count wherever they sit. Empty for none.                                                                      |
-| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized. Empty for none.                                                          |
+| Input                 | Type    | Default                                                                                  | Description                                                                                                                                                                                                                                                                         |
+| :-------------------- | :------ | :--------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `small-at`            | number  | `50`                                                                                     | The fewest counted lines that make a pull request small.                                                                                                                                                                                                                            |
+| `medium-at`           | number  | `100`                                                                                    | The fewest counted lines that make a pull request medium.                                                                                                                                                                                                                           |
+| `large-at`            | number  | `250`                                                                                    | The fewest counted lines that make a pull request large.                                                                                                                                                                                                                            |
+| `extra-large-at`      | number  | `500`                                                                                    | The fewest counted lines that make a pull request extra large.                                                                                                                                                                                                                      |
+| `medium-files-at`     | number  | `20`                                                                                     | The fewest counted files that make a pull request at least medium.                                                                                                                                                                                                                  |
+| `large-files-at`      | number  | `50`                                                                                     | The fewest counted files that make a pull request at least large.                                                                                                                                                                                                                   |
+| `split-above`         | number  | `1000`                                                                                   | The most counted lines before the job asks for a split. 0 never asks.                                                                                                                                                                                                               |
+| `require-split`       | boolean | `false`                                                                                  | Fail the check, rather than warn, on a pull request past split-above.                                                                                                                                                                                                               |
+| `size-labels`         | string  | `size: extra small, size: small, size: medium, size: large, size: extra large`           | The five size labels from smallest to largest, comma-separated. Each must already exist in the repository. Any other count, empty included, fails the job.                                                                                                                          |
+| `lockfiles`           | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated file names left out of the count wherever they sit. Empty for none.                                                                                                                                                                                               |
+| `long-lived-branches` | string  | `Experimental, Development, Preview, Release`                                            | Comma-separated branches whose pull requests are promotions, which are not sized and take only their own label. Empty for none.                                                                                                                                                     |
+| `type-labels`         | string  | The list in [`pull-request-triage.yml`](../../.github/workflows/pull-request-triage.yml) | Newline-separated 'type=label' pairs: the label each title type adds. A type left out adds none, and empty adds none for any title.                                                                                                                                                 |
+| `inherited-labels`    | string  | `type: accessibility, area:`                                                             | Comma-separated labels a pull request takes from the issues it closes. One that ends in a colon, such as 'area:', takes every label that starts with it. An issue's type counts as the label of its name, so one of type Accessibility gives 'type: accessibility'. Empty for none. |
+| `prerelease-branch`   | string  | `Preview`                                                                                | The branch release candidates are tagged on. Empty for none.                                                                                                                                                                                                                        |
+| `prerelease-label`    | string  | `type: pre-release`                                                                      | The one label a promotion into prerelease-branch takes, which the release notes leave out. Empty for none.                                                                                                                                                                          |
+| `promotion-label`     | string  | `type: release`                                                                          | The one label any other promotion and a back-merge take, which the release notes leave out. Empty for none.                                                                                                                                                                         |
 
 <!-- end of generated block -->
 
@@ -157,20 +217,22 @@ Every input is optional, and a caller passes one under `with:`. The job tells a 
 
 ## 🔐 Permissions
 
-The job asks only for what the table below shows. The calling job grants what it asks for, as [The
-Universal Rules][rules] set out. The checkout keeps no credentials, so `gh` lends the job's token to
-its fetches on the schedule, which a private repository needs.
+Each job asks only for what the table below shows. The calling job grants what they all ask for, as
+[The Universal Rules][rules] set out. Size label's checkout keeps no credentials, so `gh` lends the
+job's token to its fetches on the schedule, which a private repository needs.
 
 A run that a pull request from a fork starts holds a read-only token, as [Pull Requests From
-Forks][forks] sets out, so the scheduled run sets that label. A run that Dependabot starts holds
-what the calling job grants, as GitHub's page _Troubleshooting Dependabot on GitHub Actions_
-explains, so the job labels its pull request at once.
+Forks][forks] sets out, so the scheduled run sets its size label. Its type label waits for a person
+who can write. A run that Dependabot starts holds what the calling job grants, as GitHub's page
+_Troubleshooting Dependabot on GitHub Actions_ explains, so both jobs label its pull request at
+once.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: jobs -->
 
-| Job        | ID        | Asks for                                                                                                             |
-| :--------- | :-------- | :------------------------------------------------------------------------------------------------------------------- |
-| Size label | `pr-size` | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label |
+| Job        | ID        | Asks for                                                                                                                                                           |
+| :--------- | :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Size label | `pr-size` | `contents: read`: read .gitattributes for generated files<br />`pull-requests: write`: add and remove the size label                                               |
+| Type label | `pr-type` | `issues: read`: read the labels and types of the issues a pull request closes<br />`pull-requests: write`: add and remove the type label and those from the issues |
 
 <!-- end of generated block -->
 
@@ -179,8 +241,10 @@ explains, so the job labels its pull request at once.
 ## 📞 Calling It
 
 Another repository calls it from its own callers for pull requests and for the schedule, at a
-release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. This is the
-calling job, and its name is the first half of the check's name, `pull-request-triage / Size label`.
+release's version tag, as [Pinning A Release][pinning] sets out. It needs no input. A caller for
+pull requests runs on `edited` too, so a changed title swaps the label at once. This is the calling
+job, and its name is the first half of each check's name, such as `pull-request-triage / Type
+label`.
 
 <!-- generated by tests/doc_blocks.py from pull-request-triage.yml: calling-job -->
 
@@ -190,7 +254,8 @@ jobs:
     name: pull-request-triage
     permissions:
       contents: read # read .gitattributes for generated files
-      pull-requests: write # add and remove the size label
+      issues: read # read the labels and types of the issues a pull request closes
+      pull-requests: write # add and remove the size label; add and remove the type label and those from the issues
     uses: tannergolden/.github/.github/workflows/pull-request-triage.yml@<version>
 ```
 
@@ -204,16 +269,21 @@ jobs:
 | :--------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `size-labels must name exactly five labels.`                                                                     | The `size-labels` input names more or fewer than five labels, so Size label sized nothing and failed                                | Pass five comma-separated size labels in `size-labels`, smallest first                                                                                              |
 | `The lockfiles line '<line>' holds a comma, but each line is one file name. Write one file name a line.`         | A `lockfiles` line holds a comma: most likely two names, read as one                                                                | Write one name a line. A name that holds a comma on purpose matches as written                                                                                      |
-| `The label '<label>' does not exist here, so none was added.`                                                    | The repository lacks the label the job meant to add, so it passed without one                                                       | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
+| `The label '<label>' does not exist here, so none was added.` or `… so it was not added.`                        | The repository lacks the label the job meant to add, so it passed without one                                                       | Run the [settings workflow](../operations/Repository-Settings-Workflow.md), which creates each shared label a repository lacks, or create the label the input names |
 | `<n> counted lines is more than <limit>, past which a pull request is hard to review. …`                         | The counted lines pass `split-above`. With `require-split` on, the check fails too                                                  | Split the pull request, as [Sizing A Pull Request][sizing] sets out                                                                                                 |
 | `The head of #<n> could not be fetched, so the checkout's .gitattributes says which of its files are generated.` | A scheduled run could fetch neither the pull request's merge nor its head, so the default branch's attributes stood in              | Check the row's count. The pull request's next event sizes it from its own checkout                                                                                 |
 | `This run's token is read-only, so the scheduled run sets the label; it is <label>.`                             | The pull request comes from a fork, so the run changed no label and passed                                                          | Wait for the next scheduled run, which makes the change                                                                                                             |
+| `The title is not a Conventional Commit, so no label is set. The Conventional commits check says why.`           | The title does not take the Conventional Commits form, so Type label changed nothing and passed                                     | Correct the title, and its `edited` event sets the labels                                                                                                           |
+| `This run's token is read-only, so it sets no label; it calls for <labels>.`                                     | The pull request comes from a fork, so Type label changed nothing and passed                                                        | Set the labels the summary lists by hand                                                                                                                            |
+| `The issues #<n> closes could not be read, so it takes no label from them. …`                                    | The query for the issues the pull request closes failed                                                                             | Run the job again                                                                                                                                                   |
+| `The type-labels line '<line>' holds a comma, but each line is one pair. Write one pair a line.`                 | A `type-labels` line holds a comma: most likely two pairs, read as one                                                              | Write one pair a line                                                                                                                                               |
 | `The call <call> failed: <error>`                                                                                | GitHub answered a call with an error, other than a `404` for a label the repository lacks or another run removed, so the job failed | Run the job again. The summary lists what the run did before the call failed                                                                                        |
 | `git check-attr failed: <error>`                                                                                 | git could not read which files `.gitattributes` marks generated, so Size label failed                                               | Fix the cause git's error names, which the summary quotes, then run the job again                                                                                   |
 | `Checking out the repository failed, so no pull request was sized; the step's log says why.`                     | The checkout failed, so the job sized nothing                                                                                       | Read that step's log for the cause                                                                                                                                  |
 
 [hotfixes]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Branching-Strategy-&-Workflow.md#-hotfixes
 [sizing]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-sizing-a-pull-request
+[labels-pull-request]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#labeling-a-pull-request
 [labels-size]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#size
 [coping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#coping-with-every-repository
 [rules]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#-the-universal-rules
@@ -224,7 +294,7 @@ jobs:
 
 <div align="center">
 
-**Every pull request sized by what a person has to read.**
+**Every pull request labeled the same way, whoever opens it.**
 
 [↑ Back to Top](#top)
 
