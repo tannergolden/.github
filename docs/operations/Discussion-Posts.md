@@ -59,20 +59,41 @@ A first release breaks nothing and leaves nobody exposed, since nobody used one 
 
 ### What Each Field Says
 
-| Field          | What the post puts there                                                                                                                           |
-| :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | `A release`                                                                                                                                        |
-| `version`      | The tag                                                                                                                                            |
-| `date`         | The day it was published, in UTC                                                                                                                   |
-| `announcement` | How many changes it holds, by kind. Then each change that breaks, secures or deprecates something, with its pull request                           |
-| `impact`       | Who it affects, and whether what they use keeps working                                                                                            |
-| `urgency`      | `Action is required` for a breaking change, `Action is recommended` for a security change or a deprecation, and `No action is needed` for all else |
-| `action`       | What to read or change, for each of those changes                                                                                                  |
-| `links`        | The release and its notes, and every change since the release before                                                                               |
-| `checklist`    | The required box, and the box that says who is affected                                                                                            |
+| Field          | What the post puts there                                                                                                                                                 |
+| :------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | `A release`                                                                                                                                                              |
+| `version`      | The tag                                                                                                                                                                  |
+| `date`         | The day it was published, in UTC                                                                                                                                         |
+| `announcement` | How many changes it holds, by kind. Then each change that breaks, secures or deprecates something, with its gist. Then the release in numbers, and thanks to who made it |
+| `impact`       | Who it affects, and whether what they use keeps working                                                                                                                  |
+| `urgency`      | `Action is required` for a breaking change, `Action is recommended` for a security change or a deprecation, and `No action is needed` for all else                       |
+| `action`       | What to read or change, for each of those changes                                                                                                                        |
+| `links`        | The release and its notes, every change since the release before, and each file to download                                                                              |
+| `checklist`    | The required box, and the box that says who is affected                                                                                                                  |
 
-A change's title shows without its type and emoji, and can add no link and no mention, so a post
-notifies nobody by name.
+- **The gist** is the first paragraph of the pull request's Summary, or else of its description. It
+  leaves out what the paragraph says of the pull request itself, such as its number of commits.
+- **What to do** about a breaking change is what its `BREAKING CHANGE:` footer says, or else to read
+  its pull request.
+- **Every change** is listed only where the release has no notes, since the notes list them all.
+- **Thanks** go to each person whose pull request it holds, but for bots and the owner.
+
+What a post copies shows as plain words and code. It can add no link and no mention, so a post
+notifies nobody by name. A list stops at 50, and a post too long for GitHub leaves out the gists.
+
+### A Vulnerability Fixed In Private
+
+A security advisory's private fork merges with no pull request to show it. The post says that the
+release fixes a vulnerability, and asks readers to update soon, when either holds:
+
+- **A commit in it merged such a fork**, by the title GitHub gives that merge.
+- **Its notes name the advisory**, such as `GHSA-xxxx-xxxx-xxxx`, in a person's own words. A pull
+  request's title in the generated notes counts for nothing, since it may only mention one.
+
+### A Discussion Somebody Linked
+
+A person who publishes a release can have GitHub start a discussion for it. The post then goes there
+as a reply, without the form's checkboxes, and the job starts no second discussion.
 
 ---
 

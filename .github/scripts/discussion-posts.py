@@ -6,7 +6,8 @@ repository's form, or else its owner's default. Each field is found by its id, s
 or reorder its fields and the post follows.
 
 The changes are those release-version.py counts, so the post, the version and the release's notes
-agree. The post sums them up and links the rest, and leaves the full list to the notes.
+agree. The post sums them up, gives the gist of each a reader has to act on, and links the rest. It
+leaves the full list to the notes, but for a release that has none.
 
 A hidden marker names the release in each post, so a run started again makes no second one."""
 
@@ -31,6 +32,10 @@ semver.JOB = "Discussion posts"
 code, gh, git = semver.code, semver.gh, semver.git
 
 MARKER = "<!-- discussion-posts: {} {} -->"
+# GitHub refuses a post longer than 65,536 characters.
+LIMIT = 60_000
+# The most changes one list of a post shows.
+SHOWN = 50
 # What GitHub shows for a field left empty, and the option a dropdown falls back to.
 NO_RESPONSE = "_No response_"
 FALLBACK = "Something else"
@@ -38,6 +43,24 @@ FENCED = re.compile(r"\A(`{3,}|~{3,})[^\n]*\n(?P<inner>.*)\n\1[ \t]*\Z", re.DOTA
 # What leads a title before its subject's first word: a type and a scope, then any emoji. A keycap
 # starts with a digit and the information sign is a letter, so both are named.
 HEADER = re.compile(r"^(?P<type>[a-z]+)(?:\([^()]*\))?!?: ")
+# The commit GitHub writes when it merges the private fork of a security advisory, an advisory's ID,
+# and a line GitHub or release-draft.py generates in a release's notes.
+ADVISORY_MERGE = re.compile(r"Merge (?:commit from fork|pull request from GHSA-)")
+ADVISORY = re.compile(r"\bGHSA(?:-[0-9a-z]{4}){3}\b", re.I)
+GENERATED = re.compile(r"^[*-] .* by @\S+ in https?://\S+/pull/\d+\s*$", re.M)
+# A breaking-change footer, up to a blank line or the next footer.
+FOOTER = re.compile(r"^BREAKING CHANGE: (.+(?:\n(?![A-Za-z-]+: ).+)*)", re.M)
+# How a line that belongs to no paragraph starts: a list, a quote, a table, HTML or a rule.
+NOT_PROSE = re.compile(
+    r"\s*(?:(?:[-*+]|\d{1,9}[.)])(?:\s|$)|[>|]|<[A-Za-z/!]|(?:[-*_]\s*){3,}$)|\s{4}|\t"
+)
+SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\[(_])")
+# A sentence about the pull request itself, or how it was made, and not about what it changes.
+PROCESS = re.compile(
+    r"\b(?:this|that|next|previous|later|earlier|another)\s+(?:pull request|PR)\b"
+    r"|^\w+\s+commits?\b|\b(?:Claude|Copilot|ChatGPT|Codex|Gemini)\b",
+    re.I,
+)
 EMOJI_LEAD = re.compile(r"^(?:[#*0-9]\ufe0f?\u20e3|\u2139\ufe0f?|[^\w\x21-\x7e])+")
 
 
@@ -121,6 +144,25 @@ def human_date(stamp):
     return f"{day.day} {day:%B} {day.year}"
 
 
+def size(count):
+    """A file's size as a reader says it, such as 2.4 MB."""
+    for unit in ("bytes", "KB", "MB"):
+        if count < 1024:
+            return f"{count:.0f} bytes" if unit == "bytes" else f"{count:.1f} {unit}"
+        count /= 1024
+    return f"{count:.1f} GB"
+
+
+def readable(markdown):
+    """Markdown a post copies, as one line of words: code spans stay, a link leaves its text, bold
+    goes, and nothing in it adds a link, a tag or a mention."""
+    parts = re.split(r"(`[^`]+`)", " ".join(markdown.split()))
+    for at in range(0, len(parts), 2):
+        parts[at] = re.sub(r"!?\[([^\[\]]*)\](?:\([^()\s]*\)|\[[^\[\]]*\])", r"\1", parts[at])
+        parts[at] = parts[at].replace("**", "")
+    return words("".join(parts))
+
+
 class Form:
     """A category's discussion form, and how GitHub lays out a post made with it."""
 
@@ -134,19 +176,22 @@ class Form:
             raise semver.Unreadable(f"{slug}.yml", "it is not laid out as a form is") from None
         self.warnings = []
 
-    def render(self, title, values):
+    def render(self, title, values, reply=False):
         """The title and the body of a post that fills the form with VALUES, by field id.
 
         The body holds every field but the notes to the author, in the form's order, under its
         label. A field with no value keeps what the form prefills. A dropdown takes its value where
         the form offers it, or else 'Something else', or its default. A checkbox list ticks each
         required box, since GitHub takes a form only with those ticked, and each whose label holds
-        one of the words its value lists. A required field nothing fills raises Skipped."""
+        one of the words its value lists. A REPLY leaves the lists out, since they are promises a
+        form asks of a post. A required field nothing fills raises Skipped."""
         sections, missing = [], []
         for field in self.fields:
             about = field.get("attributes") or {}
             label = str(about.get("label", ""))
             value, kind = values.get(field.get("id")), field["type"]
+            if kind == "checkboxes" and reply:
+                continue
             if kind == "checkboxes":
                 boxes = [
                     (
@@ -300,6 +345,33 @@ def start(repo, repository, category, title, body, labels):
     return post, warnings
 
 
+def linked(repo, number, me, marker):
+    """A discussion somebody linked to the release, and whether a comment of this job's own account
+    holds the marker, among the first 100 or the last 100."""
+    owner, name = repo.split("/")
+    found = graphql(
+        """query($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) {
+            discussion(number: $number) {
+              id
+              number
+              first: comments(first: 100) { nodes { body author { login } } }
+              last: comments(last: 100) { nodes { body author { login } } }
+            }
+          }
+        }""",
+        owner=owner,
+        name=name,
+        number=number,
+    )["repository"]["discussion"]
+    replies = [*found["first"]["nodes"], *found["last"]["nodes"]]
+    mine = {me, me.removesuffix("[bot]")}
+    return found, any(
+        marker in reply["body"] and (reply["author"] or {}).get("login") in mine
+        for reply in replies
+    )
+
+
 def previous(repo, release):
     """The full release that went out last before this one, of those whose tag this one's commit
     holds, or None. So a fix to an older line follows that line's own last release."""
@@ -316,7 +388,10 @@ def previous(repo, release):
 
 
 def group_of(change):
-    """The Group a change falls in, by its labels, or else by its title."""
+    """The Group a change falls in, by its labels, or else by its title. The merge of a security
+    advisory's private fork has no pull request to say so."""
+    if change.pull is None and ADVISORY_MERGE.match(change.title):
+        return SECURITY
     labels = {label["name"] for label in change.pull["labels"]} if change.pull else set()
     header = HEADER.match(change.title)
     kind = header["type"] if header else None
@@ -326,15 +401,49 @@ def group_of(change):
     )
 
 
-def breaks(change):
-    """Whether a change is marked as breaking: by its label, its title or its description. A bot's
-    description quotes the notes of what it updates, breaking changes included."""
+def by_bot(change):
+    return (change.pull.get("user") or {}).get("type") == "Bot"
+
+
+def description(change):
+    """What a change says of itself: its pull request's description, or its commit's. A bot's
+    quotes the notes of what it updates, breaking changes included, so it counts for nothing."""
     if change.pull is None:
-        body = git("log", "-1", "--format=%b", change.commit).decode(errors="replace")
-    else:
-        by_bot = (change.pull.get("user") or {}).get("type") == "Bot"
-        body = "" if by_bot else change.pull.get("body")
-    return change.label == "major" or semver.wi.declared(change.title, body)
+        return git("log", "-1", "--format=%b", change.commit).decode(errors="replace")
+    return "" if by_bot(change) else change.pull.get("body") or ""
+
+
+def breaks(change):
+    """Whether a change is marked as breaking: by its label, its title or its description."""
+    return change.label == "major" or semver.wi.declared(change.title, description(change))
+
+
+def footers(change):
+    """What the breaking-change footers of a change say."""
+    return [
+        readable(said) for said in FOOTER.findall(semver.wi.description_text(description(change)))
+    ]
+
+
+def lead_of(change):
+    """The gist of a change: the first paragraph of its pull request's Summary, or else of the
+    whole description, without what it says of the pull request itself."""
+    if change.pull is None:
+        return ""
+    lines = semver.wi.description_lines(description(change))
+    headings = semver.wi.headings(lines)
+    summary = [after for _, after, _, text in headings if re.search(r"\bsummary\W*$", text, re.I)]
+    starts = {start for start, _, _, _ in headings}
+    paragraph = []
+    for at in range(summary[0] if summary else 0, len(lines)):
+        line, fenced = lines[at]
+        plain = line.strip() and not fenced and at not in starts and not NOT_PROSE.match(line)
+        if plain:
+            paragraph.append(line)
+        elif paragraph or summary and at in starts:
+            break
+    said = SENTENCE.split(" ".join(" ".join(paragraph).split()))
+    return readable(" ".join(each for each in said if not PROCESS.search(each)))
 
 
 def subject(change):
@@ -357,6 +466,24 @@ class Release:
         self.breaking = [change for change in changes if before and breaks(change)]
         self.security = self.of(SECURITY) if before else []
         self.deprecated = self.of(DEPRECATION)
+        notes = semver.wi.description_text(release.get("body") or "").strip()
+        self.has_notes = bool(notes)
+        # A person who names an advisory in the notes says that the release fixes it. A generated
+        # line only gives a pull request's title.
+        self.vulnerable = False
+        if before:
+            span = f"refs/tags/{self.before}..refs/tags/{self.tag}"
+            titles = git("log", "--format=%s", span).decode(errors="replace").splitlines()
+            named = ADVISORY.search(GENERATED.sub("", notes))
+            self.vulnerable = bool(named or any(map(ADVISORY_MERGE.match, titles)))
+        self.files = release.get("assets") or []
+        self.last_day = before["published_at"] if before else None
+        people = [
+            each.pull["user"]
+            for each in changes
+            if each.pull and each.pull.get("user") and not by_bot(each)
+        ]
+        self.people = {user["login"]: user for user in people}
 
     def of(self, group):
         """Its changes of one kind, but for those that break something."""
@@ -370,22 +497,56 @@ class Release:
             return f"[#{change.number}]({home}/pull/{change.number})"
         return f"[`{change.commit[:7]}`]({home}/commit/{change.commit})"
 
-    def points(self, changes):
-        return "\n".join(f"- {subject(each)} ({self.link(each)})" for each in changes)
+    def points(self, changes, brief=True):
+        """A list of changes, each with its gist unless BRIEF."""
+        lines = []
+        for change in changes[:SHOWN]:
+            gist = "" if brief else lead_of(change)
+            lines.append(f"- {subject(change)} ({self.link(change)}){': ' + gist if gist else ''}")
+        if len(changes) > SHOWN:
+            lines.append(f"- And {len(changes) - SHOWN} more, which the links below lead to.")
+        return "\n".join(lines)
 
     def headline(self):
         """The post's title: the release, and up to two kinds of change in it, those a reader has to
         act on first, then features and fixes."""
         counts = collections.Counter(group_of(c) for c in self.changes if c not in self.breaking)
         found = [plural(len(self.breaking), "breaking change")] if self.breaking else []
+        if self.vulnerable and not counts[SECURITY]:
+            found.append("a security fix")
         for group in (*(SECURITY, FEATURE, FIX), *GROUPS):
             if counts[group] and group.noticed:
                 found.append(plural(counts.pop(group), group.one, group.many))
-        emoji = "💥" if self.breaking else "🔒" if self.security else "🚀"
+        emoji = "💥" if self.breaking else "🔒" if self.security or self.vulnerable else "🚀"
         what = listed(found[:2]) if found else "upkeep only" if self.changes else ""
         return f"{emoji} {self.title} released" + (f": {what}" if what else "")
 
-    def announcement(self):
+    def glance(self):
+        """The release in numbers."""
+        tag, facts = f"refs/tags/{self.tag}", []
+        if self.before:
+            days = [datetime.date.fromisoformat(d[:10]) for d in (self.last_day, self.published)]
+            wait = plural((days[1] - days[0]).days, "day")
+            facts.append(f"Out {wait} after {words(self.before)}")
+        pulls = [each for each in self.changes if each.pull]
+        if pulls:
+            people = f" from {plural(len(self.people), 'person', 'people')}" if self.people else ""
+            facts.append(plural(len(pulls), "pull request") + people)
+        if self.before:
+            stat = git("diff", "--shortstat", f"refs/tags/{self.before}", tag).decode()
+            files, added, gone = (
+                int((re.search(rf"(\d+) {word}", stat) or [0, 0])[1])
+                for word in ("file", "insertion", "deletion")
+            )
+            facts.append(
+                f"{plural(files, 'file')} changed, with {plural(added, 'line')} added and {gone} "
+                "removed"
+            )
+        if self.files:
+            facts.append(f"{plural(len(self.files), 'file')} to download, under Links")
+        return "\n".join(f"- {fact}" for fact in facts)
+
+    def announcement(self, brief):
         told = [f"**{words(self.title)}** of {code(self.name)} is out."]
         if not self.before:
             told[0] += " It is the first release."
@@ -394,6 +555,11 @@ class Release:
             kinds = listed([plural(counts[g], g.one, g.many) for g in GROUPS if counts[g]])
             since = f" since {words(self.before)}" if self.before else ""
             told[0] += f" It holds {plural(len(self.changes), 'change')}{since}: {kinds}."
+        if self.vulnerable:
+            told.append(
+                "**It fixes a vulnerability.** Update soon, even if nothing else here matters to "
+                "you."
+            )
         for changes, lead in (
             (self.breaking, "**It breaks compatibility.** Read these before you update:"),
             (self.security, "**It closes or hardens something.** Update soon if it affects you:"),
@@ -404,7 +570,19 @@ class Release:
             ),
         ):
             if changes:
-                told.append(f"{lead}\n\n{self.points(changes)}")
+                told.append(f"{lead}\n\n{self.points(changes, brief)}")
+        glance = self.glance()
+        if glance:
+            told.append(f"#### 📊 At A Glance\n\n{glance}")
+        # The release's notes list every change. Without them, only this does.
+        if self.changes and not self.has_notes:
+            told.append(f"#### 📝 What Changed\n\n{self.points(self.changes)}")
+        owner = self.repo.split("/")[0].lower()
+        thanked = [login for login in sorted(self.people, key=str.lower) if login.lower() != owner]
+        if thanked:
+            named = listed([f"[{login}]({semver.SERVER}/{login})" for login in thanked[:SHOWN]])
+            more = f" and {len(thanked) - SHOWN} more" if len(thanked) > SHOWN else ""
+            told.append(f"#### 🙌 Contributors\n\nThanks to {named}{more} for the changes in it.")
         return "\n\n".join(told)
 
     def impact(self):
@@ -417,25 +595,38 @@ class Release:
                 "change their own code or settings. Until they update, the version they use works "
                 "as before."
             )
+        if self.vulnerable:
+            return f"{told} Until they update, they are exposed to the vulnerability it fixes."
         return f"{told} Nothing in it is marked as breaking, so what you use should keep working."
 
     def urgency(self):
         if self.breaking:
             return "Action is required"
-        if self.security or self.deprecated:
+        if self.security or self.deprecated or self.vulnerable:
             return "Action is recommended"
         return "No action is needed"
 
     def action(self):
-        steps = [
-            f"- Before you update, read what {self.link(each)} breaks, and change what uses it."
-            for each in self.breaking
-        ]
+        steps = []
+        for each in self.breaking[:SHOWN]:
+            said = " ".join(footers(each))
+            if said:
+                steps.append(f"- Before you update, for {self.link(each)}: {said}")
+            else:
+                steps.append(
+                    f"- Before you update, read what {self.link(each)} breaks, and change what "
+                    "uses it."
+                )
+        if self.vulnerable:
+            steps.append(f"- Update to {words(self.tag)} soon: it fixes a vulnerability.")
         steps += [
             f"- Read what {self.link(each)} closes or hardens, and update soon if it affects you."
-            for each in self.security
+            for each in self.security[:SHOWN]
+            if each.pull
         ]
-        steps += [f"- Move off what {self.link(each)} deprecates." for each in self.deprecated]
+        steps += [
+            f"- Move off what {self.link(each)} deprecates." for each in self.deprecated[:SHOWN]
+        ]
         return "\n".join(steps) or f"None. Update to {words(self.tag)} when it suits you."
 
     def links(self):
@@ -445,18 +636,24 @@ class Release:
             every = f"- [Every change since {words(self.before)}]({home}/{span})"
         else:
             every = f"- [Every commit in it]({home}/commits/{tag})"
+        about = "The release and its notes" if self.has_notes else "The release"
+        files = "".join(
+            f"\n- [{words(file['name'])}]({file['browser_download_url']}), {size(file['size'])}"
+            for file in self.files[:SHOWN]
+        )
         return (
-            f"- [The release and its notes]({self.page})\n{every}\n\n"
+            f"- [{about}]({self.page})\n{every}{files}\n\n"
             "Questions about this release, or trouble updating? Reply here."
         )
 
-    def values(self):
-        """What the post puts in each field of the form, by the field's id."""
+    def values(self, brief=False):
+        """What the post puts in each field of the form, by the field's id. A BRIEF one leaves out
+        the gist of each change."""
         return {
             "kind": "A release",
             "version": self.tag,
             "date": f"Now: it was published on {human_date(self.published)}.",
-            "announcement": self.announcement(),
+            "announcement": self.announcement(brief),
             "impact": self.impact(),
             "urgency": self.urgency(),
             "action": self.action(),
@@ -479,6 +676,13 @@ def announce(repo, tag, env, facts):
     post = find(repo, category, me, marker)
     if post:
         return "nothing to post", f"The post is up already: {link.format(int(post['number']))}.", []
+    # Somebody who linked a discussion to the release gets the post there, as a reply.
+    talk, url = None, release.get("discussion_url")
+    if url:
+        talk, there = linked(repo, int(url.rstrip("/").rsplit("/", 1)[1]), me, marker)
+        if there:
+            up = link.format(int(talk["number"]))
+            return "nothing to post", f"The post is up already, as a reply on {up}.", []
     form, home = form_of(repo, slug, env["SCRIPT_REPOSITORY"])
     before = previous(repo, release)
     last, head = before["tag_name"] if before else None, f"refs/tags/{tag}"
@@ -490,9 +694,21 @@ def announce(repo, tag, env, facts):
         ("Form", f"{code(slug)} of {code(home)}"),
     ]
     told = Release(repo, release, before, changes)
-    title, body = form.render(told.headline(), told.values())
+    title, body = form.render(told.headline(), told.values(), reply=bool(talk))
+    if len(body) > LIMIT:
+        title, body = form.render(told.headline(), told.values(brief=True), reply=bool(talk))
     # Text the post copies brings no marker of its own.
     body = body.replace("<!-- discussion-posts:", "<!-- discussion-posts\u200b:")
+    if talk:
+        graphql(
+            """mutation($id: ID!, $body: String!) {
+              addDiscussionComment(input: {discussionId: $id, body: $body}) { comment { id } }
+            }""",
+            id=talk["id"],
+            body=f"{body}\n\n{marker}",
+        )
+        lead = f"Replied on {link.format(int(talk['number']))}, which the release links."
+        return "posted the release", lead, form.warnings
     post, warnings = start(repo, repository, category, title, f"{body}\n\n{marker}", form.labels)
     lead = f"Posted {link.format(int(post['number']))} in {code(slug)}."
     return "posted the release", lead, form.warnings + warnings

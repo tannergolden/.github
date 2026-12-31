@@ -78,6 +78,7 @@ class Job(Repository, unittest.TestCase):
                 "prerelease": False,
                 "published_at": date(1_790_000_000 + self.clock),
                 "html_url": f"{HOME}/releases/tag/{tag}",
+                "body": "<!-- release-notes -->\n## What's Changed",
                 **fields,
             }
         )
@@ -127,8 +128,10 @@ class Job(Repository, unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         (post,) = self.sent(result)[:1]
         self.assertEqual((post["repository"], post["category"]), ("R1", "C1"))
-        fields = re.findall(r"^### \S+ (.*?)\n\n(.*?)(?=\n\n### |\Z)", post["body"], re.M | re.S)
-        return post["title"], dict(fields), result
+        return post["title"], self.fields(post["body"]), result
+
+    def fields(self, body):
+        return dict(re.findall(r"^### \S+ (.*?)\n\n(.*?)(?=\n\n### |\Z)", body, re.M | re.S))
 
     def test_these_tests_set_what_the_step_reads(self):
         read_here = set(re.findall(r'env\["(\w+)"\]', SCRIPT.read_text(encoding="utf-8")))
@@ -151,7 +154,12 @@ class Job(Repository, unittest.TestCase):
                 "Version": "v0.2.0",
                 "When It Takes Effect": f"Now: it was published on {day}.",
                 "Announcement": "**v0.2.0** of `repo` is out. It holds 3 changes since v0.1.0: "
-                "1 feature, 1 fix and 1 docs change.",
+                "1 feature, 1 fix and 1 docs change.\n\n"
+                "#### 📊 At A Glance\n\n- Out 0 days after v0.1.0\n"
+                "- 3 pull requests from 1 person\n"
+                "- 1 file changed, with 1 line added and 1 removed\n\n"
+                "#### 🙌 Contributors\n\n"
+                "Thanks to [ada](https://github.com/ada) for the changes in it.",
                 "Who It Affects": "Everyone who uses `repo`, once they update to v0.2.0. Nothing "
                 "in it is marked as breaking, so what you use should keep working.",
                 "Do Readers Need To Act?": "No action is needed",
@@ -182,7 +190,7 @@ class Job(Repository, unittest.TestCase):
         title, fields, _ = self.posted("v2.0.0")
         self.assertEqual(title, "💥 v2.0.0 released: 2 breaking changes and 1 security fix")
         self.assertEqual(fields["Do Readers Need To Act?"], "Action is required")
-        said = fields["Announcement"].split("\n\n")
+        said = fields["Announcement"].split("\n\n#### ")[0].split("\n\n")
         self.assertIn("It holds 5 changes since v1.0.0: 1 security fix, 1 deprecation,", said[0])
         link = "[#{0}](" + HOME + "/pull/{0})"
         self.assertEqual(
@@ -196,7 +204,7 @@ class Job(Repository, unittest.TestCase):
         )
         self.assertEqual(
             said[2],
-            f"- Drop the \\*old\\* flag ({link.format(first)})\n- B ({link.format(second)})",
+            f"- Drop the \\*old\\* flag ({link.format(first)})\n- B ({link.format(second)}): Why.",
         )
         self.assertEqual(said[4], f"- Close e ({link.format(third)})")
         self.assertIn("has to change their own code or settings", fields["Who It Affects"])
@@ -205,6 +213,139 @@ class Job(Repository, unittest.TestCase):
             [re.search(r"\[#(\d+)\]", each)[1] for each in steps],
             [str(number) for number in (first, second, third, fourth)],
         )
+        # A footer says what to change, and where there is none, the pull request does.
+        self.assertIn("breaks, and change what uses it.", steps[0])
+        self.assertTrue(steps[1].endswith("): rename c."), steps[1])
+
+    def test_the_gist_of_each_change_to_act_on(self):
+        self.change("patch", "fix(x): 🐛 a")
+        self.release("v1.0.0")
+        body = """<!-- a note -->
+## 📝 Summary
+
+The **old** flag hid a [bug](https://example.com), so `--old` <b>goes</b>, @ada. One commit:
+
+- 💥 `feat`: a list nobody needs here.
+
+## 💥 Risk
+
+BREAKING CHANGE: pass `--new`
+in its place.
+
+Signed-off-by: Ada <a@example.com>
+"""
+        number = self.change("major", "feat(x)!: 💥 b", body=body)
+        self.release("v2.0.0")
+        _, fields, _ = self.posted("v2.0.0")
+        gist = "The old flag hid a bug, so `--old` \\<b\\>goes\\</b\\>, @\u200bada."
+        self.assertIn(f"/pull/{number})): {gist}\n", fields["Announcement"])
+        self.assertTrue(fields["Action Needed"].endswith("): pass `--new` in its place."))
+
+    def test_a_gist_is_a_paragraph_or_nothing(self):
+        for body, gist in (
+            ("Mends a.\n\nMore.", "Mends a."),
+            ("- a list\n- more\n\n> a quote\n\nThe words.", "The words."),
+            ("```\ncode\n```\n\n<details>\n\n*Not* a list.", "\\*Not\\* a list."),
+            ("## Summary\n\n- only a list\n\n## Risk\n\nLow.", ""),
+            ("This pull request is fine. It mends a.", "It mends a."),
+            ("Summary\n---\nIt mends a.", "It mends a."),
+            (None, ""),
+        ):
+            with self.subTest(body):
+                pull = {"number": 1, "body": body, "user": {"login": "ada", "type": "User"}}
+                change = posts.version.Change(1, "fix: 🐛 a", "patch", "", None, pull)
+                self.assertEqual(posts.lead_of(change), gist)
+
+    def test_a_vulnerability_fixed_in_private(self):
+        self.change("patch", "fix(x): 🐛 a")
+        self.release("v0.0.1")
+        self.git("switch", "-q", "Development")
+        self.commit("Merge commit from fork", {"src/b.js": "b"})
+        self.release("v0.0.2")
+        title, fields, _ = self.posted("v0.0.2")
+        self.assertEqual(title, "🔒 v0.0.2 released: 1 security fix")
+        self.assertIn("**It fixes a vulnerability.** Update soon", fields["Announcement"])
+        self.assertIn("exposed to the vulnerability it fixes", fields["Who It Affects"])
+        self.assertEqual(fields["Do Readers Need To Act?"], "Action is recommended")
+        self.assertEqual(
+            fields["Action Needed"], "- Update to v0.0.2 soon: it fixes a vulnerability."
+        )
+
+    def test_an_advisory_counts_where_a_person_names_it(self):
+        self.change("patch", "fix(x): 🐛 a")
+        self.release("v0.0.1")
+        advisory = "GHSA-2222-3333-4444"
+        for at, (notes, expected) in enumerate(
+            (
+                (f"Fixes {advisory}.", True),
+                (f"* fix: 🐛 name {advisory} by @ada in {HOME}/pull/2", False),
+                (f"<!-- {advisory} -->", False),
+            ),
+            2,
+        ):
+            with self.subTest(notes):
+                self.change("patch", "docs: 📚 b")
+                self.release(f"v0.0.{at}", body=notes)
+                title, _, _ = self.posted(f"v0.0.{at}")
+                said = (
+                    "🔒 v0.0.{} released: a security fix" if expected else "🚀 v0.0.{} released: up"
+                )
+                self.assertTrue(title.startswith(said.format(at)), title)
+
+    def test_a_release_with_files_and_no_notes(self):
+        self.change("minor", "feat(x): ✨ a")
+        bot = {"login": "d[bot]", "type": "Bot"}
+        self.change("patch", "build(deps): ⬆️ b", "dependencies", user=bot)
+        self.change("patch", "fix(x): 🐛 c", user={"login": "Owner", "type": "User"})
+        file = {"name": "a_b.zip", "size": 2_500_000, "browser_download_url": f"{HOME}/a_b.zip"}
+        self.release("v0.1.0", body="", assets=[file])
+        _, fields, _ = self.posted("v0.1.0")
+        said = fields["Announcement"]
+        self.assertIn("- 3 pull requests from 2 people\n- 1 file to download, under Links\n", said)
+        self.assertRegex(said, r"(?s)#### 📝 What Changed\n\n- A \(.*\n- B \(.*\n- C \(.*\n\n")
+        self.assertTrue(
+            said.endswith("Thanks to [ada](https://github.com/ada) for the changes in it.")
+        )
+        self.assertIn(f"- [The release]({HOME}/releases/tag/v0.1.0)\n", fields["Links"])
+        self.assertIn(f"\n- [a\\_b.zip]({HOME}/a_b.zip), 2.4 MB\n", fields["Links"])
+        self.assertEqual(posts.size(500), "500 bytes")
+        self.assertEqual(posts.size(3 * 1024**3), "3.0 GB")
+
+    def test_a_long_post_leaves_out_what_the_links_hold(self):
+        self.change("patch", "fix(x): 🐛 a")
+        self.release("v1.0.0")
+        for _ in range(60):
+            self.change("patch", "fix(x): 🐛 b", "type: security", body="Word " * 400)
+        self.release("v1.0.1")
+        _, fields, result = self.posted("v1.0.1")
+        self.assertLess(len(self.sent(result)[0]["body"]), 65_536)
+        self.assertNotIn("Word", fields["Announcement"])
+        self.assertIn("\n- And 10 more, which the links below lead to.", fields["Announcement"])
+
+    def test_a_discussion_the_release_links_gets_the_post_as_a_reply(self):
+        self.change("patch", "fix(x): 🐛 a")
+        self.release("v0.0.1", discussion_url=f"{HOME}/discussions/7")
+
+        def talk(*bodies, author="github-actions"):
+            nodes = [{"body": body, "author": {"login": author}} for body in bodies]
+            found = {"id": "D7", "number": 7, "first": {"nodes": nodes}, "last": {"nodes": []}}
+            return {"data": {"repository": {"discussion": found}}}
+
+        marked = "<!-- discussion-posts: release v0.0.1 -->"
+        for found in (talk(), talk(marked, author="ada")):
+            result = self.run_job("v0.0.1", answers=[forum(), page(), found, {"data": {}}])
+            self.assertEqual(result.code, 0, result.log)
+            (reply,) = self.sent(result)
+            self.assertEqual((reply["id"], "title" in reply), ("D7", False))
+            self.assertTrue(reply["body"].endswith(marked))
+            fields = self.fields(reply["body"])
+            self.assertIn("Announcement", fields)
+            # The boxes are promises the form asks of a post.
+            self.assertNotIn("Before You Post", fields)
+            self.assertIn(f"Replied on [#7]({HOME}/discussions/7), which", result.summary)
+        result = self.run_job("v0.0.1", answers=[forum(), page(), talk(marked)])
+        self.assertEqual((result.code, self.sent(result)), (0, []))
+        self.assertIn("The post is up already, as a reply on [#7]", result.summary)
 
     def test_advice_without_a_break(self):
         for name, emoji, said in (
