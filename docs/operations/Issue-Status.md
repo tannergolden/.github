@@ -1,0 +1,221 @@
+<!--
+title: '🔄 ISSUE STATUS'
+description: 'How the Issue Status workflow keeps each issue's status label true as the pull requests that close it move: what each event changes, the hold a person sets, the daily catch-up, and what a run reports. Read it when a status label looks wrong or a run fails, or before you call the workflow or change it.'
+type: reference
+keywords: [issue status, status labels, needs review, in progress, closing keywords, catch-up]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 🔄 ISSUE STATUS
+
+<a name="top"></a>
+
+**Keeps each issue's status label true as the pull requests that close it move.**
+
+_While a pull request is on its way, the issue says how far it is._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+Issue Status, [`issue-status.yml`](../../.github/workflows/issue-status.yml), keeps the status
+label of each open issue true as the pull requests that close it move, as
+[Repository Labels][who-applies] sets. Its events match no group's, so its job, **Issue status**,
+keeps a file of its own, as [Grouping Shared Jobs By Event][grouping] sets out. It gives an issue:
+
+- `status: needs review`, while a pull request that closes it is open for review.
+- `status: in progress`, while those pull requests are drafts, or after they close unmerged.
+
+It acts on pull request events and on the schedule. In this repository,
+[🔔 Tracking](../../.github/workflows/.github-tracking.yml) calls it when a pull request opens,
+reopens, turns ready or draft, or closes. [⏰ Schedule](../../.github/workflows/.github-schedule.yml)
+calls it daily, and when a person runs it by hand.
+
+---
+
+## 🔧 The Jobs
+
+### Issue Status
+
+The `status` job reads the event that started it, and sets the status label of each issue that
+event touches. It reads issues and pull requests through the API.
+It writes nothing but issue labels and its run summary: it posts no comment and creates no label.
+Each status it sets takes the place of every other label that starts with `status-prefix`, such as
+the one triage set. So an issue carries one at a time. This page names each label by its default,
+which a caller can change through the inputs below.
+
+| Event                                                                                 | What the job does                                                                                                          |
+| :------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------- |
+| A pull request opened, reopened or marked ready, while open for review                | Gives each open issue here that it closes `status: needs review`                                                           |
+| A pull request opened or reopened as a draft, made a draft, or closed without merging | Gives each open issue here that it closes `status: in progress`, unless another pull request open for review closes it too |
+| A pull request merged                                                                 | Changes nothing: the issues it closes close too, and only open ones take a status here                                     |
+| The schedule, or a person running the ⏰ Schedule caller by hand                      | Runs the catch-up below                                                                                                    |
+
+On any other event or action, such as a push to a branch, the job is skipped. Where it acts but
+has nothing to change, it passes, marked ➖, and its summary says why. It works by these rules:
+
+- **Only open issues here count.** On a pull request's event and in the catch-up, the job leaves
+  alone an issue that is closed, or that lives in another repository.
+- **One pull request open for review is enough.** The job reads every other open pull request too,
+  so one open for review keeps an issue in review while another that closes it turns draft or
+  closes.
+- **A person's hold stands.** An issue marked `status: blocked` or `status: on hold` keeps its status
+  labels as they are, and the summary lists it under **Kept by hand**.
+
+**The catch-up.** On the schedule, the job reads every open pull request and the open issues here
+that each one closes. It gives each such issue the status its pull requests would set:
+`status: needs review` while one is open for review, else `status: in progress`. That sets the
+issues a read-only run left alone, such as a fork's. Then it reads each open issue carrying
+`status: needs review`. One that no open pull request closes any more goes back to
+`status: in progress`, as after its pull request closes unmerged. That covers a pull request that
+closed in a run that could not write, or that dropped its closing keyword. In a repository with
+pull requests turned off, the catch-up changes nothing and says so.
+
+**Forks, Dependabot and promotions.** A pull request from a fork starts a run with a read-only
+token, so the job sets no label. It leaves a notice and passes, and the catch-up sets the status of
+the issues the pull request closes. The job handles a pull request from Dependabot, and a
+promotion, as any other.
+
+**When it warns or fails.** A label the job should add that the repository lacks stays off the
+issue with a warning. The job then passes, marked ⚠️. Only a `404` from its lookup means the label
+is missing: any other failed lookup fails the job, as below.
+
+It fails, marked ❌, when:
+
+- **`status-prefix` is empty.** Every label starts with an empty prefix, so each would count as a
+  status label. The job stops before any call.
+- **`review-label` is empty.** Every open issue would count as in review, so the catch-up would
+  change its status. The job stops before any call.
+- **A call to GitHub fails.** A `404` is no failure where the job takes off a label already gone, as
+  when two runs take it off at once. Nor is one for a label the repository lacks, which warns as
+  above.
+- **The step meets an error it did not expect**, such as an answer it cannot read.
+
+**The run summary.** Its heading gives the outcome after `Issue status:`. ✅ means the run changed a
+label, ⚠️ that a label was missing, ➖ that it changed none, and ❌ that it failed. A line below says
+what the event asks for, and why nothing changed when nothing did. Then come the event and what the
+run read, such as the pull request and how many open issues here it closes. Then, where they apply:
+
+- **Kept by hand** lists each issue a hold kept as it was.
+- **Missing label** names each label the repository lacks, and the issues left without it.
+- **Changes** is a table of each issue whose labels changed, from what to what, and why: the pull
+  request behind it.
+
+An issue that had its label already is no change. A run that stops on a failed call still lists
+what it changed, and marks the issue that call left half changed. A list stops at 50 entries, and
+the log holds every one, with each label the run put on or took off. A label's name
+cannot add a link, an HTML tag or a mention to the summary. Each shows as
+code, or with its Markdown escaped.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+Every input is optional, and a caller passes one under `with:`. Each names a label, or the start
+every status label shares. Followed by `blocked` or `on hold`,
+`status-prefix` also names the two holds. A
+label the job adds must already exist, since it creates none. It reads no configuration file.
+
+<!-- generated by tests/doc_blocks.py from issue-status.yml: inputs -->
+
+| Input            | Type   | Default                | Description                                                                                                                                         |
+| :--------------- | :----- | :--------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `review-label`   | string | `status: needs review` | The label of an issue whose pull request is open and waiting for review. Empty fails the job, since every open issue would then count as in review. |
+| `progress-label` | string | `status: in progress`  | The label of an issue someone is working on. Empty sets none.                                                                                       |
+| `status-prefix`  | string | `'status: '`           | The prefix every status label shares; an issue carries one at a time. Empty fails the job, since every label would count.                           |
+
+<!-- end of generated block -->
+
+<!-- generated by tests/doc_blocks.py from issue-status.yml: outputs -->
+
+It sets no outputs.
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+The job asks only for what the table below shows, and the calling job grants the same. Its checkout
+sets `persist-credentials: false`, so no later step reuses the token in Git, as
+[Tokens & Permissions][tokens] sets out.
+
+A run that a pull request from a fork starts holds a read-only token, whatever the caller grants,
+as [Pull Requests From Forks][forks] sets out. The job takes a pull request whose head is in
+another repository as a fork's, and makes no call. It leaves a notice and passes, and the daily
+catch-up sets the issues' status. One that Dependabot starts holds what the calling job grants, as
+GitHub's page _Troubleshooting Dependabot on GitHub Actions_ explains. So the job labels the issues
+Dependabot's pull request closes as for any other.
+
+<!-- generated by tests/doc_blocks.py from issue-status.yml: jobs -->
+
+| Job          | ID       | Asks for                                                                                                         |
+| :----------- | :------- | :--------------------------------------------------------------------------------------------------------------- |
+| Issue status | `status` | `issues: write`: set each issue's status label<br />`pull-requests: read`: read the issues a pull request closes |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+A repository calls it from a caller on the pull request events
+[The Jobs](#-the-jobs) lists, and from its ⏰ Schedule caller. Each calls it at a release's version
+tag, as [Pinning A Release][pinning] sets out. Neither needs an input. This is the calling job, and
+its name is the first half of the check's name: `issue-status`, then the job's own, `Issue status`.
+
+<!-- generated by tests/doc_blocks.py from issue-status.yml: calling-job -->
+
+```yaml
+jobs:
+  issue-status:
+    name: issue-status
+    permissions:
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: tannergolden/.github/.github/workflows/issue-status.yml@<version>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+| The run says                                                                                                                               | Because                                                                                                                                                         | Do this                                                                                                                                                                                                                                                                                                                                                                                          |
+| :----------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status-prefix must not be empty: every label starts with it, so each would count as a status label.`                                      | The caller passed an empty `status-prefix`, so the job stopped before any call, and failed                                                                      | Leave `status-prefix` out, or pass the start every status label shares                                                                                                                                                                                                                                                                                                                           |
+| `review-label must not be empty: with no label to go by, every open issue would count as in review.`                                       | The caller passed an empty `review-label`, so the job stopped before any call, and failed                                                                       | Leave `review-label` out, or pass the label an issue in review carries                                                                                                                                                                                                                                                                                                                           |
+| `The label '<label>' does not exist here, so none was added.`, or `Missing label: <label> does not exist here, so <issues> did not get it` | The repository lacks the label, so each issue listed went without it. The job passes, marked ⚠️                                                                 | Create the label: the [settings workflow](Repository-Settings-Workflow.md) creates each shared label a repository lacks. Then put it on each issue the summary lists                                                                                                                                                                                                                             |
+| `❌ Issue status: could not finish`, with `The call <call> failed: <error>`                                                                | GitHub answered a call with an error other than a `404` the job expects. The log ends with `gh api <call> failed: <error>`                                      | Read the error, then run the job again, unless the issue has closed or reopened since: that event's own run set its label. The **Changes** table lists what the run changed before it failed, and marks the issue it left half changed. If the second run changes nothing, set the label by hand on that issue                                                                                   |
+| `❌ Issue status: could not finish`, with `The step stopped on an error: <error>`                                                          | The step met an error it did not expect, such as an answer it could not read                                                                                    | Read the traceback in the step's log                                                                                                                                                                                                                                                                                                                                                             |
+| `This run's token is read-only, as for a fork, so the issues' labels stay.`                                                                | A pull request from a fork started the run, and its token cannot set a label. The job passes                                                                    | Nothing: the daily catch-up sets the status of the issues it closes while it is open                                                                                                                                                                                                                                                                                                             |
+| `It closes no open issue here.`                                                                                                            | The pull request names no open issue in this repository as one it closes. Or it goes into a branch other than the default one, where GitHub ignores the keyword | Add a keyword for each issue it closes to its description, such as `Closes: #123`, as [The Title & Body][title-body] sets. The next event on it, or the catch-up, sets their status. For a hotfix into `Release`, close each issue it fixes by hand once its release is published. A pull request stacked on another needs nothing more: its keyword counts once it goes into the default branch |
+| `Kept by hand: <issues>: a person marked each one, so its status labels stay`                                                              | Each carries `status: blocked` or `status: on hold`, so the job kept every status label                                                                         | Take the mark off once the work resumes. The next event, or the catch-up, then sets its status                                                                                                                                                                                                                                                                                                   |
+| The job shows as skipped                                                                                                                   | The caller ran it on an event or action it does not act on, such as a pull request's `synchronize`                                                              | Call it only on the events [The Jobs](#-the-jobs) lists, as the callers in Callers do                                                                                                                                                                                                                                                                                                            |
+
+[who-applies]: https://github.com/tannergolden/standards/blob/HEAD/docs/references/Repository-Labels.md#-who-applies-which
+[title-body]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Requests-&-Code-Reviews.md#-the-title--body
+[grouping]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#grouping-shared-jobs-by-event
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+[forks]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#pull-requests-from-forks
+[tokens]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Continuous-Integration-&-Delivery.md#tokens--permissions
+
+---
+
+<div align="center">
+
+**Each issue tells where its fix stands.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>
