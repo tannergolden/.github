@@ -1,9 +1,9 @@
 name: 🔀 Pull Request
 
-# Every shared gate a pull request passes before it merges. It runs on 'edited' too, so a base
-# changed after the last push is checked again. On a closed pull request no merge is left to gate,
-# so each job that gates one skips there. A caller holds only calling jobs: this repository's own
-# lint and test run in .github-integration.yml.
+# Every shared gate a pull request passes before it merges, and its size label. It runs on 'edited'
+# too, so a base changed after the last push is checked again. On a closed pull request no merge is
+# left to gate, so each job that gates one skips there, and pull-request-triage still runs. A caller
+# holds only calling jobs: this repository's own lint and test run in .github-integration.yml.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
 # so a change is checked by the versions it changes.
 
@@ -50,3 +50,10 @@ jobs:
     uses: ./.github/workflows/content-checks.yml
     with:
       expected-license: none
+
+  pull-request-triage:
+    name: pull-request-triage
+    permissions:
+      contents: read # read .gitattributes
+      pull-requests: write # set the size label
+    uses: ./.github/workflows/pull-request-triage.yml

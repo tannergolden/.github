@@ -224,3 +224,18 @@ def run(script, env, routes=(), cwd=None):
             check=False,
         )
         return Run(process, folder)
+
+
+def git(folder, *args):
+    """git in folder, with an identity and no global settings."""
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "HOME": str(folder),
+        "PATH": os.environ["PATH"],
+    }
+    return subprocess.run(
+        ["git", *args], cwd=folder, env=env, check=True, capture_output=True, text=True
+    ).stdout

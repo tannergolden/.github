@@ -1,0 +1,427 @@
+name: Pull Request Triage
+
+# The shared job a caller runs on every pull request: Size label sizes a topic branch's pull
+# request by the lines a person reads and the files that hold them.
+# docs/distribution/Pull-Request-Triage.md sets out how it works.
+
+on:
+  workflow_call:
+    inputs:
+      small-at:
+        description: The fewest counted lines that make a pull request small.
+        type: number
+        required: false
+        default: 50
+      medium-at:
+        description: The fewest counted lines that make a pull request medium.
+        type: number
+        required: false
+        default: 100
+      large-at:
+        description: The fewest counted lines that make a pull request large.
+        type: number
+        required: false
+        default: 250
+      extra-large-at:
+        description: The fewest counted lines that make a pull request extra large.
+        type: number
+        required: false
+        default: 500
+      medium-files-at:
+        description: The fewest counted files that make a pull request at least medium.
+        type: number
+        required: false
+        default: 20
+      large-files-at:
+        description: The fewest counted files that make a pull request at least large.
+        type: number
+        required: false
+        default: 50
+      split-above:
+        description: The most counted lines before the job asks for a split. 0 never asks.
+        type: number
+        required: false
+        default: 1000
+      require-split:
+        description: Fail the check, rather than warn, on a pull request past split-above.
+        type: boolean
+        required: false
+        default: false
+      size-labels:
+        description: >-
+          The five size labels from smallest to largest, comma-separated. Each must already exist
+          in the repository. Any other count, empty included, fails the job.
+        type: string
+        required: false
+        default: 'size: extra small, size: small, size: medium, size: large, size: extra large'
+      lockfiles:
+        description: >-
+          Newline-separated file names left out of the count wherever they sit. Empty for none.
+        type: string
+        required: false
+        default: |-
+          package-lock.json
+          npm-shrinkwrap.json
+          yarn.lock
+          pnpm-lock.yaml
+          bun.lock
+          bun.lockb
+          deno.lock
+          Cargo.lock
+          Gemfile.lock
+          composer.lock
+          poetry.lock
+          Pipfile.lock
+          uv.lock
+          pdm.lock
+          go.sum
+          mix.lock
+          pubspec.lock
+          Podfile.lock
+          Package.resolved
+          packages.lock.json
+          gradle.lockfile
+          flake.lock
+          .terraform.lock.hcl
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests are promotions, which are not sized. Empty
+          for none.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+    outputs:
+      size-label:
+        description: On a pull request event, the size label its counted lines call for; empty for a promotion or a back-merge and on other events.
+        value: ${{ jobs.pr-size.outputs.size-label }}
+
+permissions: {}
+
+jobs:
+  pr-size:
+    name: Size label
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read .gitattributes for generated files
+      pull-requests: write # add and remove the size label
+    outputs:
+      size-label: ${{ steps.size.outputs.label }}
+    steps:
+      - name: Check out
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Count and label
+        id: size
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          LOCKFILES: ${{ inputs.lockfiles }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          SMALL_AT: ${{ inputs.small-at }}
+          MEDIUM_AT: ${{ inputs.medium-at }}
+          LARGE_AT: ${{ inputs.large-at }}
+          EXTRA_LARGE_AT: ${{ inputs.extra-large-at }}
+          MEDIUM_FILES_AT: ${{ inputs.medium-files-at }}
+          LARGE_FILES_AT: ${{ inputs.large-files-at }}
+          SPLIT_ABOVE: ${{ inputs.split-above }}
+          REQUIRE_SPLIT: ${{ inputs.require-split }}
+          LABELS: ${{ inputs.size-labels }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, re, secrets, subprocess, sys, urllib.parse
+          from types import SimpleNamespace
+
+          repo, server = os.environ["REPOSITORY"], os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+          lockfiles = {l.strip() for l in os.environ["LOCKFILES"].splitlines() if l.strip()}
+          # Each line is one name, so a comma most likely joins two, which as one line match no
+          # file. A line holds no line break, and a workflow command's message turns %25 back
+          # into %, so only that is escaped.
+          for line in os.environ["LOCKFILES"].splitlines():
+              if "," in line:
+                  shown = line.strip().replace("%", "%25")
+                  print(f"::warning title=Pull request size::The lockfiles line '{shown}' holds a comma, but each line is one file name. Write one file name a line.")
+          long_lived = {b.strip() for b in os.environ["LONG_LIVED"].split(",") if b.strip()}
+          # A back-merge brings the release branch back into the development branch on a branch
+          # named after the hotfix's version, such as chore/back-merge-1-4-1. Like a promotion, it
+          # carries changes already reviewed, when it comes from this repository.
+          back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
+          labels = [l.strip() for l in os.environ["LABELS"].split(",")]
+          why_left_out = {"lockfile": "lockfile", "generated": "marked `linguist-generated`", "deleted": "deleted whole"}
+
+          def code(value):
+              """Untrusted text as inline code: one line, fenced by more backticks than it holds."""
+              value = " ".join(str(value).split()) or " "
+              fence = "`" * (max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+              pad = " " if value[0] == "`" or value[-1] == "`" else ""
+              return f"{fence}{pad}{value}{pad}{fence}"
+
+          def cell(value):
+              """Code going into a table cell: a pipe would end the cell, even inside a code span."""
+              return value.replace("|", "\\|")
+
+          def link(number):
+              return f"[#{number}]({server}/{repo}/pull/{number})"
+
+          def logged(*lines):
+              """Lines that hold outside text, such as a file's path, for the log. The runner reads a
+              line that starts with :: as a workflow command, and ##[ anywhere in a line too, so
+              commands stay stopped while they print, under a random token none can hold. Each
+              control character shows as its code, so each line stays one line."""
+              token = secrets.token_hex(16)
+              print(f"::stop-commands::{token}")
+              for line in lines:
+                  print(re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", str(line)))
+              print(f"::{token}::")
+
+          def summary(icon, outcome, lead, facts=(), sections=()):
+              lines = [f"### {icon} Size label: {outcome}", "", lead]
+              if facts:
+                  lines += [""] + [f"- **{name}:** {value}" for name, value in facts]
+              for section in sections:
+                  lines += ["", section]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n")
+
+          if len(labels) != 5:
+              print("::error title=Pull request size::size-labels must name exactly five labels.")
+              summary("❌", "could not finish", f"The {code('size-labels')} input must name exactly five size labels, smallest to largest, "
+                      f"but it names {len(labels)}: {', '.join(code(l) for l in labels)}.")
+              sys.exit(1)
+          bounds = [int(float(os.environ[k])) for k in ("SMALL_AT", "MEDIUM_AT", "LARGE_AT", "EXTRA_LARGE_AT")]
+          medium_files, large_files = (int(float(os.environ[k])) for k in ("MEDIUM_FILES_AT", "LARGE_FILES_AT"))
+          split_above = int(float(os.environ["SPLIT_ABOVE"]))
+          thresholds = (f"{code(labels[0])} below {bounds[0]} counted lines, {code(labels[1])} from {bounds[0]}, "
+                        f"{code(labels[2])} from {bounds[1]} or {medium_files} files, "
+                        f"{code(labels[3])} from {bounds[2]} or {large_files} files, {code(labels[4])} from {bounds[3]}")
+          counting = ("lines added plus lines removed, leaving out lockfiles, generated files and files deleted whole, "
+                      "with the tests that come with a change at half")
+
+          # What marks a test, whatever the language: a folder kept for them, or a file's name.
+          test_folders = {"test", "tests", "spec", "testdata", "e2e", "cypress",
+                          "__tests__", "__mocks__", "__fixtures__", "__snapshots__"}
+          test_folder = re.compile(r"[._-][Tt]ests?$|[a-z0-9]Tests?$|UITests?$")
+          test_name = re.compile(r"^[Tt]ests?$|^test[._-]|^conftest$|[._-]([Tt]ests?|[Ss]pec)$|[a-z0-9](Tests?|Spec)$")
+          # A name such as test.yml or openapi.spec.json says little, since it may be a workflow or
+          # an API's own description, so a file that holds data counts by its folder alone.
+          data = {"", "yml", "yaml", "json", "jsonc", "toml", "xml", "html", "css", "txt", "lock"}
+
+          def is_test(path):
+              """Whether the file is a test or serves one. A document counts in full wherever it is."""
+              *folders, name = path.split("/")
+              stem, _, ending = name.rpartition(".")
+              ending = ending.lower()
+              if ending in ("md", "mdx", "rst", "adoc"):
+                  return False
+              if any(f.lower() in test_folders or test_folder.search(f) for f in folders):
+                  return True
+              return ending in ("snap", "bats", "feature") or ending not in data and bool(test_name.search(stem))
+
+          def gh(*args, check=True):
+              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              if check and r.returncode:
+                  call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
+                  error = r.stderr.strip() or f"exit code {r.returncode}"
+                  failed(call, error)
+                  sys.exit(f"gh api {call} failed: {error}")
+              return r
+
+          def failed(call, error):
+              """The summary of a call that failed, written before the step exits."""
+              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
+
+          def pages(path):
+              return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
+
+          def quote(label):
+              return urllib.parse.quote(label, safe="")
+
+          def measure(number):
+              """The pull request's size: the lines counted, the files that hold them, the test lines
+              counted at half, the files left out, each with why and its lines, and the index of the
+              size label it takes, with the one its lines alone would give."""
+              files = pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
+              paths = [f["filename"] for f in files]
+              generated = set()
+              if paths:
+                  # git check-attr -z prints path, attribute and value, each followed by NUL.
+                  r = subprocess.run(["git", "check-attr", "-z", "--stdin", "linguist-generated"],
+                                     input="\0".join(paths) + "\0", capture_output=True, text=True)
+                  if r.returncode:
+                      error = r.stderr.strip() or f"exit code {r.returncode}"
+                      summary("❌", "could not finish", f"{code('git check-attr')} failed: {code(error)}")
+                      # git may name a path in what it says.
+                      logged(f"git check-attr failed: {error}")
+                      sys.exit(1)
+                  fields = r.stdout.split("\0")
+                  generated = {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] in ("set", "true")}
+              tests, rest, beside, left_out = 0, 0, False, []
+              for f in files:
+                  lines = f["additions"] + f["deletions"]
+                  name = f["filename"].rsplit("/", 1)[-1]
+                  if f["status"] == "removed" or name in lockfiles or f["filename"] in generated:
+                      why = "deleted" if f["status"] == "removed" else "lockfile" if name in lockfiles else "generated"
+                      left_out.append((f["filename"], why, lines))
+                  elif is_test(f["filename"]):
+                      tests += lines
+                  else:
+                      rest += lines
+                      beside = True
+              # Tests that come with a change are read faster than the change. On their own, they
+              # are the change.
+              counted = rest + (tests + 1) // 2 if beside else tests
+              kept = len(files) - len(left_out)
+              by_lines = sum(counted >= b for b in bounds)
+              index = max(by_lines, 3 if kept >= large_files else 2 if kept >= medium_files else 0)
+              return SimpleNamespace(counted=counted, files=kept, halved=tests if beside else 0, left_out=left_out,
+                                     index=index, by_lines=by_lines)
+
+          def counted_words(size):
+              """The lines counted and the files that hold them, with the test lines among them."""
+              words = f"{size.counted} lines in {size.files} {'file' if size.files == 1 else 'files'}"
+              return words + (f", {size.halved} test lines among them counted at half" if size.halved else "")
+
+          def left_out_words(left_out):
+              """The lines left out of the count, by why."""
+              if not left_out:
+                  return "nothing: no lockfile, generated file or file deleted whole"
+              parts = []
+              for why, one, many in (("lockfile", "lockfile", "lockfiles"), ("generated", "generated file", "generated files"),
+                                     ("deleted", "file deleted whole", "files deleted whole")):
+                  found = [lines for _, w, lines in left_out if w == why]
+                  if found:
+                      parts.append(f"{sum(found)} in {len(found)} {one if len(found) == 1 else many}")
+              return f"{sum(lines for *_, lines in left_out)} lines: " + ", ".join(parts)
+
+          def details(left_out):
+              """The files left out of the count, each with why, folded away."""
+              if not left_out:
+                  return []
+              lines = [f"<details><summary>{len(left_out)} {'file' if len(left_out) == 1 else 'files'} left out</summary>", "",
+                       "| File | Why | Lines |", "| --- | --- | ---: |"]
+              lines += [f"| {cell(code(path))} | {why_left_out[why]} | {count} |" for path, why, count in left_out[:50]]
+              if len(left_out) > 50:
+                  lines += ["", f"…and {len(left_out) - 50} more, listed in the log."]
+                  logged("Left out of the count:", *(f"- {path} ({why}, {count} lines)" for path, why, count in left_out))
+              return ["\n".join(lines + ["", "</details>"])]
+
+          existing = {}
+          def exists(label):
+              """Whether the label exists here. Only a 404 says it does not: any other failure, such
+              as a brief outage, stops the job, rather than pass with the size label left off."""
+              if label not in existing:
+                  path = f"repos/{repo}/labels/{quote(label)}"
+                  r = gh(path, check=False)
+                  if r.returncode and "(HTTP 404)" not in r.stderr:
+                      error = r.stderr.strip() or f"exit code {r.returncode}"
+                      # The annotation names the call on the one line a workflow command takes, with %
+                      # escaped, since the runner turns %25 back into %.
+                      shown = " ".join(f"GET {path} failed: {error}".split()).replace("%", "%25")
+                      print(f"::error title=Pull request size::The call {shown}")
+                      failed(f"GET {path}", error)
+                      sys.exit(1)
+                  existing[label] = r.returncode == 0
+              return existing[label]
+
+          def apply(number, current, wanted):
+              """Swaps any other size label for the wanted one. Returns the labels it removed, those
+              already gone, whether it added the wanted one, and whether that one is missing here."""
+              removed, gone = [], []
+              for label in labels:
+                  if label != wanted and label in current:
+                      # A label already gone, as when two runs race, needs no removing.
+                      path = f"repos/{repo}/issues/{number}/labels/{quote(label)}"
+                      r = gh("-X", "DELETE", path, check=False)
+                      if r.returncode and "HTTP 404" not in r.stderr:
+                          failed(f"DELETE {path}", r.stderr.strip() or f"exit code {r.returncode}")
+                          sys.exit(f"gh api DELETE {path} failed: {r.stderr.strip()}")
+                      (gone if r.returncode else removed).append(label)
+              added = missing = False
+              if wanted not in current:
+                  if exists(wanted):
+                      gh("-X", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={wanted}")
+                      added = True
+                  else:
+                      print(f"::warning title=Pull request size::The label '{wanted}' does not exist here, so none was added.")
+                      missing = True
+              return removed, gone, added, missing
+
+          def change(wanted, removed, gone, added, missing):
+              """What apply() did, in the summary's words."""
+              if missing:
+                  done = f"{code(wanted)} does not exist here, so none was added"
+              else:
+                  done = f"added {code(wanted)}" if added else f"{code(wanted)}, already set"
+              done += f"; removed {', '.join(code(l) for l in removed)}" if removed else ""
+              return done + (f"; {', '.join(code(l) for l in gone)} {'was' if len(gone) == 1 else 'were'} already gone" if gone else "")
+
+          number, head = int(os.environ["NUMBER"]), os.environ["HEAD_REF"]
+          kind = "promotion" if head in long_lived else "back-merge" if back_merge.fullmatch(head) else None
+          if kind and os.environ["HEAD_REPOSITORY"] == repo:
+              print(f"A {kind} from {head} carries changes already reviewed, so it is not sized.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
+                  o.write("label=\n")
+              if kind == "promotion":
+                  lead = (f"{link(number)} comes from {code(head)}, a long-lived branch of this repository, so it is a "
+                          "promotion, which carries changes already reviewed: it is not sized.")
+              else:
+                  lead = (f"{link(number)} comes from {code(head)}, a back-merge branch of this repository, which brings "
+                          "the release branch's changes, already reviewed, back down: it is not sized.")
+              summary("➖", f"{kind}, not sized", lead)
+              sys.exit(0)
+          size = measure(number)
+          label = labels[size.index]
+          facts = [("Pull request", link(number)), ("Counted", counted_words(size)),
+                   ("Left out", left_out_words(size.left_out)), ("Thresholds", thresholds)]
+          if size.index > size.by_lines:
+              facts.insert(2, ("Raised", f"from {code(labels[size.by_lines])}, since it changes {size.files} files"))
+          if os.environ["HEAD_REF"] in long_lived:
+              where = code(os.environ["HEAD_REPOSITORY"]) if os.environ["HEAD_REPOSITORY"] else "a deleted fork"
+              facts.insert(1, ("Promotion", f"no: its branch {code(os.environ['HEAD_REF'])} has a long-lived branch's name, "
+                                            f"but it is in {where}, not this repository"))
+          if os.environ["READ_ONLY"] == "true":
+              print(f"::notice title=Pull request size::This run's token is read-only, so no label is set; it calls for {label}.")
+              facts.append(("Label", f"{code(label)}, not set: this run treats its token as read-only, since the pull request "
+                                     "comes from a fork."))
+              icon, outcome = "⚠️", f"{code(label)} not set"
+          else:
+              current = {l["name"] for l in json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)["labels"]}
+              removed, gone, added, missing = apply(number, current, label)
+              facts.append(("Label", change(label, removed, gone, added, missing)))
+              icon, outcome = "✅", f"{code(label)} for {size.counted} lines"
+              if size.index > size.by_lines:
+                  outcome += f" in {size.files} files"
+              if missing:
+                  icon, outcome = "⚠️", f"{code(label)} does not exist here"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as o:
+              o.write(f"label={label}\n")
+          lead = f"Sized {link(number)} by the lines a person reads: {counting}."
+          if split_above and size.counted > split_above:
+              must = os.environ["REQUIRE_SPLIT"] == "true"
+              print(f"::{'error' if must else 'warning'} title=Pull request size::{size.counted} counted lines is more than "
+                    f"{split_above}, past which a pull request is hard to review. Split it{'' if must else ' if you can'}.")
+              lead += (f" It is past {split_above}, where a pull request gets hard to review, so "
+                       + ("the check fails: split it." if must else "split it if you can."))
+              icon, outcome = "❌" if must else "⚠️", f"{size.counted} lines, more than {split_above}"
+              summary(icon, outcome, lead, facts, details(size.left_out))
+              sys.exit(1 if must else 0)
+          summary(icon, outcome, lead, facts, details(size.left_out))
+          PY
+
+      - name: Summarize a failed checkout
+        # A failed checkout skips the count, which writes the job's summary, so this step writes it.
+        if: ${{ failure() && steps.checkout.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "### ❌ Size label: could not finish" "" \
+            "Checking out the repository failed, so no pull request was sized; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
