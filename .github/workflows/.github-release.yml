@@ -25,3 +25,17 @@ jobs:
       contents: write # open the draft release, and read the tags and the commits it holds
       pull-requests: read # read the merged pull requests, their labels and who set them
     uses: ./.github/workflows/release-draft.yml
+
+  release-publish:
+    name: release-publish
+    needs: release-draft
+    if: needs.release-draft.outputs.tag != ''
+    permissions:
+      contents: write # push the signed tag, and publish the draft
+      pull-requests: read # count the version again from the merged pull requests' labels
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.release-draft.outputs.tag }}
+      release-id: ${{ needs.release-draft.outputs.release-id }}
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}

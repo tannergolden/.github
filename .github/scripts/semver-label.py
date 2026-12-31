@@ -476,7 +476,7 @@ def stop_at(error):
     """Ends the job as failed on a git command that failed."""
     said = error.stderr.decode(errors="replace").strip()
     call = " ".join(
-        next((error.cmd[i:] for i, a in enumerate(error.cmd) if a == "fetch"), error.cmd)
+        next((error.cmd[i:] for i, a in enumerate(error.cmd) if a in ("fetch", "push")), error.cmd)
     )
     call = f"git {call.removeprefix('git ')}"
     stop(f"{call} failed: {said}", f"{code(call)} failed: {code(said)}")
@@ -489,7 +489,7 @@ def gh(*args, absent=False):
         if absent and "(HTTP 404)" in r.stderr:
             return None
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
-        call = f"{method} {next(a for a in args if a.startswith('repos/'))}"
+        call = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/')))}"
         error = r.stderr.strip() or f"exit code {r.returncode}"
         stop(f"The call {call} failed: {error}", f"The call {code(call)} failed: {code(error)}")
     return r.stdout

@@ -28,7 +28,8 @@ runs on a push to `prerelease-branch` or `release-branch`, which is what merging
 hotfix leaves. It counts the version, writes the notes, and opens a draft release that holds both.
 
 Only people who can write to the repository see a draft. Nothing is tagged yet, so a build that
-fails later publishes nothing and uses up no version.
+fails later publishes nothing and uses up no version. [Release Publish](Release-Publish.md) signs the
+tag and publishes the draft.
 
 This repository's [🚀 Release](../../.github/workflows/.github-release.yml) caller calls it. Releases
 run one at a time there, on either branch, since each version is counted from the tags before it.
