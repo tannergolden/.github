@@ -1,7 +1,8 @@
 name: ⏰ Schedule
 
 # The daily sweeps: scans the whole history for secrets, checks the workflows and root files again,
-# and sizes each open pull request, a fork's included, whose own run has a read-only token.
+# and sizes and labels each open pull request, a fork's included, whose own run has a read-only
+# token. It also labels any merged since the latest release that lacks its type label.
 # It runs at 12:41 pm UTC. Run it by hand, from the Actions tab, after a run that failed or that
 # GitHub dropped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
@@ -33,7 +34,8 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes
-      issues: read # Type label asks for it, though it skips here
-      pull-requests: write # set the size label
+      contents: read # read .gitattributes, and the latest release and its commit
+      issues: read # read the labels and types of the issues a pull request closes
+      pull-requests: write # set the size label, the type label and those from the issues
+      vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: ./.github/workflows/pull-request-triage.yml
