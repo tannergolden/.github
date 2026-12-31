@@ -34,8 +34,8 @@ jobs:
   pull-request-triage:
     name: pull-request-triage
     permissions:
-      contents: read # read .gitattributes, and the latest release and its commit
+      contents: read # read the changed files, the latest release and its commit
       issues: read # read the labels and types of the issues a pull request closes
-      pull-requests: write # set the size label, the type label and those from the issues
+      pull-requests: write # set the size, type and semver labels, and those from the issues
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
     uses: ./.github/workflows/pull-request-triage.yml

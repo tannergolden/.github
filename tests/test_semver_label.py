@@ -228,13 +228,32 @@ EVENTS = r"/issues/7/events\?per_page=100$"
 PULL = "[#7](https://github.com/owner/repo/pull/7)"
 
 
+ENV = {
+    "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
+    "NUMBER": "7",
+    "TITLE": "fix(x): 🐛 a",
+    "AUTHOR_TYPE": "User",
+    "HEAD_REF": "fix/x",
+    "HEAD_REPOSITORY": "owner/repo",
+    "READ_ONLY": "false",
+    "LONG_LIVED": "Experimental, Development, Preview, Release",
+}
+# Every label is in the repository, and each may be added and removed.
+LABELS = [
+    route(r"^repos/owner/repo/labels/", {}),
+    route(r"/issues/\d+/labels/", method="DELETE"),
+    route(r"/issues/\d+/labels$", method="POST"),
+]
+
+
 def event(who, label, kind="labeled"):
     return {"event": kind, "actor": {"login": who}, "label": {"name": f"semver: {label}"}}
 
 
 @needs_yq
-class Job(unittest.TestCase):
-    """The job's step over a made-up pull request, and the job around it."""
+class Step(unittest.TestCase):
+    """What the tests of each event share: the job's step, and a made-up repository."""
 
     @classmethod
     def setUpClass(cls):
@@ -245,41 +264,38 @@ class Job(unittest.TestCase):
             f"{sys.executable} -I {SCRIPT}",
         )
 
+    def commit(self, folder, files):
+        """Commits these files: {path: text}."""
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text, encoding="utf-8")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-q", "--allow-empty", "-m", "a")
+
+    def start(self, folder):
+        git(folder, "init", "-q", "-b", "main")
+        self.commit(folder, {"src/a.js": "a", ".github/versioning.yml": json.dumps(SETTINGS)})
+
+
+class Job(Step):
+    """The job on a pull request's own event, and the job around the step."""
+
     def label(self, files, current=(), events=(), *routes, **env):
         """Runs the step where the pull request changes these files: {path: text}."""
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
 
-            def commit(contents):
-                for path, text in contents.items():
-                    (folder / path).parent.mkdir(parents=True, exist_ok=True)
-                    (folder / path).write_text(text, encoding="utf-8")
-                git(folder, "add", "-A")
-                git(folder, "commit", "-q", "--allow-empty", "-m", "a")
-
-            git(folder, "init", "-q", "-b", "main")
-            commit({"src/a.js": "a", ".github/versioning.yml": json.dumps(SETTINGS)})
+            self.start(folder)
             git(folder, "checkout", "-q", "-b", "topic")
-            commit(files)
+            self.commit(folder, files)
             head = git(folder, "rev-parse", "HEAD").strip()
             git(folder, "checkout", "-q", "main")
             # What only the base holds is no change of the pull request's.
-            commit({"src/base.js": "b"})
+            self.commit(folder, {"src/base.js": "b"})
             git(folder, "merge", "-q", "--no-ff", "-m", "b", "topic")
             result = run(
                 self.script,
-                {
-                    "REPOSITORY": "owner/repo",
-                    "NUMBER": "7",
-                    "TITLE": "fix(x): 🐛 a",
-                    "AUTHOR_TYPE": "User",
-                    "HEAD_REF": "fix/x",
-                    "HEAD_SHA": head,
-                    "HEAD_REPOSITORY": "owner/repo",
-                    "READ_ONLY": "false",
-                    "LONG_LIVED": "Experimental, Development, Preview, Release",
-                    **env,
-                },
+                {**ENV, "HEAD_SHA": head, **env},
                 [
                     *routes,
                     route(LABELED, [{"name": name} for name in current]),
@@ -287,9 +303,7 @@ class Job(unittest.TestCase):
                     route(r"/collaborators/owner/permission$", {"permission": "admin"}),
                     route(r"/collaborators/helper/permission$", {"permission": "write"}),
                     route(r"/collaborators/", status=1, stderr="gh: Not Found (HTTP 404)"),
-                    route(r"^repos/owner/repo/labels/", {}),
-                    route(r"/issues/7/labels/", method="DELETE"),
-                    route(r"/issues/7/labels$", method="POST"),
+                    *LABELS,
                 ],
                 cwd=folder,
             )
@@ -373,8 +387,8 @@ class Job(unittest.TestCase):
     def test_a_fork_s_run_says_what_it_would_set(self):
         result, added, removed = self.label({"src/a.js": "b"}, READ_ONLY="true")
         self.assertEqual((result.code, added, removed), (0, set(), set()))
-        self.assertIn("so it sets no label; it calls for semver: patch.", result.log)
-        self.assertIn("- **Label:** `semver: patch`, not set:", result.summary)
+        self.assertIn("so the scheduled run sets the label; it is semver: patch.", result.log)
+        self.assertIn("- **Label:** `semver: patch`, left to the scheduled run", result.summary)
 
     def test_what_it_cannot_read_or_set_stops_it(self):
         missing = route(r"^repos/owner/repo/labels/", status=1, stderr="gh: Not Found (HTTP 404)")
@@ -407,14 +421,15 @@ class Job(unittest.TestCase):
         self.assertNotRegex(result.log, r"(?m)^::warning")
         self.assertIn("| ``src/a ::warning title=Injected::<b>\\|`x` @ada.js`` |", result.summary)
 
-    def test_it_runs_on_open_pull_requests_and_never_on_the_schedule(self):
+    def test_it_runs_on_open_pull_requests_and_on_the_schedule(self):
         def github(name, state=None):
             pull = Context(state=state) if state else None
             return Context(event_name=name, event=Context(pull_request=pull or Context()))
 
         self.assertTrue(runs(self.job["if"], github("pull_request", "open")))
         self.assertFalse(runs(self.job["if"], github("pull_request", "closed")))
-        self.assertFalse(runs(self.job["if"], github("schedule")))
+        for name in ("schedule", "workflow_dispatch"):
+            self.assertTrue(runs(self.job["if"], github(name)))
 
     def test_a_changed_label_starts_only_the_label_jobs_and_cancels_nothing(self):
         # A pull request can open and take a label in the same second. Were one run to cancel the
@@ -468,6 +483,164 @@ class Job(unittest.TestCase):
         ):
             env = {"SCRIPT_REPOSITORY": repository, "SCRIPT_SHA": sha}
             self.assertEqual(run(source["run"], env).code, code)
+
+
+def pull(number, title="fix(x): 🐛 a", head="fix/x", labels=(), repo="owner/repo", merged=None):
+    """A pull request as the list gives it. MERGED is the day of November it merged on."""
+    at = f"2026-11-{merged or 9:02}T10:00:00Z"
+    return {
+        "number": number,
+        "title": title,
+        "head": {"ref": head, "repo": {"full_name": repo} if repo else None},
+        "labels": [{"name": name} for name in labels],
+        "merged_at": at if merged else None,
+        "updated_at": at,
+    }
+
+
+class ScheduledRun(Step):
+    """The job on the schedule, over the open pull requests and those since the last release."""
+
+    def sweep(self, pulls, *routes, released=None):
+        """Runs the step over PULLS, each a pull() and its files, or None for a head GitHub does
+        not hold. RELEASED is the day of November
+        the latest release's commit was made, and without one there is no release yet."""
+        latest = route(r"/releases/latest$", status=1, stderr="gh: Not Found (HTTP 404)")
+        if released:
+            latest = route(r"/releases/latest$", {"tag_name": "v1.2.0"})
+        date = f"2026-11-{released or 1:02}T12:00:00Z"
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.start(folder)
+            cut = git(folder, "rev-parse", "HEAD").strip()
+            for found, files in pulls:
+                if files is None:
+                    continue
+                git(folder, "checkout", "-q", "--detach", cut)
+                self.commit(folder, files)
+                git(folder, "update-ref", f"refs/pull/{found['number']}/head", "HEAD")
+                git(folder, "checkout", "-q", "main")
+                git(folder, "merge", "-q", "--squash", f"refs/pull/{found['number']}/head")
+                if found["merged_at"]:
+                    self.commit(folder, {})
+                    found["merge_commit_sha"] = git(folder, "rev-parse", "HEAD").strip()
+                else:
+                    git(folder, "reset", "-q", "--hard")
+            # What only the base holds is no change of a pull request's.
+            self.commit(folder, {"src/base.js": "b"})
+            for found, _ in pulls:
+                found["base"] = {"sha": git(folder, "rev-parse", "HEAD").strip()}
+            git(folder, "remote", "add", "origin", str(folder))
+            result = run(
+                self.script,
+                {**ENV, "EVENT": "schedule", "NUMBER": "", "TITLE": "", "HEAD_SHA": ""},
+                [
+                    *routes,
+                    route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+                    route(r"/pulls\?state=open", [[p for p, _ in pulls if not p["merged_at"]]]),
+                    route(
+                        r"/pulls\?state=closed.*&page=1$", [p for p, _ in pulls if p["merged_at"]]
+                    ),
+                    latest,
+                    route(r"/commits/v1\.2\.0$", {"commit": {"committer": {"date": date}}}),
+                    route(r"/issues/\d+/events", [[]]),
+                    *LABELS,
+                ],
+                cwd=folder,
+            )
+        self.changed = {}
+        for call in result.calls:
+            path = next((a for a in call if a.startswith("repos/")), "")
+            if "POST" in call or "DELETE" in call:
+                mark = "+" if "POST" in call else "-"
+                label = (
+                    call[-1].removeprefix("labels[]=") if mark == "+" else path.rsplit("/", 1)[1]
+                )
+                number = int(path.split("/")[4])
+                shown = mark + urllib.parse.unquote(label).removeprefix("semver: ")
+                self.changed.setdefault(number, set()).add(shown)
+        return result
+
+    def test_each_open_one_is_labeled_a_fork_s_included(self):
+        ships, docs = {"src/a.js": "b"}, {"docs/a.md": "b"}
+        settings = {".github/versioning.yml": json.dumps({"not-shipped": ["src/*", ".github/*"]})}
+        result = self.sweep(
+            [
+                (pull(1, repo="ada/repo"), ships),
+                (pull(2, repo=None, head="Development"), ships),
+                (pull(3, labels=["semver: patch"]), ships),
+                (pull(4, "docs: 📝 a", labels=["semver: patch"]), docs),
+                (pull(5, "feat: ✨ a", head="Development", labels=["semver: minor"]), ships),
+                (pull(6), {SHARED: "on: ["}),
+                (pull(7, "chore: 🔧 a"), {**ships, **settings}),
+                (pull(8), docs),
+            ]
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            self.changed,
+            {
+                1: {"+patch"},
+                2: {"+patch"},
+                4: {"+none", "-patch"},
+                5: {"-minor"},
+                7: {"+none"},
+                8: {"+none"},
+            },
+        )
+        self.assertTrue(result.summary.startswith("### ✅ Semver label: checked 8, 6 changed\n"))
+        url = "https://github.com/owner/repo/pull"
+        for row in (
+            f"| [#1]({url}/1) | added `semver: patch` | `semver: patch`, since it changes",
+            f"| [#3]({url}/3) | already right | `semver: patch`, since",
+            f"| [#5]({url}/5) | removed `semver: minor` | none: a promotion |\n",
+            f"| [#6]({url}/6) | none | `{SHARED}` cannot be read: `",
+        ):
+            self.assertIn(row, result.summary)
+
+    def test_an_administrator_s_label_stands(self):
+        events = route(r"/issues/1/events", [[event("owner", "major")]])
+        admin = route(r"/collaborators/owner/permission$", {"permission": "admin"})
+        found = [(pull(1, labels=["semver: major"]), {"src/a.js": "b"})]
+        result = self.sweep(found, events, admin)
+        self.assertEqual(self.changed, {})
+        self.assertIn(
+            "| already right | `semver: major`, since an administrator set it |", result.summary
+        )
+
+    def test_a_merged_one_gains_a_missing_label_and_keeps_one_it_has(self):
+        ships = {"src/a.js": "b"}
+        result = self.sweep(
+            [
+                (pull(1, merged=2), ships),
+                (pull(2, merged=5), {"src/c.js": "b"}),
+                (pull(3, merged=6, labels=["semver: none"]), {"src/d.js": "b"}),
+                (pull(4, merged=7, head="Preview"), {"src/e.js": "b"}),
+                (pull(5, "docs: 📝 a", merged=8), {"docs/a.md": "b"}),
+            ],
+            released=3,
+        )
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(self.changed, {2: {"+patch"}, 5: {"+none"}})
+        self.assertTrue(result.summary.startswith("### ✅ Semver label: checked 2, 2 changed\n"))
+        self.assertIn("- **Merged since the latest release:** 4\n", result.summary)
+        self.assertIn(
+            "- **Latest release:** `v1.2.0`, counted from its commit's date", result.summary
+        )
+
+    def test_a_head_that_cannot_be_fetched_is_named_and_the_rest_go_on(self):
+        ships = {"src/a.js": "b"}
+        result = self.sweep([(pull(2), None), (pull(1), ships)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(self.changed, {1: {"+patch"}})
+        self.assertIn("| none | its changes could not be read: `", result.summary)
+
+    def test_with_none_to_label_it_says_so(self):
+        self.assertIn("### ➖ Semver label: no pull request to label\n", self.sweep([]).summary)
+        off = route(r"^repos/owner/repo$", {"has_pull_requests": False})
+        self.assertIn(
+            "### ➖ Semver label: pull requests turned off\n", self.sweep([], off).summary
+        )
 
 
 if __name__ == "__main__":
