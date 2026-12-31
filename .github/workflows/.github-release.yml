@@ -31,6 +31,7 @@ jobs:
     needs: release-draft
     if: needs.release-draft.outputs.tag != ''
     permissions:
+      actions: read # read the runs the merge started
       contents: write # push the signed tag, and publish the draft
       pull-requests: read # count the version again from the merged pull requests' labels
     uses: ./.github/workflows/release-publish.yml
