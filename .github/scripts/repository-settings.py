@@ -101,6 +101,9 @@ SET_UP_MARKER = "Release tags"
 RELEASE_ENVIRONMENT = "release"
 RELEASE_BRANCHES = ("Preview", "Release")
 RELEASE_SECRET = "RELEASE_SIGNING_KEY"
+# Runs that use this one wait until the owner approves them, which a release does before the first
+# candidate of a major version.
+MAJOR_ENVIRONMENT = "major-release"
 # The repositories whose releases the owner signs by hand, so they get no key. The installer in
 # intelligence trusts only the owner's own.
 SIGNED_BY_HAND = {"intelligence"}
@@ -1802,7 +1805,7 @@ class Repository:
         if not self.key_saved or self.repo["name"] in SIGNED_BY_HAND:
             return
         path = f"{self.path}/environments/{RELEASE_ENVIRONMENT}"
-        if not self.release_environment(path):
+        if not self.release_environment(RELEASE_ENVIRONMENT, "no key was copied"):
             return
         status, secret = self.api.get(f"{path}/secrets/{RELEASE_SECRET}")
         if status not in (200, 404):
@@ -1822,27 +1825,40 @@ class Repository:
             )
         self.changes.append(f"{'Did' if APPLY else 'Would'} {what}")
 
-    def release_environment(self, path):
-        """Hold the environment at PATH to RELEASE_BRANCHES, and say whether it is, or would be
-        once applied."""
+    def major_approval(self):
+        """Have the owner approve each major version, in an environment whose runs wait for it.
+        GitHub gives a personal account's private repository no such approval."""
+        if self.repo["private"] or self.repo["name"] in SIGNED_BY_HAND:
+            return
+        self.release_environment(MAJOR_ENVIRONMENT, "it stays as it is", self.repo["owner"]["id"])
+
+    def release_environment(self, name, lost, reviewer=None):
+        """Hold the environment of this name to RELEASE_BRANCHES, and with a REVIEWER to an
+        approval, theirs where it names nobody else. Says whether it is, or would be once applied.
+        LOST is what an environment nobody could read leaves undone."""
+        path = f"{self.path}/environments/{name}"
         status, found = self.api.get(path)
-        unread = f"could not read the {RELEASE_ENVIRONMENT} environment, so no key was copied"
+        unread = f"could not read the {name} environment, so {lost}"
         if status not in (200, 404):
             self.error(f"{unread}: {status} {self.redact(message(found))}")
             return False
         found = found if status == 200 else {}
         policy = {"protected_branches": False, "custom_branch_policies": True}
-        allowed = []
-        if found.get("deployment_branch_policy") == policy:
+        rules = found.get("protection_rules") or []
+        allowed, limited = [], found.get("deployment_branch_policy") == policy
+        unasked = reviewer and not any(rule["type"] == "required_reviewers" for rule in rules)
+        if limited:
             status, answer = self.api.get(f"{path}/deployment-branch-policies?per_page=100")
             if status != 200:
                 self.error(f"{unread}: {status} {self.redact(message(answer))}")
                 return False
             allowed = answer["branch_policies"]
-        else:
+        if unasked or not limited:
             # The call sets every protection, so it repeats those the environment has.
             body = {"deployment_branch_policy": policy}
-            for rule in found.get("protection_rules") or []:
+            if unasked:
+                body["reviewers"] = [{"type": "User", "id": reviewer}]
+            for rule in rules:
                 if rule["type"] == "wait_timer":
                     body["wait_timer"] = rule["wait_timer"]
                 elif rule["type"] == "required_reviewers":
@@ -1850,8 +1866,12 @@ class Repository:
                     body["reviewers"] = [
                         {"type": r["type"], "id": r["reviewer"]["id"]} for r in rule["reviewers"]
                     ]
-            did = "limit" if found else "create"
-            what = f"{did} the {RELEASE_ENVIRONMENT} environment, for runs on named branches alone"
+            what = (
+                f"have {OWNER} approve each run that uses the {name} environment"
+                if limited
+                else f"{'limit' if found else 'create'} the {name} environment, for runs on named "
+                f"branches alone{f', which {OWNER} approves' if unasked else ''}"
+            )
             if not self.change(what, "PUT", path, body):
                 return False
         limited, named = True, set()
@@ -1861,14 +1881,14 @@ class Repository:
                 continue
             what = self.named([rule["name"]], "branch or tag", "")
             limited &= self.change(
-                f"keep {what} out of the {RELEASE_ENVIRONMENT} environment",
+                f"keep {what} out of the {name} environment",
                 "DELETE",
                 f"{path}/deployment-branch-policies/{rule['id']}",
             )
         for branch in RELEASE_BRANCHES:
             if branch not in named:
                 limited &= self.change(
-                    f"let runs on {branch} use the {RELEASE_ENVIRONMENT} environment",
+                    f"let runs on {branch} use the {name} environment",
                     "POST",
                     f"{path}/deployment-branch-policies",
                     {"name": branch, "type": "branch"},
@@ -1954,6 +1974,7 @@ class Repository:
             self.labels,
             self.rulesets,
             self.release_key,
+            self.major_approval,
         ):
             try:
                 area()

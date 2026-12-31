@@ -241,7 +241,7 @@ class TheKeyItself(unittest.TestCase):
         code, summary, _, fake = self.go("")
         self.assertIn(f"No release key to copy: repository-settings holds no {SECRET}.\n", summary)
         self.assertIn(f"### {OWNER}/a\n", summary)
-        self.assertFalse([path for _, path, _ in fake.calls if "environments" in path])
+        self.assertFalse([path for _, path, _ in fake.calls if "environments/release" in path])
         self.assertEqual(code, 0)
 
     def test_a_key_that_cannot_sign_is_copied_nowhere_and_fails_the_run(self):
@@ -268,6 +268,77 @@ class TheKeyItself(unittest.TestCase):
         _, summary, _ = run_main(load(repositories="a", remove=True, key="the key"), account)
         self.assertNotIn("release key", summary)
         self.assertFalse([path for _, path, _ in account.fake.calls if "environments" in path])
+
+
+class Approving(unittest.TestCase):
+    """The environment a major version's release waits in."""
+
+    path = f"repos/{OWNER}/x/environments/major-release"
+    asks = {"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 7}}]}
+
+    def go(self, routes=None, apply=True, **data):
+        self.fake = Fake(routes)
+        return area(load(apply=apply), self.fake, repo(**data), "major_approval")
+
+    def held(self, policy=LIMITED, rules=()):
+        routes = base_routes()
+        found = {"deployment_branch_policy": policy, "protection_rules": list(rules)}
+        routes["environments/major-release"] = (200, found)
+        policies = {"branch_policies": [PREVIEW, RELEASE]}
+        routes["environments/major-release/deployment-branch-policies"] = (200, policies)
+        return routes
+
+    def sent(self):
+        return [body for method, _, body in self.fake.calls if method == "PUT"]
+
+    def test_a_public_repository_gets_it_with_the_owner_as_reviewer(self):
+        routes = base_routes()
+        del routes["environments/major-release"]
+        run = self.go(routes)
+        self.assertEqual(
+            run.changes,
+            [
+                "Did create the major-release environment, for runs on named branches alone, which "
+                f"{OWNER} approves",
+                "Did let runs on Preview use the major-release environment",
+                "Did let runs on Release use the major-release environment",
+            ],
+        )
+        reviewers = [{"type": "User", "id": 42}]
+        self.assertEqual(
+            self.sent(), [{"deployment_branch_policy": LIMITED, "reviewers": reviewers}]
+        )
+        self.assertEqual(self.go(routes, apply=False).errors, [])
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_one_that_asks_already_stays(self):
+        run = self.go(self.held(rules=[self.asks]))
+        self.assertEqual((run.changes, run.errors, self.fake.writes()), ([], [], []))
+
+    def test_one_that_asks_nobody_gets_the_owner_and_keeps_the_rest(self):
+        run = self.go(self.held(rules=[{"type": "wait_timer", "wait_timer": 5}]))
+        said = f"Did have {OWNER} approve each run that uses the major-release environment"
+        self.assertEqual(run.changes, [said])
+        self.assertEqual(self.sent()[0]["reviewers"], [{"type": "User", "id": 42}])
+        self.assertEqual(self.sent()[0]["wait_timer"], 5)
+
+    def test_reviewers_a_person_set_stay_while_its_branches_are_limited(self):
+        run = self.go(self.held(policy=None, rules=[self.asks]))
+        self.assertIn("Did limit the major-release environment, for runs on", run.changes[0])
+        self.assertEqual(self.sent()[0]["reviewers"], [{"type": "User", "id": 7}])
+
+    def test_a_private_repository_and_one_signed_by_hand_get_none(self):
+        for data in ({"public": False}, {"name": "intelligence"}):
+            run = self.go(**data)
+            self.assertEqual((run.changes, run.errors, self.fake.calls), ([], [], []))
+
+    def test_one_that_cannot_be_read_stays(self):
+        routes = base_routes()
+        routes["environments/major-release"] = (403, {"message": "Forbidden"})
+        run = self.go(routes)
+        said = "could not read the major-release environment, so it stays as it is: 403"
+        self.assertIn(said, run.errors[0])
+        self.assertEqual(self.fake.writes(), [])
 
 
 if __name__ == "__main__":

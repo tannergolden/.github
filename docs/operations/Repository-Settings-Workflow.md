@@ -198,6 +198,7 @@ and the rest still run, and a repository that fails never stops the others.
 | Labels               | Its labels, matched by name whatever their capitals                               | [Repository Labels][repository-labels]     |
 | Rulesets             | Its rulesets, its default branch's workflows, its maintainers, and CodeQL's setup | [Branch Protection][branch-protection]     |
 | Release key          | Its `release` environment, and the date of the key there                          | [The Release Key](#the-release-key)        |
+| Major approval       | The branches and the reviewers of its `major-release` environment                 | [Major Approval](#major-approval)          |
 
 ### Read From The Repository
 
@@ -288,6 +289,15 @@ dates, and copies the key where there is none or an older one.
 `intelligence` gets no key, since its owner signs each of its releases by hand: its installer trusts
 that signature alone. The run copies no key at all while this repository holds none, or holds one
 that has a passphrase or is missing from the account's signing keys.
+
+### Major Approval
+
+A release of a major version waits until its owner approves it, in an environment named
+`major-release`. The run makes that environment where there is none, with the account's owner as its
+reviewer, and lets only runs on `Preview` and `Release` use it. Reviewers a person set are kept.
+
+A private repository gets none, since GitHub gives a personal account no reviewers there, and
+`intelligence` gets none, since its owner signs each release by hand.
 
 ### Required Checks
 
@@ -454,6 +464,7 @@ This repository's run logs are public, so the summary and the log name a private
 | `❌ The release key was copied nowhere: …`                                       | The key saved here cannot sign, or GitHub did not answer               | Follow [The Release Key](#the-release-key) again, or run it again where GitHub gave an error |
 | `❌ could not read the release environment, so no key was copied: …`             | GitHub answered that read with an error                                | A 403 or 404 points at the token's Actions access; for any other code, run it again          |
 | `❌ could not read whether the release environment holds the release key, …`     | GitHub answered that read with an error                                | A 403 points at the token's Environments access; for any other code, run it again            |
+| `❌ could not read the major-release environment, so it stays as it is: …`       | GitHub answered that read with an error                                | A 403 or 404 points at the token's Actions access; for any other code, run it again          |
 | `❌ could not count maintainers, so the rulesets stay as they are`               | GitHub answered the collaborators list with an error, not 403 or 404   | Run it again                                                                                 |
 | `⚠️ could not count maintainers (…), so a ruleset the run creates gets …`        | GitHub refused the collaborators list with 403 or 404                  | Check the token's access. Existing rulesets keep their reviews meanwhile                     |
 | `⚠️ … filters its pull_request trigger by …, so the run requires none …`         | The workflow skips some pull requests, so its check could wait forever | Run it on every pull request, if its checks should be required                               |
