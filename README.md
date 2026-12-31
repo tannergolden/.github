@@ -46,7 +46,8 @@ release's too. That one goes out once the foundation is in place. The labels mea
 
 Merging a promotion or a hotfix starts its release.
 [Release Draft](docs/distribution/Release-Draft.md) opens it with its version and its notes, and
-[Release Publish](docs/distribution/Release-Publish.md) signs its tag and publishes it.
+[Release Publish](docs/distribution/Release-Publish.md) waits for the checks after the merge, then
+signs its tag and publishes it.
 
 [`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
 releases nothing.

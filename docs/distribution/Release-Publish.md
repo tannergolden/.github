@@ -1,6 +1,6 @@
 <!--
 title: '📮 RELEASE PUBLISH'
-description: 'How the Release Publish workflow signs the tag of a drafted release and publishes it: the key it signs with and who it signs as, the checks it makes first, how a run started again carries on, and what each failure means. Read it when a release stays a draft, or before you call the workflow.'
+description: 'How the Release Publish workflow waits for the checks after a merge, signs the tag of a drafted release and publishes it: the key it signs with and who it signs as, the checks it makes first, how a run started again carries on, and what each failure means. Read it when a release stays a draft, or before you call the workflow.'
 type: reference
 keywords: [publish release, signed tag, verified tag, SSH signing key, release environment, draft release, latest release]
 -->
@@ -13,9 +13,9 @@ keywords: [publish release, signed tag, verified tag, SSH signing key, release e
 
 <a name="top"></a>
 
-**Signs the tag of a drafted release, and publishes it once GitHub shows the tag as Verified.**
+**Waits for the checks after a merge, signs the tag of its release, and publishes it.**
 
-_Nobody tags a release by hand, and none goes out on an unsigned tag._
+_Nobody tags a release by hand, and none goes out on a failed check or an unsigned tag._
 
 </div>
 
@@ -23,8 +23,9 @@ _Nobody tags a release by hand, and none goes out on an unsigned tag._
 
 ## 💡 What It Does
 
-[`release-publish.yml`](../../.github/workflows/release-publish.yml) holds one job, **Release
-publish**. It takes the draft [Release Draft](Release-Draft.md) opened, and works in this order:
+[`release-publish.yml`](../../.github/workflows/release-publish.yml) takes the draft
+[Release Draft](Release-Draft.md) opened. Its first job, **Release checks**, waits for the workflows
+the merge started. The second, **Release publish**, then works in this order:
 
 1. **It counts the version again.** A label changed since the draft was opened would otherwise go out
    under the wrong number, so the job stops where the two differ.
@@ -35,6 +36,22 @@ publish**. It takes the draft [Release Draft](Release-Draft.md) opened, and work
 
 The caller runs it after its own build. A build that fails then leaves no tag, publishes nothing and
 uses up no version.
+
+### The Wait
+
+A pull request's checks run on what the merge would leave, and those after the merge run on what it
+did. The wait covers the second kind:
+
+- **What counts:** each workflow a push to the branch started for this commit, and those GitHub runs
+  itself, such as code scanning. Checks of other apps are left out, since some never finish.
+- **What passes:** a run that succeeded or was skipped. One that failed or was cancelled stops the
+  release at once, before anything is tagged.
+- **How long:** `wait-minutes`, an hour unless the caller sets another number. GitHub ends any job
+  after six hours.
+- **To carry on:** run the failed workflow again, then this job. Of a workflow that ran twice, the
+  later run counts.
+
+A failure the code itself causes needs a fix of its own, which goes out with the next release.
 
 ### Runs Started Again
 
@@ -71,6 +88,7 @@ deployment for the environment, since the job deploys nothing.
 | `tag`                 | string | Required                                      | The tag of the draft, as Release Draft gives it.                                                                                   |
 | `release-id`          | string | Required                                      | The draft's number, as Release Draft gives it.                                                                                     |
 | `signer`              | string | Empty                                         | The account the tag is signed as, which holds the key's public half as a signing key. Empty for the repository's owner.            |
+| `wait-minutes`        | number | `60`                                          | How long the workflows the merge started may take before the release stops.                                                        |
 | `long-lived-branches` | string | `Experimental, Development, Preview, Release` | Comma-separated branches whose pull requests, from this repository, are promotions: the changes they carry count, and they do not. |
 | `prerelease-branch`   | string | `Preview`                                     | The branch release candidates are tagged on.                                                                                       |
 | `release-branch`      | string | `Release`                                     | The branch full releases are tagged on, and hotfixes merge into.                                                                   |
@@ -87,13 +105,14 @@ deployment for the environment, since the job deploys nothing.
 
 ## 🔐 Permissions
 
-The job asks only for what the table below shows, and the calling job grants the same. Its checkout
-keeps no credentials.
+Each job asks only for what the table below shows, and the calling job grants them all. Their
+checkouts keep no credentials.
 
 <!-- generated by tests/doc_blocks.py from release-publish.yml: jobs -->
 
 | Job             | ID        | Asks for                                                                                                                                                |
 | :-------------- | :-------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Release checks  | `checks`  | `actions: read`: read the runs the merge started<br />`contents: read`: check out the script                                                            |
 | Release publish | `publish` | `contents: write`: push the signed tag, and publish the draft<br />`pull-requests: read`: count the version again from the merged pull requests' labels |
 
 <!-- end of generated block -->
@@ -114,6 +133,7 @@ jobs:
   release-publish:
     name: release-publish
     permissions:
+      actions: read # read the runs the merge started
       contents: write # push the signed tag, and publish the draft
       pull-requests: read # count the version again from the merged pull requests' labels
     uses: tannergolden/.github/.github/workflows/release-publish.yml@<version>
@@ -128,15 +148,17 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                     | Because                                                                             | Do this                                                                                              |
-| :------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release` environment has no key, or the caller does not pass it                | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again    |
-| `RELEASE_SIGNING_KEY is no private SSH key, or it has a passphrase.`             | The secret holds the public half, was cut short, or needs a passphrase              | Save the whole private half of a key without one, then run the job again                             |
-| `RELEASE_SIGNING_KEY is not one of the signing keys of <account>, …`             | The key's public half is not on that account, or is there only to log in with       | Add it to the account as a signing key, then run the job again                                       |
-| `The labels count to <version> now, and the draft is <tag>. …`                   | A `semver:` label changed after the draft was opened                                | Run every job of the run again, delete the draft of the earlier number                               |
-| `The draft of <tag> is gone, or names another tag. …`                            | Someone deleted the draft or changed its tag                                        | Run every job of the run again                                                                       |
-| `GitHub does not verify the tag <tag>: <reason>. …`                              | A person pushed a tag without a signature GitHub knows, or the key left the account | Delete the tag, sign it again, then run the job again. Deleting a version tag takes an administrator |
-| `<tag> is tagged, but its release could not be published: <error>`               | GitHub refused the draft, or its API failed                                         | Follow the error, then run the job again                                                             |
+| The run says                                                                     | Because                                                                             | Do this                                                                                               |
+| :------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| `❌ Release checks: did not pass`                                                | A workflow the merge started failed or was cancelled. The summary links it          | Run that workflow again if the cause has passed, then this job. Otherwise fix it, and promote the fix |
+| `❌ Release checks: did not finish within <n> minutes`                           | A workflow still runs, or waits for an approval                                     | Let it finish, then run this job again. Raise `wait-minutes` where it always takes longer             |
+| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release` environment has no key, or the caller does not pass it                | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again     |
+| `RELEASE_SIGNING_KEY is no private SSH key, or it has a passphrase.`             | The secret holds the public half, was cut short, or needs a passphrase              | Save the whole private half of a key without one, then run the job again                              |
+| `RELEASE_SIGNING_KEY is not one of the signing keys of <account>, …`             | The key's public half is not on that account, or is there only to log in with       | Add it to the account as a signing key, then run the job again                                        |
+| `The labels count to <version> now, and the draft is <tag>. …`                   | A `semver:` label changed after the draft was opened                                | Run every job of the run again, delete the draft of the earlier number                                |
+| `The draft of <tag> is gone, or names another tag. …`                            | Someone deleted the draft or changed its tag                                        | Run every job of the run again                                                                        |
+| `GitHub does not verify the tag <tag>: <reason>. …`                              | A person pushed a tag without a signature GitHub knows, or the key left the account | Delete the tag, sign it again, then run the job again. Deleting a version tag takes an administrator  |
+| `<tag> is tagged, but its release could not be published: <error>`               | GitHub refused the draft, or its API failed                                         | Follow the error, then run the job again                                                              |
 
 ---
 
