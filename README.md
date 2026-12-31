@@ -50,6 +50,8 @@ Merging a promotion or a hotfix starts its release.
 signs its tag and publishes it.
 [Release Suggestion](docs/distribution/Release-Suggestion.md) keeps one issue that names the next
 step, with a link to take it.
+[Discussion Posts](docs/operations/Discussion-Posts.md) announces each full release in the
+repository's discussions.
 
 [`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
 releases nothing.

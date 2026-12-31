@@ -1,0 +1,111 @@
+name: Discussion Posts
+
+# Announces each full release in the repository's discussions. The workflow that publishes a release
+# calls it afterwards with the release's tag, since a release a workflow publishes starts no run. A
+# release a person publishes starts one by itself.
+# The rules are in .github/scripts/discussion-posts.py. docs/operations/Discussion-Posts.md sets out
+# how it works.
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: >-
+          The tag of a release the calling workflow has just published, which starts no run of its
+          own. Empty reads the event.
+        type: string
+        required: false
+        default: ''
+      announcements-category:
+        description: The slug of the category that release posts go in.
+        type: string
+        required: false
+        default: announcements
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests, from this repository, are promotions: the
+          changes they carry count, and they do not.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+
+permissions: {}
+
+jobs:
+  posts:
+    name: Discussion posts
+    # GitHub sends 'released' once for each full release, published at once or made of a pre-release.
+    if: >-
+      inputs.release-tag != '' || (github.event_name == 'release' && github.event.action == 'released')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # post the release
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Discussion posts::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script and the forms beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .discussion-posts
+          sparse-checkout: |
+            .github/scripts
+            .github/DISCUSSION_TEMPLATE
+          persist-credentials: false
+
+      - name: Post the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
+          ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+        run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the script and the forms"
+          fi
+          printf '%s\n' "### ❌ Discussion posts: could not finish" "" \
+            "${failed} failed, so nothing was posted; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
