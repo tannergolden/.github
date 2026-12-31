@@ -1,0 +1,196 @@
+<!--
+title: '📣 DISCUSSION POSTS'
+description: 'How the Discussion Posts workflow announces each full release in the discussions of a repository: when it posts, which form it fills in, what each field says, what its run summary shows and how to fix a warning or a failure. Read it when a release has no post, or before you call the workflow.'
+type: reference
+keywords: [announcements, release announcement, discussion category forms, discussion template, breaking change, deprecation]
+-->
+
+<!-- markdownlint-disable MD041 -->
+
+<div align="center">
+
+# 📣 DISCUSSION POSTS
+
+<a name="top"></a>
+
+**Announces each full release where its readers already talk.**
+
+_A post says what a release means for the people who use it, and links the rest._
+
+</div>
+
+---
+
+## 💡 What It Does
+
+[`discussion-posts.yml`](../../.github/workflows/discussion-posts.yml) holds one job, **Discussion
+posts**. After each full release, it starts a discussion in Announcements that says what the release
+holds, who it affects and whether they have to act.
+
+A release candidate gets no post, since it asks nobody to update. Nor does a draft.
+
+This repository's [🚀 Release](../../.github/workflows/.github-release.yml) caller calls it once
+[Release Publish](../distribution/Release-Publish.md) has published a full release. GitHub starts no
+run for a release a workflow publishes, so the caller passes the tag as `release-tag`.
+
+---
+
+## 📰 The Post
+
+The title names the release and up to two kinds of change in it, such as
+`🚀 v1.4.0 released: 3 features and 2 fixes`. What a reader has to act on comes first: breaking
+changes with 💥, then security fixes with 🔒. A release of upkeep alone says `upkeep only`.
+
+### What It Counts
+
+The job lists the changes with the script that counts the version, so the post, the version and the
+[release's notes](../distribution/Release-Draft.md#-the-notes) agree. It starts at the last full
+release whose tag this one holds. A fix to an older line then follows that line's own last release.
+
+A change falls in a kind by its `type:` label, or else by the type in its title:
+
+- **It breaks something** when it is labeled `semver: major`, has a `!` in its title, or has a
+  `BREAKING CHANGE:` footer in its description. A bot's description counts for nothing here, since it
+  quotes the notes of what the bot updates.
+- **It closes or hardens something** when it is labeled `type: security`.
+- **It deprecates something** when it is labeled `type: deprecation`.
+
+A first release breaks nothing and leaves nobody exposed, since nobody used one before it.
+
+### What Each Field Says
+
+| Field          | What the post puts there                                                                                                                           |
+| :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | `A release`                                                                                                                                        |
+| `version`      | The tag                                                                                                                                            |
+| `date`         | The day it was published, in UTC                                                                                                                   |
+| `announcement` | How many changes it holds, by kind. Then each change that breaks, secures or deprecates something, with its pull request                           |
+| `impact`       | Who it affects, and whether what they use keeps working                                                                                            |
+| `urgency`      | `Action is required` for a breaking change, `Action is recommended` for a security change or a deprecation, and `No action is needed` for all else |
+| `action`       | What to read or change, for each of those changes                                                                                                  |
+| `links`        | The release and its notes, and every change since the release before                                                                               |
+| `checklist`    | The required box, and the box that says who is affected                                                                                            |
+
+A change's title shows without its type and emoji, and can add no link and no mention, so a post
+notifies nobody by name.
+
+---
+
+## 📋 The Form
+
+The post fills in the discussion form of its category, as GitHub lays out one a person submits. The
+form is the repository's own `.github/DISCUSSION_TEMPLATE/<category>.yml`, or else the one in its
+owner's `.github` repository. The owner's default is
+[`announcements.yml`](../../.github/DISCUSSION_TEMPLATE/announcements.yml).
+
+A repository can write its own form, and the post follows it:
+
+- **Fields match by `id`**, as the table above names them, in any order and under any label. A field
+  the job has nothing for keeps what the form prefills, or shows `_No response_`.
+- **A dropdown** without the option the post wants gets `Something else`, with a warning, or else the
+  form's default.
+- **A checkbox list** has its required boxes ticked, since GitHub takes a form only with those.
+- **The form's title** leads the post's own, and its labels go on the post. One the repository lacks
+  is left off, with a warning.
+- **A required field** the job has nothing for stops the post, with a warning that names the field.
+
+A form GitHub reads from the repository the workflow comes from is read at the workflow's own version.
+So its fields are always the ones the job knows.
+
+---
+
+## 🔁 Runs Started Again
+
+Each post ends with a hidden marker that names its release. A run started again finds the post by it
+and starts no second one, also where somebody has closed the post or edited it. A marker in what
+someone else wrote counts for nothing.
+
+To have a post written again, delete it, then run the job again.
+
+---
+
+## 🎛️ Inputs & Outputs
+
+<!-- generated by tests/doc_blocks.py from discussion-posts.yml: inputs -->
+
+| Input                    | Type   | Default                                       | Description                                                                                                                        |
+| :----------------------- | :----- | :-------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
+| `release-tag`            | string | Empty                                         | The tag of a release the calling workflow has just published, which starts no run of its own. Empty reads the event.               |
+| `announcements-category` | string | `announcements`                               | The slug of the category that release posts go in.                                                                                 |
+| `long-lived-branches`    | string | `Experimental, Development, Preview, Release` | Comma-separated branches whose pull requests, from this repository, are promotions: the changes they carry count, and they do not. |
+
+<!-- end of generated block -->
+
+---
+
+## 🔐 Permissions
+
+The job asks only for what the table below shows, and the calling job grants the same. Its checkout
+keeps no credentials.
+
+<!-- generated by tests/doc_blocks.py from discussion-posts.yml: jobs -->
+
+| Job              | ID      | Asks for                                                                                                                                                                                                      |
+| :--------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Discussion posts | `posts` | `contents: read`: read the forms, the releases and the commits they hold<br />`discussions: write`: post the release<br />`pull-requests: read`: read the merged pull requests, their labels and who set them |
+
+<!-- end of generated block -->
+
+---
+
+## 📞 Calling It
+
+A repository calls it from the caller that publishes its releases, as a job after the one that
+publishes, with the tag as `release-tag`. [`.github-release.yml`](../../.github/workflows/.github-release.yml)
+shows how. Call it at a release's version tag, as [Pinning A Release][pinning] sets out.
+
+A repository whose releases a person publishes calls it on the `release` event instead, with
+`types: [released]`. GitHub sends that once for each full release, also for one that was a
+pre-release first.
+
+<!-- generated by tests/doc_blocks.py from discussion-posts.yml: calling-job -->
+
+```yaml
+jobs:
+  discussion-posts:
+    name: discussion-posts
+    permissions:
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # post the release
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: tannergolden/.github/.github/workflows/discussion-posts.yml@<version>
+```
+
+<!-- end of generated block -->
+
+---
+
+## 🧯 Troubleshooting
+
+| The run says                                                                               | Because                                                                                  | Do this                                                                          |
+| :----------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------- |
+| `<tag> is a pre-release, and only a full release gets a post, …`                           | A candidate is not announced                                                             | Nothing                                                                          |
+| `The post is up already: …`                                                                | An earlier run posted it                                                                 | Nothing                                                                          |
+| `Discussions is off in this repository, …`                                                 | The repository's settings turn it off                                                    | Nothing, or turn it on under **Settings › General › Features**, and run it again |
+| `The repository has no discussion category <category>, …`                                  | The category is named otherwise, or was deleted                                          | Create it, or pass its slug as `announcements-category`, and run it again        |
+| `There is no form for the category <category>, …`                                          | Neither the repository nor its owner's `.github` has a form of that name                 | Add one, and run it again                                                        |
+| `The form requires <fields>, which the job has nothing for, …`                             | The repository's own form asks for what only a person knows                              | Make the field optional, or give it an `id` the table above names                |
+| `The form's field <field> has no option <option>, …`, `The form's label <label> does not…` | The repository's own form differs from the default                                       | Add the option or the label, or leave it as it is                                |
+| `<file> cannot be read, so nothing was posted: <reason>`                                   | A form or `.github/versioning.yml` is not valid YAML, or is not laid out as it should be | Correct the file, and run it again                                               |
+| `A call to GitHub's discussions failed: <error>`                                           | GitHub's API failed, or the calling job grants no `discussions: write`                   | Grant it, or run the job again                                                   |
+
+[pinning]: https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Universal-Workflows.md#pinning-a-release
+
+---
+
+<div align="center">
+
+**A release nobody hears of helps nobody.**
+
+[↑ Back to Top](#top)
+
+<br />
+
+Built with ❤️ by [@tannergolden](https://github.com/tannergolden).
+
+</div>

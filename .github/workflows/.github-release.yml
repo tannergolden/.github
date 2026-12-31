@@ -56,6 +56,21 @@ jobs:
     with:
       release-tag: ${{ needs.release-draft.outputs.tag }}
 
+  discussion-posts:
+    name: discussion-posts
+    needs: [release-draft, release-publish]
+    # Only a full release gets a post.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.release-publish.result == 'success'
+      && needs.release-draft.outputs.prerelease == 'false' }}
+    permissions:
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # post the release
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/discussion-posts.yml
+    with:
+      release-tag: ${{ needs.release-draft.outputs.tag }}
+
   release-suggestion:
     name: release-suggestion
     needs: [release-draft, release-publish]
