@@ -709,6 +709,9 @@ jobs:
                   found.append("writes 'BREAKING-CHANGE:'; the key is 'BREAKING CHANGE:', with a space")
               return found
 
+          # .github/scripts/workflow-interface.py holds the two blocks below word for word, and a test
+          # fails when a copy differs.
+
           # The description rule: how a pull request's description reads, as GitHub shows it.
           FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 

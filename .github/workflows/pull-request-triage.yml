@@ -941,7 +941,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # read the files each pull request changes, and the versioning settings
+      contents: read # read the files each pull request changes, the versioning settings and the last release
       pull-requests: write # read who set each semver label, and add and remove them
     steps:
       - name: Check out the pull request's merge, or the full history
@@ -985,6 +985,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
