@@ -2,7 +2,8 @@ name: ⏰ Schedule
 
 # The daily sweeps: scans the whole history for secrets, checks the workflows and root files again,
 # and sizes and labels each open pull request, a fork's included, whose own run has a read-only
-# token. It also labels any merged since the latest release that lacks its type label.
+# token. It also labels any merged since the latest release that lacks its type label,
+# and sets the status of each issue an open pull request closes.
 # It runs at 12:41 pm UTC. Run it by hand, from the Actions tab, after a run that failed or that
 # GitHub dropped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
@@ -30,6 +31,13 @@ jobs:
     uses: ./.github/workflows/baseline-checks.yml
     with:
       zizmor-online: true
+
+  issue-status:
+    name: issue-status
+    permissions:
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
 
   pull-request-triage:
     name: pull-request-triage
