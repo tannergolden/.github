@@ -6,11 +6,11 @@ import json
 import random
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 from fake_gh import HOSTILE, git, method_of, needs_yq, route, run, step
+from release_repository import LONG_LIVED, SETTINGS, Repository
 from workflow_files import Context, read, runs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +21,6 @@ version = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(version)
 
 BOT = {"login": "github-actions[bot]"}
-LONG_LIVED = "Experimental, Development, Preview, Release"
-SETTINGS = {"not-shipped": ["docs/*", ".github/*"], "offers": ["forms/*"]}
 
 
 def tags(*names):
@@ -95,7 +93,7 @@ class Count(unittest.TestCase):
 
 
 @needs_yq
-class Job(unittest.TestCase):
+class Job(Repository, unittest.TestCase):
     """The job, over a made-up repository with the four branches."""
 
     @classmethod
@@ -106,69 +104,6 @@ class Job(unittest.TestCase):
             "python3 -I .release-workflow/.github/scripts/release-version.py",
             f"{sys.executable} -I {SCRIPT}",
         )
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.origin, self.clone = Path(folder.name, "origin"), Path(folder.name, "clone")
-        self.origin.mkdir()
-        self.pulls, self.events, self.published, self.clock = [], {}, set(), 0
-        self.opened, self.comments = [], []
-        self.git("init", "-q", "-b", "Development")
-        self.commit("chore: 🌱 a", {".github/versioning.yml": json.dumps(SETTINGS)})
-        for branch in ("Preview", "Release"):
-            self.git("branch", branch)
-
-    def git(self, *args):
-        # Dates of their own keep the order the pull requests merged in.
-        self.clock += 60
-        return git(self.origin, *args, when=1_790_000_000 + self.clock)
-
-    def commit(self, title, files):
-        for path, text in files.items():
-            (self.origin / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.origin / path).write_text(text, encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "-q", "--allow-empty", "-m", title)
-        return self.git("rev-parse", "HEAD").strip()
-
-    def merged(self, commit, title, label, base="Development", head="feat/x"):
-        """Records the pull request that left this commit, and returns its number."""
-        number = len(self.pulls) + 1
-        when = int(self.git("log", "-1", "--format=%ct", commit))
-        self.pulls.append(
-            {
-                "number": number,
-                "title": title,
-                "body": None,
-                "user": {"type": "User"},
-                "base": {"ref": base},
-                "head": {"ref": head, "repo": {"full_name": "owner/repo"}},
-                "labels": [{"name": f"semver: {label}"}] if label else [],
-                "merge_commit_sha": commit,
-                "merged_at": version.date(when),
-                "updated_at": version.date(when),
-            }
-        )
-        return number
-
-    def topic(self, label, title="fix(x): 🐛 a", files=None, base="Development"):
-        """Squash-merges a topic pull request, which changes a file that ships."""
-        self.git("switch", "-q", base)
-        files = files or {"src/a.js": str(self.clock)}
-        return self.merged(self.commit(title, files), title, label, base)
-
-    def merge(self, head, base):
-        """Merges a promotion or a back-merge with a merge commit."""
-        self.git("switch", "-q", base)
-        self.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", f"chore: {head}", head)
-        commit = self.git("rev-parse", "HEAD").strip()
-        self.merged(commit, "chore: 🚀 a", None, base, head)
-
-    def tag(self, name, publish=True):
-        self.git("tag", "-a", "-m", "a", name)
-        if publish:
-            self.published.add(name)
 
     def run_job(self, head, base, label=None, *routes, state="open"):
         """Runs the step for a pull request that would merge one branch into another, or with
@@ -204,6 +139,7 @@ class Job(unittest.TestCase):
                 route(r"/issues/comments/\d+$", method="PATCH"),
                 route(r"/issues/99/labels", [{"name": f"semver: {label}"}] if label else []),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
+                route(r"/pulls\?state=closed&base=Release&", listed),
                 *(route(rf"/issues/{n}/events", [[e]]) for n, e in self.events.items()),
                 route(r"/issues/\d+/events", [[]]),
                 route(r"/collaborators/owner/permission$", {"permission": "admin"}),

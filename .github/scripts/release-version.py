@@ -64,13 +64,15 @@ class Tag(NamedTuple):
 
 class Change(NamedTuple):
     """One pull request the version counts, or one commit no pull request merged, with number None:
-    its title, the last word of its label, how that was found, and a note for a person or None."""
+    its title, the last word of its label, how that was found, a note for a person or None, and what
+    GitHub's API gives of the pull request, or None."""
 
     number: int | None
     title: str
     label: str
     found: str
     note: str | None
+    pull: dict | None = None
 
 
 def parse(name):
@@ -122,10 +124,11 @@ def next_patch(base, tags):
     return Tag((major, minor, patch + 1), 0)
 
 
-def last_release(branch, settings):
-    """The numbers of the last release, the tag that holds them, and the tag's name for the
-    summary, for the release branch as origin has it. The tag is None before a first release."""
-    names = git("tag", "--merged", f"refs/remotes/origin/{branch}").decode().split()
+def last_release(tip, settings, without=""):
+    """The numbers of the last release the release branch holds at TIP, and the tag's name, None
+    before a first release. A tag on the commit WITHOUT is no release yet."""
+    barred = ["--no-contains", without] if without else []
+    names = git("tag", "--merged", tip, *barred).decode().split()
     releases = {name: parse(name) for name in names}
     stable = [name for name, tag in releases.items() if tag and not tag.candidate]
     if stable:
@@ -178,14 +181,14 @@ def changes_since(repo, last, head, long_lived, settings):
     released = last and semver.what_it_held(last, f"refs/tags/{last}")
     # GitHub's clock makes both dates, and a day more costs one page of the list at most.
     oldest = min(when for when, _ in commits.values()) - 24 * 60 * 60
-    merged = {
-        pull["number"]: pull
-        for pull in semver.merged_after(repo, date(oldest))
-        if pull["merge_commit_sha"] in commits
-        and pull["base"]["ref"] in long_lived
-        and not semver.carries(repo, pull, long_lived)
-    }
-    held, found = set(), []
+    held, found, merged = set(), [], {}
+    for pull in semver.merged_after(repo, date(oldest)):
+        if pull["merge_commit_sha"] in commits and pull["base"]["ref"] in long_lived:
+            if semver.carries(repo, pull, long_lived):
+                # One squashed by mistake left a commit of its own, whose changes count by theirs.
+                held.add(pull["merge_commit_sha"])
+            else:
+                merged[pull["number"]] = pull
     for number, pull in merged.items():
         commit = pull["merge_commit_sha"]
         parents = commits[commit][1]
@@ -201,7 +204,9 @@ def changes_since(repo, last, head, long_lived, settings):
                 chosen = semver.set_by_admin(repo, number)
                 note = None if chosen else f"its files call for {said}"
                 how = "its label, set by an administrator" if chosen else how
-        found.append((pull["merged_at"], number, Change(number, pull["title"], label, how, note)))
+        found.append(
+            (pull["merged_at"], number, Change(number, pull["title"], label, how, note, pull))
+        )
     for commit, (when, parents) in commits.items():
         # A merge brings nothing of its own, and the first commit of a repository is no change.
         if commit in held or len(parents) != 1:
@@ -216,10 +221,22 @@ def changes_since(repo, last, head, long_lived, settings):
     return [change for _, _, change in sorted(found, key=lambda item: item[:2])]
 
 
-def lacks(branch, head):
-    """The changes of the release branch that HEAD lacks, by title: hotfixes not merged back."""
-    subjects = git("log", "--no-merges", "--format=%s", f"{head}..refs/remotes/origin/{branch}")
-    return subjects.decode(errors="replace").splitlines()
+def latest_into(repo, branch):
+    """The pull requests into a branch that closed last, the latest first."""
+    query = {"state": "closed", "base": branch, "sort": "updated", "direction": "desc"}
+    query = urllib.parse.urlencode({**query, "per_page": 100})
+    return json.loads(gh(f"repos/{repo}/pulls?{query}"))
+
+
+def lacks(repo, branch, tip, head, long_lived):
+    """The changes the release branch holds at TIP and HEAD lacks, by title: hotfixes not merged
+    back. A promotion squashed by mistake is none, since HEAD holds what it brought."""
+    lines = git("log", "--no-merges", "--format=%H %s", f"{head}..{tip}")
+    lines = lines.decode(errors="replace").splitlines()
+    pulls = latest_into(repo, branch) if lines else []
+    squashed = {p["merge_commit_sha"] for p in pulls if semver.carries(repo, p, long_lived)}
+    found = [line.partition(" ") for line in lines]
+    return [title for commit, _, title in found if commit not in squashed]
 
 
 def lead_to(repo, pull, branches, settings):
@@ -229,7 +246,9 @@ def lead_to(repo, pull, branches, settings):
     found = git("branch", "--remotes", "--format=%(refname:lstrip=3)").decode().split()
     if release not in found:
         raise Refused("There is no branch {} here, and a release is made on it.", release)
-    base, last = last_release(release, settings)
+    # Once merged, the release branch counts as it stood then, whatever has landed on it since.
+    tip = pull.at or f"refs/remotes/origin/{release}"
+    base, last = last_release(tip, settings, pull.at)
     tags = {tag for tag in map(parse, git("tag").decode().split()) if tag}
     if pull.base == release and pull.head not in long_lived:
         label = pull.label
@@ -244,7 +263,7 @@ def lead_to(repo, pull, branches, settings):
                 f"semver: {label}",
             )
         return next_patch(base, tags), last, []
-    missing = lacks(release, pull.commit)
+    missing = lacks(repo, release, tip, pull.commit, long_lived)
     if missing:
         more = f" and {len(missing) - 1} more" if len(missing) > 1 else ""
         raise Refused(
@@ -279,6 +298,8 @@ class Pull(NamedTuple):
     head: str
     commit: str
     label: str
+    # The commit the merge left on the release branch, once it is merged.
+    at: str = ""
 
 
 class Counted(NamedTuple):

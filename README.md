@@ -41,8 +41,11 @@ carries out the ones every repository shares.
 
 This repository follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) (SemVer).
 No version is chosen: each is counted from the `semver:` label every pull request carries, the first
-release's too. That one goes out once the foundation is in place. Until `v1.0.0`, each change that
-ships adds one patch.
+release's too. That one goes out once the foundation is in place. The labels mean the same before
+`v1.0.0` as after it.
+
+Merging a promotion or a hotfix starts its release.
+[Release Draft](docs/distribution/Release-Draft.md) opens it with its version and its notes.
 
 [`versioning.yml`](.github/versioning.yml) lists what does not ship. A change to those files alone
 releases nothing.

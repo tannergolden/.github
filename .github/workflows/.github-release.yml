@@ -1,0 +1,27 @@
+name: 🚀 Release
+
+# Releases what a promotion or a hotfix merges into Preview or Release. Nobody pushes a tag: the
+# version is counted from the labels of the pull requests the merge holds.
+# It calls the reusable workflow beside it by local path, which GitHub resolves to the same commit,
+# so a release is made by the version it releases.
+
+on:
+  push:
+    branches: [Preview, Release]
+
+permissions: {}
+
+concurrency:
+  # One release at a time, on either branch, since each version is counted from the tags before it.
+  # Runs wait in line, where GitHub would else keep only the newest of those that wait.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  release-draft:
+    name: release-draft
+    permissions:
+      contents: write # open the draft release, and read the tags and the commits it holds
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-draft.yml
