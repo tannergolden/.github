@@ -34,8 +34,8 @@ def runs(condition, github, inputs=None, status="success", steps=None, needs=Non
         text = text[3:-2]
     if not re.search(r"\b(?:always|success|failure|cancelled)\(\)", text):
         text = f"success() && ({text})"
-    # An input's name may hold a hyphen, which Python would read as a minus.
-    text = re.sub(r"\binputs\.([a-z]+-[a-z-]*)", r"getattr(inputs, '\1')", text)
+    # An input's or a job's name may hold a hyphen, which Python would read as a minus.
+    text = re.sub(r"\b(inputs|needs)\.([a-z]+-[a-z-]*)", r"getattr(\1, '\2')", text)
     # A changed base names the one before it `from`, a word Python keeps for itself.
     text = re.sub(r"([\w.]+)\.from\b", r"getattr(\1, 'from')", text)
     swaps = {"&&": " and ", "||": " or ", "!": " not "}

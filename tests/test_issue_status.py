@@ -1,6 +1,10 @@
 """Issue Status: the step that keeps each issue's status label true as its pull requests move, run
 as the workflow runs it with a fake gh, and the callers that run it."""
 
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 import urllib.parse
 
@@ -23,13 +27,19 @@ ENV = {
     "READ_ONLY": "false",
     "ISSUE_NUMBER": "7",
     "STATE_REASON": "completed",
+    "PRERELEASE": "false",
+    "RELEASE_TAG": "",
+    "TAG": "v1.2.0",
     "REVIEW": REVIEW,
     "PROGRESS": PROGRESS,
     "RELEASE": RELEASE,
     "PREFIX": "status: ",
 }
 SWEEP = {"EVENT": "schedule", "ACTION": ""}
+TAG_PUSH = {"EVENT": "push", "ACTION": "", "TAG": "v1.2.0", "PRERELEASE": ""}
 REOPENED = {"EVENT": "issues", "ACTION": "reopened", "STATE_REASON": "reopened"}
+# What the job reads where a caller passes no tag.
+NO_TAG = Context(**{"release-tag": ""})
 # Every repository has pull requests on and every label, and takes each label change.
 BASE = [
     route(r"^repos/[^/]+/[^/]+$", {"has_pull_requests": True}),
@@ -83,6 +93,29 @@ def issue_labels(number, *names):
 def granted(caller):
     """The permissions a caller grants its issue-status job."""
     return read(WORKFLOWS / f".github-{caller}.yml")["jobs"]["issue-status"]["permissions"]
+
+
+def history(case):
+    """A repository whose tag v1.2.0 holds its first commit and not its second: its folder and both
+    commits."""
+    folder = tempfile.mkdtemp()
+    case.addCleanup(shutil.rmtree, folder)
+
+    def git(*args):
+        config = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
+        unsigned = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+        # A home of its own keeps a person's hooks and settings off these commits.
+        env = {"PATH": os.environ["PATH"], "HOME": folder}
+        command = ["git", "-C", folder, *config, *unsigned, *args]
+        done = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    git("init", "-q", "--object-format=sha256")
+    git("commit", "-q", "--allow-empty", "-m", "fix: one")
+    shipped = git("rev-parse", "HEAD")
+    git("tag", "v1.2.0")
+    git("commit", "-q", "--allow-empty", "-m", "fix: two")
+    return folder, shipped, git("rev-parse", "HEAD")
 
 
 def added(result, number, label):
@@ -420,25 +453,134 @@ class IssueStatus(unittest.TestCase):
                     self.assertEqual(flags.get("name"), {"-f"})
                     self.assertEqual(flags.get("number"), {"-F"})
 
+    def test_a_tag_push_whose_release_is_published_clears_what_it_ships(self):
+        folder, shipped, later = history(self)
+        published = route(r"/releases/tags/v1\.2\.0$", {"draft": False, "prerelease": False})
+        awaiting = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+        for commit, ships in ((shipped, True), (later, False)):
+            with self.subTest(ships=ships):
+                closer = {
+                    "__typename": "PullRequest",
+                    "merged": True,
+                    "mergeCommit": {"oid": commit},
+                    "repository": {"nameWithOwner": "owner/repo"},
+                }
+                answers = [published, awaiting, graphql(closer=closer)]
+                result = self.status(answers, cwd=folder, **TAG_PUSH)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(removed(result, 7, RELEASE), ships)
+
+    def test_a_tag_push_with_no_published_release_changes_nothing_and_says_so(self):
+        answers = {
+            "no release": route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
+            "a draft": route(r"/releases/tags/", {"draft": True, "prerelease": False}),
+            "a prerelease": route(r"/releases/tags/", {"draft": False, "prerelease": True}),
+        }
+        for case, answer in answers.items():
+            with self.subTest(case):
+                awaiting = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+                result = self.status([answer, awaiting], **TAG_PUSH)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertFalse(result.called("GET", "issues?state=closed"))
+                self.assertIn("so no status label changes", result.log)
+
+    def test_a_tag_push_whose_release_cannot_be_read_fails(self):
+        failed = route(r"/releases/tags/", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.status([failed], **TAG_PUSH)
+        self.assertEqual(result.code, 1)
+        path = "repos/owner/repo/releases/tags/v1.2.0"
+        self.assertIn(f"gh api GET {path} failed: gh: Server Error (HTTP 502)", result.log)
+
+    def test_an_empty_release_label_ends_a_release_run_before_any_call(self):
+        # An empty label filter would list every closed issue, and read what closed each one.
+        events = {
+            "release": {"EVENT": "release", "ACTION": "published", "PRERELEASE": "false"},
+            "tag push": TAG_PUSH,
+        }
+        for event, env in events.items():
+            with self.subTest(event):
+                published = route(r"/releases/tags/", {"draft": False, "prerelease": False})
+                closed = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+                result = self.status([published, closed, graphql()], **{**env, "RELEASE": ""})
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.calls, [])
+                self.assertIn("release-label is empty", result.log)
+
     def test_each_caller_runs_it_on_what_it_acts_on(self):
         job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
         tracking = read(WORKFLOWS / ".github-tracking.yml")
         for event, spec in tracking["on"].items():
             for action in spec["types"]:
                 github = Context(event_name=event, event=Context(action=action))
-                self.assertTrue(runs(job["if"], github), (event, action))
+                self.assertTrue(runs(job["if"], github, NO_TAG), (event, action))
         for event, action, expected in (
             ("schedule", None, True),
             ("workflow_dispatch", None, True),
             ("pull_request", "synchronize", False),
             ("issues", "labeled", False),
-            ("release", "published", False),
+            ("release", "published", True),
+            ("release", "released", True),
+            ("release", "edited", False),
             ("push", None, False),
         ):
             github = Context(event_name=event, ref_type="branch", event=Context(action=action))
-            self.assertEqual(runs(job["if"], github), expected, (event, action))
+            self.assertEqual(runs(job["if"], github, NO_TAG), expected, (event, action))
         self.assertEqual(granted("tracking"), job["permissions"])
         self.assertEqual(granted("schedule"), job["permissions"])
+
+    def test_the_job_and_its_checkout_run_after_a_release(self):
+        job = read(WORKFLOWS / "issue-status.yml")["jobs"]["status"]
+        checkout = next(s for s in job["steps"] if s.get("name") == "Check out the history")
+        nothing = Context(action=None)
+        for event, ref_type, tag, expected in (
+            ("push", "tag", "", True),
+            ("push", "branch", "v1.2.0", True),
+            ("workflow_dispatch", "branch", "v1.2.0", True),
+            ("schedule", "branch", "", False),
+        ):
+            github = Context(event_name=event, ref_type=ref_type, event=nothing)
+            inputs = Context(**{"release-tag": tag})
+            self.assertEqual(runs(checkout["if"], github, inputs), expected, (event, tag))
+            if expected:
+                self.assertTrue(runs(job["if"], github, inputs), (event, tag))
+        for prerelease in (False, True):
+            release = Context(release=Context(prerelease=prerelease))
+            github = Context(event_name="release", event=release)
+            self.assertEqual(runs(checkout["if"], github, NO_TAG), not prerelease)
+
+    def test_a_release_the_calling_workflow_published_runs_it(self):
+        folder, shipped, _ = history(self)
+        published = route(r"/releases/tags/v1\.2\.0$", {"draft": False, "prerelease": False})
+        awaiting = route(r"/issues\?state=closed", [[listed(7, RELEASE)]])
+        closer = {
+            "__typename": "Commit",
+            "oid": shipped,
+            "repository": {"nameWithOwner": "owner/repo"},
+        }
+        for event in ("push", "workflow_dispatch"):
+            env = {"EVENT": event, "ACTION": "", "PRERELEASE": "", "RELEASE_TAG": "v1.2.0"}
+            answers = [published, awaiting, graphql(closer=closer)]
+            result = self.status(answers, cwd=folder, **env)
+            self.assertEqual(result.code, 0, result.log)
+            self.assertTrue(removed(result, 7, RELEASE), event)
+
+    def test_the_release_caller_runs_it_once_a_full_release_is_out(self):
+        job = read(WORKFLOWS / ".github-release.yml")["jobs"]["issue-status"]
+        for published, prerelease, expected in (
+            ("success", "false", True),
+            ("success", "true", False),
+            ("skipped", "", False),
+        ):
+            outputs = Context(prerelease=prerelease)
+            needs = Context(
+                **{
+                    "release-draft": Context(outputs=outputs),
+                    "release-publish": Context(result=published),
+                }
+            )
+            held = runs(job["if"], Context(), needs=needs)
+            self.assertEqual(held, expected, (published, prerelease))
+        self.assertEqual(granted("release"), granted("tracking"))
 
 
 if __name__ == "__main__":

@@ -40,3 +40,18 @@ jobs:
       release-id: ${{ needs.release-draft.outputs.release-id }}
     secrets:
       RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+
+  issue-status:
+    name: issue-status
+    needs: [release-draft, release-publish]
+    # A release a workflow publishes starts no run, so this one calls it.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.release-publish.result == 'success'
+      && needs.release-draft.outputs.prerelease == 'false' }}
+    permissions:
+      contents: read # read the commit that closed an issue, and the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
+    with:
+      release-tag: ${{ needs.release-draft.outputs.tag }}

@@ -1,8 +1,9 @@
 name: Issue Status
 
-# Keeps each issue's status label true as its pull request moves and once it closes or reopens, on
-# pull request and issue events and on the daily schedule. docs/operations/Issue-Status.md sets out
-# how it works.
+# Keeps each issue's status label true as its pull request moves from review to release, on pull
+# request, issue and release events and on the daily schedule. The workflow that publishes a release
+# calls it afterwards with the release's tag, since a release a workflow publishes starts no run.
+# docs/operations/Issue-Status.md sets out how it works.
 
 on:
   workflow_call:
@@ -21,7 +22,8 @@ on:
         default: 'status: in progress'
       release-label:
         description: >-
-          The label of a closed issue whose fix merged but has not shipped. Empty sets none.
+          The label of a closed issue whose fix merged but has not shipped. Empty sets none, and
+          a release then changes no label.
         type: string
         required: false
         default: 'status: awaiting release'
@@ -32,6 +34,13 @@ on:
         type: string
         required: false
         default: 'status: '
+      release-tag:
+        description: >-
+          The tag of a release the calling workflow has just published, which starts no run of its
+          own. Empty reads the event.
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -42,15 +51,28 @@ jobs:
       (github.event_name == 'pull_request'
         && contains(fromJSON('["opened", "reopened", "ready_for_review", "converted_to_draft", "closed"]'), github.event.action))
       || (github.event_name == 'issues' && contains(fromJSON('["closed", "reopened"]'), github.event.action))
+      || (github.event_name == 'release' && contains(fromJSON('["published", "released"]'), github.event.action))
+      || (github.event_name == 'push' && github.ref_type == 'tag')
       || github.event_name == 'schedule'
       || github.event_name == 'workflow_dispatch'
+      || inputs.release-tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # read the commit that closed an issue
+      contents: read # read the commit that closed an issue, and the history a release holds
       issues: write # set each issue's status label
       pull-requests: read # read the issues a pull request closes
     steps:
+      - name: Check out the history
+        id: checkout
+        if: >-
+          (github.event_name == 'release' && !github.event.release.prerelease)
+          || github.event_name == 'push' || inputs.release-tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Set the status labels
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,6 +86,9 @@ jobs:
           READ_ONLY: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           STATE_REASON: ${{ github.event.issue.state_reason }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          TAG: ${{ inputs.release-tag || github.event.release.tag_name || github.ref_name }}
           REVIEW: ${{ inputs.review-label }}
           PROGRESS: ${{ inputs.progress-label }}
           RELEASE: ${{ inputs.release-label }}
@@ -110,7 +135,7 @@ jobs:
 
           def summary(icon, outcome, lead):
               # Every outcome names the event and what the run read, then each issue whose status
-              # changed, from what to what, and the pull request or commit behind it.
+              # changed, from what to what, and the pull request, commit or release behind it.
               lines = [f"### {icon} Issue status: {outcome}", "", lead, "",
                        f"- **Event:** {code(os.environ['EVENT'])}" + (f", {code(os.environ['ACTION'])}" if os.environ["ACTION"] else ""),
                        *facts]
@@ -163,6 +188,17 @@ jobs:
                       "for `status: needs review`.")
               sys.exit(1)
           event, action = os.environ["EVENT"], os.environ["ACTION"]
+          # A release the calling workflow published starts no run, so its tag counts as one just pushed.
+          if os.environ["RELEASE_TAG"]:
+              event = "push"
+
+          # The job ends here, passing, rather than being skipped, which would list as a skipped check.
+          if event == "release" and os.environ["PRERELEASE"] == "true":
+              print("A prerelease ships nothing, so no status label changes.")
+              facts.append(f"- **Release:** {code(os.environ['TAG'])}")
+              summary("➖", "a prerelease, labels kept",
+                      f"{code(os.environ['TAG'])} is a prerelease, which ships nothing, so no status label changes.")
+              sys.exit(0)
 
           def gh(*args, check=True):
               r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
@@ -445,6 +481,55 @@ jobs:
                           f"{issue_link(number)} was not closed by a change merged here, so no release here ships it, "
                           "and its labels stay.")
 
+          elif event in ("release", "push"):
+              tag, label = os.environ["TAG"], os.environ["RELEASE"]
+              facts.append(f"- **Release:** {code(tag)}")
+              if not label:
+                  # No issue carries an empty label, and an empty filter would list every closed issue, with a
+                  # query for each, so the run ends here.
+                  print("release-label is empty, so no issue waits for a release, and no status label changes.")
+                  summary("➖", "no release label, labels kept",
+                          "The `release-label` input is empty, so no issue waits for a release, and no status label "
+                          "changes.")
+                  sys.exit(0)
+              if event == "push":
+                  # The tag alone says nothing of its release, so that is looked up.
+                  path = f"repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+                  found = gh(path, check=False)
+                  if found.returncode and "(HTTP 404)" not in found.stderr:
+                      summary("❌", "could not finish", f"The call {code(f'GET {path}')} failed: {code(found.stderr.strip())}")
+                      sys.exit(f"gh api GET {path} failed: {found.stderr.strip()}")
+                  release = json.loads(found.stdout) if found.returncode == 0 else {}
+                  if not release or release.get("draft"):
+                      print(f"{tag} has no published release yet, so no status label changes until it is published.")
+                      summary("➖", "no published release yet, labels kept",
+                              f"{code(tag)} has no published release yet, so no status label "
+                              "changes. Publishing its release runs this again.")
+                      sys.exit(0)
+                  if release.get("prerelease"):
+                      print("A prerelease ships nothing, so no status label changes.")
+                      summary("➖", "a prerelease, labels kept",
+                              f"{code(tag)} is a prerelease, which ships nothing, so no status label changes.")
+                      sys.exit(0)
+              pages = json.loads(gh("--paginate", "--slurp",
+                                    f"repos/{repo}/issues?state=closed&labels={urllib.parse.quote(label, safe='')}&per_page=100").stdout)
+              closed = [i for page in pages for i in page if "pull_request" not in i]
+              facts.append(f"- **Checked:** {len(closed)} closed {'issue' if len(closed) == 1 else 'issues'} "
+                           f"carrying {code(label)}")
+              shipped_count = 0
+              for issue in (i for page in pages for i in page if "pull_request" not in i):
+                  commit = closer_commit(issue["number"])
+                  shipped = commit and subprocess.run(["git", "merge-base", "--is-ancestor", commit, f"refs/tags/{tag}"],
+                                                      capture_output=True).returncode == 0
+                  if shipped:
+                      shipped_count += 1
+                      set_status(issue["number"], [l["name"] for l in issue["labels"]], None,
+                                 f"{cell(code(tag))} holds {commit_link(f'{server}/{repo}', commit)}")
+              facts.append(f"- **Shipped in it:** {shipped_count} of them, by their closing commit")
+              finish(f"Release {code(tag)} is published, so each closed issue carrying {code(label)} whose closing commit it holds loses "
+                     "its status label.",
+                     "It holds the closing commit of none of them." if closed else f"No closed issue carries {code(label)}.")
+
           else:
               # The catch-up: each open pull request's issues, as its own events would have set them.
               if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
@@ -476,3 +561,12 @@ jobs:
                      "Each one has its status already." if wanted_for or stray
                      else "No open pull request closes an open issue here, and none is in review without one.")
           PY
+
+      - name: Summarize a failed checkout
+        # A failed checkout skips the step that writes the job's summary, so this one writes it.
+        if: ${{ failure() && steps.checkout.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "### ❌ Issue status: could not finish" "" \
+            "Checking out the history failed, so no issue's status was changed; that step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
