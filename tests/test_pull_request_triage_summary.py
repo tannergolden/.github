@@ -136,7 +136,7 @@ class SizeLabel(unittest.TestCase):
             each["head"].setdefault("sha", self.head)
         routes = [
             *routes,
-            route(r"repos/owner/repo$", {"has_pull_requests": True}),
+            route(r"repos/owner/repo$", {"has_pull_requests": True, "default_branch": "main"}),
             route(r"/pulls\?state=open", [list(pulls)]),
             route(r"/pulls/\d+/files", [[changed("a.py", 3)]]),
             route(r"repos/owner/repo/labels/"),
@@ -615,7 +615,9 @@ class SizeLabel(unittest.TestCase):
         )
 
     def test_a_repository_without_pull_requests_has_none_to_size(self):
-        routes = [route(r"repos/owner/repo$", {"has_pull_requests": False})]
+        routes = [
+            route(r"repos/owner/repo$", {"has_pull_requests": False, "default_branch": "main"})
+        ]
         result = run(self.script, {**SIZE_ENV, "EVENT": "schedule"}, routes, cwd=self.checkout)
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(

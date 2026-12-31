@@ -429,7 +429,7 @@ class ScheduledRun(Job):
             {**ENV, "EVENT": "schedule", "NUMBER": "", "TITLE": "", **env},
             [
                 *routes,
-                route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+                route(r"^repos/owner/repo$", {"has_pull_requests": True, "default_branch": "main"}),
                 route(r"/pulls\?state=open", [list(open_pulls)]),
                 latest,
                 route(r"/commits/v1\.2\.0$", {"commit": {"committer": {"date": date}}}),
@@ -496,11 +496,19 @@ class ScheduledRun(Job):
         labeled = {call[3].split("/")[4] for call in result.calls if "POST" in call}
         self.assertEqual(labeled, {str(n) for n in range(99, 201) if n != 100})
         self.assertIn(
-            "- **Latest release:** `v1.2.0`, counted from its commit's date, "
-            "`2026-11-03T12:00:00Z`\n",
+            "- **Latest release:** `v1.2.0`, with what merged from `2026-11-03T12:00:00Z` on\n",
             result.summary,
         )
         self.assertIn("…and 51 more, listed in the log.", result.summary)
+
+    def test_one_merged_while_the_release_waited_is_labeled(self):
+        first = {"commit": {"committer": {"date": "2026-11-05T09:00:00Z"}}}
+        lacks = route(r"/compare/v1\.2\.0\.\.\.main\?per_page=1$", {"commits": [first]})
+        closed = [merged(2, 6, labels=[]), merged(1, 3, labels=[])]
+        result = self.sweep(closed=closed, released=8, routes=[lacks])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(self.changed(result), ({"type: bug"}, set()))
+        self.assertIn("- **Merged since the latest release:** 1, 1 changed\n", result.summary)
 
     def test_a_merged_one_s_issues_are_read_only_where_it_names_one(self):
         for body, asked in (("Closes: #4", True), ("fixes owner/repo#4", True), ("See #4", False)):
@@ -537,7 +545,7 @@ class ScheduledRun(Job):
                 "merged since the latest release.\n"
             )
         )
-        off = route(r"^repos/owner/repo$", {"has_pull_requests": False})
+        off = route(r"^repos/owner/repo$", {"has_pull_requests": False, "default_branch": "main"})
         result = self.sweep(routes=[off])
         self.assertTrue(result.summary.startswith("### ➖ Type label: pull requests turned off\n"))
 

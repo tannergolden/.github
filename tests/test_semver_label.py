@@ -710,7 +710,9 @@ class ScheduledRun(Step):
                 {**ENV, "EVENT": "schedule", "NUMBER": "", "TITLE": "", "HEAD_SHA": ""},
                 [
                     *routes,
-                    route(r"^repos/owner/repo$", {"has_pull_requests": True}),
+                    route(
+                        r"^repos/owner/repo$", {"has_pull_requests": True, "default_branch": "main"}
+                    ),
                     route(r"/pulls\?state=open", [[p for p, _ in pulls if not p["merged_at"]]]),
                     route(
                         r"/pulls\?state=closed.*&page=1$", [p for p, _ in pulls if p["merged_at"]]
@@ -799,8 +801,17 @@ class ScheduledRun(Step):
         self.assertTrue(result.summary.startswith("### ✅ Semver label: checked 2, 2 changed\n"))
         self.assertIn("- **Merged since the latest release:** 4\n", result.summary)
         self.assertIn(
-            "- **Latest release:** `v1.2.0`, counted from its commit's date", result.summary
+            "- **Latest release:** `v1.2.0`, with what merged from `2026-11-03T12:00:00Z` on\n",
+            result.summary,
         )
+
+    def test_one_merged_while_the_release_waited_is_labeled(self):
+        first = {"commit": {"committer": {"date": "2026-11-05T09:00:00Z"}}}
+        lacks = route(r"/compare/v1\.2\.0\.\.\.main\?per_page=1$", {"commits": [first]})
+        found = [(pull(number, merged=number), {f"src/{number}.js": "b"}) for number in (3, 6)]
+        result = self.sweep(found, lacks, released=8)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(self.changed, {6: {"+patch"}})
 
     def test_a_breaking_change_is_a_minor_and_fails_nothing(self):
         breaks = {SHARED: CALLED.replace("size:", "width:")}
@@ -834,7 +845,7 @@ class ScheduledRun(Step):
 
     def test_with_none_to_label_it_says_so(self):
         self.assertIn("### ➖ Semver label: no pull request to label\n", self.sweep([]).summary)
-        off = route(r"^repos/owner/repo$", {"has_pull_requests": False})
+        off = route(r"^repos/owner/repo$", {"has_pull_requests": False, "default_branch": "main"})
         self.assertIn(
             "### ➖ Semver label: pull requests turned off\n", self.sweep([], off).summary
         )
