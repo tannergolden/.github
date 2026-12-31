@@ -668,23 +668,29 @@ def merged_after(repo, since):
     return found
 
 
-def merged_since(repo, latest):
-    """Each pull request merged since the latest full release, and that release in words."""
+def merged_since(repo, latest, branch):
+    """Each pull request the default branch may hold and the latest full release does not, and that
+    release in words."""
     since, counted_from = "", "none yet, so every merged pull request counts"
     if latest is not None:
-        # The release holds no pull request merged after its tag's commit was made. The release's
-        # own dates can be hours later.
+        # A change can merge while a release waits on its branch, before the release's own commit is
+        # made. So the first commit the release lacks sets the date, where there is an earlier one.
         tag = latest["tag_name"]
-        commit = json.loads(gh(f"repos/{repo}/commits/{urllib.parse.quote(tag, safe='')}"))
-        since = commit["commit"]["committer"]["date"]
-        counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+        held, tip = (urllib.parse.quote(name, safe="") for name in (tag, branch))
+        since = json.loads(gh(f"repos/{repo}/commits/{held}"))["commit"]["committer"]["date"]
+        lacks = json.loads(
+            gh(f"repos/{repo}/compare/{held}...{tip}?per_page=1", absent=True) or '{"commits": []}'
+        )
+        since = min([since, *(found["commit"]["committer"]["date"] for found in lacks["commits"])])
+        counted_from = f"{code(tag)}, with what merged from {code(since)} on"
     return merged_after(repo, since), counted_from
 
 
 def sweep(repo, long_lived):
     """Labels every open pull request, a fork's included, and each one merged since the latest full
     release that has no label, since the next version is counted from them."""
-    if json.loads(gh(f"repos/{repo}")).get("has_pull_requests", True) is False:
+    about = json.loads(gh(f"repos/{repo}"))
+    if about.get("has_pull_requests", True) is False:
         none = "This repository has pull requests turned off, so there are none to label."
         print(none)
         summary("➖", "pull requests turned off", none)
@@ -692,7 +698,7 @@ def sweep(repo, long_lived):
     pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100"))
     pulls = [pull for page in pages for pull in page]
     latest = latest_release(repo)
-    merged, counted_from = merged_since(repo, latest)
+    merged, counted_from = merged_since(repo, latest, about["default_branch"])
     try:
         released = last_release(latest)
     except subprocess.CalledProcessError as e:

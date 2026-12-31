@@ -573,7 +573,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # find the latest release's date
+      contents: read # find the first commit the latest release lacks
       issues: read # read the labels and types of the issues a pull request closes
       pull-requests: write # add and remove the type label and those from the issues
       vulnerability-alerts: read # find the Dependabot alerts a Dependabot pull request fixes
@@ -848,7 +848,8 @@ jobs:
           def sweep():
               """Labels every open pull request, a fork's included, and each one merged since the latest
               full release that lacks a label, so the next release's notes sort them all."""
-              if json.loads(gh(f"repos/{repo}")).get("has_pull_requests", True) is False:
+              about = json.loads(gh(f"repos/{repo}"))
+              if about.get("has_pull_requests", True) is False:
                   print("This repository has pull requests turned off, so there are none to label.")
                   summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to label.")
                   return
@@ -882,11 +883,15 @@ jobs:
               since, counted_from = "", "none yet, so every merged pull request counts"
               latest = gh(f"repos/{repo}/releases/latest", absent=True)
               if latest is not None:
-                  # The release holds no pull request merged after its tag's commit was made. The
-                  # release's own dates can be hours later.
+                  # A change can merge while a release waits on its branch, before the release's own
+                  # commit is made. So the first commit the release lacks sets the date, where there
+                  # is an earlier one.
                   tag = json.loads(latest)["tag_name"]
                   since = json.loads(gh(f"repos/{repo}/commits/{quote(tag)}"))["commit"]["committer"]["date"]
-                  counted_from = f"{code(tag)}, counted from its commit's date, {code(since)}"
+                  lacks = gh(f"repos/{repo}/compare/{quote(tag)}...{quote(about['default_branch'])}?per_page=1", absent=True)
+                  lacks = json.loads(lacks)["commits"] if lacks else []
+                  since = min([since, *(found["commit"]["committer"]["date"] for found in lacks)])
+                  counted_from = f"{code(tag)}, with what merged from {code(since)} on"
               page, more = 1, True
               while more:
                   batch = json.loads(gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}"))
