@@ -39,8 +39,8 @@ permissions and inputs.
 Each reports a check that a merge needs, as [Required Checks][required-checks] lists. None builds,
 installs or runs the repository's code, as [The Universal Rules][universal-rules] require.
 
-In this repository, the `🔀 Pull Request` and `📤 Push` callers each call it from a calling job named
-`baseline-checks`.
+In this repository, the `🔀 Pull Request`, `📤 Push` and `⏰ Schedule` callers each call it from a
+calling job named `baseline-checks`.
 
 ---
 
@@ -230,8 +230,8 @@ which the summary flags with ⚠️, and which alone does not fail the job. The 
 - A tool, or the install, stopping before it finishes. zizmor counts as stopped when its output is
   no JSON list of findings, or lists none while its exit code, 11 to 14, says it found one.
 
-Only `zizmor-online` changes how it runs, and only the `⏰ Schedule` caller of a repository turns it
-on:
+Only `zizmor-online` changes how it runs, and of this repository's callers only `⏰ Schedule` turns
+it on:
 
 - **On the schedule, or a manual run of the `⏰ Schedule` caller**, zizmor also runs its online
   audits, which ask GitHub about each action a workflow uses, with the job's token. So a manual run
@@ -370,7 +370,7 @@ jobs:
     uses: tannergolden/.github/.github/workflows/baseline-checks.yml@<version>
 ```
 
-In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request. Leave it out of 📤 Push, where it would skip every run.
+In 🔀 Pull Request, add `if: github.event.pull_request.state == 'open'`, so it skips on a closed pull request. Leave it out of 📤 Push and ⏰ Schedule, where it would skip every run.
 
 <!-- end of generated block -->
 

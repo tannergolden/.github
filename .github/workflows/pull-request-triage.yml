@@ -1,7 +1,7 @@
 name: Pull Request Triage
 
-# The shared job a caller runs on every pull request: Size label sizes a topic branch's pull
-# request by the lines a person reads and the files that hold them.
+# The shared job a caller runs on every pull request and on a schedule: Size label sizes a topic
+# branch's pull request by the lines a person reads and the files that hold them.
 # docs/distribution/Pull-Request-Triage.md sets out how it works.
 
 on:
@@ -100,7 +100,9 @@ permissions: {}
 jobs:
   pr-size:
     name: Size label
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -120,6 +122,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -156,6 +159,7 @@ jobs:
           # carries changes already reviewed, when it comes from this repository.
           back_merge = re.compile(r"chore/back-merge-[0-9]+-[0-9]+-[0-9]+")
           labels = [l.strip() for l in os.environ["LABELS"].split(",")]
+          rows = []  # each pull request a scheduled run sized, for the summary
           why_left_out = {"lockfile": "lockfile", "generated": "marked `linguist-generated`", "deleted": "deleted whole"}
 
           def code(value):
@@ -184,11 +188,18 @@ jobs:
               print(f"::{token}::")
 
           def summary(icon, outcome, lead, facts=(), sections=()):
+              # Every outcome, failures included, shows what a scheduled run sized before it ended.
               lines = [f"### {icon} Size label: {outcome}", "", lead]
               if facts:
                   lines += [""] + [f"- **{name}:** {value}" for name, value in facts]
               for section in sections:
                   lines += ["", section]
+              if rows:
+                  lines += ["", f"#### Pull requests ({len(rows)})", "",
+                            "| Pull request | Counted lines | Files | Left out | Size label |", "| --- | ---: | ---: | ---: | --- |"]
+                  lines += [f"| {link(r['number'])} | {r['counted']} | {r['files']} | {r['left']} | {cell(r['change'])} |" for r in rows[:50]]
+                  if len(rows) > 50:
+                      lines += ["", f"…and {len(rows) - 50} more, listed in the log."]
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
@@ -237,7 +248,8 @@ jobs:
 
           def failed(call, error):
               """The summary of a call that failed, written before the step exits."""
-              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}")
+              done = " It sized the pull requests below before that." if rows else ""
+              summary("❌", "could not finish", f"The call {code(call)} failed: {code(error)}{done}")
 
           def pages(path):
               return [item for page in json.loads(gh("--paginate", "--slurp", path).stdout) for item in page]
@@ -245,20 +257,40 @@ jobs:
           def quote(label):
               return urllib.parse.quote(label, safe="")
 
-          def measure(number):
+          def measure(number, head=None):
               """The pull request's size: the lines counted, the files that hold them, the test lines
-              counted at half, the files left out, each with why and its lines, and the index of the
-              size label it takes, with the one its lines alone would give."""
+              counted at half, the files left out, each with why and its lines, the index of the
+              size label it takes and the one its lines alone would give, and whether neither its
+              merge nor its head could be fetched, so the checkout's attributes stood in."""
               files = pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
               paths = [f["filename"] for f in files]
-              generated = set()
+              generated, unfetched = set(), False
               if paths:
+                  source = []
+                  if head:
+                      # On a schedule the checkout is the default branch, so read the attributes
+                      # from the commit the pull request's own run checks out: its merge into the
+                      # base, or its head where GitHub keeps no merge. Either may mark files
+                      # generated that the default branch does not.
+                      # The checkout keeps no credentials, so gh lends these fetches the job's token,
+                      # which a private repository needs.
+                      helper = "credential.helper=!gh auth git-credential"
+                      for ref in (f"refs/pull/{number}/merge", head):
+                          fetch = ["git", "-c", "credential.helper=", "-c", helper,
+                                   "fetch", "--quiet", "--depth=1", "--no-tags", "origin", ref]
+                          if not subprocess.run(fetch, capture_output=True).returncode:
+                              source = ["--source=FETCH_HEAD"]
+                              break
+                      else:
+                          print(f"::notice title=Pull request size::The head of #{number} could not be fetched, so the checkout's .gitattributes says which of its files are generated.")
+                          unfetched = True
                   # git check-attr -z prints path, attribute and value, each followed by NUL.
-                  r = subprocess.run(["git", "check-attr", "-z", "--stdin", "linguist-generated"],
+                  r = subprocess.run(["git", "check-attr", "-z", *source, "--stdin", "linguist-generated"],
                                      input="\0".join(paths) + "\0", capture_output=True, text=True)
                   if r.returncode:
                       error = r.stderr.strip() or f"exit code {r.returncode}"
-                      summary("❌", "could not finish", f"{code('git check-attr')} failed: {code(error)}")
+                      done = " It sized the pull requests below before that." if rows else ""
+                      summary("❌", "could not finish", f"{code('git check-attr')} failed: {code(error)}{done}")
                       # git may name a path in what it says.
                       logged(f"git check-attr failed: {error}")
                       sys.exit(1)
@@ -283,7 +315,7 @@ jobs:
               by_lines = sum(counted >= b for b in bounds)
               index = max(by_lines, 3 if kept >= large_files else 2 if kept >= medium_files else 0)
               return SimpleNamespace(counted=counted, files=kept, halved=tests if beside else 0, left_out=left_out,
-                                     index=index, by_lines=by_lines)
+                                     index=index, by_lines=by_lines, unfetched=unfetched)
 
           def counted_words(size):
               """The lines counted and the files that hold them, with the test lines among them."""
@@ -364,6 +396,56 @@ jobs:
               done += f"; removed {', '.join(code(l) for l in removed)}" if removed else ""
               return done + (f"; {', '.join(code(l) for l in gone)} {'was' if len(gone) == 1 else 'were'} already gone" if gone else "")
 
+          def size_open():
+              """Sizes every open pull request but promotions and back-merges, a fork's included."""
+              if json.loads(gh(f"repos/{repo}").stdout).get("has_pull_requests", True) is False:
+                  print("This repository has pull requests turned off, so there are none to size.")
+                  summary("➖", "pull requests turned off", "This repository has pull requests turned off, so there are none to size.")
+                  return
+              promotions, back_merges, unfetched = [], [], []
+              for pr in pages(f"repos/{repo}/pulls?state=open&per_page=100"):
+                  ref = pr["head"]["ref"]
+                  kind = "promotion" if ref in long_lived else "back-merge" if back_merge.fullmatch(ref) else None
+                  if kind and pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo:
+                      logged(f"#{pr['number']}: a {kind} from {ref}, not sized.")
+                      (promotions if kind == "promotion" else back_merges).append(pr["number"])
+                      continue
+                  size = measure(pr["number"], pr["head"]["sha"])
+                  if size.unfetched:
+                      unfetched.append(pr["number"])
+                  removed, gone, added, missing = apply(pr["number"], {l["name"] for l in pr["labels"]}, labels[size.index])
+                  left = sum(lines for *_, lines in size.left_out)
+                  rows.append({"number": pr["number"], "counted": size.counted, "files": size.files, "left": left,
+                               "changed": added or bool(removed), "missing": missing,
+                               "change": change(labels[size.index], removed, gone, added, missing)})
+                  logged(f"#{pr['number']}: {counted_words(size)}, {left} left out, {labels[size.index]}"
+                         f"{' (missing here)' if missing else ' (added)' if added else ''}; removed {', '.join(removed) or 'none'}"
+                         f"{'; already gone: ' + ', '.join(gone) if gone else ''}.")
+              skipped = "".join(f"; {kinds}, not sized: " + ", ".join(link(n) for n in found[:50])
+                                + (f" and {len(found) - 50} more" if len(found) > 50 else "")
+                                for kinds, found in (("promotions", promotions), ("back-merges", back_merges)) if found)
+              changed = sum(1 for r in rows if r["changed"])
+              missing = any(r["missing"] for r in rows)
+              facts = [("Open pull requests", f"{len(rows)} sized, {changed} relabeled{skipped}"), ("Thresholds", thresholds)]
+              if unfetched:
+                  # Each one has a notice in the log, so the list here can stop at 50.
+                  shown = ", ".join(link(n) for n in unfetched[:50]) + (f" and {len(unfetched) - 50} more" if len(unfetched) > 50 else "")
+                  its, plural = ("its", "") if len(unfetched) == 1 else ("their", "s")
+                  facts.append(("Not fetched", f"{shown}: neither {its} merge{plural} nor {its} head{plural} could be fetched, so the "
+                                               f"checkout's {code('.gitattributes')} said which of {its} files are generated"))
+              if not rows:
+                  every = " or ".join(name for name, found in (("a promotion", promotions), ("a back-merge", back_merges)) if found)
+                  summary("➖", "no open pull request to size", "No open pull request needs a size label." if not every
+                          else f"Every open pull request is {every}, which carries changes already reviewed, so none is sized.", facts)
+              else:
+                  summary("⚠️" if missing else "✅", f"sized {len(rows)} open {'pull request' if len(rows) == 1 else 'pull requests'}, "
+                          f"{changed} relabeled{', a label missing' if missing else ''}",
+                          f"Sized every open pull request but promotions and back-merges by the lines a person reads: {counting}.", facts)
+
+          if os.environ["EVENT"] != "pull_request":
+              size_open()
+              sys.exit(0)
+
           number, head = int(os.environ["NUMBER"]), os.environ["HEAD_REF"]
           kind = "promotion" if head in long_lived else "back-merge" if back_merge.fullmatch(head) else None
           if kind and os.environ["HEAD_REPOSITORY"] == repo:
@@ -389,10 +471,10 @@ jobs:
               facts.insert(1, ("Promotion", f"no: its branch {code(os.environ['HEAD_REF'])} has a long-lived branch's name, "
                                             f"but it is in {where}, not this repository"))
           if os.environ["READ_ONLY"] == "true":
-              print(f"::notice title=Pull request size::This run's token is read-only, so no label is set; it calls for {label}.")
+              print(f"::notice title=Pull request size::This run's token is read-only, so the scheduled run sets the label; it is {label}.")
               facts.append(("Label", f"{code(label)}, not set: this run treats its token as read-only, since the pull request "
-                                     "comes from a fork."))
-              icon, outcome = "⚠️", f"{code(label)} not set"
+                                     "comes from a fork. The scheduled run sets it."))
+              icon, outcome = "⚠️", f"{code(label)} left to the scheduled run"
           else:
               current = {l["name"] for l in json.loads(gh(f"repos/{repo}/pulls/{number}").stdout)["labels"]}
               removed, gone, added, missing = apply(number, current, label)

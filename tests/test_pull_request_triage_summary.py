@@ -21,6 +21,7 @@ IN_CELL = SHOWN.replace("|", "\\|")
 
 SIZE_ENV = {
     "REPOSITORY": "owner/repo",
+    "EVENT": "pull_request",
     "NUMBER": "12",
     "HEAD_REF": "feat/x",
     "HEAD_REPOSITORY": "owner/repo",
@@ -80,16 +81,36 @@ def stopped(log):
     return lines
 
 
+def pull(number, title="fix: 🐛 a", head="feat/x", labels=(), **fields):
+    """One pull request, as GitHub lists it."""
+    return {
+        "number": number,
+        "title": title,
+        "body": "",
+        "labels": [{"name": label} for label in labels],
+        "user": {"login": "ada"},
+        "head": {"ref": head, "repo": {"full_name": "owner/repo"}},
+        **fields,
+    }
+
+
 @needs_yq
 class SizeLabel(unittest.TestCase):
     def setUp(self):
         self.script, _ = step(WORKFLOW, "pr-size", "Count and label")
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        # The step asks git which files .gitattributes marks generated, as in the job's checkout.
-        self.checkout = Path(folder.name)
-        git(self.checkout, "init", "-q", "--object-format=sha256", "-b", "main")
-        Path(self.checkout, ".gitattributes").write_text("dist/** linguist-generated\n")
+        # The step asks git which files .gitattributes marks generated, as in the job's checkout:
+        # the default branch, one commit deep, whose head a scheduled run can fetch.
+        origin = self.origin = Path(folder.name, "origin")
+        origin.mkdir()
+        git(origin, "init", "-q", "--object-format=sha256", "-b", "main")
+        Path(origin, ".gitattributes").write_text("dist/** linguist-generated\n")
+        git(origin, "add", ".")
+        git(origin, "commit", "-q", "-m", "start")
+        self.head = git(origin, "rev-parse", "HEAD").strip()
+        git(folder.name, "clone", "-q", "--depth=1", f"file://{origin}", "checkout")
+        self.checkout = Path(folder.name, "checkout")
 
     def size(self, files=(), labels=(), routes=None, **env):
         """Runs the step for pull request 12, changing these files and carrying these labels,
@@ -107,6 +128,30 @@ class SizeLabel(unittest.TestCase):
             route(r"/issues/12/labels/", method="DELETE"),
             route(r"/issues/12/labels$", method="POST"),
         ]
+
+    def schedule(self, pulls, *routes, **env):
+        """Runs the step on the schedule with these open pull requests, each changing 3 lines,
+        and each head on origin unless the pull request names another."""
+        for each in pulls:
+            each["head"].setdefault("sha", self.head)
+        routes = [
+            *routes,
+            route(r"repos/owner/repo$", {"has_pull_requests": True}),
+            route(r"/pulls\?state=open", [list(pulls)]),
+            route(r"/pulls/\d+/files", [[changed("a.py", 3)]]),
+            route(r"repos/owner/repo/labels/"),
+            route(r"/issues/\d+/labels/", method="DELETE"),
+            route(r"/issues/\d+/labels$", method="POST"),
+        ]
+        env = {
+            **SIZE_ENV,
+            "EVENT": "schedule",
+            "NUMBER": "",
+            "HEAD_REF": "",
+            "READ_ONLY": "true",
+            **env,
+        }
+        return run(self.script, env, routes, cwd=self.checkout)
 
     def test_a_pull_request_is_labeled_by_the_lines_a_person_reads(self):
         files = [
@@ -190,7 +235,11 @@ class SizeLabel(unittest.TestCase):
         fork = {"HEAD_REF": "Development", "HEAD_REPOSITORY": "someone/fork", "READ_ONLY": "true"}
         result = self.size([changed("a.py", 120)], **fork)
         self.assertEqual(result.code, 0, result.log)
-        self.assertTrue(result.summary.startswith("### ⚠️ Size label: `size: medium` not set\n"))
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Size label: `size: medium` left to the scheduled run\n"
+            )
+        )
         self.assertIn(
             f"- **Pull request:** [#12]({PULL}/12)\n- **Promotion:** no: its branch `Development` "
             "has a long-lived branch's name, but it is in `someone/fork`, not this repository\n",
@@ -202,10 +251,14 @@ class SizeLabel(unittest.TestCase):
     def test_a_read_only_run_says_what_it_would_set(self):
         result = self.size([changed("a.py", 120)], HEAD_REPOSITORY="someone/fork", READ_ONLY="true")
         self.assertEqual(result.code, 0, result.log)
-        self.assertTrue(result.summary.startswith("### ⚠️ Size label: `size: medium` not set\n"))
+        self.assertTrue(
+            result.summary.startswith(
+                "### ⚠️ Size label: `size: medium` left to the scheduled run\n"
+            )
+        )
         self.assertIn(
             "- **Label:** `size: medium`, not set: this run treats its token as read-only, since "
-            "the pull request comes from a fork.",
+            "the pull request comes from a fork. The scheduled run sets it.",
             result.summary,
         )
         self.assertIn("- **Counted:** 120 lines in 1 file", result.summary)
@@ -452,6 +505,119 @@ class SizeLabel(unittest.TestCase):
             "`gh: Server Error (HTTP 502)`\n",
         )
 
+    def test_a_schedule_sizes_each_open_pull_request_in_a_row(self):
+        pulls = [pull(n) for n in range(1, 56)] + [pull(99, head="Development")]
+        pulls[0]["labels"] = [{"name": "size: extra small"}]
+        result = self.schedule(pulls)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Size label: sized 55 open pull requests, 54 relabeled\n"
+            )
+        )
+        self.assertIn(
+            "- **Open pull requests:** 55 sized, 54 relabeled; promotions, not sized: "
+            f"[#99]({PULL}/99)",
+            result.summary,
+        )
+        self.assertIn(THRESHOLDS + "\n", result.summary)
+        self.assertIn(
+            "#### Pull requests (55)\n\n"
+            "| Pull request | Counted lines | Files | Left out | Size label |",
+            result.summary,
+        )
+        self.assertIn(
+            f"| [#1]({PULL}/1) | 3 | 1 | 0 | `size: extra small`, already set |", result.summary
+        )
+        self.assertIn(f"| [#2]({PULL}/2) | 3 | 1 | 0 | added `size: extra small` |", result.summary)
+        # Fifty rows and the promotion's link; the log lists the rest.
+        self.assertEqual(result.summary.count(f"]({PULL}/"), 51)
+        self.assertIn("…and 5 more, listed in the log.", result.summary)
+        self.assertIn("#55: 3 lines in 1 file, 0 left out, size: extra small (added)", result.log)
+        self.assertIn("#99: a promotion from Development, not sized.", result.log)
+        self.assertNotIn("Not fetched", result.summary)
+
+    def test_a_pull_request_whose_merge_and_head_cannot_be_fetched_is_named(self):
+        # Origin keeps no merge here, and pull request 2's head is not on it either, so the
+        # checkout's .gitattributes stands in.
+        unfetched = pull(2)
+        unfetched["head"]["sha"] = "f" * 64
+        result = self.schedule([pull(1), unfetched, pull(3)])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn(
+            "::notice title=Pull request size::The head of #2 could not be fetched", result.log
+        )
+        self.assertTrue(
+            result.summary.startswith(
+                "### ✅ Size label: sized 3 open pull requests, 3 relabeled\n"
+            )
+        )
+        self.assertIn(
+            f"- **Not fetched:** [#2]({PULL}/2): neither its merge nor its head could be fetched, "
+            "so the checkout's `.gitattributes` said which of its files are generated\n",
+            result.summary,
+        )
+
+    def test_a_merge_that_can_be_fetched_marks_the_generated_files(self):
+        # Origin keeps pull request 5's merge, which marks gen/ generated, though not its head:
+        # the row leaves gen/ out, and the merge stood in for the head, so neither is named.
+        git(self.origin, "switch", "-q", "--detach")
+        Path(self.origin, "gen").mkdir()
+        Path(self.origin, "gen", ".gitattributes").write_text("* linguist-generated\n")
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-q", "-m", "merge")
+        git(self.origin, "update-ref", "refs/pull/5/merge", "HEAD")
+        merged = pull(5)
+        merged["head"]["sha"] = "f" * 64
+        files = route(r"/pulls/5/files", [[changed("gen/data.txt", 500), changed("a.py", 3)]])
+        result = self.schedule([merged], files)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertNotIn("could not be fetched", result.log)
+        self.assertIn(
+            f"| [#5]({PULL}/5) | 3 | 1 | 500 | added `size: extra small` |", result.summary
+        )
+        self.assertNotIn("Not fetched", result.summary)
+
+    def test_a_failure_midway_keeps_the_rows_done(self):
+        failing = route(r"/pulls/2/files", status=1, stderr="gh: Server Error (HTTP 502)")
+        result = self.schedule([pull(1), pull(2)], failing)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ❌ Size label: could not finish\n\nThe call "
+                "`GET repos/owner/repo/pulls/2/files?per_page=100` failed: "
+                "`gh: Server Error (HTTP 502)` It sized the pull requests below before that.\n"
+            )
+        )
+        self.assertIn(f"| [#1]({PULL}/1) | 3 | 1 | 0 | added `size: extra small` |", result.summary)
+
+    def test_a_schedule_with_nothing_open_says_so(self):
+        result = self.schedule([pull(99, head="Development")])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Size label: no open pull request to size\n\nEvery open pull request is a "
+                "promotion, which carries changes already reviewed, so none is sized.\n"
+            )
+        )
+        result = self.schedule([])
+        self.assertTrue(
+            result.summary.startswith(
+                "### ➖ Size label: no open pull request to size\n\n"
+                "No open pull request needs a size label.\n"
+            )
+        )
+
+    def test_a_repository_without_pull_requests_has_none_to_size(self):
+        routes = [route(r"repos/owner/repo$", {"has_pull_requests": False})]
+        result = run(self.script, {**SIZE_ENV, "EVENT": "schedule"}, routes, cwd=self.checkout)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(
+            result.summary,
+            "### ➖ Size label: pull requests turned off\n\n"
+            "This repository has pull requests turned off, so there are none to size.\n",
+        )
+
     def test_hostile_paths_labels_and_branches_come_out_as_code(self):
         labels = f"xs, s, {HOSTILE}, l, xl"
         files = [changed("a.py", 120), changed(HOSTILE, deletions=4, status="removed")]
@@ -489,6 +655,20 @@ class SizeLabel(unittest.TestCase):
             "- a\\x0a::warning title=Injected::x/package-lock.json (lockfile, 1 lines)", listed
         )
         self.assertIn("- b ##[warning]Forged/package-lock.json (lockfile, 1 lines)", listed)
+
+    def test_labels_and_branches_print_to_the_log_with_commands_stopped(self):
+        labels = "xs\n::warning title=Injected::y, s, m, l, xl"
+        branch = "Development ##[warning]Forged"
+        result = self.schedule([pull(1), pull(2, head=branch)], LABELS=labels, LONG_LIVED=branch)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertEqual(commands(result.log), [])
+        listed = stopped(result.log)
+        self.assertIn(
+            "#1: 3 lines in 1 file, 0 left out, xs\\x0a::warning title=Injected::y (added); "
+            "removed none.",
+            listed,
+        )
+        self.assertIn("#2: a promotion from Development ##[warning]Forged, not sized.", listed)
 
 
 @needs_yq
