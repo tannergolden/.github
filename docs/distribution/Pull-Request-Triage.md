@@ -363,7 +363,9 @@ which way to merge, any label to check, and each change with what it counts as. 
 request has to wait, as for a hotfix not merged back, it says what to do.
 
 The count can change after the last push, so other runs bring every open note up to date: one when a
-`semver:` label changes on a merged pull request, and the scheduled one. Where a pull request's base
+`semver:` label changes on a merged pull request, and the scheduled one. Where a candidate, a hotfix
+or a skip changes the answer, [Release Suggestion](Release-Suggestion.md#checks-on-an-open-promotion)
+starts the check again. Where a pull request's base
 moves to another branch, its note says it leads to no release.
 
 ### Tags Of Another Style

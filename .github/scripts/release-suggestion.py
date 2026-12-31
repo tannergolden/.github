@@ -8,7 +8,10 @@ what a first release holds.
 
 An administrator who closes the issue puts its step off, and it is not offered again as it was. On a
 candidate, that skips its full release: the check on its promotion fails until the issue is open
-again or a later candidate takes its place. Anyone else's close is undone."""
+again or a later candidate takes its place. Anyone else's close is undone.
+
+A candidate, a hotfix or a skip can change what the check on an open promotion would say, and GitHub
+runs it again only on a push. So this job starts it again wherever its answer has changed."""
 
 import importlib.util
 import json
@@ -598,6 +601,48 @@ def keep(repo, writer, step, issue):
     return number, "opened"
 
 
+def check_again(repo, branches):
+    """Starts Next version again on each open promotion and hotfix whose check says something else
+    than it would now. Returns the numbers of those it started."""
+    started = []
+    for base in branches[:2]:
+        query = urllib.parse.urlencode({"state": "open", "base": base, "per_page": 100})
+        for each in json.loads(gh(f"repos/{repo}/pulls?{query}")):
+            number, head = each["number"], each["head"]
+            if (head["repo"] or {}).get("full_name") != repo:
+                continue
+            try:
+                git("cat-file", "-e", f"{head['sha']}^{{commit}}")
+            except subprocess.CalledProcessError:
+                continue  # pushed since the checkout, so a run of its own is on its way
+            label = version.label_of(name["name"] for name in each["labels"])
+            pull = version.Pull(number, base, head["ref"], head["sha"], label)
+            wanted = "failure" if version.counted(repo, pull, branches).refused else "success"
+            runs = json.loads(gh(f"repos/{repo}/commits/{head['sha']}/check-runs?per_page=100"))
+            for check in runs["check_runs"]:
+                ours = check["app"]["slug"] == "github-actions"
+                ours = ours and check["name"].split(" / ")[-1] == "Next version"
+                # One still running reads what holds now by itself.
+                if not ours or check["conclusion"] not in ("success", "failure"):
+                    continue
+                if check["conclusion"] == wanted:
+                    continue
+                again = [
+                    "gh",
+                    "api",
+                    "-X",
+                    "POST",
+                    f"repos/{repo}/actions/jobs/{check['id']}/rerun",
+                ]
+                r = subprocess.run(again, capture_output=True, text=True)
+                if r.returncode:
+                    said = semver.escaped(f"Next version on #{number}: {r.stderr.strip()}")
+                    print(f"::warning title={semver.JOB}::Could not start {said}")
+                else:
+                    started.append(f"#{number}")
+    return started
+
+
 def begun(repo, branches, development, standing):
     """Whether the owner has ever opened a promotion into the pre-release branch, which says that
     the repository holds what its first release should."""
@@ -638,6 +683,9 @@ def main():
     facts = [("Last release", last if standing.last else "none yet")]
     tracked = about.get("has_issues", True) is not False
     opened, closed = settled(repo, writer, standing, facts) if tracked else ([], [])
+    started = check_again(repo, branches)
+    if started:
+        facts.append(("Checked again", f"{', '.join(started)}, since the answer has changed"))
     if standing.running:
         on_its_way = "A release is on its way, so the next step is named once its run ends."
         semver.summary("⏸️", "a release is on its way", on_its_way, facts)

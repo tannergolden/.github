@@ -39,6 +39,8 @@ jobs:
     name: release-suggestion
     if: github.ref_name == 'Development'
     permissions:
+      actions: write # start the check on an open promotion again once its answer changes
+      checks: read # read what that check says
       contents: write # read the branches and the tags, and note a skipped candidate in its release
       issues: write # open, update and close the release's issue
       pull-requests: read # read the merged pull requests, their labels and who set them
