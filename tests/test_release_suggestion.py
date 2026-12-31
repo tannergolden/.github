@@ -1,5 +1,5 @@
 """release-suggestion.py: the issue that names the next step of a release, from the first promotion
-to the published release."""
+to the published release, a hotfix and a failed run included."""
 
 import importlib.util
 import re
@@ -289,21 +289,6 @@ class Job(Repository, unittest.TestCase):
         self.waiting(5)
         self.names("✨ Release `v0.1.6`: 5 changes wait in `Development`")
 
-    def test_a_promotion_without_a_candidate_is_offered_again_at_once(self):
-        self.begin()
-        self.topic("patch")
-        self.merge("Development", "Preview")
-        self.assertIn("a release is on its way", self.names(None, "push", "Preview").summary)
-        # A fix that ships nothing, such as one to the build, is enough.
-        self.topic("none", "ci: 👷 a", {".github/a.yml": "a"})
-        self.names(None, "push", now=self.now(HOUR))
-        self.names(
-            "✨ Release `v0.1.1`: 1 change waits in `Development`", "push", now=self.now(3 * HOUR)
-        )
-        self.assertIn(
-            "The last promotion into `Preview` published no candidate.", self.issue["body"]
-        )
-
     def test_a_hotfix_goes_back_first(self):
         self.begin()
         self.topic("minor", "feat(x): ✨ b")
@@ -311,16 +296,73 @@ class Job(Repository, unittest.TestCase):
         self.tag("v0.2.0-rc.1")
         self.names("✨ Release `v0.2.0`: `v0.2.0-rc.1` waits in `Preview`", "push", "Preview")
         self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
-        self.assertIn("a release is on its way", self.suggest("push").summary)
         self.tag("v0.1.1")
-        result = self.suggest("push", "Release")
-        self.assertIn("`Release` holds a hotfix that `Development` lacks", result.summary)
-        self.merge("Release", "Development")
+        self.names("✨ Bring `v0.1.1` back into `Development`", "push", "Release")
+        self.assertIn("`v0.1.1` went out as a hotfix, and has to go back first.", self.said[-1])
+        self.assertIn(
+            "   git switch --no-track -c chore/back-merge-0-1-1 origin/Development\n",
+            self.issue["body"],
+        )
+        title, _ = self.filled("Development", "chore%2Fback-merge-0-1-1")
+        self.assertEqual(title, "chore(back-merge): 🪢 merge the v0.1.1 hotfix back")
+
+        # The commands it gives do what they say.
+        clone = self.origin.parent / "person"
+        git(self.origin.parent, "clone", "-q", self.origin, "person")
+        commands = re.search(r"```bash\n(.*?)```", self.issue["body"], re.S)[1]
+        person = (
+            "GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com "
+            "GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com"
+        )
+        done = run(f"set -e; export {person}\n{commands}", {}, cwd=clone)
+        self.assertEqual(done.code, 0, done.log)
+        self.assertRegex(
+            self.git("log", "-1", "--format=%B", "chore/back-merge-0-1-1"),
+            r"^chore\(back-merge\): 🪢 merge the v0\.1\.1 hotfix back\n\n.*\n\nSigned-off-by: a <",
+        )
+
+        self.merge("chore/back-merge-0-1-1", "Development")
         self.names("✨ Release `v0.2.0`: the hotfix in `v0.1.1` waits in `Development`", "push")
         self.assertIn("`v0.2.0-rc.1` lacks the hotfix in `v0.1.1`", self.issue["body"])
         self.assertIn(
             "publishes the candidate `v0.2.0-rc.2`", self.filled("Preview", "Development")[1]
         )
+        self.merge("Development", "Preview")
+        self.tag("v0.2.0-rc.2")
+        self.names("✨ Release `v0.2.0`: `v0.2.0-rc.2` waits in `Preview`", "push", "Preview")
+        self.assertEqual(len(self.issues), 1)
+
+    def test_a_hotfix_with_nothing_else_waiting_closes_its_issue(self):
+        self.begin()
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.tag("v0.1.1")
+        self.names("✨ Bring `v0.1.1` back into `Development`", "push", "Release")
+        self.merge("Release", "Development")
+        self.names(None, "push")
+        self.assertEqual(self.said[-1], "`Development` holds `v0.1.1` again.")
+
+    def test_a_run_that_published_nothing(self):
+        self.begin()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.names(None, now=self.now(HOUR))
+        self.names("✨ Publish `v0.1.1-rc.1`, which no run has yet", "push", "Preview")
+        self.assertIn("/actions?query=branch%3APreview)", self.issue["body"])
+        # A fix that ships nothing, such as one to the build, is enough to offer it again.
+        self.topic("none", "ci: 👷 a", {".github/a.yml": "a"})
+        self.names(
+            "✨ Release `v0.1.1`: 1 change waits in `Development`", "push", now=self.now(3 * HOUR)
+        )
+        self.assertIn(
+            "The last promotion into `Preview` published no candidate.", self.issue["body"]
+        )
+        self.merge("Development", "Preview")
+        self.tag("v0.1.1-rc.1")
+        self.merge("Preview", "Release")
+        self.names("✨ Publish `v0.1.1`, which no run has yet", "push", "Release")
+        self.assertIn("correct it with a hotfix into `Release`", self.issue["body"])
+        self.tag("v0.1.1")
+        self.names(None, "push", "Release")
 
     def test_with_issues_off_the_step_is_in_the_summary(self):
         self.about["has_issues"] = False

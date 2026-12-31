@@ -40,18 +40,19 @@ ends, and [⏰ Schedule](../../.github/workflows/.github-schedule.yml) runs it d
 
 ## 🪜 The Steps
 
-| The issue says                     | When                                                                             | The step                                      |
-| :--------------------------------- | :------------------------------------------------------------------------------- | :-------------------------------------------- |
-| **Release …: changes wait**        | `development-branch` holds enough that ships, as [When It Offers][when] sets out | Promote it into `prerelease-branch`           |
-| **Release …: the candidate waits** | The latest commit of `prerelease-branch` is a published candidate                | Try it, then promote it into `release-branch` |
+| The issue says                      | When                                                                               | The step                                       |
+| :---------------------------------- | :--------------------------------------------------------------------------------- | :--------------------------------------------- |
+| **Release …: changes wait**         | `development-branch` holds enough that ships, as [When It Offers][when] sets out   | Promote it into `prerelease-branch`            |
+| **Release …: the candidate waits**  | The latest commit of `prerelease-branch` is a published candidate                  | Try it, then promote it into `release-branch`  |
+| **Bring … back**                    | `release-branch` holds a hotfix that `development-branch` lacks                    | Merge it back, by the commands the issue gives |
+| **Publish …, which no run has yet** | A promotion or a hotfix is merged, and its release run ended without publishing it | Read the run, then run it again or correct it  |
 
-- **A hotfix comes first.** No promotion passes until `development-branch` holds the fix, so the issue
-  stays as it is until then. A candidate that lacks the fix can no longer be released, and the issue
-  then offers the promotion that takes its place.
+- **A hotfix comes first.** No promotion passes until `development-branch` holds the fix. A candidate
+  that lacks it can no longer be released, so the issue then offers the promotion that takes its place.
 - **While a candidate waits,** the issue also links a promotion of what has merged since. Its
   candidate takes the place of the one that waits.
-- **While something merged is not out yet,** the issue stays as it is. A promotion that published no
-  candidate two hours after its merge counts as failed.
+- **While a release run is under way,** the issue stays as it is. A run counts as failed once it has
+  ended, or two hours after the merge.
 - **A comment tells you** each time the issue moves on to another step.
 
 ---
@@ -84,6 +85,7 @@ Close the issue to set its step aside. The same step is not offered again:
 - **A promotion into `prerelease-branch`** comes back once five more changes that ship have merged, or
   a security fix has.
 - **A candidate** is not offered again. The changes it holds go into the next one.
+- **A hotfix or a run that failed** is not brought up again, though a promotion still waits for it.
 
 The job reads what to do from its own mark in the issue, so the title and the text are its own to
 write. The labels, the type and the assignee are yours: it sets them once, and never changes them.
@@ -164,7 +166,7 @@ jobs:
 | :----------------------------------------------------------------- | :--------------------------------------------------------------------------- | :------------------------------------------------------------------------- |
 | `➖ Release suggestion: nothing to offer`                          | Too little waits, it is not Monday, or a person closed the issue of the step | Nothing. To offer what waits on another day, start ⏰ Schedule by hand     |
 | `➖ Release suggestion: not started`                               | No promotion into `prerelease-branch` was ever opened                        | Open the first one once the repository holds what its first release should |
-| `⏸️ Release suggestion: a release is on its way`                   | A promotion or a hotfix merged, and is not out yet                           | Wait, or read the release run where it failed                              |
+| `⏸️ Release suggestion: a release is on its way`                   | A promotion or a hotfix merged less than two hours ago, and is not out yet   | Wait. The release run updates the issue as it ends                         |
 | `⏸️ Release suggestion: cannot tell`                               | No version can be counted, for the reason the summary gives                  | Follow the reason                                                          |
 | `.github/versioning.yml cannot be read, so no version was counted` | The settings file is not valid, or holds a key it does not have              | Correct the file, as [Semver Labels](Pull-Request-Triage.md) sets out      |
 | `The call POST repos/<repository>/issues failed: <error>`          | GitHub refused the issue, or its API failed                                  | Follow the error. A later run brings the issue up to date                  |
