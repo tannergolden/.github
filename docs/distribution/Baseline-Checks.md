@@ -149,10 +149,10 @@ configuration files.
 - **actionlint** runs first, for syntax and expression errors, on every `.yml` and `.yaml` file
   under `.github/workflows/`, hidden and nested ones too. It lets through what its pinned release
   predates: the `vulnerability-alerts` permission scope, `job.workflow_repository`,
-  `job.workflow_sha`, the `cache-mode` key and the `$/` call described below. Candidate and release
-  builds set `cache-mode` to `none`, as [Runners, Caches & Provenance][runners] asks. The step fails
-  a `cache-mode` other than `none`, `read`, `write` or `write-only`, since zizmor skips a workflow
-  that holds one. Where actionlint refuses other syntax that GitHub documents, let that through with
+  `job.workflow_sha`, the `cache-mode` key, the `queue` key of a `concurrency` group and the `$/`
+  call described below. Candidate and release builds set `cache-mode` to `none`, as [Runners, Caches
+  & Provenance][runners] asks. The step fails a `cache-mode` other than `none`, `read`, `write` or
+  `write-only`, since zizmor skips a workflow that holds one. Where actionlint refuses other syntax that GitHub documents, let that through with
   an `ignore` pattern under `paths` in the repository's own `.github/actionlint.yaml`. It also
   checks each `run:` script with shellcheck, and reports each of its findings under the rule
   `shellcheck`, with shellcheck's code, such as `SC2086`, in the message. That shellcheck is the one
