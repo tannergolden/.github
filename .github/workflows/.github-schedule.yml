@@ -34,5 +34,6 @@ jobs:
     name: pull-request-triage
     permissions:
       contents: read # read .gitattributes
+      issues: read # Type label asks for it, though it skips here
       pull-requests: write # set the size label
     uses: ./.github/workflows/pull-request-triage.yml

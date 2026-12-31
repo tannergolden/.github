@@ -436,7 +436,13 @@ class SizeLabel(unittest.TestCase):
                     self.assertEqual(env[key], f"${{{{ inputs.{name} }}}}")
                     if name != "lockfiles":
                         self.assertEqual(json.dumps(inputs[name]["default"]).strip('"'), value)
-        self.assertEqual(len([v for v in env.values() if "inputs." in v]), len(inputs))
+
+    def test_every_input_is_read_by_a_job(self):
+        workflow = read(WORKFLOWS / WORKFLOW)
+        self.assertEqual(
+            set(re.findall(r"\$\{\{ inputs\.([a-z-]+) \}\}", json.dumps(workflow["jobs"]))),
+            set(workflow["on"]["workflow_call"]["inputs"]),
+        )
 
     def test_a_wrong_number_of_labels_stops_it(self):
         result = self.size(LABELS="small, large")
