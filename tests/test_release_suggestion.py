@@ -40,6 +40,7 @@ class Job(Repository, unittest.TestCase):
         super().setUp()
         self.issues, self.said, self.runs, self.notes = [], [], 0, {}
         self.admins = {"ada"}
+        self.checks, self.again = {}, []
         self.about = {"owner": {"login": "ada", "type": "User"}, "has_issues": True}
 
     def now(self, later=0):
@@ -83,6 +84,18 @@ class Job(Repository, unittest.TestCase):
                     )
                     for base in ("Preview", "Release")
                 ),
+                *(
+                    route(
+                        rf"/pulls\?state=open&base={base}&",
+                        [pull for pull in self.opened if pull["base"]["ref"] == base],
+                    )
+                    for base in ("Preview", "Release")
+                ),
+                *(
+                    route(rf"/commits/{commit}/check-runs", {"check_runs": checks})
+                    for commit, checks in self.checks.items()
+                ),
+                route(r"/actions/jobs/\d+/rerun$", {}, method="POST"),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 route(r"/pulls\?state=all&base=Preview&head=owner%3ADevelopment&", into),
                 route(r"/issues/\d+/events", [[]]),
@@ -130,6 +143,9 @@ class Job(Repository, unittest.TestCase):
                 name = sorted(self.published)[int(path.rpartition("/")[2]) - 1]
                 self.notes[name] = dict(fields)["body"]
                 continue
+            if path.endswith("/rerun"):
+                self.again.append(path)
+                continue
             if path.endswith("/labels") or "graphql" in call:
                 continue
             if path.endswith("/issues"):
@@ -158,6 +174,23 @@ class Job(Repository, unittest.TestCase):
         found = [issue.get("closer") for issue in self.issues if issue.get("closed_by")]
         nodes = [{"closer": found[-1] if found else None}]
         return {"data": {"repository": {"issue": {"timelineItems": {"nodes": nodes}}}}}
+
+    def promotion(self, says):
+        """An open promotion of Preview into Release, whose Next version ended as SAYS."""
+        commit = self.git("rev-parse", "Preview").strip()
+        head = {"ref": "Preview", "sha": commit, "repo": {"full_name": "owner/repo"}}
+        self.opened = [{"number": 9, "base": {"ref": "Release"}, "head": head, "labels": []}]
+        names = (("Next version", says), ("Semver label", "failure"), ("Next version", None))
+        self.checks[commit] = [
+            {
+                "id": 70 + n,
+                "name": f"pull-request-triage / {name}",
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+            }
+            for n, (name, conclusion) in enumerate(names)
+        ]
+        self.again = []
 
     def skipped(self):
         """A candidate whose issue an administrator closed."""
@@ -342,10 +375,54 @@ class Job(Repository, unittest.TestCase):
         self.names("✨ Release `v0.1.6`: 5 changes wait in `Development`")
         self.assertEqual(self.issue["number"], 41)
 
+    def test_the_check_on_an_open_promotion_runs_again_once_its_answer_changes(self):
+        self.begin()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.promotion("failure")
+        self.suggest("push", "Preview", now=self.now(60))
+        self.assertEqual(self.again, [])
+        rerun = ["repos/owner/repo/actions/jobs/70/rerun"]
+        # Its candidate is out, so it may merge now.
+        self.tag("v0.1.1-rc.1")
+        result = self.suggest("push", "Preview")
+        self.assertEqual(self.again, rerun)
+        self.assertIn("- **Checked again:** #9, since the answer has changed\n", result.summary)
+        self.promotion("success")
+        self.suggest()
+        self.assertEqual(self.again, [])
+        # A hotfix holds it back again.
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.tag("v0.1.2")
+        self.suggest("push", "Release")
+        self.assertEqual(self.again, rerun)
+
+    def test_a_check_github_will_not_start_again_is_no_failure(self):
+        self.begin()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.1.1-rc.1")
+        self.promotion("failure")
+        no = route(r"/rerun$", method="POST", status=1, stderr="gh: already running (HTTP 403)")
+        result = self.suggest("push", "Preview", routes=[no])
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("Could not start Next version on #9: gh: already running", result.log)
+        # A head pushed since the checkout, or one in a fork, is left to its own run.
+        for head in ({"sha": "0" * 40}, {"repo": {"full_name": "eve/repo"}}, {"repo": None}):
+            self.promotion("failure")
+            self.opened[0]["head"].update(head)
+            self.suggest()
+            self.assertEqual(self.again, [])
+
     def test_reopening_the_issue_undoes_the_skip(self):
         self.skipped()
+        self.promotion("success")
+        self.suggest("issues")
+        self.assertEqual(len(self.again), 1)
+        self.promotion("failure")
         self.issues[0].update(state="open", closed_at=None)
         self.names("✨ Release `v0.1.1`: `v0.1.1-rc.1` waits in `Preview`", "issues")
+        self.assertEqual(len(self.again), 1)
         self.assertNotIn(" closed -->", self.issue["body"])
         self.assertEqual(self.notes["v0.1.1-rc.1"], "What changed")
 
