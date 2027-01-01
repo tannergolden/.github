@@ -143,9 +143,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/issues/99/labels", [{"name": f"semver: {label}"}] if label else []),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 route(r"/pulls\?state=closed&base=Release&", listed),
-                *(route(rf"/issues/{n}/events", [[e]]) for n, e in self.events.items()),
-                route(r"/issues/\d+/events", [[]]),
-                route(r"/collaborators/owner/permission$", {"permission": "admin"}),
+                *self.label_events(),
                 *(route(rf"/releases/tags/{re.escape(name)}$", {}) for name in self.published),
                 route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
                 route(r"/commits/\w+/pulls", []),
@@ -262,11 +260,7 @@ class Job(Repository, unittest.TestCase):
         self.topic("patch", "feat(x): ✨ a")
         self.topic(None)
         chosen = self.topic("patch", "feat(x): ✨ b")
-        self.events[chosen] = {
-            "event": "labeled",
-            "actor": {"login": "owner"},
-            "label": {"name": "semver: patch"},
-        }
+        self.events[chosen] = [("owner", "patch")]
         self.git("switch", "-q", "Development")
         self.commit("fix(x): 🐛 pushed", {"src/c.js": "c"})
         result = self.leads_to("v0.0.4-rc.1")
@@ -279,6 +273,41 @@ class Job(Repository, unittest.TestCase):
             self.assertIn(row, result.summary)
         self.assertIn("- **To check:** 1, as the table says\n", result.summary)
         self.assertIn("::warning title=Next version::1 of the changes may have", result.log)
+
+    def test_an_administrator_s_choice_outlasts_a_later_change(self):
+        self.topic("minor", "feat(x): ✨ released")
+        self.merge("Development", "Preview")
+        self.merge("Preview", "Release")
+        self.tag("v0.1.0")
+        # The title, the label now, who set which label in turn, and how the change counts.
+        admin = "by its label, set by an administrator |"
+        unasked = "by its files; `its major label does not count, since no administrator set it` |"
+        rows = []
+        for title, now, events, expected in (
+            ("fix(x): 🐛 a", "major", [("writer", "major")], f"`patch`, {unasked}"),
+            ("feat(x)!: ✨ b", "major", [("writer", "major")], f"`minor`, {unasked}"),
+            (
+                "feat(x): ✨ c",
+                "none",
+                [("owner", "patch"), ("writer", "none")],
+                f"`patch`, {admin}",
+            ),
+            ("feat(x): ✨ d", None, [("owner", "patch")], f"`patch`, {admin}"),
+            ("fix(x): 🐛 e", None, [], "`patch`, by its files, since it has no label |"),
+        ):
+            self.events[self.topic(now, title)] = events
+            rows.append(f"`{title}` | {expected}")
+        result = self.leads_to("v0.2.3-rc.1")
+        for row in rows:
+            self.assertIn(row, result.summary)
+        self.assertIn("- **To check:** 2, as the table says\n", result.summary)
+        for title, now, events in (
+            ("fix(x): 🐛 f", "major", [("owner", "major")]),
+            ("feat(x)!: ✨ g", "minor", [("owner", "major"), ("writer", "minor")]),
+        ):
+            self.events[self.topic(now, title)] = events
+            row = f"`{title}` | `major`, {admin}"
+            self.assertIn(row, self.leads_to("v1.0.0-rc.1").summary)
 
     def test_what_a_merge_commit_brought_counts_once(self):
         self.topic("patch")

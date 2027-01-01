@@ -99,7 +99,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/actions/jobs/\d+/rerun$", {}, method="POST"),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 route(r"/pulls\?state=all&base=Preview&head=owner%3ADevelopment&", into),
-                route(r"/issues/\d+/events", [[]]),
+                *self.label_events(),
                 *(
                     route(
                         rf"/releases/tags/{re.escape(name)}$",

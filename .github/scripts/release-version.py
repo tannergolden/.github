@@ -14,8 +14,8 @@ below an earlier candidate's. One into the release branch leads to the version o
 holds. A hotfix leads to the next free patch.
 
 A pull request with no label yet counts by the rules of semver-label.py, as does a commit no pull
-request merged. The summary names each label those rules disagree with, unless an administrator set
-it.
+request merged. The label an administrator chose counts, whoever changed it since, and a major
+counts only where one chose it. The summary names each other label those rules disagree with.
 
 A note on the pull request gives the version, and the note follows each change to a label that
 counts."""
@@ -204,10 +204,19 @@ def changes_since(repo, last, head, long_lived, settings):
         label, how, note = said, "its files, since it has no label", problem
         if labels:
             label, how = max(labels, key=semver.LABELS.index).split()[1], "its label"
-            if label != said and not problem:
-                chosen = semver.set_by_admin(repo, number)
-                note = None if chosen else f"its files call for {said}"
-                how = "its label, set by an administrator" if chosen else how
+        # Others can change a label after the merge, so an administrator's choice is looked up
+        # wherever there may be one: GitHub's events tell who set what. A change marked as breaking
+        # may have had one too.
+        marked = semver.wi.declared(pull["title"], pull.get("body") or "")
+        if not labels or label != said or marked:
+            chosen = semver.set_by_admin(repo, number)
+            if chosen:
+                label, how, note = chosen.split()[1], "its label, set by an administrator", None
+            elif label == "major":
+                label, how = said, "its files"
+                note = "its major label does not count, since no administrator set it"
+            elif labels and label != said and not problem:
+                note = f"its files call for {said}"
         found.append(
             (
                 pull["merged_at"],

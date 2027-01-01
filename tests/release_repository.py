@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fake_gh import git
+from fake_gh import git, route
 
 LONG_LIVED = "Experimental, Development, Preview, Release"
 SETTINGS = {"not-shipped": ["docs/*", ".github/*"], "offers": ["forms/*"]}
@@ -64,7 +64,21 @@ class Repository:
                 "updated_at": date(when),
             }
         )
+        # Only an administrator can choose a major.
+        self.events[number] = [("owner", "major")] if label == "major" else []
         return number
+
+    def label_events(self):
+        """What GitHub answers for who set which semver label, in turn. Owner administers."""
+        for number, events in self.events.items():
+            told = [
+                {"event": "labeled", "actor": {"login": who}, "label": {"name": f"semver: {label}"}}
+                for who, label in events
+            ]
+            yield route(rf"/issues/{number}/events", [told])
+        yield route(r"/issues/\d+/events", [[]])
+        yield route(r"/collaborators/owner/permission$", {"permission": "admin"})
+        yield route(r"/collaborators/writer/permission$", {"permission": "write"})
 
     def topic(self, label, title="fix(x): 🐛 a", files=None, base="Development"):
         """Squash-merges a topic pull request, which changes a file that ships."""

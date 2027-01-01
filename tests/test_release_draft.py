@@ -75,7 +75,7 @@ class Job(Repository, unittest.TestCase):
                     for base in ("Preview", "Release")
                 ),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
-                route(r"/issues/\d+/events", [[]]),
+                *self.label_events(),
                 *(
                     route(rf"/releases/tags/{re.escape(name)}$", {"assets": []})
                     for name in self.published
