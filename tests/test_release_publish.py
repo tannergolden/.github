@@ -290,20 +290,15 @@ class Approval(unittest.TestCase):
                 self.assertEqual(result.code, 1)
                 self.assertIn("### ❌ Major approval: nobody approved it\n", result.summary)
 
-    def test_only_a_major_s_first_candidate_waits(self):
-        for tag, expected in (
-            ("v1.0.0-rc.1", True),
-            ("v12.0.0-rc.1", True),
-            ("v2.0.0-rc.2", False),
-            ("v2.0.0", False),
-            ("v1.10.0-rc.1", False),
-            ("v0.1.0-rc.1", False),
-            ("", False),
-        ):
+    def test_it_is_skipped_only_where_release_checks_says_so(self):
+        for approval, expected in (("true", True), ("false", False), ("", True)):
             for checks in ("success", "skipped"):
-                needs = Context(checks=Context(result=checks))
-                held = runs(self.job["if"], Context(), Context(tag=tag), needs=needs)
-                self.assertEqual(held, expected and checks == "success", (tag, checks))
+                found = Context(result=checks, outputs=Context(approval=approval))
+                held = runs(self.job["if"], Context(), Context(), needs=Context(checks=found))
+                self.assertEqual(held, expected and checks == "success", (approval, checks))
+        checks = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["checks"]
+        self.assertEqual(checks["outputs"], {"approval": "${{ steps.checks.outputs.approval }}"})
+        self.assertIn("checks", [each.get("id") for each in checks["steps"]])
         self.assertEqual(self.job["environment"], {"name": "major-release", "deployment": False})
 
 
