@@ -356,8 +356,12 @@ nothing.
 
 The job works each label out once more, by the settings in force when that change merged. The note names
 each one the files disagree with, and it can still be changed before the promotion merges. The
-label counts until then. One an administrator set is left alone. A change with no label, or a commit
-no pull request merged, counts by its files.
+label counts until then.
+
+- **An administrator's choice stands** where someone else changes or removes the label after the
+  merge. Only a change to what the files call for goes unseen.
+- **A `semver: major` nobody with that role chose** counts for nothing: the files decide instead.
+- **A change with no label,** or a commit no pull request merged, counts by its files.
 
 ### The Note
 
