@@ -51,6 +51,7 @@ class Job(Repository, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.release = {"id": 7, "tag_name": "v0.0.1-rc.1", "draft": True, "html_url": URL}
+        self.release["body"] = None
         self.topic("patch")
         self.merge("Development", "Preview")
 
@@ -199,6 +200,19 @@ class Job(Repository, unittest.TestCase):
         result = self.run_job(route(r"/releases/7$", **NOT_FOUND))
         self.assertIn(said, result.summary)
         self.assertEqual(self.git("tag"), "")
+
+    def test_a_draft_another_commit_took_over_stops_it(self):
+        ours = self.git("rev-parse", "Preview").strip()
+        for commit, refused in (("c" * 40, True), (ours, False)):
+            mark = publish.release.MARKER.format(commit, "d" * 12).replace("\n", "\r\n")
+            self.release["body"] = f"{mark}What changed"
+            if refused:
+                self.refused("The draft of `v0.0.1-rc.1` is for `ccccccc` now")
+            else:
+                self.assertEqual(self.run_job().code, 0)
+        # One that is out names the commit it went out for, whichever run asks.
+        self.release["draft"] = False
+        self.assertEqual(self.run_job().code, 0)
 
     def test_a_call_github_refuses_fails_the_job(self):
         error = {"status": 1, "stderr": "gh: Bad Gateway (HTTP 502)"}
