@@ -201,7 +201,15 @@ jobs:
               sys.exit(0)
 
           def gh(*args, check=True):
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              # A call that only reads is made again after 10 seconds, then after 30, where the connection dropped
+              # or GitHub answered 5xx. gh starts a line with its name where GitHub answered.
+              reads = args[0] == "graphql" or "-X" not in args
+              for wait in (10, 30, 0):
+                  r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+                  answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+                  if not r.returncode or not reads or not wait or answered:
+                      break
+                  subprocess.run(["sleep", str(wait)], check=True)
               if check and r.returncode:
                   path = next(a for a in args if a.startswith("repos/") or a == "graphql")
                   method = args[args.index("-X") + 1] if "-X" in args else "POST" if path == "graphql" else "GET"

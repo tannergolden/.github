@@ -482,16 +482,39 @@ def stop_at(error):
     stop(f"{call} failed: {said}", f"{code(call)} failed: {code(said)}")
 
 
+def call(*args, reads, into=None, **options):
+    """What gh answers an API call with, written to the file INTO where one is given. A call that
+    only READS is made again after 10 seconds, then after 30, where the connection dropped or GitHub
+    answered 5xx. Any other answer would come back the same, and a call that writes may have been
+    carried out although its answer was lost."""
+    for wait in (10, 30, 0):
+        with open(into or os.devnull, "wb") as file:
+            r = subprocess.run(
+                ["gh", "api", *args],
+                stdout=file if into else subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                **options,
+            )
+        # gh starts a line with its name where GitHub answered, and not where the connection failed.
+        answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+        if not r.returncode or not reads or not wait or answered:
+            return r
+        print(f"A call to GitHub failed, and is made again in {wait} seconds.", file=sys.stderr)
+        subprocess.run(["sleep", str(wait)], check=True)
+
+
 def gh(*args, absent=False):
     """The answer to an API call. A failed one ends the job, but with absent a 404 gives None."""
-    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    r = call(*args, reads=not {"-X", "-f", "-F", "--input"} & set(args))
     if r.returncode:
         if absent and "(HTTP 404)" in r.stderr:
             return None
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
-        call = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/', 'graphql')))}"
+        made = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/', 'graphql')))}"
         error = r.stderr.strip() or f"exit code {r.returncode}"
-        stop(f"The call {call} failed: {error}", f"The call {code(call)} failed: {code(error)}")
+        stop(f"The call {made} failed: {error}", f"The call {code(made)} failed: {code(error)}")
     return r.stdout
 
 

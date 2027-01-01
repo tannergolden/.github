@@ -42,6 +42,9 @@ requires its checks, as [Required
 Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists. This page says how
 each job works, and the standards say why.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 📏 Size Label

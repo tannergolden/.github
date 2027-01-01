@@ -78,6 +78,9 @@ A run started again carries on where the last one stopped. A tag that is there a
 verified, and a release that is out is left alone. The same holds where a person signed the tag, so a
 repository without a key can still have its releases published by this job.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 🔑 The Key

@@ -217,9 +217,8 @@ def copy(repo, name, release, candidate):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, asset["name"])
             address = f"repos/{repo}/releases/assets/{asset['id']}"
-            get = ["gh", "api", "-H", "Accept: application/octet-stream", address]
-            with open(path, "wb") as file:
-                r = subprocess.run(get, stdout=file, stderr=subprocess.PIPE)
+            header = ("-H", "Accept: application/octet-stream")
+            r = semver.call(*header, address, reads=True, into=path)
             with open(path, "rb") as file:
                 got = f"sha256:{hashlib.file_digest(file, 'sha256').hexdigest()}"
             if not r.returncode and digest and got != digest:
@@ -230,9 +229,9 @@ def copy(repo, name, release, candidate):
                 )
             if not r.returncode:
                 put = ["gh", "release", "upload", name, str(path), "--repo", repo, "--clobber"]
-                r = subprocess.run(put, capture_output=True)
+                r = subprocess.run(put, capture_output=True, text=True, errors="replace")
         if r.returncode:
-            error = r.stderr.decode(errors="replace").strip() or f"exit code {r.returncode}"
+            error = r.stderr.strip() or f"exit code {r.returncode}"
             semver.stop(
                 f"{asset['name']} could not be copied from {candidate}: {error}",
                 f"{code(asset['name'])} could not be copied from {code(candidate)}: {code(error)}",

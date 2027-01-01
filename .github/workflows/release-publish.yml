@@ -156,7 +156,21 @@ jobs:
           summarize() {
             printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
           }
-          who="$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}/approvals" --jq '
+          # A call is made again after 10 seconds, then after 30, where the connection dropped or GitHub
+          # answered 5xx.
+          ask() {
+            local wait
+            for wait in 10 30 0; do
+              if gh api "$@" 2> "${RUNNER_TEMP}/ask.err"; then
+                return 0
+              elif [ "$wait" = 0 ] || grep -q 'HTTP 4' "${RUNNER_TEMP}/ask.err"; then
+                cat "${RUNNER_TEMP}/ask.err" >&2
+                return 1
+              fi
+              sleep "$wait"
+            done
+          }
+          who="$(ask "repos/${REPOSITORY}/actions/runs/${RUN_ID}/approvals" --jq '
             [.[] | select(.state == "approved" and any(.environments[]; .name == "major-release"))]
             | last | .user.login // empty')"
           if [ -n "$who" ]; then
@@ -164,9 +178,9 @@ jobs:
             summarize "### ✅ Major approval: approved" "" "\`${who}\` approved \`${TAG}\`."
             exit 0
           fi
-          ref="$(gh api "repos/${REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '
+          ref="$(ask "repos/${REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '
             .[] | select(.ref == "refs/tags/" + env.TAG and .object.type == "tag") | .object.sha')"
-          if [ -n "$ref" ] && [ "$(gh api "repos/${REPOSITORY}/git/tags/${ref}" --jq .verification.verified)" = true ]; then
+          if [ -n "$ref" ] && [ "$(ask "repos/${REPOSITORY}/git/tags/${ref}" --jq .verification.verified)" = true ]; then
             echo "${TAG} is signed already."
             summarize "### ✅ Major approval: signed" "" "\`${TAG}\` is there already, on a signature GitHub verifies."
             exit 0

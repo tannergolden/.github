@@ -37,6 +37,9 @@ This repository's [📤 Push](../../.github/workflows/.github-push.yml) caller r
 ends, and [⏰ Schedule](../../.github/workflows/.github-schedule.yml) runs it daily. Closing or
 reopening its issue runs it through [🔔 Tracking](../../.github/workflows/.github-tracking.yml).
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 🪜 The Steps

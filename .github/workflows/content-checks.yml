@@ -1159,11 +1159,18 @@ jobs:
           }
           trap summarize EXIT
           # A 404 means GitHub detects no license file; gh writes its error body to stdout, so the
-          # answer, the identifier and then the file, is kept only when the call succeeds.
-          if answer="$(gh api "repos/${REPOSITORY}/license?ref=${REF}" --jq '.license.spdx_id, .path' 2> "${RUNNER_TEMP}/license-error")"; then
-            detected="${answer%%$'\n'*}"
-            where="${answer#*$'\n'}"
-          fi
+          # answer, the identifier and then the file, is kept only when the call succeeds. It is made
+          # again after 10 seconds, then after 30, where the connection dropped or GitHub answered 5xx.
+          for wait in 10 30 0; do
+            if answer="$(gh api "repos/${REPOSITORY}/license?ref=${REF}" --jq '.license.spdx_id, .path' 2> "${RUNNER_TEMP}/license-error")"; then
+              detected="${answer%%$'\n'*}"
+              where="${answer#*$'\n'}"
+              break
+            elif [ "$wait" = 0 ] || grep -q 'HTTP 4' "${RUNNER_TEMP}/license-error"; then
+              break
+            fi
+            sleep "$wait"
+          done
           error="$(cat "${RUNNER_TEMP}/license-error")"
           mapfile -t files < <(find . -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' \) -printf '%f\n')
           if [ "${EXPECTED,,}" = none ]; then
@@ -1328,7 +1335,15 @@ jobs:
               sys.exit(0)
 
           def gh(*args, check=True):
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              # A call that only reads is made again after 10 seconds, then after 30, where the connection dropped
+              # or GitHub answered 5xx. gh starts a line with its name where GitHub answered.
+              reads = "-X" not in args
+              for wait in (10, 30, 0):
+                  r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+                  answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+                  if not r.returncode or not reads or not wait or answered:
+                      break
+                  subprocess.run(["sleep", str(wait)], check=True)
               if check and r.returncode:
                   failed(f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}", r)
                   sys.exit(f"gh api {' '.join(args)} failed: {r.stderr.strip()}")

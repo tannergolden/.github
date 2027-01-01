@@ -35,6 +35,9 @@ This repository's [🚀 Release](../../.github/workflows/.github-release.yml) ca
 run for a release a workflow publishes, so the caller passes the tag as `release-tag`. The
 [⏰ Schedule](../../.github/workflows/.github-schedule.yml) caller calls it each day.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 📰 The Post
