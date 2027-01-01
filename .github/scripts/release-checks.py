@@ -9,6 +9,7 @@ again clears it. A run that was cancelled proves nothing, and stops the release 
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,23 @@ def listed(repo, runs):
     )
 
 
+def unapproved(repo, name):
+    """Whether the tag is a major version's, which a person has to approve, and nobody has yet: no
+    tag of that version is on a signature GitHub verifies. Anyone who can push can make a tag, so
+    that an earlier candidate is there proves nothing."""
+    full = name.partition("-")[0]
+    if not re.fullmatch(r"v[1-9]\d*\.0\.0", full):
+        return False
+    pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/git/matching-refs/tags/{full}"))
+    for ref in (ref for page in pages for ref in page):
+        ours = re.fullmatch(rf"refs/tags/{re.escape(full)}(-rc\.\d+)?", ref["ref"])
+        if ours and ref["object"]["type"] == "tag":
+            tag = json.loads(gh(f"repos/{repo}/git/tags/{ref['object']['sha']}"))
+            if tag["verification"]["verified"]:
+                return False
+    return True
+
+
 def main():
     env = os.environ
     repo, commit, branch = env["REPOSITORY"], env["COMMIT"], env["BRANCH"]
@@ -81,6 +99,11 @@ def main():
     if runs:
         lead = "Every workflow the merge started passed."
         facts.append(("Runs", listed(repo, runs)))
+    asks = unapproved(repo, env["TAG"])
+    if asks:
+        facts.append(("Approval", f"{code(env['TAG'])} is a major version, so it waits for one"))
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write(f"approval={'true' if asks else 'false'}\n")
     print(lead)
     semver.summary("✅", "passed", lead, facts)
 

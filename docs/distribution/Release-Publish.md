@@ -57,12 +57,13 @@ A failure the code itself causes needs a fix of its own, which goes out with the
 ### A Major Version
 
 A major version says that something people rely on has changed, and once it is out it cannot be taken
-back. So the first candidate of one, such as `v2.0.0-rc.1`, waits for a person:
+back. So the first candidate of one, such as `v2.0.0-rc.1`, waits for a person. Any later one does
+too, and the full release, while no tag of that version is on a signature GitHub verifies:
 
 - **GitHub asks** the reviewers of the repository's `major-release` environment, by email and on the
   run's page. The workflow waits up to 30 days for them.
 - **Approving it** lets the release go on. The version is counted again first, in case a label changed
-  meanwhile. Later candidates and the full release need no second approval.
+  meanwhile. The tag is then signed, so later candidates and the full release need no second approval.
 - **Rejecting it** ends the run, and nothing is tagged. Change the label that made it a major, then
   run every job again.
 - **Where the environment has no reviewers,** GitHub asks nobody, so the job stops instead. A private
@@ -134,7 +135,7 @@ checkouts keep no credentials.
 
 | Job             | ID         | Asks for                                                                                                                                                |
 | :-------------- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Release checks  | `checks`   | `actions: read`: read the runs the merge started<br />`contents: read`: check out the script                                                            |
+| Release checks  | `checks`   | `actions: read`: read the runs the merge started<br />`contents: read`: check out the script, and read the tags of a major version                      |
 | Major approval  | `approval` | `actions: read`: read who approved the run<br />`contents: read`: read the tag a person signed in place of an approval                                  |
 | Release publish | `publish`  | `contents: write`: push the signed tag, and publish the draft<br />`pull-requests: read`: count the version again from the merged pull requests' labels |
 

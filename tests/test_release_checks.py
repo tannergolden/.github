@@ -46,9 +46,10 @@ class Job(unittest.TestCase):
             f'{sys.executable} -I -c \'{awake}("{SCRIPT}", run_name="__main__")\'',
         )
 
-    def run_job(self, *looks, minutes="60"):
+    def run_job(self, *looks, minutes="60", tag="v0.0.1-rc.1", tags=()):
         """Runs the step. Each of LOOKS is the runs GitHub lists the next time it is asked, and the
-        last stays."""
+        last stays. TAGS pairs each tag that is there with whether GitHub verifies it, or None for
+        one that is no tag object, as git tag makes without -a or -s."""
         routes = [
             route(rf"/actions/runs\?head_sha={COMMIT}&", **look)
             if isinstance(look, dict)
@@ -57,6 +58,13 @@ class Job(unittest.TestCase):
         ]
         for early in routes[:-1]:
             early["times"] = 1
+        refs = []
+        for number, (name, verified) in enumerate(tags):
+            kind, sha = "commit" if verified is None else "tag", f"{number:064x}"
+            refs.append({"ref": f"refs/tags/{name}", "object": {"type": kind, "sha": sha}})
+            routes.append(route(f"/git/tags/{sha}$", {"verification": {"verified": verified}}))
+        full = re.escape(tag.partition("-")[0])
+        routes.append(route(rf"/git/matching-refs/tags/{full}$", [refs]))
         return run(
             self.script,
             {
@@ -65,6 +73,7 @@ class Job(unittest.TestCase):
                 "COMMIT": COMMIT,
                 "RUN_ID": "9",
                 "WAIT_MINUTES": minutes,
+                "TAG": tag,
             },
             routes,
         )
@@ -83,7 +92,7 @@ class Job(unittest.TestCase):
 
     def test_these_tests_set_what_the_step_reads(self):
         read_here = set(re.findall(r'env\["(\w+)"\]', SCRIPT.read_text(encoding="utf-8")))
-        self.assertEqual(set(self.step_env) - {"GH_TOKEN"}, read_here)
+        self.assertEqual(set(self.step_env) - {"GH_TOKEN"}, read_here - {"GITHUB_OUTPUT"})
 
     def test_it_waits_until_every_run_has_passed(self):
         waiting = [OWN, one(1, conclusion=None), one(2, "Build", "skipped")]
@@ -122,6 +131,32 @@ class Job(unittest.TestCase):
         result = self.refused([OWN, one(1, conclusion=None)], said=said, minutes="0")
         self.assertIn("- **Unfinished:** [`Push`]", result.summary)
         self.assertIn("(in progress)", result.summary)
+
+    def test_a_major_waits_for_a_person_until_a_tag_of_it_is_signed(self):
+        signed, unsigned, bare = (("v2.0.0-rc.1", how) for how in (True, False, None))
+        for tag, tags, expected in (
+            ("v2.0.0-rc.1", [], True),
+            ("v12.0.0-rc.1", [], True),
+            ("v2.0.0-rc.2", [signed], False),
+            ("v2.0.0", [signed], False),
+            # The tag itself, signed by a person or by a run whose release failed afterwards.
+            ("v2.0.0-rc.1", [signed], False),
+            # Anyone who can push can make these, so they stand for no approval.
+            ("v2.0.0-rc.2", [unsigned], True),
+            ("v2.0.0-rc.2", [bare], True),
+            ("v2.0.0", [bare, ("v2.0.0-rc.2", False)], True),
+            ("v2.0.0-rc.3", [bare, ("v2.0.0-rc.2", True)], False),
+            ("v2.0.0-rc.1", [("v2.0.0-beta.1", True), ("v2.0.01", True)], True),
+            ("v1.10.0-rc.1", [], False),
+            ("v1.0.1", [], False),
+            ("v0.1.0-rc.1", [], False),
+        ):
+            with self.subTest(tag, tags=tags):
+                result = self.run_job([OWN, one(1)], tag=tag, tags=tags)
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(result.outputs, f"approval={str(expected).lower()}\n")
+                said = f"- **Approval:** `{tag}` is a major version, so it waits for one\n"
+                self.assertEqual(said in result.summary, expected)
 
     def test_an_answer_that_fails_is_asked_for_again(self):
         self.passed(FAILS, FAILS, [OWN, one(1)])
