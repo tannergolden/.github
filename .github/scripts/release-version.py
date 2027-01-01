@@ -177,54 +177,101 @@ def rules_say(commit, pull, released, latest):
         return "patch", f"{e.args[0]} cannot be read"
 
 
+def counts_as(repo, pull, commit, released, settings):
+    """What a merged pull request counts as: the last word of a label, how that was found, and a
+    note for a person or None."""
+    labels = [name["name"] for name in pull["labels"] if name["name"] in semver.LABELS]
+    said, problem = rules_say(commit, pull, released, settings)
+    label, how, note = said, "its files, since it has no label", problem
+    if labels:
+        label, how = max(labels, key=semver.LABELS.index).split()[1], "its label"
+    # Others can change a label after the merge, so an administrator's choice is looked up
+    # wherever there may be one: GitHub's events tell who set what. A change marked as breaking
+    # may have had one too.
+    marked = semver.wi.declared(pull["title"], pull.get("body") or "")
+    if not labels or label != said or marked:
+        chosen = semver.set_by_admin(repo, pull["number"])
+        if chosen:
+            label, how, note = chosen.split()[1], "its label, set by an administrator", None
+        elif label == "major":
+            label, how = said, "its files"
+            note = "its major label does not count, since no administrator set it"
+        elif labels and label != said and not problem:
+            note = f"its files call for {said}"
+    return label, how, note
+
+
+def hotfix_label(repo, pull, commit, settings):
+    """What the hotfix that left COMMIT counts as. With no label, as where a fork's merged before
+    the scheduled run, or with no pull request, it goes by its files, and is a patch at most."""
+    _, last = last_release(commit, settings, commit)
+    released = last and semver.what_it_held(last, f"refs/tags/{last}")
+    if pull is None:
+        label = rules_say(commit, {"title": subject(commit)}, released, settings)[0]
+    else:
+        label = counts_as(repo, pull, commit, released, settings)[0]
+        if any(name["name"] in semver.LABELS for name in pull["labels"]):
+            return label
+    return "none" if label == "none" else "patch"
+
+
+def subject(commit):
+    return git("log", "-1", "--format=%s", commit).decode(errors="replace").strip()
+
+
+def holds(commits, last, sha):
+    """Whether the changes counted from, or the last release, hold this commit."""
+    if sha in commits or not last or not sha:
+        return sha in commits
+    try:
+        git("merge-base", "--is-ancestor", sha, f"refs/tags/{last}")
+    except subprocess.CalledProcessError:
+        return False  # not held, or a commit no branch has any more
+    return True
+
+
 def changes_since(repo, last, head, long_lived, settings):
     """The changes HEAD holds and the last release does not, in the order they merged."""
     span = [head, *([f"^refs/tags/{last}"] if last else [])]
     commits = {}
-    for line in git("log", "--format=%H %ct %P", *span).decode().splitlines():
+    for line in git("log", "--topo-order", "--format=%H %ct %P", *span).decode().splitlines():
         commit, when, *parents = line.split()
         commits[commit] = (int(when), parents)
     if not commits:
         return []
+    # Git lists a commit before its parents, which settles the order of two in the same second.
+    order = {commit: -place for place, commit in enumerate(commits)}
     released = last and semver.what_it_held(last, f"refs/tags/{last}")
     # GitHub's clock makes both dates, and a day more costs one page of the list at most.
     oldest = min(when for when, _ in commits.values()) - 24 * 60 * 60
     held, found, merged = set(), [], {}
     for pull in semver.merged_after(repo, date(oldest)):
-        if pull["merge_commit_sha"] in commits and pull["base"]["ref"] in long_lived:
-            if semver.carries(repo, pull, long_lived):
-                # One squashed by mistake left a commit of its own, whose changes count by theirs.
-                held.add(pull["merge_commit_sha"])
-            else:
-                merged[pull["number"]] = pull
+        commit = pull["merge_commit_sha"]
+        if commit not in commits or pull["base"]["ref"] not in long_lived:
+            continue
+        if semver.carries(repo, pull, long_lived) and (
+            len(commits[commit][1]) > 1 or holds(commits, last, pull["head"]["sha"])
+        ):
+            # Its changes count by themselves. One squashed by mistake lost them, so it counts as a
+            # change of its own, until a merge commit has brought them after all.
+            held.add(commit)
+        else:
+            merged[pull["number"]] = pull
     for number, pull in merged.items():
         commit = pull["merge_commit_sha"]
         parents = commits[commit][1]
         held.add(commit)
         if len(parents) > 1:
             held |= set(git("rev-list", f"{parents[0]}..{commit}").decode().split())
-        labels = [name["name"] for name in pull["labels"] if name["name"] in semver.LABELS]
-        said, problem = rules_say(commit, pull, released, settings)
-        label, how, note = said, "its files, since it has no label", problem
-        if labels:
-            label, how = max(labels, key=semver.LABELS.index).split()[1], "its label"
-        # Others can change a label after the merge, so an administrator's choice is looked up
-        # wherever there may be one: GitHub's events tell who set what. A change marked as breaking
-        # may have had one too.
-        marked = semver.wi.declared(pull["title"], pull.get("body") or "")
-        if not labels or label != said or marked:
-            chosen = semver.set_by_admin(repo, number)
-            if chosen:
-                label, how, note = chosen.split()[1], "its label, set by an administrator", None
-            elif label == "major":
-                label, how = said, "its files"
-                note = "its major label does not count, since no administrator set it"
-            elif labels and label != said and not problem:
-                note = f"its files call for {said}"
+        if semver.carries(repo, pull, long_lived):
+            label, note = rules_say(commit, pull, released, settings)
+            how = "its files, since a squash lost the changes it carried"
+        else:
+            label, how, note = counts_as(repo, pull, commit, released, settings)
         found.append(
             (
                 pull["merged_at"],
-                number,
+                order[commit],
                 Change(number, pull["title"], label, how, note, pull, commit),
             )
         )
@@ -233,12 +280,14 @@ def changes_since(repo, last, head, long_lived, settings):
         if commit in held or len(parents) != 1:
             continue
         pulls = json.loads(gh(f"repos/{repo}/commits/{commit}/pulls?per_page=100"))
-        if any(pull["number"] in merged for pull in pulls):
+        ours = [merged[pull["number"]] for pull in pulls if pull["number"] in merged]
+        if any(not semver.carries(repo, pull, long_lived) for pull in ours):
             continue  # one of the commits a rebase merged
-        title = git("log", "-1", "--format=%s", commit).decode(errors="replace").strip()
+        title = subject(commit)
         label, note = rules_say(commit, {"title": title}, released, settings)
         how = "its files, since no pull request merged it"
-        found.append((date(when), 0, Change(None, title, label, how, note, None, commit)))
+        change = Change(None, title, label, how, note, None, commit)
+        found.append((date(when), order[commit], change))
     return [change for _, _, change in sorted(found, key=lambda item: item[:2])]
 
 

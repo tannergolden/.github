@@ -49,6 +49,7 @@ class Repository:
     def merged(self, commit, title, label, base="Development", head="feat/x"):
         """Records the pull request that left this commit, and returns its number."""
         number = len(self.pulls) + 1
+        sha = self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{head}").strip()
         when = int(self.git("log", "-1", "--format=%ct", commit))
         self.pulls.append(
             {
@@ -57,7 +58,7 @@ class Repository:
                 "body": None,
                 "user": {"login": "ada", "type": "User"},
                 "base": {"ref": base},
-                "head": {"ref": head, "repo": {"full_name": "owner/repo"}},
+                "head": {"ref": head, "sha": sha, "repo": {"full_name": "owner/repo"}},
                 "labels": [{"name": f"semver: {label}"}] if label else [],
                 "merge_commit_sha": commit,
                 "merged_at": date(when),

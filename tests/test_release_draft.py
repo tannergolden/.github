@@ -335,6 +335,29 @@ class Job(Repository, unittest.TestCase):
         _, sent, _ = self.drafted("v0.0.2", "Release")
         self.assertIn("urgent", sent["body"])
 
+    def test_a_hotfix_with_no_label_goes_by_its_files(self):
+        self.topic("minor", "feat(x): ✨ a")
+        self.merge("Development", "Preview")
+        self.tag("v0.1.0-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.1.0")
+        self.topic(None, "docs: 📝 a", {"docs/a.md": "a"}, base="Release")
+        result = self.run_job("Release")
+        self.assertEqual((result.code, result.outputs), (0, ""), result.log)
+        self.assertIn("nothing it holds changes what ships.", result.summary)
+        # One pushed straight to the branch does too.
+        self.commit("docs: 📝 b", {"docs/b.md": "b"})
+        self.assertEqual(self.run_job("Release").outputs, "")
+        # Whatever it adds, a hotfix is a patch.
+        self.topic(None, "feat(x): ✨ b", {"src/b.js": "b"}, base="Release")
+        self.drafted("v0.1.1", "Release")
+        # A major no administrator chose counts for nothing.
+        self.topic("major", "fix(x): 🐛 c", {"src/c.js": "c"}, base="Release")
+        self.events[len(self.pulls)] = [("writer", "major")]
+        self.drafted("v0.1.1", "Release")
+        self.events[len(self.pulls)] = [("owner", "major")]
+        self.refused("Release", "A hotfix is a patch, and this one is labeled `semver: major`.")
+
     def shipped(self, *assets, held=(), damaged=False, **more):
         """Drafts the release of a candidate that holds ASSETS, by name and text, on a draft that
         has HELD. Returns the names it copied and the run."""

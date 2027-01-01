@@ -341,6 +341,10 @@ So two features and then three fixes take v0.4.0 to v0.6.3. Each pull request co
 branch it merged into first. Promotions, back-merges and a repository's first commit count for
 nothing.
 
+A promotion or a back-merge needs a merge commit, since a squash loses the changes it carries. One
+that was squashed counts as a single change, by its files, until a merge commit brings the changes
+after all.
+
 ### What Each Pull Request Leads To
 
 - **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its number
@@ -361,7 +365,8 @@ label counts until then.
 - **An administrator's choice stands** where someone else changes or removes the label after the
   merge. Only a change to what the files call for goes unseen.
 - **A `semver: major` nobody with that role chose** counts for nothing: the files decide instead.
-- **A change with no label,** or a commit no pull request merged, counts by its files.
+- **A change with no label,** or a commit no pull request merged, counts by its files. A hotfix is a
+  patch at most.
 
 ### The Note
 
