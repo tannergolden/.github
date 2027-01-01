@@ -9,7 +9,6 @@ again clears it. A run that was cancelled proves nothing, and stops the release 
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -28,21 +27,10 @@ PASSED = ("success", "skipped", "neutral")
 PAUSE = 20
 
 
-def answer(*args):
-    """The answer to an API call, asked for three times, since one that fails once in an hour of
-    waiting says nothing about the release."""
-    for _ in range(2):
-        r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
-        if not r.returncode:
-            return r.stdout
-        time.sleep(PAUSE)
-    return gh(*args)
-
-
 def started(repo, commit, branch, own):
     """The latest run of each workflow the merge started, this one left out."""
     query = f"head_sha={commit}&per_page=100"
-    pages = json.loads(answer("--paginate", "--slurp", f"repos/{repo}/actions/runs?{query}"))
+    pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/actions/runs?{query}"))
     found = [run for page in pages for run in page["workflow_runs"]]
     mine = {run["workflow_id"] for run in found if run["id"] == own}
     latest = {}

@@ -34,6 +34,9 @@ tag and publishes the draft.
 This repository's [🚀 Release](../../.github/workflows/.github-release.yml) caller calls it. Releases
 run one at a time there, on either branch, since each version is counted from the tags before it.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 🔢 The Version

@@ -44,6 +44,9 @@ and when a pull request opens, reopens, turns ready or draft, or closes.
 that release's tag. [⏰ Schedule](../../.github/workflows/.github-schedule.yml) calls it daily, and
 when a person runs it by hand.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 🔧 The Jobs

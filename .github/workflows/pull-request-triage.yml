@@ -295,7 +295,15 @@ jobs:
               return ending in ("snap", "bats", "feature") or ending not in data and bool(test_name.search(stem))
 
           def gh(*args, check=True):
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              # A call that only reads is made again after 10 seconds, then after 30, where the connection dropped
+              # or GitHub answered 5xx. gh starts a line with its name where GitHub answered.
+              reads = "-X" not in args
+              for wait in (10, 30, 0):
+                  r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+                  answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+                  if not r.returncode or not reads or not wait or answered:
+                      break
+                  subprocess.run(["sleep", str(wait)], check=True)
               if check and r.returncode:
                   call = f"{args[args.index('-X') + 1] if '-X' in args else 'GET'} {next(a for a in args if a.startswith('repos/'))}"
                   error = r.stderr.strip() or f"exit code {r.returncode}"
@@ -667,9 +675,21 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
                   out.write("\n".join(lines) + "\n")
 
+          def asked(*args):
+              """What gh answers an API call with. A call that only reads is made again after 10 seconds,
+              then after 30, where the connection dropped or GitHub answered 5xx. gh starts a line with
+              its name where GitHub answered."""
+              reads = args[0] == "graphql" or "-X" not in args
+              for wait in (10, 30, 0):
+                  r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+                  answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+                  if not r.returncode or not reads or not wait or answered:
+                      return r
+                  subprocess.run(["sleep", str(wait)], check=True)
+
           def gh(*args, absent=False):
               """The answer to an API call. A failed one ends the job, but with absent a 404 gives None."""
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              r = asked(*args)
               if r.returncode:
                   if absent and "(HTTP 404)" in r.stderr:
                       return None
@@ -683,7 +703,7 @@ jobs:
           def attempt(what, said, *args):
               """The answer to a call the job can do without: a failed one is a warning and gives None.
               WHAT may name a pull request, as #7, which the summary links."""
-              r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              r = asked(*args)
               if r.returncode:
                   error = " ".join(r.stderr.split())[:300] or f"exit code {r.returncode}"
                   shown = re.sub(r"#(\d+)", lambda m: link(m[1]), what)

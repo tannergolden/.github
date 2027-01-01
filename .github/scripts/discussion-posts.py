@@ -114,12 +114,9 @@ class Skipped(Exception):
 
 def graphql(query, **variables):
     """The answer to a GraphQL call. A failed one ends the job."""
-    r = subprocess.run(
-        ["gh", "api", "graphql", "--input", "-"],
-        input=json.dumps({"query": query, "variables": variables}),
-        capture_output=True,
-        text=True,
-    )
+    body = json.dumps({"query": query, "variables": variables})
+    reads = not query.startswith("mutation")
+    r = semver.call("graphql", "--input", "-", reads=reads, input=body)
     if r.returncode:
         error = r.stderr.strip() or f"exit code {r.returncode}"
         semver.stop(
