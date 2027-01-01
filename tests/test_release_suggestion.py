@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fake_gh import git, method_of, needs_yq, route, run, step
 from release_repository import LONG_LIVED, Repository, date
+from test_forms import misfiled, wrapped
 from workflow_files import Context, read, runs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,6 +214,10 @@ class Job(Repository, unittest.TestCase):
         result = self.suggest(*args, **kwargs)
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(self.issue and self.issue["title"], title, result.summary)
+        for each in self.issues:
+            self.assertEqual(misfiled("Feature-Request.yml", each["body"]), [])
+            self.assertEqual(wrapped(each["body"]), [])
+        self.assertEqual([line for said in self.said for line in wrapped(said)], [])
         return result
 
     def filled(self, base, head):
