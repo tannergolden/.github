@@ -1,0 +1,85 @@
+name: 🚀 Release
+
+# Releases what a promotion or a hotfix merges into Preview or Release. Nobody pushes a tag: the
+# version is counted from the labels of the pull requests the merge holds.
+# It calls the reusable workflow beside it by local path, which GitHub resolves to the same commit,
+# so a release is made by the version it releases.
+
+on:
+  push:
+    branches: [Preview, Release]
+
+permissions: {}
+
+concurrency:
+  # One release at a time, on either branch, since each version is counted from the tags before it.
+  # Runs wait in line, where GitHub would else keep only the newest of those that wait.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  release-draft:
+    name: release-draft
+    permissions:
+      contents: write # open the draft release, and read the tags and the commits it holds
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-draft.yml
+
+  release-publish:
+    name: release-publish
+    needs: release-draft
+    if: needs.release-draft.outputs.tag != ''
+    permissions:
+      actions: read # read the runs the merge started
+      contents: write # push the signed tag, and publish the draft
+      pull-requests: read # count the version again from the merged pull requests' labels
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.release-draft.outputs.tag }}
+      release-id: ${{ needs.release-draft.outputs.release-id }}
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+
+  issue-status:
+    name: issue-status
+    needs: [release-draft, release-publish]
+    # A release a workflow publishes starts no run, so this one calls it.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.release-publish.result == 'success'
+      && needs.release-draft.outputs.prerelease == 'false' }}
+    permissions:
+      contents: read # read the commit that closed an issue, and the history a release holds
+      issues: write # set each issue's status label
+      pull-requests: read # read the issues a pull request closes
+    uses: ./.github/workflows/issue-status.yml
+    with:
+      release-tag: ${{ needs.release-draft.outputs.tag }}
+
+  discussion-posts:
+    name: discussion-posts
+    needs: [release-draft, release-publish]
+    # Only a full release gets a post.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.release-publish.result == 'success'
+      && needs.release-draft.outputs.prerelease == 'false' }}
+    permissions:
+      contents: read # read the forms, the releases and the commits they hold
+      discussions: write # post the release, and close the posts that are done
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/discussion-posts.yml
+    with:
+      release-tag: ${{ needs.release-draft.outputs.tag }}
+
+  release-suggestion:
+    name: release-suggestion
+    needs: [release-draft, release-publish]
+    # The issue names the next step, or says that this run failed.
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: write # start the check on an open promotion again once its answer changes
+      checks: read # read what that check says
+      contents: write # read the branches and the tags, and note a skipped candidate in its release
+      issues: write # open, update and close the release's issue
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    uses: ./.github/workflows/release-suggestion.yml

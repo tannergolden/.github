@@ -1,0 +1,127 @@
+name: Release Suggestion
+
+# Keeps one issue that names the next step of the release under way, with a link that opens its pull
+# request: promote what waits, release the candidate, bring a hotfix back, or see to a run that
+# failed. The issue closes by itself once the release is out. Closed by an administrator while a
+# candidate waits, it skips that candidate's full release. The rules are in
+# .github/scripts/release-suggestion.py. docs/distribution/Release-Suggestion.md sets out how it
+# works.
+
+on:
+  workflow_call:
+    inputs:
+      long-lived-branches:
+        description: >-
+          Comma-separated branches whose pull requests, from this repository, are promotions: the
+          changes they carry count, and they do not.
+        type: string
+        required: false
+        default: Experimental, Development, Preview, Release
+      development-branch:
+        description: The branch changes merge into, and releases are promoted from.
+        type: string
+        required: false
+        default: Development
+      prerelease-branch:
+        description: The branch release candidates are tagged on.
+        type: string
+        required: false
+        default: Preview
+      release-branch:
+        description: The branch full releases are tagged on, and hotfixes merge into.
+        type: string
+        required: false
+        default: Release
+
+permissions: {}
+
+jobs:
+  suggest:
+    name: Release suggestion
+    # Of the issues, only its own: it opens them as GITHUB_TOKEN's account, with its mark first.
+    if: >-
+      contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+      || (github.event_name == 'issues' && github.event.issue.user.login == 'github-actions[bot]'
+      && startsWith(github.event.issue.body, '<!-- release-suggestion: '))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      # One at a time, whichever workflow calls it, so two runs never open two issues.
+      group: release-suggestion
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: write # start the check on an open promotion again once its answer changes
+      checks: read # read what that check says
+      contents: write # read the branches and the tags, and note a skipped candidate in its release
+      issues: write # open, update and close the release's issue
+      pull-requests: read # read the merged pull requests, their labels and who set them
+    steps:
+      - name: Check out the full history and the tags
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit this workflow runs from
+        id: source
+        env:
+          SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
+          SCRIPT_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub names the repository and commit this file came from. With no repository, the
+          # checkout below would take the caller's own code, and with no commit its default branch,
+          # so the job stops here instead.
+          if [ -z "$SCRIPT_REPOSITORY" ] || ! [[ "$SCRIPT_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error title=Release suggestion::GitHub did not name the repository and commit this workflow runs from."
+            exit 1
+          fi
+
+      - name: Check out the script beside this workflow
+        id: script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Name the next step of the release
+        id: suggest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          LONG_LIVED: ${{ inputs.long-lived-branches }}
+          DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
+          PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          set -euo pipefail
+          NOW="$(date +%s)" python3 -I .release-workflow/.github/scripts/release-suggestion.py
+
+      - name: Summarize a failed setup step
+        # A step that fails before the script skips the one that writes the job's summary, so this
+        # one writes it.
+        if: >-
+          ${{ failure() && (steps.checkout.outcome == 'failure' || steps.source.outcome == 'failure'
+          || steps.script.outcome == 'failure') }}
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECKOUT" = failure ]; then
+            failed="Checking out the repository"
+          elif [ "$SOURCE" = failure ]; then
+            failed="Finding the commit this workflow runs from"
+          else
+            failed="Checking out the release script"
+          fi
+          printf '%s\n' "### ❌ Release suggestion: could not finish" "" \
+            "${failed} failed, so the release's issue is as it was; the step's log says why." \
+            >> "$GITHUB_STEP_SUMMARY"
