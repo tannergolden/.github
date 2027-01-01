@@ -53,7 +53,7 @@ class Job(Repository, unittest.TestCase):
         days = self.now() // DAY + 1
         return (days + (4 - days) % 7) * DAY + 12 * HOUR
 
-    def suggest(self, event="schedule", branch="Development", now=None, routes=()):
+    def suggest(self, event="schedule", branch="Development", now=None, routes=(), commit=""):
         """Runs the step over a clone of the repository, and does to the issues what it asks."""
         self.runs += 1
         clone = self.clone.with_name(f"clone-{self.runs}")
@@ -70,6 +70,7 @@ class Job(Repository, unittest.TestCase):
                 "REPOSITORY": "owner/repo",
                 "EVENT": event,
                 "BRANCH": branch,
+                "COMMIT": commit or self.git("rev-parse", branch).strip(),
                 "LONG_LIVED": LONG_LIVED,
                 "DEVELOPMENT_BRANCH": "Development",
                 "PRERELEASE_BRANCH": "Preview",
@@ -594,6 +595,19 @@ class Job(Repository, unittest.TestCase):
         self.assertIn("correct it with a hotfix into `Release`", self.issue["body"])
         self.tag("v0.1.1")
         self.names(None, "push", "Release")
+
+    def test_a_later_merge_waits_for_a_run_of_its_own(self):
+        self.begin()
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        first = self.git("rev-parse", "Preview").strip()
+        self.tag("v0.1.1-rc.1")
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"})
+        self.merge("Development", "Preview")
+        result = self.suggest("push", "Preview", self.now(HOUR), commit=first)
+        self.assertIn("Release suggestion: a release is on its way\n", result.summary)
+        self.assertEqual(self.issues, [])
+        self.names("✨ Publish `v0.1.2-rc.1`, which no run has yet", "push", "Preview")
 
     def test_with_issues_off_the_step_is_in_the_summary(self):
         self.about["has_issues"] = False

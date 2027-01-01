@@ -96,6 +96,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
           DEVELOPMENT_BRANCH: ${{ inputs.development-branch }}
           PRERELEASE_BRANCH: ${{ inputs.prerelease-branch }}

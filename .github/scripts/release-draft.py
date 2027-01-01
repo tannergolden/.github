@@ -110,8 +110,9 @@ def landed(repo, commit, branch, branches):
 
 
 def groups(commit):
-    """The groups .github/release.yml sorts notes into, as [(title, wanted, unwanted labels)], and
-    the labels and authors it leaves out. None in place of the groups where it names none."""
+    """The groups .github/release.yml sorts notes into, as [(title, wanted labels, unwanted labels,
+    unwanted authors)], and the labels and authors it leaves out of all. None in place of the groups
+    where it names none."""
     names = git("ls-tree", "--full-tree", "--name-only", commit, "--", *GROUPS).decode().split()
     if not names:
         return None, set(), set()
@@ -124,6 +125,7 @@ def groups(commit):
                 str(group["title"]),
                 set(group["labels"]),
                 set((group.get("exclude") or {}).get("labels") or []),
+                set((group.get("exclude") or {}).get("authors") or []),
             )
             for group in found.get("categories") or []
         ]
@@ -144,7 +146,7 @@ def words(title):
 def notes(repo, name, landed, sorting):
     """The release's notes, in the form GitHub gives its own."""
     listed, unwanted, authors = sorting
-    under = {title: [] for title, _, _ in listed} if listed else {None: []}
+    under = {title: [] for title, *_ in listed} if listed else {None: []}
     for change in landed.changes:
         labels = {label["name"] for label in change.pull["labels"]} if change.pull else set()
         author = (change.pull.get("user") or {}).get("login", "ghost") if change.pull else None
@@ -153,8 +155,10 @@ def notes(repo, name, landed, sorting):
         place = next(
             (
                 title
-                for title, wanted, barred in listed or [(None, {"*"}, set())]
-                if (labels & wanted or "*" in wanted) and not labels & barred
+                for title, wanted, barred, others in listed or [(None, {"*"}, set(), set())]
+                if (labels & wanted or "*" in wanted)
+                and not labels & barred
+                and author not in others
             ),
             False,
         )

@@ -164,6 +164,8 @@ jobs:
     with:
       tag: <tag>
       release-id: <release-id>
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
 ```
 
 <!-- end of generated block -->
