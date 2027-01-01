@@ -33,7 +33,7 @@ the merge started. **Major approval** then holds a major version until its owner
 2. **It signs the tag** on the commit the merge left, and pushes it.
 3. **It asks GitHub whether the tag is Verified,** and stops where it is not.
 4. **It publishes the draft.** A candidate goes out as a pre-release, and a full release becomes the
-   latest one.
+   latest one. One that is finished after a higher version went out does not.
 
 The caller runs it after its own build. A build that fails then leaves no tag, publishes nothing and
 uses up no version.
