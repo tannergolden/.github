@@ -7,7 +7,8 @@ sorts its own notes by. GitHub's notes start at the release before, a candidate 
 first release would hold nothing, while these always hold what the version counts.
 
 A full release ships the files of the candidate it was, so they are copied onto its draft, and the
-caller builds only what no candidate built: a candidate itself, or a hotfix.
+caller builds only what no candidate built: a candidate itself, or a hotfix. The files of a release
+that is out are never built again.
 
 A run started again finds the draft of the first one, or the tag, and makes no second."""
 
@@ -32,9 +33,10 @@ semver.JOB = "Release draft"
 code, gh, git, Refused = semver.code, semver.gh, semver.git, version.Refused
 
 GROUPS = (".github/release.yml", ".github/release.yaml")
-# What marks the notes as this job's, so a run started again writes them again. Notes a person wrote
-# are left alone.
-MARKER = "<!-- release-notes -->"
+# The first line of the notes: the commit they are for, and a hash of the rest. It tells a later run
+# whether the draft is its own, and whether a person has changed the notes, which are left alone.
+MARKER = "<!-- release-notes {} {} -->\n"
+MARKED = re.compile(r"<!-- release-notes ([0-9a-f]{40,64}) ([0-9a-f]{12}) -->\n")
 # GitHub refuses a release whose text is longer than 125,000 characters.
 LIMIT = 120_000
 
@@ -80,6 +82,12 @@ def landed(repo, commit, branch, branches):
             branch,
         )
     settings = semver.read_settings(commit)
+    if wanted and to_candidate:
+        # Its version stands, whatever the release branch has got since.
+        tag, tip = wanted[-1], f"refs/remotes/origin/{release}"
+        _, last = version.last_release(tip, settings, below=tag.core)
+        changes = version.changes_since(repo, last, commit, long_lived, settings)
+        return Landed(tag, "", last, changes)
     if pull is None and branch == release and len(parents) > 1:
         # Merged by hand: only a promotion brings a candidate.
         promoted = any(tag.candidate for tag in tags_of("--points-at", parents[1]))
@@ -93,7 +101,8 @@ def landed(repo, commit, branch, branches):
         return Landed(None, "nothing it holds changes what ships", last, changes)
     if not to_candidate and not promoted:
         changes = version.changes_since(repo, last, commit, long_lived, settings)
-    tried = tags_of("--points-at", tip) if promoted and not to_candidate else []
+    # A hotfix that ships nothing itself can take out a promotion whose release failed.
+    tried = [] if to_candidate else tags_of("--merged", commit)
     tried = [version.named(*one) for one in tried if one.candidate and one.core == tag.core]
     return Landed(tag, "", last, changes, tried[-1] if tried else "")
 
@@ -153,7 +162,7 @@ def notes(repo, name, landed, sorting):
         if change.pull:
             line += f" by @{author} in {semver.SERVER}/{repo}/pull/{change.number}"
         under[place].append(line)
-    lines = [MARKER, "## What's Changed"]
+    lines = ["## What's Changed"]
     for title, changes in under.items():
         if changes:
             lines += ["", *([f"### {title}"] if title else []), *changes]
@@ -168,9 +177,14 @@ def notes(repo, name, landed, sorting):
     return text + "\n"
 
 
-def draft(repo, name, body, prerelease):
-    """Opens the draft of this name, or brings the one a run left up to date. Returns the release
-    and what became of it."""
+def hashed(text):
+    """What tells two texts apart, but for the blank lines around them."""
+    return hashlib.sha256(text.strip().encode()).hexdigest()[:12]
+
+
+def draft(repo, name, text, prerelease, commit):
+    """Opens the draft of this name for this commit, or brings the one a run left up to date.
+    Returns the release and what became of it."""
     pages = json.loads(gh("--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
     found = [release for page in pages for release in page if release["tag_name"] == name]
     out = next((release for release in found if not release["draft"]), None)
@@ -182,8 +196,24 @@ def draft(repo, name, body, prerelease):
             "holds the right files, delete the others, then run the job again.",
             name,
         )
-    if found and found[0]["body"] and not found[0]["body"].startswith(MARKER):
-        return found[0], "a draft with a person's notes, left as they are"
+    done, digest = "opened", hashed(text)
+    if found:
+        done = "a draft of an earlier run, brought up to date"
+        # GitHub's editor ends lines with CRLF.
+        held = (found[0]["body"] or "").replace("\r\n", "\n")
+        mark = MARKED.match(held)
+        theirs = mark[2] != hashed(held[mark.end() :]) if mark else bool(held)
+        if theirs and (not mark or mark[1] == commit):
+            return found[0], "a draft with a person's notes, left as they are"
+        if mark and mark[1] != commit:
+            # A release of this version that failed left it, with the files of other code.
+            for asset in found[0].get("assets") or []:
+                gh("-X", "DELETE", f"repos/{repo}/releases/assets/{asset['id']}", absent=True)
+            done = f"a draft made for {code(mark[1][:7])}, brought over without its files"
+        if theirs:
+            text, digest = held[mark.end() :], mark[2]
+            done += " and with a person's notes, which are worth a check"
+    body = MARKER.format(commit, digest) + text
     # The draft names no commit: GitHub refuses one for a commit whose workflow files differ from
     # the default branch's. It takes a draft off its tag where an update leaves the tag out.
     fields = {"tag_name": name, "name": name, "body": body, "draft": True, "prerelease": prerelease}
@@ -200,9 +230,7 @@ def draft(repo, name, body, prerelease):
             f"The draft could not be written: {error}",
             f"The draft for {code(name)} could not be written: {code(error)}",
         )
-    return json.loads(r.stdout), "a draft of an earlier run, brought up to date" if found else (
-        "opened"
-    )
+    return json.loads(r.stdout), done
 
 
 def copy(repo, name, release, candidate):
@@ -254,8 +282,8 @@ def main():
             semver.summary("➖", "nothing to release", lead, facts)
             return
         name = version.named(*found.tag)
-        body = notes(repo, name, found, groups(commit))
-        release, done = draft(repo, name, body, bool(found.tag.candidate))
+        text = notes(repo, name, found, groups(commit))
+        release, done = draft(repo, name, text, bool(found.tag.candidate), commit)
         copied = found.candidate and release["draft"]
         files = copy(repo, name, release, found.candidate) if copied else 0
     except Refused as refused:
@@ -278,7 +306,7 @@ def main():
             f"tag={name}\nversion={version.named(found.tag.core)[1:]}\n"
             f"prerelease={'true' if found.tag.candidate else 'false'}\n"
             f"previous-tag={found.last or ''}\nrelease-id={release['id']}\n"
-            f"build={'false' if found.candidate else 'true'}\n"
+            f"build={'true' if release['draft'] and not found.candidate else 'false'}\n"
         )
     # Only an address on this repository's releases becomes a link.
     ours = f"{semver.SERVER}/{repo}/releases/"

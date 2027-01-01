@@ -92,8 +92,14 @@ is what the `version` output gives.
 
 ### Runs Started Again
 
-A run started again brings its draft up to date, and makes no second one. Notes a person has written
-in the draft are left as they are, and so is a release that is published.
+A run started again brings its draft up to date, and makes no second one. Notes a person has changed
+in the draft are left as they are, and so is a release that is published, whose files are not built
+again.
+
+The first line of the notes, which GitHub doesn't show, holds the commit they are for. Where a
+release failed and a later merge gets the same version, the job takes over the draft: it deletes the
+files of the earlier commit and writes the notes again, but for those a person has changed. Without
+that line, the job can't tell, so it leaves the whole draft to you.
 
 ---
 
@@ -116,7 +122,7 @@ in the draft are left as they are, and so is a release that is published.
 - `prerelease`: Whether the release is a candidate, true or false. Empty where the tag is.
 - `previous-tag`: The tag of the full release before it, empty before a first one.
 - `release-id`: The number GitHub's API knows the draft by.
-- `build`: Whether the caller has files to build, true or false: true for a candidate and a hotfix, and false for the release a candidate became, whose files are on the draft already. Empty where the tag is.
+- `build`: Whether the caller has files to build, true or false: true for a candidate and a hotfix, and false for the release a candidate became, whose files are on the draft already, and for one that is out. Empty where the tag is.
 
 <!-- end of generated block -->
 

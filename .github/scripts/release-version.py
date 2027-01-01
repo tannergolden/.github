@@ -128,12 +128,16 @@ def next_patch(base, tags):
     return Tag((major, minor, patch + 1), 0)
 
 
-def last_release(tip, settings, without=""):
+def last_release(tip, settings, without="", below=None):
     """The numbers of the last release the release branch holds at TIP, and the tag's name, None
-    before a first release. A tag on the commit WITHOUT is no release yet."""
+    before a first release. A tag on the commit WITHOUT is no release yet, and only a version lower
+    than BELOW counts where it is given."""
     barred = ["--no-contains", without] if without else []
     names = git("tag", "--merged", tip, *barred).decode().split()
     releases = {name: parse(name) for name in names}
+    if below:
+        releases = {name: tag for name, tag in releases.items() if not tag or tag.core < below}
+        names = list(releases)
     stable = [name for name, tag in releases.items() if tag and not tag.candidate]
     if stable:
         last = max(stable, key=releases.get)

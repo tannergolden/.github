@@ -118,11 +118,20 @@ def publish(repo, number, name, prerelease):
     return json.loads(r.stdout)
 
 
-def drafted(repo, number, name):
-    """The release the draft job opened, still a draft of this name or published. Raises Refused."""
+def drafted(repo, number, name, commit):
+    """The release the draft job opened, still a draft of this name for this commit, or published.
+    Raises Refused."""
     found = json.loads(gh(f"repos/{repo}/releases/{number}", absent=True) or "null")
     if not found or found["tag_name"] != name:
         raise Refused("The draft of {} is gone, or names another tag. Run every job again.", name)
+    mark = release.MARKED.match((found["body"] or "").replace("\r\n", "\n"))
+    if found["draft"] and mark and mark[1] != commit:
+        raise Refused(
+            "The draft of {} is for {} now, so its notes and files are not this commit's. Run "
+            "every job again.",
+            name,
+            mark[1][:7],
+        )
     return found
 
 
@@ -136,7 +145,7 @@ def main():
     link = f"[`{commit[:7]}`]({semver.SERVER}/{repo}/commit/{commit})"
     facts = [("Commit", f"{link} on {code(branch)}")]
     try:
-        found = drafted(repo, env["RELEASE_ID"], name)
+        found = drafted(repo, env["RELEASE_ID"], name, commit)
         tagged = git("tag", "--points-at", commit, "--list", name).strip()
         if not tagged:
             counted = release.landed(repo, commit, branch, branches).tag
