@@ -10,6 +10,10 @@ The version is counted from these labels, so the rules are strict. The first tha
 3. It adds something others can rely on, or its title is a feat: 'semver: minor'.
 4. It changes anything else that ships: 'semver: patch'.
 
+No file shows every break, such as an output that now holds something else. So once there is a full
+release, the description of a change that ships also says what its users must change, or 'nothing',
+on a line that starts with 'Users must change:'. Anything but 'nothing' breaks what they rely on.
+
 .github/versioning.yml says what ships and what others rely on, and every changed file counts unless
 that file lists it. A change of only comments counts for nothing in two places, where the format
 leaves no doubt: workflow files and Python. A label an administrator set stands. A title that does
@@ -338,7 +342,8 @@ def find_breaks(settings, files, released):
 
 def judge_breaks(settings, files, released, title, body, by_bot):
     """What a pull request breaks, and what it says of that: whether it is marked as breaking, the
-    reason it gives for breaking nobody, or None, and whether a break is left without one."""
+    reason it gives for breaking nobody, or None, what its users must change, as users_change()
+    gives it, and whether a break is left without a reason."""
     # A description written on github.com ends its lines with CRLF.
     body = (body or "").replace("\r\n", "\n")
     found, notes = find_breaks(settings, files, released)
@@ -350,6 +355,7 @@ def judge_breaks(settings, files, released, title, body, by_bot):
         notes=notes,
         marked=marked,
         reason=reason,
+        users=None if by_bot else wi.users_change(body),
         broken=bool(found and not reason),
     )
 
@@ -391,6 +397,8 @@ def work_out(settings, files, title, change=None):
         label, why = "semver: none", "nothing it changes ships"
     elif change and change.marked:
         label, why = "semver: minor", "it says that it is a breaking change"
+    elif change and change.users:
+        label, why = "semver: minor", "it says that its users must change something"
     elif added or pages:
         label, why = "semver: minor", "it adds something others can rely on"
     elif kind == "feat":
@@ -650,7 +658,8 @@ def what_it_held(tag, commit):
 def answer_to_breaks(change, label, released, chosen):
     """What a pull request that breaks something still needs: what to say, and whether the check
     fails until then. None where it needs nothing."""
-    if released is None or not (change.broken or (change.marked and label != "semver: none")):
+    said = (change.marked or change.users) and label != "semver: none"
+    if released is None or not (change.broken or said):
         return None
     breaks = f"It breaks something the users of {released.tag} rely on"
     if not released.stable:
@@ -667,6 +676,8 @@ def answer_to_breaks(change, label, released, chosen):
             )
         if change.marked:
             ways.append("A change that breaks nobody also takes no breaking mark.")
+        if change.users:
+            ways.append("One that asks nothing of its users says 'Users must change: nothing'.")
         ways.append("Otherwise an administrator has to set 'semver: major'.")
         return f"{breaks}, which takes a major version. {' '.join(ways)}", True
     if not change.marked:
@@ -676,6 +687,19 @@ def answer_to_breaks(change, label, released, chosen):
             True,
         )
     return None
+
+
+def left_unsaid(change, label, released, by_bot):
+    """What to say to a pull request that ships something and does not say what its users must
+    change, or None. A breaking mark says so itself, a reason for breaking nobody says it is
+    nothing, and nobody can ask a bot."""
+    answered = change.marked or change.reason or change.users is not None
+    if released is None or label == "semver: none" or by_bot or answered:
+        return None
+    return (
+        f"It changes what ships, and does not say what the users of {released.tag} must change. "
+        "Start a line of the description with 'Users must change:' and say it, or 'nothing'."
+    )
 
 
 def merged_after(repo, since):
@@ -816,6 +840,8 @@ def main():
         facts.append(("Last release", code(released.tag)))
     if change.found and change.reason and not change.marked:
         facts.append(("Not breaking", code(change.reason[:300])))
+    if released and change.users is not None and label != "semver: none":
+        facts.append(("Users must change", code(change.users[:300] or "nothing")))
     if chosen:
         facts.append(
             (
@@ -861,6 +887,10 @@ def main():
         else:
             print(f"::warning title=Semver label::{escaped(needs)}")
             facts.append(("Breaking", code(needs)))
+    unsaid = left_unsaid(change, label, released, by_bot)
+    if unsaid:
+        outcome = outcome if problems else "what its users must change is not said"
+        problems.append(unsaid)
     for at, said in enumerate(problems):
         print(f"::error title=Semver label::{escaped(said)}")
         facts.insert(2 + at, ("Problem", code(said)))

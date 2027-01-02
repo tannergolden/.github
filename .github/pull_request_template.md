@@ -114,7 +114,14 @@ https://github.com/tannergolden/standards/blob/HEAD/docs/distribution/Pull-Reque
 3. Each step after it merges, such as a setting, a migration or a run, and who does it, or
    "No step after it merges."
 4. How to undo it: whether a revert is enough, and if not, what a revert leaves behind, such as a
-   setting, a label, a release or a message, and how to put each back. -->
+   setting, a label, a release or a message, and how to put each back.
+
+Last, a line of its own that starts "Users must change:" and says what the people and repositories
+that use this must change because of it, or "nothing". Anything else is a breaking change, and needs
+its marks as well. The Semver label check reads this line once there is a full release, where the
+change ships something. -->
+
+Users must change:
 
 ## 🧾 Footers
 

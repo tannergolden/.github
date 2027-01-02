@@ -8,9 +8,10 @@ A pull request says it is breaking with a '!' before the colon of its title and 
 footer in its description, as Conventional Commits in tannergolden/standards sets. Either counts
 here, since Conventional commits in Pull Request Checks fails a pull request that has one without
 the other. A line in the description's Validation section that starts with 'Not breaking:' and gives
-a reason says that a change breaks nobody, such as renaming a job no caller requires. The
-description is read as GitHub shows it, so a line in an HTML comment or a code fence counts for
-neither."""
+a reason says that a change breaks nobody, such as renaming a job no caller requires. A line that
+starts with 'Users must change:' says what the change asks of its users, or 'nothing', since no file
+shows a break such as an output that now holds something else. The description is read as GitHub
+shows it, so a line in an HTML comment or a code fence counts for none of these."""
 
 import difflib
 import json
@@ -20,6 +21,10 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 BREAKING_TITLE = re.compile(r"^[a-z]+(?:\([^()]*\))?!: \S")
 BREAKING_FOOTER = re.compile(r"^BREAKING CHANGE: \S", re.M)
 NOT_BREAKING = re.compile(r"^Not breaking: *(\S.*)$", re.M)
+# It may sit in a list, as the other lines on what a change reaches do.
+USERS_CHANGE = re.compile(r"^(?:[-*+] +)?Users must change: *(\S.*)$", re.M)
+# 'nothing', alone or before a reason, and not 'nothing but the name of an input'.
+NOTHING = re.compile(r"(?:nothing|none)\s*(?:$|[.,:;(]|- )", re.I)
 
 
 def mapping(value, what):
@@ -356,3 +361,13 @@ def not_breaking(body):
     text = "\n".join(line for section in sections for line, fenced in section if not fenced)
     found = NOT_BREAKING.search(text)
     return found.group(1) if found else None
+
+
+def users_change(body):
+    """What the first 'Users must change:' line of the description says the users of this change
+    must change, as the description rule reads it: '' for nothing, and None without such a line."""
+    found = USERS_CHANGE.search(description_text(body or ""))
+    if not found:
+        return None
+    said = found.group(1).strip()
+    return "" if NOTHING.match(re.sub(r"[`*_]", "", said)) else said
