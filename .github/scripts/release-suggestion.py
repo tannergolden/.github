@@ -89,8 +89,8 @@ def merged_at(commit):
 
 
 def stand(repo, branches, development, ended, now):
-    """The Standing of the repository. ENDED is the branch whose release run has just ended, if one
-    has. Raises Refused where no version can be counted."""
+    """The Standing of the repository. ENDED is the commit whose release run has just ended, if one
+    has: a merge after it has a run of its own. Raises Refused where no version can be counted."""
     prerelease, release, long_lived = branches
     tips = {
         branch: git("rev-parse", f"refs/remotes/origin/{branch}^{{commit}}").decode().strip()
@@ -98,7 +98,7 @@ def stand(repo, branches, development, ended, now):
     }
 
     def running(branch):
-        return branch != ended and now - merged_at(tips[branch]) < RUN
+        return tips[branch] != ended and now - merged_at(tips[branch]) < RUN
 
     settings = semver.read_settings(tips[development])
     base, last = version.last_release(tips[release], settings)
@@ -670,7 +670,7 @@ def main():
     event, development = env["EVENT"], env["DEVELOPMENT_BRANCH"]
     long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
     branches = (env["PRERELEASE_BRANCH"], env["RELEASE_BRANCH"], long_lived)
-    ended = env["BRANCH"] if event == "push" and env["BRANCH"] in branches[:2] else ""
+    ended = env["COMMIT"] if event == "push" and env["BRANCH"] in branches[:2] else ""
     monday = datetime.fromtimestamp(now, timezone.utc).weekday() == 0
     weekly = event == "workflow_dispatch" or (event == "schedule" and monday)
 

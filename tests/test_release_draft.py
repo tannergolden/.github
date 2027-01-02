@@ -25,7 +25,11 @@ GROUPS = {
         "exclude": {"labels": ["skip me"], "authors": ["octobot"]},
         "categories": [
             {"title": "✨ Features", "labels": ["type: feature"]},
-            {"title": "🐛 Fixes", "labels": ["type: bug"]},
+            {
+                "title": "🐛 Fixes",
+                "labels": ["type: bug"],
+                "exclude": {"authors": ["helper"]},
+            },
             {"title": "📦 Other", "labels": ["*"], "exclude": {"labels": ["type: ci"]}},
         ],
     }
@@ -426,16 +430,17 @@ class Job(Repository, unittest.TestCase):
             ("ci(x): 🤖 d", "type: ci", "ada"),
             ("fix(x): 🐛 e", "skip me", "ada"),
             ("fix(x): 🐛 f", "type: bug", "octobot"),
+            ("fix(x): 🐛 g", "type: bug", "helper"),
         ):
             self.topic("patch", title)
             self.pulls[-1]["labels"].append({"name": label})
             self.pulls[-1]["user"]["login"] = author
         self.merge("Development", "Preview")
-        _, sent, _ = self.drafted("v0.0.6-rc.1", "Preview")
+        _, sent, _ = self.drafted("v0.0.7-rc.1", "Preview")
         shown = re.findall(r"^(?:###|\*) (.*?)(?: by .*)?$", sent["body"], re.MULTILINE)
         wanted = ["✨ Features", "feat(x): ✨ b", "🐛 Fixes", "fix(x): 🐛 a", "📦 Other"]
         # The commit nobody opened a pull request for is a change too.
-        self.assertEqual(shown, [*wanted, "chore: 🔧 a", "chore(x): 🔧 c"])
+        self.assertEqual(shown, [*wanted, "chore: 🔧 a", "chore(x): 🔧 c", "fix(x): 🐛 g"])
 
     def test_groups_github_could_not_read_stop_it(self):
         for text, said in (("changelog: [a", "cannot be read"), ("a: b", "it is not laid out as")):

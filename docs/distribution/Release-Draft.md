@@ -72,7 +72,8 @@ the version counts.
 The groups come from the repository's own `.github/release.yml`, the file GitHub sorts its notes by:
 
 - **A change goes in the first group** whose `labels` holds one of its labels, or holds `*`.
-- **A group's own `exclude`** passes on a change with one of those labels to the groups after it.
+- **A group's own `exclude`** passes on a change with one of those labels, or by one of those
+  authors, to the groups after it.
 - **A change no group takes** is left out, such as one to tests alone in this repository.
 - **The file's `exclude`** leaves out changes by label or by author.
 - **Without the file**, the notes are one list.
