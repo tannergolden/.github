@@ -9,9 +9,10 @@ before a first one. It goes through the pull requests merged since, in the order
 - 'semver: major' makes it X.0.0. One release moves the major once, whatever else it holds.
 - 'semver: none' moves nothing. A release that only holds such changes is none.
 
-A promotion into the pre-release branch leads to a candidate, vX.Y.Z-rc.N, whose number never goes
-below an earlier candidate's. One into the release branch leads to the version of the candidate it
-holds. A hotfix leads to the next free patch.
+A promotion into the pre-release branch leads to a candidate, vX.Y.Z-rc.N, whose version never goes
+below an earlier candidate's. Its N counts the candidates of one minor version, so a patch raises
+both, and a minor or a full release starts N at 1 again. A promotion into the release branch leads
+to the version of the candidate it holds, and a hotfix to the next free patch.
 
 A pull request with no label yet counts by the rules of semver-label.py, as does a commit no pull
 request merged. The label an administrator chose counts, whoever changed it since, and a major
@@ -116,7 +117,9 @@ def next_candidate(base, labels, tags):
             "branch does not hold it. Merge what it holds back, or remove the tag.",
             named(core),
         )
-    return Tag(core, 1 + max((tag.candidate for tag in tags if tag.core == core), default=0))
+    # The candidates so far of the minor version this is one of, since the last release.
+    line = [tag.candidate for tag in tags if tag.core > base and tag.core[:2] == core[:2]]
+    return Tag(core, 1 + max(line, default=0))
 
 
 def next_patch(base, tags):

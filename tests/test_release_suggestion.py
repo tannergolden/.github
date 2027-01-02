@@ -296,7 +296,7 @@ class Job(Repository, unittest.TestCase):
         self.names("✨ Release `v0.2.1`: `v0.2.1-rc.1` waits in `Preview`", "push")
         self.assertIn("**Or take 1 change more along first:**", self.issue["body"])
         self.assertIn(
-            "publishes the candidate `v0.2.2-rc.1`", self.filled("Preview", "Development")[1]
+            "publishes the candidate `v0.2.2-rc.2`", self.filled("Preview", "Development")[1]
         )
 
         self.merge("Preview", "Release")
@@ -496,7 +496,7 @@ class Job(Repository, unittest.TestCase):
 
     def test_a_later_candidate_takes_the_place_of_one_that_waits(self):
         self.begin()
-        for number, name in ((1, "v0.1.1-rc.1"), (2, "v0.1.2-rc.1")):
+        for number, name in ((1, "v0.1.1-rc.1"), (2, "v0.1.2-rc.2")):
             self.topic("patch")
             self.merge("Development", "Preview")
             self.tag(name)
@@ -506,8 +506,8 @@ class Job(Repository, unittest.TestCase):
         self.assertIn(
             "It takes the place of `v0.1.1-rc.1`, which is never released.", self.said[-1]
         )
-        self.assertIn("\n> `v0.1.2-rc.1` takes its place.\n", self.notes["v0.1.1-rc.1"])
-        self.assertNotIn("v0.1.2-rc.1", self.notes)
+        self.assertIn("\n> `v0.1.2-rc.2` takes its place.\n", self.notes["v0.1.1-rc.1"])
+        self.assertNotIn("v0.1.2-rc.2", self.notes)
 
     def test_notes_github_keeps_a_workflow_from_are_no_failure(self):
         self.begin()
@@ -607,7 +607,7 @@ class Job(Repository, unittest.TestCase):
         result = self.suggest("push", "Preview", self.now(HOUR), commit=first)
         self.assertIn("Release suggestion: a release is on its way\n", result.summary)
         self.assertEqual(self.issues, [])
-        self.names("✨ Publish `v0.1.2-rc.1`, which no run has yet", "push", "Preview")
+        self.names("✨ Publish `v0.1.2-rc.2`, which no run has yet", "push", "Preview")
 
     def test_with_issues_off_the_step_is_in_the_summary(self):
         self.about["has_issues"] = False

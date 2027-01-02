@@ -172,23 +172,23 @@ class Job(Repository, unittest.TestCase):
         self.tag("v0.1.0-rc.1")
         self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"})
         self.merge("Development", "Preview")
-        found, start, result = listed("v0.1.1-rc.1", "Preview")
-        self.assertEqual((found, start), (["3"], "v0.1.0-rc.1...v0.1.1-rc.1"))
+        found, start, result = listed("v0.1.1-rc.2", "Preview")
+        self.assertEqual((found, start), (["3"], "v0.1.0-rc.1...v0.1.1-rc.2"))
         self.assertIn(
             "**Changes:** 2, with 1 new since `v0.1.0-rc.1`, in the notes by group", result.summary
         )
         self.assertIn("previous-tag=\n", result.outputs)
         # Tagged, but its release failed, so the next one tells of its changes too.
-        self.tag("v0.1.1-rc.1", publish=False)
-        self.assertEqual(listed("v0.1.1-rc.1", "Preview")[0], ["3"])
+        self.tag("v0.1.1-rc.2", publish=False)
+        self.assertEqual(listed("v0.1.1-rc.2", "Preview")[0], ["3"])
         second = self.git("rev-parse", "Preview").strip()
         self.topic("patch", "fix(x): 🐛 c", {"src/c.js": "c"})
         self.merge("Development", "Preview")
-        found, start, _ = listed("v0.1.2-rc.1", "Preview")
-        self.assertEqual((found, start), (["3", "5"], "v0.1.0-rc.1...v0.1.2-rc.1"))
-        self.tag("v0.1.2-rc.1")
+        found, start, _ = listed("v0.1.2-rc.3", "Preview")
+        self.assertEqual((found, start), (["3", "5"], "v0.1.0-rc.1...v0.1.2-rc.3"))
+        self.tag("v0.1.2-rc.3")
         # An earlier one that runs again starts where it did.
-        self.assertEqual(listed("v0.1.1-rc.1", "Preview", commit=second)[0], ["3"])
+        self.assertEqual(listed("v0.1.1-rc.2", "Preview", commit=second)[0], ["3"])
         # The full release lists them all.
         self.merge("Preview", "Release")
         found, start, _ = listed("v0.1.2", "Release")

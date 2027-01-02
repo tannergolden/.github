@@ -64,7 +64,14 @@ class Count(unittest.TestCase):
         for there, labels, wanted in (
             ("v0.4.0", "patch", "v0.4.1-rc.1"),
             ("v0.4.0 v0.4.1-rc.1", "patch none", "v0.4.1-rc.2"),
-            ("v0.4.0 v0.4.1-rc.1", "patch patch", "v0.4.2-rc.1"),
+            # A patch goes on with the candidates of its minor version, and a minor starts anew.
+            ("v0.4.0 v0.4.1-rc.1", "patch patch", "v0.4.2-rc.2"),
+            ("v0.4.0 v0.5.0-rc.1", "minor patch", "v0.5.1-rc.2"),
+            ("v0.4.0 v0.5.0-rc.1 v0.5.1-rc.2", "minor patch patch patch", "v0.5.3-rc.3"),
+            ("v0.4.0 v0.5.0-rc.1 v0.5.1-rc.2", "minor patch minor", "v0.6.0-rc.1"),
+            ("v0.4.0 v0.5.0-rc.1 v0.5.1-rc.2", "minor patch major", "v1.0.0-rc.1"),
+            # So does a full release, whose own candidates are done.
+            ("v0.4.0 v0.4.0-rc.1 v0.4.0-rc.2", "patch", "v0.4.1-rc.1"),
             # A label was lowered after the candidate went out.
             ("v0.4.0 v0.5.0-rc.1", "patch", "v0.5.0-rc.2"),
             ("v0.4.0 v1.0.0-rc.1 v1.0.0-rc.2", "minor", "v1.0.0-rc.3"),
@@ -216,9 +223,9 @@ class Job(Repository, unittest.TestCase):
         self.leads_to("v0.1.1", "Preview", "Release")
         # A fix found on the candidate takes a number of its own, and the release follows it.
         self.topic("patch")
-        self.leads_to("v0.1.2-rc.1")
+        self.leads_to("v0.1.2-rc.2")
         self.merge("Development", "Preview")
-        self.tag("v0.1.2-rc.1")
+        self.tag("v0.1.2-rc.2")
         self.merge("Preview", "Release")
         self.tag("v0.1.2")
         self.leads_to(None)
