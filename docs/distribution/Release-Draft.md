@@ -59,13 +59,21 @@ its changes are out, and the job opens nothing.
 
 ## 🗒️ The Notes
 
-The notes list each change since the last full release, with its author and its pull request, in the
-form GitHub gives its own. Promotions and back-merges are left out, since the changes they carry are
-listed already. A link to the full changelog ends them.
+The notes list each change with its author and its pull request, in the form GitHub gives its own.
+Promotions and back-merges are left out, since the changes they carry are listed already. A link to
+the full changelog ends them. Where the list starts depends on the release:
 
-GitHub can write such notes itself, but it starts them at the release before, a candidate too. The
-notes of a first full release would then list nothing its last candidate held. These always list what
-the version counts.
+- **A full release or a hotfix** lists each change since the last full release, whatever its
+  candidates listed before it.
+- **A candidate** lists what is new since the candidate before it, so somebody who tried that one
+  sees what to try now. The first candidate after a full release starts at that release. A candidate
+  that was tagged but never published is passed over, since nobody read its notes.
+
+GitHub can write such notes itself, but it starts them all at the release before, a candidate too.
+The notes of a full release would then list nothing its last candidate held.
+
+The version still counts every change since the last full release, and the run's summary gives both
+numbers.
 
 ### Groups
 

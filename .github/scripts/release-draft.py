@@ -1,10 +1,11 @@
 """Release draft: opens the draft release a merged promotion or hotfix leads to, with its version
 and its notes, before anything is built or tagged.
 
-release-version.py counts the version, by the branches as the merge left them. The notes list each
-change since the last full release, sorted into the groups of .github/release.yml, the file GitHub
-sorts its own notes by. GitHub's notes start at the release before, a candidate too, so those of a
-first release would hold nothing, while these always hold what the version counts.
+release-version.py counts the version, by the branches as the merge left them. The notes are sorted
+into the groups of .github/release.yml, the file GitHub sorts its own notes by. A full release's
+list each change since the last full release. GitHub's would start at the release before, a
+candidate too, so those of a first release would hold nothing. A candidate's list what is new since
+the candidate before it, for the people who tried that one.
 
 A full release ships the files of the candidate it was, so they are copied onto its draft, and the
 caller builds only what no candidate built: a candidate itself, or a hotfix. The files of a release
@@ -107,6 +108,22 @@ def landed(repo, commit, branch, branches):
     tried = [] if to_candidate else tags_of("--merged", commit)
     tried = [version.named(*one) for one in tried if one.candidate and one.core == tag.core]
     return Landed(tag, "", last, changes, tried[-1] if tried else "")
+
+
+def noted(repo, found, commit):
+    """FOUND as the notes tell of it: a candidate's start at the candidate before it, once there is
+    one since the last full release. One that was never published told nobody of its changes."""
+    if not found.tag.candidate:
+        return found
+    span = ["--merged", commit, *(["--no-merged", f"refs/tags/{found.last}"] if found.last else [])]
+    for tag in reversed(tags_of(*span)):
+        name = version.named(*tag)
+        if tag.candidate and tag != found.tag:
+            if gh(f"repos/{repo}/releases/tags/{name}", absent=True) is not None:
+                since = set(git("rev-list", f"refs/tags/{name}..{commit}").decode().split())
+                changes = [change for change in found.changes if change.commit in since]
+                return found._replace(last=name, changes=changes)
+    return found
 
 
 def groups(commit):
@@ -288,7 +305,8 @@ def main():
             semver.summary("➖", "nothing to release", lead, facts)
             return
         name = version.named(*found.tag)
-        text = notes(repo, name, found, groups(commit))
+        told = noted(repo, found, commit)
+        text = notes(repo, name, told, groups(commit))
         release, done = draft(repo, name, text, bool(found.tag.candidate), commit)
         copied = found.candidate and release["draft"]
         files = copy(repo, name, release, found.candidate) if copied else 0
@@ -324,6 +342,9 @@ def main():
         ("Last release", code(found.last) if found.last else "none yet"),
         ("Changes", f"{len(found.changes)}, in the notes by group"),
     ]
+    if told.last != found.last:
+        new = f"{len(told.changes)} new since {code(told.last)}, in the notes by group"
+        facts[-1] = ("Changes", f"{len(found.changes)}, with {new}")
     if copied:
         facts.append(("Files", f"{files or 'none'}, as {code(found.candidate)} has them"))
     semver.summary("✅", code(name), f"{code(name)} is ready to build, tag and publish.", facts)

@@ -160,6 +160,56 @@ class Job(Repository, unittest.TestCase):
         self.assertIn("* fix(x): 🐛 urgent by @ada in", sent["body"])
         self.assertIn("https://github.com/owner/repo/compare/v0.1.1...v0.1.2\n", sent["body"])
 
+    def test_a_candidate_lists_what_is_new_since_the_one_before(self):
+        def listed(name, branch, **kwargs):
+            _, sent, result = self.drafted(name, branch, **kwargs)
+            start = re.search(r"/(compare|commits)/(\S+)\n$", sent["body"])[2]
+            return re.findall(r"/pull/(\d+)\n", sent["body"]), start, result
+
+        self.topic("minor", "feat(x): ✨ a", {"src/a.js": "a"})
+        self.merge("Development", "Preview")
+        self.assertEqual(listed("v0.1.0-rc.1", "Preview")[:2], (["1"], "v0.1.0-rc.1"))
+        self.tag("v0.1.0-rc.1")
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"})
+        self.merge("Development", "Preview")
+        found, start, result = listed("v0.1.1-rc.1", "Preview")
+        self.assertEqual((found, start), (["3"], "v0.1.0-rc.1...v0.1.1-rc.1"))
+        self.assertIn(
+            "**Changes:** 2, with 1 new since `v0.1.0-rc.1`, in the notes by group", result.summary
+        )
+        self.assertIn("previous-tag=\n", result.outputs)
+        # Tagged, but its release failed, so the next one tells of its changes too.
+        self.tag("v0.1.1-rc.1", publish=False)
+        self.assertEqual(listed("v0.1.1-rc.1", "Preview")[0], ["3"])
+        second = self.git("rev-parse", "Preview").strip()
+        self.topic("patch", "fix(x): 🐛 c", {"src/c.js": "c"})
+        self.merge("Development", "Preview")
+        found, start, _ = listed("v0.1.2-rc.1", "Preview")
+        self.assertEqual((found, start), (["3", "5"], "v0.1.0-rc.1...v0.1.2-rc.1"))
+        self.tag("v0.1.2-rc.1")
+        # An earlier one that runs again starts where it did.
+        self.assertEqual(listed("v0.1.1-rc.1", "Preview", commit=second)[0], ["3"])
+        # The full release lists them all.
+        self.merge("Preview", "Release")
+        found, start, _ = listed("v0.1.2", "Release")
+        self.assertEqual((found, start), (["1", "3", "5"], "v0.1.2"))
+        self.tag("v0.1.2")
+        # After it, the first candidate starts there, and the next at that one, also where a hotfix
+        # went out between the two.
+        self.topic("patch", "fix(x): 🐛 d", {"src/d.js": "d"})
+        self.merge("Development", "Preview")
+        found, start, _ = listed("v0.1.3-rc.1", "Preview")
+        self.assertEqual((found, start), (["8"], "v0.1.2...v0.1.3-rc.1"))
+        self.tag("v0.1.3-rc.1")
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/u.js": "u"}, base="Release")
+        self.tag("v0.1.4")
+        self.merge("Release", "Development")
+        self.topic("patch", "fix(x): 🐛 e", {"src/e.js": "e"})
+        self.merge("Development", "Preview")
+        found, start, result = listed("v0.1.6-rc.1", "Preview")
+        self.assertEqual((found, start), (["12"], "v0.1.3-rc.1...v0.1.6-rc.1"))
+        self.assertIn("previous-tag=v0.1.4\n", result.outputs)
+
     def test_a_run_started_again_makes_no_second_draft(self):
         self.topic("patch")
         self.merge("Development", "Preview")
