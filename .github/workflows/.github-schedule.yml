@@ -4,7 +4,8 @@ name: ⏰ Schedule
 # and sizes and labels each open pull request, a fork's included, whose own run has a read-only
 # token. It also labels any merged since the latest release that lacks its type label,
 # sets the status of each issue an open pull request closes, keeps the issue that offers the next
-# release, and closes the release posts nobody replies to any more.
+# release, sums up each month in the discussions once it is over, and closes the posts there nobody
+# replies to any more.
 # It runs at 12:41 pm UTC. Run it by hand, from the Actions tab, after a run that failed or that
 # GitHub dropped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
@@ -37,7 +38,8 @@ jobs:
     name: discussion-posts
     permissions:
       contents: read # read the forms, the releases and the commits they hold
-      discussions: write # post the release, and close the posts that are done
+      discussions: write # post the release or the month, and close the posts that are done
+      issues: read # read the month's issues, and those that want help
       pull-requests: read # read the merged pull requests, their labels and who set them
     uses: ./.github/workflows/discussion-posts.yml
 

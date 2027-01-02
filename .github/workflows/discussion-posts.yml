@@ -1,7 +1,8 @@
 name: Discussion Posts
 
-# Announces each full release in the repository's discussions, and closes on the daily schedule each
-# post nobody has replied to for a while. The workflow that publishes a release calls it afterwards
+# Announces each full release in the repository's discussions. On the daily schedule, it sums up the
+# month before in the first week of each month, and closes each post nobody has replied to for a
+# while. The workflow that publishes a release calls it afterwards
 # with the release's tag, since a release a workflow publishes starts no run. A release a person
 # publishes starts one by itself.
 # The rules are in .github/scripts/discussion-posts.py. docs/operations/Discussion-Posts.md sets out
@@ -22,6 +23,11 @@ on:
         type: string
         required: false
         default: announcements
+      general-category:
+        description: The slug of the category that the monthly summary goes in.
+        type: string
+        required: false
+        default: general
       close-after-days:
         description: >-
           Days without a new comment or reply before the daily run closes a post. 0 closes each at
@@ -50,12 +56,13 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read # read the forms, the releases and the commits they hold
-      discussions: write # post the release, and close the posts that are done
+      discussions: write # post the release or the month, and close the posts that are done
+      issues: read # read the month's issues, and those that want help
       pull-requests: read # read the merged pull requests, their labels and who set them
     steps:
       - name: Check out the full history and the tags
         id: checkout
-        # Closing posts reads no history.
+        # The daily run reads no history.
         if: inputs.release-tag != '' || github.event_name == 'release'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,13 +96,14 @@ jobs:
             .github/DISCUSSION_TEMPLATE
           persist-credentials: false
 
-      - name: Post the release, or close what is done
+      - name: Post the release or the month, and close what is done
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SCRIPT_REPOSITORY: ${{ job.workflow_repository }}
           TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
           ANNOUNCEMENTS_CATEGORY: ${{ inputs.announcements-category }}
+          GENERAL_CATEGORY: ${{ inputs.general-category }}
           CLOSE_AFTER_DAYS: ${{ inputs.close-after-days }}
           LONG_LIVED: ${{ inputs.long-lived-branches }}
         run: python3 -I .discussion-posts/.github/scripts/discussion-posts.py

@@ -1,9 +1,10 @@
-"""discussion-posts.py: the post that announces a full release, the form it fills in, and how the
-Discussion posts job reports it."""
+"""discussion-posts.py: the post that announces a full release, the summary of a month, the forms
+they fill in, and how the Discussion posts job reports it."""
 
 import importlib.util
 import json
 import re
+import shlex
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,13 @@ def said(days, *replies):
     return {"createdAt": ago(days), "replies": {"nodes": nodes}}
 
 
+# Runs the script as if it were this day.
+ON = """import datetime, importlib.util, sys
+spec = importlib.util.spec_from_file_location("posts", sys.argv[1])
+posts = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(posts)
+posts.today = lambda: datetime.date.fromisoformat(sys.argv[2])
+posts.main()"""
 STARTED = {"data": {"createDiscussion": {"discussion": {"id": "D1", "number": 50}}}}
 
 
@@ -70,15 +78,17 @@ class Job(Repository, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.job = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["posts"]
-        script, cls.step_env = step(WORKFLOW, "posts", "Post the release, or close what is done")
+        script, cls.step_env = step(
+            WORKFLOW, "posts", "Post the release or the month, and close what is done"
+        )
         cls.script = script.replace(
             "python3 -I .discussion-posts/.github/scripts/discussion-posts.py",
-            f"{sys.executable} -I {SCRIPT}",
+            f"{sys.executable} -I -c {shlex.quote(ON)} {SCRIPT} $DAY",
         )
 
     def setUp(self):
         super().setUp()
-        self.releases = []
+        self.releases, self.day = [], "2026-12-20"
 
     def change(self, label, title, *labels, body=None, **pull):
         """Merges a pull request with these labels besides its semver one."""
@@ -118,6 +128,8 @@ class Job(Repository, unittest.TestCase):
                 "SCRIPT_REPOSITORY": source,
                 "TAG": tag,
                 "ANNOUNCEMENTS_CATEGORY": "announcements",
+                "GENERAL_CATEGORY": "general",
+                "DAY": self.day,
                 "CLOSE_AFTER_DAYS": "30",
                 "LONG_LIVED": LONG_LIVED,
                 **env,
@@ -547,8 +559,8 @@ body:
                 self.assertEqual(posts.subject(change), "Add it")
 
     def closed(self, *answers, **env):
-        """Runs the job as the schedule does. Returns the numbers of the discussions it closed, in
-        order, and the run."""
+        """Runs the job as the schedule does, on a day that sums up no month. Returns the numbers of
+        the discussions it closed, in order, and the run."""
         result = self.run_job("", answers=[*answers, *[{"data": {}}] * 6], **env)
         self.assertEqual(result.code, 0, result.log)
         sent = self.sent(result)
@@ -564,10 +576,11 @@ body:
             page(mark.format(2), "A person's", quiet=40, after="x"),
             page(mark.format(1), quiet=30),
         )
-        numbers, result = self.closed(forum(), *pages)
-        self.assertEqual(numbers, [40, 40])
-        self.assertIn("### ✅ Discussion posts: closed 2 posts\n", result.summary)
-        self.assertIn(f"Closed [#40]({HOME}/discussions/40) and [#40]", result.summary)
+        month = page("<!-- discussion-posts: summary 2026-11 -->", mark.format(3), quiet=31)
+        numbers, result = self.closed(forum(), *pages, month)
+        self.assertEqual(numbers, [40, 40, 40])
+        self.assertIn("### ✅ Discussion posts: closed 3 posts\n", result.summary)
+        self.assertIn(f"Closed [#40]({HOME}/discussions/40), [#40]", result.summary)
         self.assertIn("- **Closes after:** 30 quiet days\n", result.summary)
         # Only what is open counts, and the note asks for nothing.
         asked = [json.loads(call[-1])["query"] for call in result.calls if "graphql" in call]
@@ -583,15 +596,15 @@ body:
             page("<!-- discussion-posts: summary 2026-12 -->", quiet=90),
             page(),
         ):
-            numbers, result = self.closed(forum(), found)
+            numbers, result = self.closed(forum(), found, page())
             self.assertEqual(numbers, [])
-            self.assertIn("### ➖ Discussion posts: nothing to close\n", result.summary)
+            self.assertIn("### ➖ Discussion posts: nothing to post or close\n", result.summary)
         quiet = page(mark, quiet=90, comments=[said(80, 70), said(31)])
-        self.assertEqual(self.closed(forum(), quiet)[0], [40])
+        self.assertEqual(self.closed(forum(), quiet, page())[0], [40])
 
     def test_how_long_a_post_stays_open_is_an_input(self):
         found = page("<!-- discussion-posts: release v0.0.1 -->", quiet=0)
-        self.assertEqual(self.closed(forum(), found, CLOSE_AFTER_DAYS="0")[0], [40])
+        self.assertEqual(self.closed(forum(), found, page(), CLOSE_AFTER_DAYS="0")[0], [40])
         _, result = self.closed(CLOSE_AFTER_DAYS="-1")
         self.assertIn("`close-after-days` is below 0, so no post closes.", result.summary)
         self.assertFalse(result.called("POST", "graphql"))
@@ -599,9 +612,220 @@ body:
     def test_a_repository_without_the_category_gets_no_daily_warning(self):
         for answer in (forum(on=False), forum([])):
             _, result = self.closed(answer)
-            self.assertIn("### ➖ Discussion posts: nothing closed\n", result.summary)
-            self.assertIn(", so nothing was closed.", result.summary)
+            self.assertIn("### ➖ Discussion posts: nothing to post or close\n", result.summary)
             self.assertNotIn("::warning ", result.log)
+
+    def month(self, *pulls, issues=(), releases=(), answers=None, about=(), routes=(), day="01"):
+        """Runs the job as the schedule does on a day of December, over the merged PULLS, the
+        ISSUES and the RELEASES GitHub holds. Returns the title and the fields of the summary it
+        posted, or None twice, and the run."""
+        self.day, self.pulls = f"2026-12-{day}", list(pulls)
+        self.releases = list(releases)
+        home = {"default_branch": "Development", "created_at": "2026-03-04", "has_issues": True}
+        general = (ROOT / ".github/DISCUSSION_TEMPLATE/general.yml").read_text("utf-8")
+        both = [*pulls, *issues]
+        result = self.run_job(
+            "",
+            *routes,
+            route(r"^repos/owner/repo$", {**home, **dict(about)}),
+            route(r"/issues\?state=all&since=2026-10-01T", [both]),
+            route(r"/issues\?state=open&labels=good%20first%20issue", []),
+            route(r"/issues\?state=open&labels=help%20wanted", []),
+            route(r"/milestones\?", []),
+            route(r"/pulls\?state=open", []),
+            route(r"/contents/\.github/DISCUSSION_TEMPLATE/general", general),
+            answers=[forum(), page(), page(), *(answers or [forum(), page(), STARTED])],
+        )
+        self.assertEqual(result.code, 0, result.log)
+        sent = self.sent(result)
+        if not sent:
+            return None, None, result
+        self.assertEqual((sent[0]["repository"], sent[0]["category"]), ("R1", "C0"))
+        return sent[0]["title"], self.fields(sent[0]["body"]), result
+
+    def item(self, number, title, day, *labels, by="ada", **fields):
+        """A pull request merged on a day such as 11-05, as GitHub gives one."""
+        at = f"2026-{day}T10:00:00Z"
+        return {
+            "number": number,
+            "title": title,
+            "user": {"login": by, "type": "Bot" if by.endswith("[bot]") else "User"},
+            "labels": [{"name": name} for name in labels],
+            "html_url": f"{HOME}/pull/{number}",
+            "comments": 0,
+            "created_at": at,
+            "updated_at": at,
+            "merged_at": at,
+            "closed_at": at,
+            "body": None,
+            "head": {"ref": f"topic-{number}", "repo": {"full_name": "owner/repo"}},
+            "base": {"ref": "Development"},
+            "pull_request": {},
+            **fields,
+        }
+
+    def asked(self, number, title, day, closed=None, **fields):
+        """An issue opened on a day, and closed on another."""
+        at = closed and f"2026-{closed}T10:00:00Z"
+        found = self.item(number, title, day, html_url=f"{HOME}/issues/{number}", **fields)
+        del found["pull_request"]
+        return {**found, "closed_at": at}
+
+    def out(self, tag, day, **fields):
+        return {
+            "tag_name": tag,
+            "name": tag,
+            "draft": False,
+            "prerelease": False,
+            "published_at": f"2026-{day}T10:00:00Z",
+            "html_url": f"{HOME}/releases/tag/{tag}",
+            **fields,
+        }
+
+    def test_the_month_before_is_summed_up(self):
+        promotion = self.item(8, "chore: 🚀 promote", "11-20", by="owner")
+        promotion["head"]["ref"] = "Development"
+        title, fields, result = self.month(
+            self.item(1, "feat(x): ✨ add a @flag", "11-02", "type: feature", "semver: minor"),
+            self.item(2, "fix(x)!: 🐛 drop [it](http://a.b)", "11-30", "type: bug", by="owner"),
+            self.item(3, "chore(deps): ⬆️ b", "11-04", "dependencies", by="dependabot[bot]"),
+            self.item(4, "feat: ✨ too early", "10-31", "type: feature"),
+            self.item(5, "feat: ✨ too late", "12-01", "type: feature"),
+            self.item(6, "fix: 🐛 stacked", "11-05", "type: bug", base={"ref": "topic-1"}),
+            self.item(7, "fix: 🐛 at once", "11-06", "type: bug", base={"ref": "Release"}),
+            promotion,
+            issues=[
+                self.asked(20, "It fails", "11-03", "11-09", comments=4),
+                self.asked(21, "One comment", "11-03", comments=1, by="bob"),
+                self.asked(22, "An old one", "10-03", "11-04"),
+                self.asked(23, "After it", "12-01", comments=9),
+            ],
+            releases=[
+                self.out("v1.1.0", "11-21", name="v1.1.0"),
+                self.out("v1.1.0-rc.1", "11-20", prerelease=True),
+                self.out("v1.0.0", "10-10"),
+            ],
+        )
+        self.assertEqual(title, "🗓️ November 2026: 1 release and 4 changes merged")
+        self.assertEqual(fields["What Kind Of Post Is It?"], "A general discussion")
+        message = fields["Message"]
+        self.assertTrue(
+            message.startswith(
+                "Here is what happened in `repo` in November 2026: 1 release and 4 changes merged, "
+                "with 2 issues opened and 2 closed.\n\n#### 📊 In Numbers\n\n"
+                "| Count | November | October |\n| --- | ---: | ---: |\n| Releases | 1 | 1 |\n"
+                "| Changes merged | 4 | 1 |\n| Issues opened | 2 | 1 |\n| Issues closed | 2 | 0 |\n"
+            ),
+            message,
+        )
+        for held in (
+            f"- [v1.1.0]({HOME}/releases/tag/v1.1.0), published on 21 November 2026\n",
+            f"##### Breaking changes (1)\n\n- Drop \\[it\\](http://a.b) ([#2]({HOME}/pull/2))\n",
+            f"##### Features (1)\n\n- Add a @\u200bflag ([#1]({HOME}/pull/1))\n",
+            f"##### Fixes (1)\n\n- At once ([#7]({HOME}/pull/7))\n",
+            "Behind the scenes: 1 dependency update.\n",
+            f"have the most comments:\n\n- [#20: It fails]({HOME}/issues/20)\n\n",
+            "Thanks to [ada](https://github.com/ada) and [bob](https://github.com/bob) for taking",
+        ):
+            self.assertIn(held, message)
+        self.assertNotIn("Coming Up", message)
+        self.assertNotIn("Help Wanted", message)
+        links = fields["Links"]
+        span = "2026-11-01..2026-11-30"
+        self.assertIn(f"/pulls?q=is%3Apr%20is%3Amerged%20merged%3A{span})\n", links)
+        self.assertIn(f"- [Every issue closed]({HOME}/issues?q=is%3Aissue%20closed%3A{span}", links)
+        self.assertIn(
+            "### ✅ Discussion posts: posted the summary of November 2026", result.summary
+        )
+        self.assertIn(f"[#50]({HOME}/discussions/50), in `general`.", result.summary)
+        body = self.sent(result)[0]["body"]
+        self.assertTrue(body.endswith("\n\n<!-- discussion-posts: summary 2026-11 -->"))
+
+    def test_what_comes_next_and_what_wants_help(self):
+        milestone = {"title": "v2 | *b*", "html_url": "m", "closed_issues": 1, "open_issues": 2}
+        pulls = [self.item(number, f"fix: 🐛 step {number}", "11-09") for number in range(30, 37)]
+        wanted = [self.asked(40, "Take this", "11-02"), self.item(41, "no issue", "11-02")]
+        fields = self.month(
+            self.item(1, "feat: ✨ a", "11-02"),
+            routes=[
+                route(r"/milestones\?", [{**milestone, "due_on": "2027-05-01T08:00:00Z"}]),
+                route(r"/pulls\?state=open", pulls),
+                route(r"labels=good%20first%20issue", wanted),
+                route(r"labels=help%20wanted", wanted[:1]),
+            ],
+        )[1]
+        message = fields["Message"]
+        self.assertIn(
+            "#### 🔜 Coming Up\n\n- [v2 \\| \\*b\\*](m): 1 of 3 issues closed, due 1 May 2027\n"
+            f"- Step 30 ([#30]({HOME}/pull/30))\n",
+            message,
+        )
+        self.assertIn(f"- And [2 more pull requests]({HOME}/pulls)\n", message)
+        self.assertIn(
+            f"#### 🤝 Help Wanted\n\n- [#40: Take this]({HOME}/issues/40)\n\n#### 🙌", message
+        )
+
+    def test_a_month_nobody_would_read_about_gets_no_summary(self):
+        upkeep = self.item(1, "docs: 📝 a", "11-02", "type: documentation", by="owner")
+        bot = self.item(2, "chore(deps): ⬆️ a", "11-02", "dependencies", by="dependabot[bot]")
+        for pulls in ((), (upkeep, bot)):
+            title, _, result = self.month(*pulls)
+            self.assertIsNone(title)
+            self.assertIn("November 2026 had no release, no change readers", result.summary)
+            self.assertIn("### ➖ Discussion posts: nothing to post or close\n", result.summary)
+        # Somebody else's first change is news, whatever it is.
+        title, fields, _ = self.month({**upkeep, "user": {"login": "ada", "type": "User"}})
+        self.assertEqual(title, "🗓️ November 2026: 1 change merged")
+        self.assertIn("Behind the scenes: 1 docs change.", fields["Message"])
+
+    def test_a_month_is_summed_up_once_in_its_first_week(self):
+        change = self.item(1, "feat: ✨ a", "11-02")
+        self.assertIsNotNone(self.month(change, day="07")[0])
+        title, _, result = self.month(change, day="08")
+        self.assertIsNone(title)
+        self.assertIn("summed up in the first 7 days of a month.", result.summary)
+        up = page("<!-- discussion-posts: summary 2026-11 -->")
+        title, _, result = self.month(change, answers=[forum(), up])
+        self.assertIsNone(title)
+        self.assertIn("The summary of November 2026 is up already: [#40]", result.summary)
+        # Another month's is not this one's, and nor is one a person wrote.
+        for other in (
+            page("<!-- discussion-posts: summary 2026-10 -->"),
+            page("<!-- discussion-posts: summary 2026-11 -->", author="ada"),
+        ):
+            self.assertIsNotNone(self.month(change, answers=[forum(), other, STARTED])[0])
+
+    def test_a_repository_without_issues_or_a_month_before(self):
+        about = {"has_issues": False, "created_at": "2026-11-01T09:00:00Z"}
+        fields = self.month(self.item(1, "feat: ✨ a", "11-02"), about=about)[1]
+        self.assertIn(
+            "| Count | November |\n| --- | ---: |\n| Releases | 0 |\n| Changes merged | 1 |\n\n",
+            fields["Message"],
+        )
+        self.assertNotIn("issue", fields["Message"] + fields["Links"])
+        about = {"has_pull_requests": False}
+        fields = self.month(issues=[self.asked(1, "a", "11-02")], about=about)[1]
+        self.assertNotIn("Changes merged", fields["Message"])
+        self.assertNotIn("is%3Apr", fields["Links"])
+
+    def test_a_busy_month_fits_in_a_post(self):
+        many = [
+            self.item(number, f"{kind}: {'[' * 240}", "11-02")
+            for number, kind in enumerate(
+                ("feat", "fix", "perf", "revert", "security", "x") * 50, 1
+            )
+        ]
+        _, fields, result = self.month(*many)
+        self.assertIn("- And 45 more, which the links below lead to.", fields["Message"])
+        self.assertLess(len(self.sent(result)[0]["body"]), 65_536)
+
+    def test_a_forum_without_the_general_category_gets_no_daily_warning(self):
+        only = [forum(CATEGORIES[1:]), page(), forum(CATEGORIES[1:])]
+        self.day = "2026-12-01"
+        result = self.run_job("", answers=only)
+        self.assertEqual(result.code, 0, result.log)
+        self.assertIn("The repository has no discussion category `general`", result.summary)
+        self.assertNotIn("::warning ", result.log)
 
     def test_the_schedule_caller_grants_what_the_job_asks_for(self):
         caller = read(ROOT / ".github/workflows/.github-schedule.yml")["jobs"]["discussion-posts"]
