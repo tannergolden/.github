@@ -5,7 +5,7 @@ name: ⏰ Schedule
 # token. It also labels any merged since the latest release that lacks its type label,
 # sets the status of each issue an open pull request closes, keeps the issue that offers the next
 # release, sums up each month in the discussions once it is over, and closes the posts there nobody
-# replies to any more.
+# replies to any more. On Mondays it brings the documentation's index up to date.
 # It runs at 12:41 pm UTC. Run it by hand, from the Actions tab, after a run that failed or that
 # GitHub dropped.
 # It calls the reusable workflows beside it by local path, which GitHub resolves to the same commit,
@@ -69,3 +69,11 @@ jobs:
       issues: write # open, update and close the release's issue
       pull-requests: read # read the merged pull requests, their labels and who set them
     uses: ./.github/workflows/release-suggestion.yml
+
+  weekly-upkeep:
+    name: weekly-upkeep
+    permissions:
+      contents: write # put the fresh index on a branch of its own
+      issues: write # keep the issue that links the pull request to open
+      pull-requests: read # find the pull request already open from that branch
+    uses: ./.github/workflows/weekly-upkeep.yml
