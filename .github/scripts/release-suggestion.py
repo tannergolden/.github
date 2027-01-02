@@ -89,8 +89,8 @@ def merged_at(commit):
 
 
 def stand(repo, branches, development, ended, now):
-    """The Standing of the repository. ENDED is the branch whose release run has just ended, if one
-    has. Raises Refused where no version can be counted."""
+    """The Standing of the repository. ENDED is the commit whose release run has just ended, if one
+    has: a merge after it has a run of its own. Raises Refused where no version can be counted."""
     prerelease, release, long_lived = branches
     tips = {
         branch: git("rev-parse", f"refs/remotes/origin/{branch}^{{commit}}").decode().strip()
@@ -98,7 +98,7 @@ def stand(repo, branches, development, ended, now):
     }
 
     def running(branch):
-        return branch != ended and now - merged_at(tips[branch]) < RUN
+        return tips[branch] != ended and now - merged_at(tips[branch]) < RUN
 
     settings = semver.read_settings(tips[development])
     base, last = version.last_release(tips[release], settings)
@@ -284,8 +284,8 @@ class Writer(NamedTuple):
 
     def merge(self, base):
         return (
-            "Merge it with **Create a merge commit** once its checks pass. A squash would lose "
-            f"the commits {code(base)} is counted from."
+            "Merge it with **Create a merge commit** once its checks pass. A squash loses the "
+            f"commits {code(base)} is counted from."
         )
 
     def promote(self, step, number):
@@ -294,9 +294,9 @@ class Writer(NamedTuple):
         what = [f"{step.why}."] if step.why else []
         if step.soon:
             what.append(f"A security fix waits in {dev}, and nobody has it until it is released.")
-        if step.later:
-            what.append(f"{count_of(step.later)} in {dev} {wait} for a release.")
-        what.append(f"The next release is {code(step.release)}, counted from their labels.")
+        held = f"{count_of(step.later)} in {dev} {wait} for a release. " if step.later else ""
+        what.append(f"{held}The next release is {code(step.release)}, counted from their labels.")
+        what = "\n\n".join(what)
         steps = [
             f"[Open the promotion of {dev} into {pre}]({self.into_prerelease(step, number)}). Its "
             "title and description are filled in.",
@@ -308,7 +308,7 @@ class Writer(NamedTuple):
         if step.later:
             title = f"Release {code(step.release)}: {count_of(step.later)} {wait} in {dev}"
         off = f"It comes back once {BACK}."
-        return title, " ".join(what), steps, step.later, off
+        return title, what, steps, step.later, off
 
     def release(self, step, number):
         pre, out = code(self.prerelease), code(self.published)
@@ -327,11 +327,10 @@ class Writer(NamedTuple):
             steps.append(
                 f"**Or take {count_of(step.later)} more along first:** [promote "
                 f"{code(self.development)}]({self.into_prerelease(next_one, number)}). Its "
-                f"candidate takes the place of {code(step.tag)}, which is then never released."
+                f"candidate replaces {code(step.tag)}, which is never released."
             )
         title = f"Release {code(step.release)}: {code(step.tag)} waits in {pre}"
-        off = f"That skips the full release: {code(step.tag)} stays a pre-release, and its changes "
-        off += "go into the next one."
+        off = f"{code(step.tag)} stays a pre-release, and its changes go into the next one."
         return title, what, steps, step.changes, off
 
     def back_merge(self, step, number):
@@ -362,13 +361,13 @@ class Writer(NamedTuple):
    git push -u origin {branch}
    ```
 """,
-            "Where Git stops on a conflict, correct the files it names and add them. Then run "
-            "`git commit --signoff --no-edit`, and push.",
+            "Where Git stops on a conflict, correct the files it names, add them, run "
+            "`git commit --signoff --no-edit` and push.",
             f"[Open its pull request]({page}). Its title and description are filled in.",
             self.merge(self.development),
         ]
-        what = f"{tag} went out as a hotfix, from {out} alone, and {dev} lacks what it fixed. The "
-        what += "next release would bring the defect back, so no promotion passes until then."
+        what = f"{tag} went out as a hotfix, from {out} alone, and {dev} lacks what it fixed.\n\n"
+        what += "The next release would bring the defect back, so no promotion passes until then."
         off = f"The promotions still wait until {dev} holds the hotfix."
         return f"Bring {tag} back into {dev}", what, steps, [], off
 
@@ -392,9 +391,18 @@ class Writer(NamedTuple):
         return f"Publish {code(step.tag)}, which no run has yet", what, steps, step.changes, off
 
     def issue(self, step, number):
-        """The issue's title and text: the Feature Request form, with what a run can answer."""
+        """The issue's title and text: the Feature Request form, with what a run can answer. Each
+        line is short enough for GitHub to show it on one line in a desktop window."""
         write = {"promote": self.promote, "release": self.release, "back-merge": self.back_merge}
         title, what, steps, changes, off = write.get(step.kind, self.failed)(step, number)
+        put_off = "skip this release" if step.kind == "release" else "set this aside"
+        reach = {
+            "promote": "Only whoever tries a pre-release, until a later step releases it in full.",
+            "release": "Everyone who uses the latest release.",
+            "back-merge": f"{code(self.development)} alone, and nothing is released.",
+            "failed-candidate": f"Whoever waits to try {code(step.tag)}.",
+            "failed-release": f"Everyone who waits for {code(step.tag)}.",
+        }
         answers = {
             "🎯 What Problem Would This Solve?": "\n".join([what, "", *version.table(changes)]),
             "🚦 How Much Would It Matter To You?": "I can't use it for my purpose without this"
@@ -406,7 +414,11 @@ class Writer(NamedTuple):
             f"is on the [releases page]({self.page('releases')})."
             if step.kind != "back-merge"
             else f"This issue moves on or closes by itself once {code(self.development)} holds it.",
-            "💬 Anything Else?": f"- **To set this aside, close the issue.** {off}\n"
+            "⚠️ What Could It Affect?": reach[step.kind],
+            "🔖 Which Version Are You Using?": f"{code(self.last)}, the latest release"
+            if self.last
+            else "None yet, since this is the first release",
+            "💬 Anything Else?": f"- **To {put_off}, close the issue.** {off}\n"
             "- **Only an administrator's close counts.** Reopening the issue undoes it.\n"
             f"- **How it works:** [Release Suggestion]({PAGE}) says when a release is offered, and "
             "what each step does.",
@@ -522,8 +534,8 @@ def settle(repo, writer, issue, standing):
     if kind == "release":
         stays = f"{code(tag)} stays a pre-release, and is never released as {full}"
         said = (
-            f"{code(who)} skipped this release. {stays}. Its changes go into the next candidate, "
-            "which gets an issue of its own. Reopen this one to undo it."
+            f"{code(who)} skipped this release. {stays}.\n\nIts changes go into the next "
+            "candidate, which gets an issue of its own. Reopen this one to undo it."
         )
         when = datetime.fromtimestamp(issue.closed, timezone.utc).strftime("%-d %B %Y")
         at = f"[#{issue.number}]({writer.page('issues', str(issue.number))})"
@@ -578,7 +590,7 @@ def keep(repo, writer, step, issue):
         ):
             news = NEWS[step.kind].format(tag=code(step.tag))
             if issue.kind == step.kind == "release":
-                news += f" It takes the place of {code(issue.tag)}, which is never released."
+                news += f"\n\nIt takes the place of {code(issue.tag)}, which is never released."
                 annotate(repo, issue.tag, f"{code(step.tag)} takes its place.")
             say(repo, issue.number, news)
             return issue.number, "moved on to this step"
@@ -658,7 +670,7 @@ def main():
     event, development = env["EVENT"], env["DEVELOPMENT_BRANCH"]
     long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
     branches = (env["PRERELEASE_BRANCH"], env["RELEASE_BRANCH"], long_lived)
-    ended = env["BRANCH"] if event == "push" and env["BRANCH"] in branches[:2] else ""
+    ended = env["COMMIT"] if event == "push" and env["BRANCH"] in branches[:2] else ""
     monday = datetime.fromtimestamp(now, timezone.utc).weekday() == 0
     weekly = event == "workflow_dispatch" or (event == "schedule" and monday)
 

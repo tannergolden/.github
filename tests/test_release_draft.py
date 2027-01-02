@@ -25,7 +25,11 @@ GROUPS = {
         "exclude": {"labels": ["skip me"], "authors": ["octobot"]},
         "categories": [
             {"title": "✨ Features", "labels": ["type: feature"]},
-            {"title": "🐛 Fixes", "labels": ["type: bug"]},
+            {
+                "title": "🐛 Fixes",
+                "labels": ["type: bug"],
+                "exclude": {"authors": ["helper"]},
+            },
             {"title": "📦 Other", "labels": ["*"], "exclude": {"labels": ["type: ci"]}},
         ],
     }
@@ -75,7 +79,7 @@ class Job(Repository, unittest.TestCase):
                     for base in ("Preview", "Release")
                 ),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
-                route(r"/issues/\d+/events", [[]]),
+                *self.label_events(),
                 *(
                     route(rf"/releases/tags/{re.escape(name)}$", {"assets": []})
                     for name in self.published
@@ -131,9 +135,12 @@ class Job(Repository, unittest.TestCase):
         self.assertIn(
             "version=0.1.1\nprerelease=true\nprevious-tag=\nrelease-id=7\n", result.outputs
         )
+        mark, _, text = sent["body"].partition("\n")
+        commit = self.git("rev-parse", "Preview").strip()
+        self.assertEqual(mark, f"<!-- release-notes {commit} {release.hashed(text)} -->")
         self.assertEqual(
-            sent["body"],
-            "<!-- release-notes -->\n## What's Changed\n\n"
+            text,
+            "## What's Changed\n\n"
             "* feat(x): ✨ a by @ada in https://github.com/owner/repo/pull/1\n"
             "* fix(x): 🐛 a by @ada in https://github.com/owner/repo/pull/2\n\n"
             "**Full Changelog**: https://github.com/owner/repo/commits/v0.1.1-rc.1\n",
@@ -157,13 +164,24 @@ class Job(Repository, unittest.TestCase):
         self.topic("patch")
         self.merge("Development", "Preview")
         ours = {"id": 5, "tag_name": "v0.0.1-rc.1", "draft": True, "html_url": "https://a"}
-        for body, sends in (("", True), ("<!-- release-notes -->\na", True), ("By hand", False)):
+        files = [{"id": 31, "name": "a.zip"}]
+        written = self.mark("Preview", "a")
+        for body, sends in (
+            ("", True),
+            (written, True),
+            # Saved unchanged in GitHub's editor.
+            (written.replace("\n", "\r\n").strip(), True),
+            (f"{written}By hand\n", False),
+            ("By hand", False),
+        ):
             with self.subTest(body):
-                self.releases = [{**ours, "body": body}]
+                self.releases = [{**ours, "body": body, "assets": files}]
                 result = self.run_job("Preview")
                 self.assertEqual(result.code, 0, result.log)
+                self.assertIn("build=true\n", result.outputs)
                 self.assertEqual(result.called("PATCH", "/releases/5"), sends)
                 self.assertFalse(result.called("POST", "releases"))
+                self.assertFalse(result.called("DELETE", "assets"))
         # Once the tag is there, it says the version, and a published release is left alone.
         self.tag("v0.0.1-rc.1")
         self.releases = [{**ours, "draft": False, "body": "a"}]
@@ -171,10 +189,65 @@ class Job(Repository, unittest.TestCase):
         self.assertIn("tag=v0.0.1-rc.1\n", result.outputs)
         self.assertIn(", published already", result.summary.replace("- **Release:** pub", ", pub"))
         self.assertFalse(result.called("PATCH", "releases"))
+        # Its files are out, so a build may not replace them.
+        self.assertIn("build=false\n", result.outputs)
         self.merge("Preview", "Release")
         self.tag("v0.0.1", publish=False)
         self.releases = []
         self.drafted("v0.0.1", "Release")
+
+    def mark(self, commit, text, changed=""):
+        """Notes as an earlier run wrote them for the commit, and as a person CHANGED them."""
+        sha = self.git("rev-parse", commit).strip()
+        return release.MARKER.format(sha, release.hashed(text)) + (changed or text) + "\n"
+
+    def test_a_draft_an_earlier_commit_left_is_taken_over_without_its_files(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.1-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        # Two hotfixes that get the same version, since the first one's release failed.
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"}, base="Release")
+        first = self.git("rev-parse", "Release").strip()
+        self.topic("patch", "fix(x): 🐛 c", {"src/c.js": "c"}, base="Release")
+        draft = {"id": 5, "tag_name": "v0.0.2", "draft": True, "html_url": "https://a"}
+        draft["assets"] = [{"id": 31, "name": "a.zip"}, {"id": 32, "name": "b.zip"}]
+        gone = route(r"/releases/assets/\d+$", method="DELETE")
+        for changed, said in (("", "without its files"), ("By hand", "and with a person's notes")):
+            with self.subTest(changed):
+                self.releases = [{**draft, "body": self.mark(first, "a", changed)}]
+                method, sent, result = self.drafted("v0.0.2", "Release", gone)
+                self.assertEqual(method, "PATCH")
+                self.assertTrue(result.called("DELETE", "/releases/assets/31"))
+                self.assertTrue(result.called("DELETE", "/releases/assets/32"))
+                self.assertIn(f"a draft made for `{first[:7]}`, brought over", result.summary)
+                self.assertIn(said, result.summary)
+                commit = self.git("rev-parse", "Release").strip()
+                self.assertTrue(sent["body"].startswith(f"<!-- release-notes {commit} "))
+                self.assertEqual("By hand" in sent["body"], bool(changed))
+                self.assertEqual("fix(x): 🐛 c" in sent["body"], not changed)
+        # The notes still count as a person's the next time.
+        self.releases = [{**draft, "body": sent["body"]}]
+        result = self.run_job("Release")
+        self.assertIn("a draft with a person's notes, left as they are", result.summary)
+        self.assertFalse(result.called("DELETE", "assets"))
+
+    def test_a_tagged_candidate_can_run_again_after_a_hotfix(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.tag("v0.0.1-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"})
+        self.merge("Development", "Preview")
+        self.tag("v0.0.2-rc.1", publish=False)
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/c.js": "c"}, base="Release")
+        self.tag("v0.0.3")
+        _, sent, result = self.drafted("v0.0.2-rc.1", "Preview")
+        self.assertIn("previous-tag=v0.0.1\n", result.outputs)
+        self.assertEqual(sent["body"].count("\n* "), 1)
+        self.assertIn("* fix(x): 🐛 b by", sent["body"])
 
     def test_two_drafts_of_one_name_are_for_a_person_to_sort_out(self):
         self.topic("patch")
@@ -242,12 +315,15 @@ class Job(Repository, unittest.TestCase):
         promoted = self.git("rev-parse", "Release").strip()
         # One that ships nothing, such as a fix to the workflow, leaves what the candidate was.
         self.topic("none", "ci: 🤖 a", {".github/a.yml": "a"}, base="Release")
-        _, sent, _ = self.drafted("v0.1.0", "Release")
+        _, sent, result = self.drafted("v0.1.0", "Release")
         self.assertEqual(sent["body"].count("\n* "), 2)
+        self.assertIn("build=false\n", result.outputs)
+        self.assertIn("- **Files:** none, as `v0.1.0-rc.1` has them\n", result.summary)
         self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
         self.topic("none", "ci: 🤖 b", {".github/a.yml": "b"}, base="Release")
-        _, sent, _ = self.drafted("v0.1.1", "Release")
+        _, sent, result = self.drafted("v0.1.1", "Release")
         self.assertEqual(sent["body"].count("\n* "), 4)
+        self.assertIn("build=true\n", result.outputs)
         self.tag("v0.1.1")
         result = self.run_job("Release", commit=promoted)
         self.assertIn("`v0.1.1` holds this commit already.", result.summary)
@@ -262,6 +338,29 @@ class Job(Repository, unittest.TestCase):
         self.topic("none", "ci: 🤖 a", {".github/a.yml": "a"}, base="Release")
         _, sent, _ = self.drafted("v0.0.2", "Release")
         self.assertIn("urgent", sent["body"])
+
+    def test_a_hotfix_with_no_label_goes_by_its_files(self):
+        self.topic("minor", "feat(x): ✨ a")
+        self.merge("Development", "Preview")
+        self.tag("v0.1.0-rc.1")
+        self.merge("Preview", "Release")
+        self.tag("v0.1.0")
+        self.topic(None, "docs: 📝 a", {"docs/a.md": "a"}, base="Release")
+        result = self.run_job("Release")
+        self.assertEqual((result.code, result.outputs), (0, ""), result.log)
+        self.assertIn("nothing it holds changes what ships.", result.summary)
+        # One pushed straight to the branch does too.
+        self.commit("docs: 📝 b", {"docs/b.md": "b"})
+        self.assertEqual(self.run_job("Release").outputs, "")
+        # Whatever it adds, a hotfix is a patch.
+        self.topic(None, "feat(x): ✨ b", {"src/b.js": "b"}, base="Release")
+        self.drafted("v0.1.1", "Release")
+        # A major no administrator chose counts for nothing.
+        self.topic("major", "fix(x): 🐛 c", {"src/c.js": "c"}, base="Release")
+        self.events[len(self.pulls)] = [("writer", "major")]
+        self.drafted("v0.1.1", "Release")
+        self.events[len(self.pulls)] = [("owner", "major")]
+        self.refused("Release", "A hotfix is a patch, and this one is labeled `semver: major`.")
 
     def shipped(self, *assets, held=(), damaged=False, **more):
         """Drafts the release of a candidate that holds ASSETS, by name and text, on a draft that
@@ -331,16 +430,17 @@ class Job(Repository, unittest.TestCase):
             ("ci(x): 🤖 d", "type: ci", "ada"),
             ("fix(x): 🐛 e", "skip me", "ada"),
             ("fix(x): 🐛 f", "type: bug", "octobot"),
+            ("fix(x): 🐛 g", "type: bug", "helper"),
         ):
             self.topic("patch", title)
             self.pulls[-1]["labels"].append({"name": label})
             self.pulls[-1]["user"]["login"] = author
         self.merge("Development", "Preview")
-        _, sent, _ = self.drafted("v0.0.6-rc.1", "Preview")
+        _, sent, _ = self.drafted("v0.0.7-rc.1", "Preview")
         shown = re.findall(r"^(?:###|\*) (.*?)(?: by .*)?$", sent["body"], re.MULTILINE)
         wanted = ["✨ Features", "feat(x): ✨ b", "🐛 Fixes", "fix(x): 🐛 a", "📦 Other"]
         # The commit nobody opened a pull request for is a change too.
-        self.assertEqual(shown, [*wanted, "chore: 🔧 a", "chore(x): 🔧 c"])
+        self.assertEqual(shown, [*wanted, "chore: 🔧 a", "chore(x): 🔧 c", "fix(x): 🐛 g"])
 
     def test_groups_github_could_not_read_stop_it(self):
         for text, said in (("changelog: [a", "cannot be read"), ("a: b", "it is not laid out as")):

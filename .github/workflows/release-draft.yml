@@ -49,8 +49,8 @@ on:
       build:
         description: >-
           Whether the caller has files to build, true or false: true for a candidate and a hotfix,
-          and false for the release a candidate became, whose files are on the draft already. Empty
-          where the tag is.
+          and false for the release a candidate became, whose files are on the draft already, and
+          for one that is out. Empty where the tag is.
         value: ${{ jobs.draft.outputs.build }}
 
 permissions: {}

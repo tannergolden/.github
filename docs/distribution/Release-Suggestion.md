@@ -37,6 +37,9 @@ This repository's [📤 Push](../../.github/workflows/.github-push.yml) caller r
 ends, and [⏰ Schedule](../../.github/workflows/.github-schedule.yml) runs it daily. Closing or
 reopening its issue runs it through [🔔 Tracking](../../.github/workflows/.github-tracking.yml).
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 🪜 The Steps
@@ -121,10 +124,14 @@ it waits, the issue moves on to that one, and the earlier candidate's notes name
 
 ## 📋 The Issue
 
-It is laid out as the [Feature Request](../../.github/ISSUE_TEMPLATE/Feature-Request.yml) form, with
-the type **Feature**, `status: ready` and `priority: medium`, or `priority: high` for a security fix.
-A label or a type the repository lacks is left out. It is assigned to the repository's owner, unless
-an organization owns the repository.
+It fills in the [Feature Request](../../.github/ISSUE_TEMPLATE/Feature-Request.yml) form, with what
+the release holds, what to do, whom it reaches and the latest version so far. It leaves out the
+questions only a person can answer, and the boxes, which are a person's promise. Each point fits on
+one line in a desktop window.
+
+It has the type **Feature**, `status: ready` and `priority: medium`, or `priority: high` for a
+security fix. A label or a type the repository lacks is left out. It is assigned to the repository's
+owner, unless an organization owns the repository.
 
 Where Issues is turned off, the step and its link are in the run's summary instead.
 

@@ -33,7 +33,7 @@ the merge started. **Major approval** then holds a major version until its owner
 2. **It signs the tag** on the commit the merge left, and pushes it.
 3. **It asks GitHub whether the tag is Verified,** and stops where it is not.
 4. **It publishes the draft.** A candidate goes out as a pre-release, and a full release becomes the
-   latest one.
+   latest one. One that is finished after a higher version went out does not.
 
 The caller runs it after its own build. A build that fails then leaves no tag, publishes nothing and
 uses up no version.
@@ -57,12 +57,13 @@ A failure the code itself causes needs a fix of its own, which goes out with the
 ### A Major Version
 
 A major version says that something people rely on has changed, and once it is out it cannot be taken
-back. So the first candidate of one, such as `v2.0.0-rc.1`, waits for a person:
+back. So the first candidate of one, such as `v2.0.0-rc.1`, waits for a person. Any later one does
+too, and the full release, while no tag of that version is on a signature GitHub verifies:
 
 - **GitHub asks** the reviewers of the repository's `major-release` environment, by email and on the
   run's page. The workflow waits up to 30 days for them.
 - **Approving it** lets the release go on. The version is counted again first, in case a label changed
-  meanwhile. Later candidates and the full release need no second approval.
+  meanwhile. The tag is then signed, so later candidates and the full release need no second approval.
 - **Rejecting it** ends the run, and nothing is tagged. Change the label that made it a major, then
   run every job again.
 - **Where the environment has no reviewers,** GitHub asks nobody, so the job stops instead. A private
@@ -77,6 +78,9 @@ let them pass.
 A run started again carries on where the last one stopped. A tag that is there already is kept and
 verified, and a release that is out is left alone. The same holds where a person signed the tag, so a
 repository without a key can still have its releases published by this job.
+
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
 
 ---
 
@@ -131,7 +135,7 @@ checkouts keep no credentials.
 
 | Job             | ID         | Asks for                                                                                                                                                |
 | :-------------- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Release checks  | `checks`   | `actions: read`: read the runs the merge started<br />`contents: read`: check out the script                                                            |
+| Release checks  | `checks`   | `actions: read`: read the runs the merge started<br />`contents: read`: check out the script, and read the tags of a major version                      |
 | Major approval  | `approval` | `actions: read`: read who approved the run<br />`contents: read`: read the tag a person signed in place of an approval                                  |
 | Release publish | `publish`  | `contents: write`: push the signed tag, and publish the draft<br />`pull-requests: read`: count the version again from the merged pull requests' labels |
 
@@ -160,6 +164,8 @@ jobs:
     with:
       tag: <tag>
       release-id: <release-id>
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
 ```
 
 <!-- end of generated block -->
@@ -223,18 +229,19 @@ jobs:
 
 ## 🧯 Troubleshooting
 
-| The run says                                                                     | Because                                                                             | Do this                                                                                               |
-| :------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
-| `❌ Release checks: did not pass`                                                | A workflow the merge started failed or was cancelled. The summary links it          | Run that workflow again if the cause has passed, then this job. Otherwise fix it, and promote the fix |
-| `❌ Release checks: did not finish within <n> minutes`                           | A workflow still runs, or waits for an approval                                     | Let it finish, then run this job again. Raise `wait-minutes` where it always takes longer             |
-| `❌ Major approval: nobody approved it`                                          | The version is a major, and the `major-release` environment has no reviewers        | Add yourself to it as a required reviewer, or sign and push the tag yourself, then run the job again  |
-| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release-signing` environment has no key, or the caller does not pass it        | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again     |
-| `RELEASE_SIGNING_KEY is no private SSH key, or it has a passphrase.`             | The secret holds the public half, was cut short, or needs a passphrase              | Save the whole private half of a key without one, then run the job again                              |
-| `RELEASE_SIGNING_KEY is not one of the signing keys of <account>, …`             | The key's public half is not on that account, or is there only to log in with       | Add it to the account as a signing key, then run the job again                                        |
-| `The labels count to <version> now, and the draft is <tag>. …`                   | A `semver:` label changed after the draft was opened                                | Run every job of the run again, delete the draft of the earlier number                                |
-| `The draft of <tag> is gone, or names another tag. …`                            | Someone deleted the draft or changed its tag                                        | Run every job of the run again                                                                        |
-| `GitHub does not verify the tag <tag>: <reason>. …`                              | A person pushed a tag without a signature GitHub knows, or the key left the account | Delete the tag, sign it again, then run the job again. Deleting a version tag takes an administrator  |
-| `<tag> is tagged, but its release could not be published: <error>`               | GitHub refused the draft, or its API failed                                         | Follow the error, then run the job again                                                              |
+| The run says                                                                     | Because                                                                              | Do this                                                                                                         |
+| :------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
+| `❌ Release checks: did not pass`                                                | A workflow the merge started failed or was cancelled. The summary links it           | Run that workflow again if the cause has passed, then this job. Otherwise fix it, and promote the fix           |
+| `❌ Release checks: did not finish within <n> minutes`                           | A workflow still runs, or waits for an approval                                      | Let it finish, then run this job again. Raise `wait-minutes` where it always takes longer                       |
+| `❌ Major approval: nobody approved it`                                          | The version is a major, and the `major-release` environment has no reviewers         | Add yourself to it as a required reviewer, or sign and push the tag yourself, then run the job again            |
+| `<tag> is not signed yet, since this repository holds no RELEASE_SIGNING_KEY. …` | The `release-signing` environment has no key, or the caller does not pass it         | Save the key there and pass it by name, or sign and push the tag yourself. Then run the job again               |
+| `RELEASE_SIGNING_KEY is no private SSH key, or it has a passphrase.`             | The secret holds the public half, was cut short, or needs a passphrase               | Save the whole private half of a key without one, then run the job again                                        |
+| `RELEASE_SIGNING_KEY is not one of the signing keys of <account>, …`             | The key's public half is not on that account, or is there only to log in with        | Add it to the account as a signing key, then run the job again                                                  |
+| `The labels count to <version> now, and the draft is <tag>. …`                   | A `semver:` label changed after the draft was opened                                 | Run every job of the run again, delete the draft of the earlier number                                          |
+| `The draft of <tag> is gone, or names another tag. …`                            | Someone deleted the draft or changed its tag                                         | Run every job of the run again                                                                                  |
+| `The draft of <tag> is for <commit> now, …`                                      | This release failed, and a later merge that got the same version took over its draft | Run the later merge's run again, which releases both. To release this one alone, run every job of its run again |
+| `GitHub does not verify the tag <tag>: <reason>. …`                              | A person pushed a tag without a signature GitHub knows, or the key left the account  | Delete the tag, sign it again, then run the job again. Deleting a version tag takes an administrator            |
+| `<tag> is tagged, but its release could not be published: <error>`               | GitHub refused the draft, or its API failed                                          | Follow the error, then run the job again                                                                        |
 
 ---
 

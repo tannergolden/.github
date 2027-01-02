@@ -42,6 +42,9 @@ requires its checks, as [Required
 Checks](../operations/Repository-Settings-Workflow.md#required-checks) lists. This page says how
 each job works, and the standards say why.
 
+A read that GitHub leaves unanswered, or answers with a `5xx`, is tried again after 10 seconds, then
+after 30, to ride out a brief outage. A call that writes is never made twice.
+
 ---
 
 ## 📏 Size Label
@@ -272,13 +275,31 @@ one no file shows. A bot's footer does not, as it quotes the notes of what it up
 - **An administrator sets `semver: major`.** The title then needs its `!`, and the description a
   `BREAKING CHANGE:` footer that says what breaks and why it has to.
 
+#### What Users Must Change
+
+No file shows every break, such as an output that now holds something else, or a setting that is no
+longer read. So once there is a full release, the description of each pull request that changes what
+ships says what its users must change, on a line of its own or in a list:
+
+```markdown
+Users must change: nothing, since the input keeps its default.
+```
+
+- **`nothing`, with or without a reason,** lets the other rules decide.
+- **Anything else is a break**, with the label and the answers above.
+- **Without the line, the check fails.** A breaking mark or a `Not breaking:` reason says it too, and
+  a bot is never asked.
+
+#### What It Only Points Out
+
 A changed default and a changed job ID are only pointed out, since a person has to judge them. The
 scheduled run labels by these rules and fails no pull request.
 
 ### When It Fails
 
-A breaking change without an answer fails, as above. The title and the files also have to agree,
-since the release notes go by the title:
+A breaking change without an answer fails, and so does a change that ships and does not say what its
+users must change, as above. The title and the files also have to agree, since the release notes go
+by the title:
 
 - **A `feat`, `fix` or `perf` that ships nothing** needs another type, such as `docs` or `ci`.
 - **An addition others can rely on** needs a `feat` title. An added page may have a `docs` title.
@@ -307,8 +328,9 @@ removes it. The job swaps one that anyone else sets, a bot included, for the lab
 ### What Its Summary Shows
 
 The run summary's heading gives the label, or ❌ and what is wrong. Below it come the title, the
-label worked out with the reason, and any label set by hand. A table lists each breaking change and
-each one to judge, and a collapsed table says what each changed file counts as.
+label worked out with the reason, what users must change, and any label set by hand. A table lists
+each breaking change and each one to judge, and a collapsed table says what each changed file counts
+as.
 
 A scheduled run's summary counts the open and merged pull requests, and names the release it counted
 from. A row for each one judged gives its change and the label it calls for, or why its files could
@@ -338,6 +360,10 @@ So two features and then three fixes take v0.4.0 to v0.6.3. Each pull request co
 branch it merged into first. Promotions, back-merges and a repository's first commit count for
 nothing.
 
+A promotion or a back-merge needs a merge commit, since a squash loses the changes it carries. One
+that was squashed counts as a single change, by its files, until a merge commit brings the changes
+after all.
+
 ### What Each Pull Request Leads To
 
 - **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its number
@@ -353,8 +379,13 @@ nothing.
 
 The job works each label out once more, by the settings in force when that change merged. The note names
 each one the files disagree with, and it can still be changed before the promotion merges. The
-label counts until then. One an administrator set is left alone. A change with no label, or a commit
-no pull request merged, counts by its files.
+label counts until then.
+
+- **An administrator's choice stands** where someone else changes or removes the label after the
+  merge. Only a change to what the files call for goes unseen.
+- **A `semver: major` nobody with that role chose** counts for nothing: the files decide instead.
+- **A change with no label,** or a commit no pull request merged, counts by its files. A hotfix is a
+  patch at most.
 
 ### The Note
 
@@ -496,6 +527,7 @@ In 🔀 Pull Request, add `if: ${{ !contains(github.event.action, 'label') || st
 | `It breaks something the users of <tag> rely on, which takes a major version. …`                                 | A breaking change with no answer yet, and the last release is v1.0.0 or later                                                               | Give one of the answers under [Breaking Changes](#breaking-changes)                                                                                                 |
 | `It breaks something the users of <tag> rely on, and the description does not say so. …`                         | An administrator set `semver: major`, but the title has no `!` and the description no `BREAKING CHANGE:` footer                             | Add both, and say what breaks and why                                                                                                                               |
 | `It breaks something the users of <tag> rely on. Before v1.0.0 the check lets it pass, …`                        | A breaking change before v1.0.0, so the check passed                                                                                        | Avoid the break where you can                                                                                                                                       |
+| `It changes what ships, and does not say what the users of <tag> must change. …`                                 | The description has no [`Users must change:`](#what-users-must-change) line, or one left empty                                              | Add the line, and say what they must change, or `nothing`                                                                                                           |
 | `<path>: input '<name>' changed its default …` or `<path>: job ID '<id>' is gone: …`                             | A change that only a person can judge, so the check passed                                                                                  | Decide whether anyone who relied on it now fails                                                                                                                    |
 | `git fetch … failed: <error>`                                                                                    | The last release's tag could not be fetched, so no label was worked out                                                                     | Run the job again. If the tag is gone, restore it or delete its release                                                                                             |
 | `<path> cannot be read, so no label was worked out: …`                                                           | A workflow file or `.github/versioning.yml` is not valid YAML, GitHub refuses the workflow, or the settings hold something other than lists | Fix the file at the place the error names                                                                                                                           |

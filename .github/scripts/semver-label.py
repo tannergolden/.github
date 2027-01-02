@@ -10,6 +10,10 @@ The version is counted from these labels, so the rules are strict. The first tha
 3. It adds something others can rely on, or its title is a feat: 'semver: minor'.
 4. It changes anything else that ships: 'semver: patch'.
 
+No file shows every break, such as an output that now holds something else. So once there is a full
+release, the description of a change that ships also says what its users must change, or 'nothing',
+on a line that starts with 'Users must change:'. Anything but 'nothing' breaks what they rely on.
+
 .github/versioning.yml says what ships and what others rely on, and every changed file counts unless
 that file lists it. A change of only comments counts for nothing in two places, where the format
 leaves no doubt: workflow files and Python. A label an administrator set stands. A title that does
@@ -338,7 +342,8 @@ def find_breaks(settings, files, released):
 
 def judge_breaks(settings, files, released, title, body, by_bot):
     """What a pull request breaks, and what it says of that: whether it is marked as breaking, the
-    reason it gives for breaking nobody, or None, and whether a break is left without one."""
+    reason it gives for breaking nobody, or None, what its users must change, as users_change()
+    gives it, and whether a break is left without a reason."""
     # A description written on github.com ends its lines with CRLF.
     body = (body or "").replace("\r\n", "\n")
     found, notes = find_breaks(settings, files, released)
@@ -350,6 +355,7 @@ def judge_breaks(settings, files, released, title, body, by_bot):
         notes=notes,
         marked=marked,
         reason=reason,
+        users=None if by_bot else wi.users_change(body),
         broken=bool(found and not reason),
     )
 
@@ -391,6 +397,8 @@ def work_out(settings, files, title, change=None):
         label, why = "semver: none", "nothing it changes ships"
     elif change and change.marked:
         label, why = "semver: minor", "it says that it is a breaking change"
+    elif change and change.users:
+        label, why = "semver: minor", "it says that its users must change something"
     elif added or pages:
         label, why = "semver: minor", "it adds something others can rely on"
     elif kind == "feat":
@@ -482,16 +490,39 @@ def stop_at(error):
     stop(f"{call} failed: {said}", f"{code(call)} failed: {code(said)}")
 
 
+def call(*args, reads, into=None, **options):
+    """What gh answers an API call with, written to the file INTO where one is given. A call that
+    only READS is made again after 10 seconds, then after 30, where the connection dropped or GitHub
+    answered 5xx. Any other answer would come back the same, and a call that writes may have been
+    carried out although its answer was lost."""
+    for wait in (10, 30, 0):
+        with open(into or os.devnull, "wb") as file:
+            r = subprocess.run(
+                ["gh", "api", *args],
+                stdout=file if into else subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                **options,
+            )
+        # gh starts a line with its name where GitHub answered, and not where the connection failed.
+        answered = re.search(r"^gh: (?!.*HTTP 5)", r.stderr, re.M)
+        if not r.returncode or not reads or not wait or answered:
+            return r
+        print(f"A call to GitHub failed, and is made again in {wait} seconds.", file=sys.stderr)
+        subprocess.run(["sleep", str(wait)], check=True)
+
+
 def gh(*args, absent=False):
     """The answer to an API call. A failed one ends the job, but with absent a 404 gives None."""
-    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    r = call(*args, reads=not {"-X", "-f", "-F", "--input"} & set(args))
     if r.returncode:
         if absent and "(HTTP 404)" in r.stderr:
             return None
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
-        call = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/', 'graphql')))}"
+        made = f"{method} {next(a for a in args if a.startswith(('repos/', 'users/', 'graphql')))}"
         error = r.stderr.strip() or f"exit code {r.returncode}"
-        stop(f"The call {call} failed: {error}", f"The call {code(call)} failed: {code(error)}")
+        stop(f"The call {made} failed: {error}", f"The call {code(made)} failed: {code(error)}")
     return r.stdout
 
 
@@ -627,7 +658,8 @@ def what_it_held(tag, commit):
 def answer_to_breaks(change, label, released, chosen):
     """What a pull request that breaks something still needs: what to say, and whether the check
     fails until then. None where it needs nothing."""
-    if released is None or not (change.broken or (change.marked and label != "semver: none")):
+    said = (change.marked or change.users) and label != "semver: none"
+    if released is None or not (change.broken or said):
         return None
     breaks = f"It breaks something the users of {released.tag} rely on"
     if not released.stable:
@@ -644,6 +676,8 @@ def answer_to_breaks(change, label, released, chosen):
             )
         if change.marked:
             ways.append("A change that breaks nobody also takes no breaking mark.")
+        if change.users:
+            ways.append("One that asks nothing of its users says 'Users must change: nothing'.")
         ways.append("Otherwise an administrator has to set 'semver: major'.")
         return f"{breaks}, which takes a major version. {' '.join(ways)}", True
     if not change.marked:
@@ -653,6 +687,19 @@ def answer_to_breaks(change, label, released, chosen):
             True,
         )
     return None
+
+
+def left_unsaid(change, label, released, by_bot):
+    """What to say to a pull request that ships something and does not say what its users must
+    change, or None. A breaking mark says so itself, a reason for breaking nobody says it is
+    nothing, and nobody can ask a bot."""
+    answered = change.marked or change.reason or change.users is not None
+    if released is None or label == "semver: none" or by_bot or answered:
+        return None
+    return (
+        f"It changes what ships, and does not say what the users of {released.tag} must change. "
+        "Start a line of the description with 'Users must change:' and say it, or 'nothing'."
+    )
 
 
 def merged_after(repo, since):
@@ -793,6 +840,8 @@ def main():
         facts.append(("Last release", code(released.tag)))
     if change.found and change.reason and not change.marked:
         facts.append(("Not breaking", code(change.reason[:300])))
+    if released and change.users is not None and label != "semver: none":
+        facts.append(("Users must change", code(change.users[:300] or "nothing")))
     if chosen:
         facts.append(
             (
@@ -838,6 +887,10 @@ def main():
         else:
             print(f"::warning title=Semver label::{escaped(needs)}")
             facts.append(("Breaking", code(needs)))
+    unsaid = left_unsaid(change, label, released, by_bot)
+    if unsaid:
+        outcome = outcome if problems else "what its users must change is not said"
+        problems.append(unsaid)
     for at, said in enumerate(problems):
         print(f"::error title=Semver label::{escaped(said)}")
         facts.insert(2 + at, ("Problem", code(said)))

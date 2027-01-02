@@ -143,9 +143,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/issues/99/labels", [{"name": f"semver: {label}"}] if label else []),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
                 route(r"/pulls\?state=closed&base=Release&", listed),
-                *(route(rf"/issues/{n}/events", [[e]]) for n, e in self.events.items()),
-                route(r"/issues/\d+/events", [[]]),
-                route(r"/collaborators/owner/permission$", {"permission": "admin"}),
+                *self.label_events(),
                 *(route(rf"/releases/tags/{re.escape(name)}$", {}) for name in self.published),
                 route(r"/releases/tags/", status=1, stderr="gh: Not Found (HTTP 404)"),
                 route(r"/commits/\w+/pulls", []),
@@ -262,11 +260,7 @@ class Job(Repository, unittest.TestCase):
         self.topic("patch", "feat(x): ✨ a")
         self.topic(None)
         chosen = self.topic("patch", "feat(x): ✨ b")
-        self.events[chosen] = {
-            "event": "labeled",
-            "actor": {"login": "owner"},
-            "label": {"name": "semver: patch"},
-        }
+        self.events[chosen] = [("owner", "patch")]
         self.git("switch", "-q", "Development")
         self.commit("fix(x): 🐛 pushed", {"src/c.js": "c"})
         result = self.leads_to("v0.0.4-rc.1")
@@ -280,6 +274,41 @@ class Job(Repository, unittest.TestCase):
         self.assertIn("- **To check:** 1, as the table says\n", result.summary)
         self.assertIn("::warning title=Next version::1 of the changes may have", result.log)
 
+    def test_an_administrator_s_choice_outlasts_a_later_change(self):
+        self.topic("minor", "feat(x): ✨ released")
+        self.merge("Development", "Preview")
+        self.merge("Preview", "Release")
+        self.tag("v0.1.0")
+        # The title, the label now, who set which label in turn, and how the change counts.
+        admin = "by its label, set by an administrator |"
+        unasked = "by its files; `its major label does not count, since no administrator set it` |"
+        rows = []
+        for title, now, events, expected in (
+            ("fix(x): 🐛 a", "major", [("writer", "major")], f"`patch`, {unasked}"),
+            ("feat(x)!: ✨ b", "major", [("writer", "major")], f"`minor`, {unasked}"),
+            (
+                "feat(x): ✨ c",
+                "none",
+                [("owner", "patch"), ("writer", "none")],
+                f"`patch`, {admin}",
+            ),
+            ("feat(x): ✨ d", None, [("owner", "patch")], f"`patch`, {admin}"),
+            ("fix(x): 🐛 e", None, [], "`patch`, by its files, since it has no label |"),
+        ):
+            self.events[self.topic(now, title)] = events
+            rows.append(f"`{title}` | {expected}")
+        result = self.leads_to("v0.2.3-rc.1")
+        for row in rows:
+            self.assertIn(row, result.summary)
+        self.assertIn("- **To check:** 2, as the table says\n", result.summary)
+        for title, now, events in (
+            ("fix(x): 🐛 f", "major", [("owner", "major")]),
+            ("feat(x)!: ✨ g", "minor", [("owner", "major"), ("writer", "minor")]),
+        ):
+            self.events[self.topic(now, title)] = events
+            row = f"`{title}` | `major`, {admin}"
+            self.assertIn(row, self.leads_to("v1.0.0-rc.1").summary)
+
     def test_what_a_merge_commit_brought_counts_once(self):
         self.topic("patch")
         self.git("switch", "-q", "-c", "feat/x")
@@ -291,6 +320,50 @@ class Job(Repository, unittest.TestCase):
         # One into another topic branch counts with the branch it went into.
         self.merged(self.git("rev-parse", "feat/x").strip(), "fix: 🐛 e", "patch", base="feat/x")
         self.assertIn("- **Changes:** 2, in", self.leads_to("v0.1.0-rc.1").summary)
+
+    def squash(self, head, base):
+        """Merges a promotion or a back-merge with a squash, which is a mistake."""
+        self.git("switch", "-q", base)
+        self.git("merge", "-q", "--squash", head)
+        commit = self.commit("chore: 🚀 promote", {})
+        self.merged(commit, "chore: 🚀 promote", None, base, head)
+
+    def test_a_squashed_promotion_counts_until_a_merge_brings_its_changes(self):
+        self.git("branch", "Experimental", "Development")
+        self.topic("minor", "feat(x): ✨ a", base="Experimental")
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"}, base="Experimental")
+        self.squash("Experimental", "Development")
+        row = "| #3 `chore: 🚀 promote` | `patch`, by its files, since a squash lost the changes it"
+        self.assertIn(row, self.leads_to("v0.0.1-rc.1").summary)
+        # A promotion of the same branch, merged as it should be, brings them one by one.
+        self.topic("patch", "fix(x): 🐛 c", {"src/c.js": "c"}, base="Experimental")
+        self.merge("Experimental", "Development")
+        result = self.leads_to("v0.1.2-rc.1")
+        self.assertNotIn("a squash lost", result.summary)
+        self.assertIn("- **Changes:** 3, in", result.summary)
+
+    def test_a_back_merge_squashed_after_the_release_is_no_change(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.tag("v0.0.2")
+        self.squash("Release", "Development")
+        self.merge("Release", "Development")
+        self.leads_to(None)
+
+    def test_two_changes_of_one_second_count_in_the_order_git_has_them(self):
+        # The numbers alone would count the fix first, which a feature after it sets back to 0.
+        self.topic("patch", "fix(x): 🐛 a")
+        self.topic("minor", "feat(x): ✨ b")
+        fix, feature = self.pulls
+        fix["merged_at"] = feature["merged_at"]
+        fix["merge_commit_sha"], feature["merge_commit_sha"] = (
+            feature["merge_commit_sha"],
+            fix["merge_commit_sha"],
+        )
+        self.leads_to("v0.1.1-rc.1")
 
     def test_tags_of_another_style_ask_where_to_start(self):
         self.topic("minor", "feat(x): ✨ a")

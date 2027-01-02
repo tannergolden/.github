@@ -82,6 +82,47 @@ def read(path):
     return value
 
 
+def misfiled(form, body):
+    """What sets BODY, the text of an issue a workflow opens, apart from one a person opens with
+    FORM, a file of ISSUE_TEMPLATE: a heading the form has no field for or has elsewhere, a
+    required question or an answer that is missing, or an option a dropdown does not offer. Ticking
+    a box is a promise a person makes, so no box counts as missing."""
+    asked = {
+        element["attributes"]["label"]: element
+        for element in read(ISSUE_FORMS / form)["body"]
+        if element["type"] not in ("markdown", "checkboxes")
+    }
+    shown = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    start, *parts = re.split(r"^### (.+)$", shown, flags=re.M)
+    said = {field: answer.strip() for field, answer in zip(parts[::2], parts[1::2], strict=True)}
+    found = [f"text above the first heading: {start.strip()}"] if start.strip() else []
+    found += [f"{field}: not a field of the form" for field in said if field not in asked]
+    if not found and list(said) != [field for field in asked if field in said]:
+        found.append("the fields are out of order")
+    for field, element in asked.items():
+        if (element.get("validations") or {}).get("required") and field not in said:
+            found.append(f"{field}: required, and missing")
+        if field in said and not said[field]:
+            found.append(f"{field}: no answer")
+        options = element["attributes"].get("options")
+        if options and field in said and said[field] not in options:
+            found.append(f"{field}: {said[field]} is not an option")
+    return found
+
+
+def wrapped(body):
+    """The lines of BODY, the text of an issue a workflow opens, that GitHub would show on a second
+    line at the width of a desktop window: those of over 120 characters, counted as they show, so a
+    link as its text and no mark of bold, code or a list. A table, a log and a folded part have a
+    width of their own."""
+    text = re.sub(r"^(`{3,}).*?^\1$|^<details>.*?^</details>$", "", body, flags=re.M | re.S)
+    shown = [
+        re.sub(r"^\s*(?:-|\d+\.) |\[(?=.*\]\()|\]\([^)]*\)|\*\*|`", "", line)
+        for line in text.splitlines()
+    ]
+    return [line for line in shown if len(line) > 120 and not line.startswith("|")]
+
+
 def form_files():
     """Each form's path and the syntax its kind takes: every issue form but config.yml, every
     discussion category form, and the vulnerability report form."""

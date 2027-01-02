@@ -51,6 +51,7 @@ class Job(Repository, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.release = {"id": 7, "tag_name": "v0.0.1-rc.1", "draft": True, "html_url": URL}
+        self.release["body"] = None
         self.topic("patch")
         self.merge("Development", "Preview")
 
@@ -86,7 +87,7 @@ class Job(Repository, unittest.TestCase):
                     for base in ("Preview", "Release")
                 ),
                 route(r"/pulls\?state=closed.*&page=1$", listed),
-                route(r"/issues/\d+/events", [[]]),
+                *self.label_events(),
                 *(route(rf"/releases/tags/{re.escape(name)}$", {}) for name in self.published),
                 route(r"/releases/tags/", **NOT_FOUND),
                 route(r"/commits/\w+/pulls", []),
@@ -96,6 +97,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/git/tags/a1$", {"verification": answer}),
                 route(r"/releases/7$", {**self.release, "draft": False}, method="PATCH"),
                 route(r"/releases/7$", self.release),
+                route(r"/releases/latest$", **NOT_FOUND),
             ],
             cwd=clone,
         )
@@ -157,6 +159,22 @@ class Job(Repository, unittest.TestCase):
         self.assertEqual(self.sent(result)["make_latest"], "true")
         self.assertFalse(self.sent(result)["prerelease"])
 
+    def test_one_finished_after_a_higher_one_is_not_the_latest(self):
+        self.tag("v0.0.9-rc.1")
+        self.merge("Preview", "Release")
+        self.release["tag_name"] = "v0.0.9"
+        for other, expected in (
+            ("v0.0.10", "false"),
+            ("v0.0.8", "true"),
+            # A style that gives no number to compare.
+            ("2026.12.1", "true"),
+        ):
+            with self.subTest(other):
+                out = route(r"/releases/latest$", {"tag_name": other})
+                result = self.run_job(out, tag="v0.0.9", branch="Release")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(self.sent(result)["make_latest"], expected)
+
     def test_a_run_started_again_carries_on(self):
         # The tag is there, and the release still a draft: no key is needed, and no second tag made.
         self.tag("v0.0.1-rc.1", publish=False)
@@ -199,6 +217,19 @@ class Job(Repository, unittest.TestCase):
         result = self.run_job(route(r"/releases/7$", **NOT_FOUND))
         self.assertIn(said, result.summary)
         self.assertEqual(self.git("tag"), "")
+
+    def test_a_draft_another_commit_took_over_stops_it(self):
+        ours = self.git("rev-parse", "Preview").strip()
+        for commit, refused in (("c" * 40, True), (ours, False)):
+            mark = publish.release.MARKER.format(commit, "d" * 12).replace("\n", "\r\n")
+            self.release["body"] = f"{mark}What changed"
+            if refused:
+                self.refused("The draft of `v0.0.1-rc.1` is for `ccccccc` now")
+            else:
+                self.assertEqual(self.run_job().code, 0)
+        # One that is out names the commit it went out for, whichever run asks.
+        self.release["draft"] = False
+        self.assertEqual(self.run_job().code, 0)
 
     def test_a_call_github_refuses_fails_the_job(self):
         error = {"status": 1, "stderr": "gh: Bad Gateway (HTTP 502)"}
@@ -290,20 +321,15 @@ class Approval(unittest.TestCase):
                 self.assertEqual(result.code, 1)
                 self.assertIn("### ❌ Major approval: nobody approved it\n", result.summary)
 
-    def test_only_a_major_s_first_candidate_waits(self):
-        for tag, expected in (
-            ("v1.0.0-rc.1", True),
-            ("v12.0.0-rc.1", True),
-            ("v2.0.0-rc.2", False),
-            ("v2.0.0", False),
-            ("v1.10.0-rc.1", False),
-            ("v0.1.0-rc.1", False),
-            ("", False),
-        ):
+    def test_it_is_skipped_only_where_release_checks_says_so(self):
+        for approval, expected in (("true", True), ("false", False), ("", True)):
             for checks in ("success", "skipped"):
-                needs = Context(checks=Context(result=checks))
-                held = runs(self.job["if"], Context(), Context(tag=tag), needs=needs)
-                self.assertEqual(held, expected and checks == "success", (tag, checks))
+                found = Context(result=checks, outputs=Context(approval=approval))
+                held = runs(self.job["if"], Context(), Context(), needs=Context(checks=found))
+                self.assertEqual(held, expected and checks == "success", (approval, checks))
+        checks = read(ROOT / ".github" / "workflows" / WORKFLOW)["jobs"]["checks"]
+        self.assertEqual(checks["outputs"], {"approval": "${{ steps.checks.outputs.approval }}"})
+        self.assertIn("checks", [each.get("id") for each in checks["steps"]])
         self.assertEqual(self.job["environment"], {"name": "major-release", "deployment": False})
 
 

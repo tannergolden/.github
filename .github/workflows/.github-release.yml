@@ -65,7 +65,8 @@ jobs:
       && needs.release-draft.outputs.prerelease == 'false' }}
     permissions:
       contents: read # read the forms, the releases and the commits they hold
-      discussions: write # post the release, and close the posts that are done
+      discussions: write # post the release or the month, and close the posts that are done
+      issues: read # read the month's issues, and those that want help
       pull-requests: read # read the merged pull requests, their labels and who set them
     uses: ./.github/workflows/discussion-posts.yml
     with:

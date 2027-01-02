@@ -100,7 +100,7 @@ SET_UP_MARKER = "Release tags"
 # branches may use. This repository's repository-settings environment holds the one the run copies.
 RELEASE_ENVIRONMENT = "release-signing"
 RELEASE_BRANCHES = ("Preview", "Release")
-RELEASE_SECRET = "RELEASE_SIGNING_KEY"
+RELEASE_KEY_NAME = "RELEASE_SIGNING_KEY"
 # Runs that use this one wait until the owner approves them, which a release does before the first
 # candidate of a major version.
 MAJOR_ENVIRONMENT = "major-release"
@@ -1807,21 +1807,21 @@ class Repository:
         path = f"{self.path}/environments/{RELEASE_ENVIRONMENT}"
         if not self.release_environment(RELEASE_ENVIRONMENT, "no key was copied"):
             return
-        status, secret = self.api.get(f"{path}/secrets/{RELEASE_SECRET}")
+        status, copy = self.api.get(f"{path}/secrets/{RELEASE_KEY_NAME}")
         if status not in (200, 404):
             self.error(
                 f"could not read whether the {RELEASE_ENVIRONMENT} environment holds the release "
-                f"key, so it was not copied: {status} {self.redact(message(secret))}"
+                f"key, so it was not copied: {status} {self.redact(message(copy))}"
             )
             return
         # GitHub never gives a secret back, so its date says whether it is the key saved last.
-        if status == 200 and secret["updated_at"] >= self.key_saved:
+        if status == 200 and copy["updated_at"] >= self.key_saved:
             return
         what = "replace the release key with the one saved since" if status == 200 else ""
         what = what or f"copy the release key into the {RELEASE_ENVIRONMENT} environment"
         if APPLY:
             self.api.set_secret(
-                self.repo["full_name"], RELEASE_ENVIRONMENT, RELEASE_SECRET, RELEASE_KEY
+                self.repo["full_name"], RELEASE_ENVIRONMENT, RELEASE_KEY_NAME, RELEASE_KEY
             )
         self.changes.append(f"{'Did' if APPLY else 'Would'} {what}")
 
@@ -2485,21 +2485,21 @@ def release_key_saved(api):
             ["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True, text=True
         )
     if r.returncode:
-        raise ValueError(f"{RELEASE_SECRET} is no private SSH key, or it has a passphrase")
+        raise ValueError(f"{RELEASE_KEY_NAME} is no private SSH key, or it has a passphrase")
     status, keys = api.get(f"users/{OWNER}/ssh_signing_keys?per_page=100")
     if status != 200:
         raise ValueError(f"could not read the account's signing keys: {status} {message(keys)}")
     if r.stdout.split()[:2] not in [key["key"].split()[:2] for key in keys]:
         raise ValueError(
-            f"{RELEASE_SECRET} is not one of the account's signing keys, so GitHub would not "
+            f"{RELEASE_KEY_NAME} is not one of the account's signing keys, so GitHub would not "
             "verify a tag it signs"
         )
-    status, secret = api.get(
-        f"repos/{DOT_GITHUB_REPOSITORY}/environments/repository-settings/secrets/{RELEASE_SECRET}"
+    status, saved = api.get(
+        f"repos/{DOT_GITHUB_REPOSITORY}/environments/repository-settings/secrets/{RELEASE_KEY_NAME}"
     )
     if status != 200:
-        raise ValueError(f"could not read when it was saved: {status} {message(secret)}")
-    return secret["updated_at"]
+        raise ValueError(f"could not read when it was saved: {status} {message(saved)}")
+    return saved["updated_at"]
 
 
 def main():
@@ -2593,7 +2593,7 @@ def main():
             Repository.key_saved = release_key_saved(api)
             if not Repository.key_saved:
                 out.write(
-                    f"No release key to copy: repository-settings holds no {RELEASE_SECRET}.\n\n"
+                    f"No release key to copy: repository-settings holds no {RELEASE_KEY_NAME}.\n\n"
                 )
         except (ValueError, RuntimeError) as error:
             failed = True

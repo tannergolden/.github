@@ -1,16 +1,20 @@
 """Discussion posts: announces each full release in the repository's discussions, so its readers
-learn of it, what it changes for them and whether they have to act. On the daily schedule, it closes
-each post nobody has replied to for a while, so what is open is what people still talk about.
+learn of it, what it changes for them and whether they have to act. On the daily schedule, it sums
+up each month once it is over, for anyone who was not following along, and closes each post nobody
+has replied to for a while, so what is open is what people still talk about.
 
-The post fills in the category's own discussion form, as GitHub lays out one a person submits: the
+A post fills in its category's own discussion form, as GitHub lays out one a person submits: the
 repository's form, or else its owner's default. Each field is found by its id, so a form can reword
 or reorder its fields and the post follows.
 
-The changes are those release-version.py counts, so the post, the version and the release's notes
+A release's changes are those release-version.py counts, so the post, the version and the notes
 agree. The post sums them up, gives the gist of each a reader has to act on, and links the rest. It
 leaves the full list to the notes, but for a release that has none.
 
-A hidden marker names the release in each post, so a run started again makes no second one."""
+A month's are the pull requests merged in it, each told by the same rules.
+
+A hidden marker names the release or the month in each post, so a run started again makes no second
+one."""
 
 import collections
 import datetime
@@ -37,6 +41,11 @@ MARKER = "<!-- discussion-posts: {} {} -->"
 LIMIT = 60_000
 # The most changes one list of a post shows.
 SHOWN = 50
+# The days of a month in which the month before is summed up, so a run GitHub drops on the 1st is
+# made up for.
+CATCH_UP = 7
+# What marks an issue that wants someone to take it, in the order a post shows them.
+HELP = ("good first issue", "help wanted")
 # What GitHub shows for a field left empty, and the option a dropdown falls back to.
 NO_RESPONSE = "_No response_"
 FALLBACK = "Something else"
@@ -111,15 +120,17 @@ class Skipped(Exception):
         super().__init__(why)
         self.warns = warns
 
+    def said(self, done):
+        """It as a sentence, where DONE is what was not done, such as posted."""
+        why = str(self)
+        return f"{why[0].upper()}{why[1:]}, so nothing was {done}."
+
 
 def graphql(query, **variables):
     """The answer to a GraphQL call. A failed one ends the job."""
-    r = subprocess.run(
-        ["gh", "api", "graphql", "--input", "-"],
-        input=json.dumps({"query": query, "variables": variables}),
-        capture_output=True,
-        text=True,
-    )
+    body = json.dumps({"query": query, "variables": variables})
+    reads = not query.startswith("mutation")
+    r = semver.call("graphql", "--input", "-", reads=reads, input=body)
     if r.returncode:
         error = r.stderr.strip() or f"exit code {r.returncode}"
         semver.stop(
@@ -256,9 +267,9 @@ def form_of(repo, slug, source):
     raise Skipped(f"there is no form for the category {code(slug)}")
 
 
-def forum(repo, slug):
-    """What a post needs of the repository's discussions: the repository's ID, the ID of the
-    category with this slug, and the login of the account the job posts as."""
+def forum(repo):
+    """What a post needs of the repository's discussions: the repository's ID, the ID of each
+    category by its slug, and the login of the account the job posts as."""
     owner, name = repo.split("/")
     found = graphql(
         """query($owner: String!, $name: String!) {
@@ -275,10 +286,15 @@ def forum(repo, slug):
     home = found["repository"]
     if not home["hasDiscussionsEnabled"]:
         raise Skipped("Discussions is off in this repository", warns=False)
-    category = {each["slug"]: each["id"] for each in home["discussionCategories"]["nodes"]}
-    if slug not in category:
-        raise Skipped(f"the repository has no discussion category {code(slug)}")
-    return home["id"], category[slug], found["viewer"]["login"]
+    categories = {each["slug"]: each["id"] for each in home["discussionCategories"]["nodes"]}
+    return home["id"], categories, found["viewer"]["login"]
+
+
+def named(categories, slug, warns=True):
+    """The ID of the category with this slug."""
+    if slug not in categories:
+        raise Skipped(f"the repository has no discussion category {code(slug)}", warns)
+    return categories[slug]
 
 
 # What tells how long a post has been quiet. A reply shows under the comment it answers, and not
@@ -488,11 +504,46 @@ def subject(change):
     return words(title[:1].upper() + title[1:])
 
 
-class Release:
+class Post:
+    """What every post says in the same way: where a change is, a list of them, and who to thank."""
+
+    def __init__(self, repo):
+        self.repo, self.name = repo, repo.split("/")[1]
+
+    def link(self, change):
+        """Where a reader finds a change: its pull request, or its commit."""
+        home = f"{semver.SERVER}/{self.repo}"
+        if change.pull:
+            return f"[#{change.number}]({home}/pull/{change.number})"
+        return f"[`{change.commit[:7]}`]({home}/commit/{change.commit})"
+
+    def points(self, changes, brief=True, most=SHOWN):
+        """A list of changes, each with its gist unless BRIEF, and no more than MOST of them."""
+        lines = []
+        for change in changes[:most]:
+            gist = "" if brief else lead_of(change)
+            lines.append(f"- {subject(change)} ({self.link(change)}){': ' + gist if gist else ''}")
+        if len(changes) > most:
+            lines.append(f"- And {len(changes) - most} more, which the links below lead to.")
+        return "\n".join(lines)
+
+    def thanks(self, users, reason):
+        """A section that thanks each of the users but the owner, or an empty text."""
+        owner = self.repo.split("/")[0].lower()
+        logins = {user["login"] for user in users}
+        thanked = [login for login in sorted(logins, key=str.lower) if login.lower() != owner]
+        if not thanked:
+            return ""
+        shown = listed([f"[{login}]({semver.SERVER}/{login})" for login in thanked[:SHOWN]])
+        more = f" and {len(thanked) - SHOWN} more" if len(thanked) > SHOWN else ""
+        return f"#### 🙌 Contributors\n\nThanks to {shown}{more} {reason}."
+
+
+class Release(Post):
     """A release, the one before it, and what it holds."""
 
     def __init__(self, repo, release, before, changes):
-        self.repo, self.name = repo, repo.split("/")[1]
+        super().__init__(repo)
         self.tag, self.page = release["tag_name"], release["html_url"]
         self.title, self.published = release["name"] or self.tag, release["published_at"]
         self.before = before["tag_name"] if before else None
@@ -524,23 +575,6 @@ class Release:
         """Its changes of one kind, but for those that break something."""
         rest = [change for change in self.changes if change not in self.breaking]
         return [change for change in rest if group_of(change) == group]
-
-    def link(self, change):
-        """Where a reader finds a change: its pull request, or its commit."""
-        home = f"{semver.SERVER}/{self.repo}"
-        if change.pull:
-            return f"[#{change.number}]({home}/pull/{change.number})"
-        return f"[`{change.commit[:7]}`]({home}/commit/{change.commit})"
-
-    def points(self, changes, brief=True):
-        """A list of changes, each with its gist unless BRIEF."""
-        lines = []
-        for change in changes[:SHOWN]:
-            gist = "" if brief else lead_of(change)
-            lines.append(f"- {subject(change)} ({self.link(change)}){': ' + gist if gist else ''}")
-        if len(changes) > SHOWN:
-            lines.append(f"- And {len(changes) - SHOWN} more, which the links below lead to.")
-        return "\n".join(lines)
 
     def headline(self):
         """The post's title: the release, and up to two kinds of change in it, those a reader has to
@@ -612,13 +646,8 @@ class Release:
         # The release's notes list every change. Without them, only this does.
         if self.changes and not self.has_notes:
             told.append(f"#### 📝 What Changed\n\n{self.points(self.changes)}")
-        owner = self.repo.split("/")[0].lower()
-        thanked = [login for login in sorted(self.people, key=str.lower) if login.lower() != owner]
-        if thanked:
-            named = listed([f"[{login}]({semver.SERVER}/{login})" for login in thanked[:SHOWN]])
-            more = f" and {len(thanked) - SHOWN} more" if len(thanked) > SHOWN else ""
-            told.append(f"#### 🙌 Contributors\n\nThanks to {named}{more} for the changes in it.")
-        return "\n\n".join(told)
+        told.append(self.thanks(self.people.values(), "for the changes in it"))
+        return "\n\n".join(filter(None, told))
 
     def impact(self):
         if not self.before:
@@ -697,6 +726,270 @@ class Release:
         }
 
 
+def paged(path):
+    """Every item of a list GitHub gives in pages."""
+    return [each for page in json.loads(gh("--paginate", "--slurp", path)) for each in page]
+
+
+def today():
+    return datetime.datetime.now(datetime.UTC).date()
+
+
+class Month(Post):
+    """A month of a repository, from the day START up to END, beside the month before it."""
+
+    def __init__(self, repo, start, end, long_lived):
+        super().__init__(repo)
+        self.start, self.end = start, end
+        self.before = (start - datetime.timedelta(days=1)).replace(day=1)
+        about = json.loads(gh(f"repos/{repo}"))
+        self.long_lived, self.default = long_lived, about["default_branch"]
+        self.had_before = about["created_at"] < start.isoformat()
+        self.has_pulls = about.get("has_pull_requests", True) is not False
+        self.has_issues = about["has_issues"]
+        since = f"{self.before}T00:00:00Z"
+        merged = semver.merged_after(repo, since) if self.has_pulls else []
+        self.merged = sorted(
+            (pull for pull in merged if self.counts(pull)), key=lambda pull: pull["merged_at"]
+        )
+        # GitHub lists each pull request among the issues too.
+        active = f"repos/{repo}/issues?state=all&since={since}&per_page=100"
+        self.active = paged(active) if self.has_issues else []
+        self.releases = [
+            each
+            for each in paged(f"repos/{repo}/releases?per_page=100")[::-1]
+            if not each["draft"] and not each["prerelease"]
+        ]
+        self.out = self.within(self.releases, "published_at")
+        self.opened = self.within(self.issues(), "created_at")
+        self.closed = self.within(self.issues(), "closed_at")
+        self.changes = list(map(self.change, self.within(self.merged, "merged_at")))
+        self.breaking = [change for change in self.changes if breaks(change)]
+        rest = [change for change in self.changes if change not in self.breaking]
+        self.groups = [(g, [each for each in rest if group_of(each) == g]) for g in GROUPS]
+        takers = [each.pull for each in self.changes] + self.opened
+        self.people = [
+            each["user"] for each in takers if each.get("user") and each["user"]["type"] != "Bot"
+        ]
+
+    def counts(self, pull):
+        """Whether a merged pull request is a change of its own: no promotion or back-merge, nor
+        one merged into another topic branch."""
+        lands = pull["base"]["ref"] in {self.default, *self.long_lived}
+        return lands and not semver.carries(self.repo, pull, self.long_lived)
+
+    def change(self, pull):
+        """A pull request as the posts tell of one."""
+        names = [label["name"] for label in pull["labels"]]
+        label = next((name.split()[1] for name in names if name in semver.LABELS), "")
+        return version.Change(pull["number"], pull["title"], label, "", None, pull)
+
+    def issues(self):
+        return [each for each in self.active if "pull_request" not in each]
+
+    def within(self, items, field, start=None, end=None):
+        """The items whose time in FIELD falls in the month, or from START up to END."""
+        first, after = (day.isoformat() for day in (start or self.start, end or self.end))
+        return [each for each in items if first <= (each.get(field) or "") < after]
+
+    def worth_telling(self):
+        """Whether anyone but those who keep the repository up would want to read of it."""
+        owner = self.repo.split("/")[0].lower()
+        noticed = self.breaking or any(found for group, found in self.groups if group.noticed)
+        others = any(user["login"].lower() != owner for user in self.people)
+        return bool(self.out or noticed or others)
+
+    def sums(self):
+        """The month in a few words, such as 1 release and 12 changes merged."""
+        released = [plural(len(self.out), "release")] if self.out else []
+        return listed([*released, f"{plural(len(self.changes), 'change')} merged"])
+
+    def numbers(self):
+        """The month in numbers, beside the month before where the repository was there by then."""
+        rows = [("Releases", self.releases, "published_at")]
+        if self.has_pulls:
+            rows.append(("Changes merged", self.merged, "merged_at"))
+        if self.has_issues:
+            rows += [("Issues opened", self.issues(), "created_at")]
+            rows += [("Issues closed", self.issues(), "closed_at")]
+        table = [["Count", f"{self.start:%B}"], ["---", "---:"]]
+        table += [[name, len(self.within(items, field))] for name, items, field in rows]
+        if self.had_before:
+            table[0].append(f"{self.before:%B}")
+            table[1].append("---:")
+            for row, (_, items, field) in zip(table[2:], rows, strict=True):
+                row.append(len(self.within(items, field, self.before, self.start)))
+        return "\n".join(f"| {' | '.join(map(str, row))} |" for row in table)
+
+    def changed(self, most):
+        """The changes readers notice, by kind, then how many of each other kind there were."""
+        told = ["A merged change reaches you with the first release made after it."]
+        kinds = [("breaking changes", self.breaking)]
+        kinds += [(group.many, found) for group, found in self.groups if group.noticed]
+        for name, found in kinds:
+            if found:
+                head = f"##### {name.capitalize()} ({len(found)})"
+                told.append(f"{head}\n\n{self.points(found, most=most)}")
+        quiet = [
+            plural(len(found), group.one, group.many)
+            for group, found in self.groups
+            if found and not group.noticed
+        ]
+        if quiet:
+            told.append(f"Behind the scenes: {listed(quiet)}.")
+        return "\n\n".join(told)
+
+    def linked(self, items):
+        return "\n".join(
+            f"- [#{each['number']}: {words(each['title'])}]({each['html_url']})" for each in items
+        )
+
+    def discussed(self):
+        """Up to three issues and pull requests with the most comments, of those active since the
+        month began. GitHub counts the comments of a whole life, the notes of workflows included,
+        so one comment is no talk yet."""
+        found = [
+            each
+            for each in self.active
+            if each["comments"] > 1
+            and (each.get("user") or {}).get("type") != "Bot"
+            and each["created_at"] < self.end.isoformat()
+            and each["updated_at"] >= self.start.isoformat()
+        ]
+        return sorted(found, key=lambda each: -each["comments"])[:3]
+
+    def coming(self):
+        """The milestones that are open, and the pull requests, but for promotions."""
+        told, milestones = [], []
+        if self.has_issues:
+            due_first = "state=open&sort=due_on&direction=asc&per_page=5"
+            milestones = json.loads(gh(f"repos/{self.repo}/milestones?{due_first}"))
+        for each in milestones:
+            closed = each["closed_issues"]
+            done = f"{closed} of {plural(closed + each['open_issues'], 'issue')} closed"
+            due = f", due {human_date(each['due_on'])}" if each.get("due_on") else ""
+            told.append(f"- [{words(each['title'])}]({each['html_url']}): {done}{due}")
+        pulls = []
+        if self.has_pulls:
+            pulls = json.loads(gh(f"repos/{self.repo}/pulls?state=open&per_page=100"))
+            pulls = [each for each in pulls if self.counts(each)]
+        if pulls:
+            told.append(self.points(list(map(self.change, pulls[:5]))))
+        if len(pulls) > 5:
+            more = f"{semver.SERVER}/{self.repo}/pulls"
+            told.append(f"- And [{plural(len(pulls) - 5, 'more pull request')}]({more})")
+        return "\n".join(told)
+
+    def wanted(self):
+        """Up to five open issues that want someone to take them."""
+        found = {}
+        for label in HELP if self.has_issues else ():
+            labeled = f"state=open&labels={urllib.parse.quote(label)}&per_page=10"
+            for each in json.loads(gh(f"repos/{self.repo}/issues?{labeled}")):
+                if "pull_request" not in each:
+                    found.setdefault(each["number"], each)
+        return self.linked(list(found.values())[:5])
+
+    def message(self, most):
+        issues = (
+            f", with {plural(len(self.opened), 'issue')} opened and {len(self.closed)} closed"
+            if self.opened or self.closed
+            else ""
+        )
+        told = [
+            f"Here is what happened in {code(self.name)} in {self.start:%B} {self.start.year}: "
+            f"{self.sums()}{issues}.",
+            f"#### 📊 In Numbers\n\n{self.numbers()}",
+        ]
+        if self.out:
+            releases = "\n".join(
+                f"- [{words(each['name'] or each['tag_name'])}]({each['html_url']}), published on "
+                f"{human_date(each['published_at'])}"
+                for each in self.out[:SHOWN]
+            )
+            told.append(f"#### 🚀 Releases\n\n{releases}")
+        if self.changes:
+            told.append(f"#### 📝 What Changed\n\n{self.changed(most)}")
+        talked = self.discussed()
+        if talked:
+            since = human_date(str(self.start))
+            told.append(
+                f"#### 💬 Most Discussed\n\nOf what was active since {since}, these have the most "
+                f"comments:\n\n{self.linked(talked)}"
+            )
+        for head, found in (("🔜 Coming Up", self.coming()), ("🤝 Help Wanted", self.wanted())):
+            if found:
+                told.append(f"#### {head}\n\n{found}")
+        told.append(self.thanks(self.people, "for taking part"))
+        return "\n\n".join(filter(None, told))
+
+    def links(self):
+        home = f"{semver.SERVER}/{self.repo}"
+        span = f"{self.start}..{self.end - datetime.timedelta(days=1)}"
+
+        def search(words, kind, where):
+            return f"- [{words}]({home}/{where}?q={urllib.parse.quote(f'{kind}:{span}')})"
+
+        found = []
+        if self.has_pulls:
+            found.append(search("Every change merged", "is:pr is:merged merged", "pulls"))
+        if self.has_issues:
+            found.append(search("Every issue opened", "is:issue created", "issues"))
+            found.append(search("Every issue closed", "is:issue closed", "issues"))
+        found.append(f"- [Every release]({home}/releases)")
+        return "\n".join(found) + "\n\nQuestions or ideas about any of it? Reply here."
+
+    def values(self, most):
+        """What the post puts in each field of the form, by the field's id, with no more than MOST
+        changes of each kind."""
+        return {
+            "kind": "A general discussion",
+            "message": self.message(most),
+            "links": self.links(),
+        }
+
+
+def finished(body, marker):
+    """The body of a post with its marker. Text the post copies brings no marker of its own."""
+    body = body.replace("<!-- discussion-posts:", "<!-- discussion-posts\u200b:")
+    return f"{body}\n\n{marker}"
+
+
+def summarize(repo, env, facts):
+    """Posts the summary of the month before, once it is over. Returns what announce() does."""
+    day = today()
+    if day.day > CATCH_UP:
+        when = f"the first {CATCH_UP} days of a month"
+        return "nothing to post", f"The month before is summed up in {when}.", []
+    after = day.replace(day=1)
+    first = (after - datetime.timedelta(days=1)).replace(day=1)
+    name, slug = f"{first:%B} {first.year}", env["GENERAL_CATEGORY"]
+    repository, categories, me = forum(repo)
+    category = named(categories, slug, warns=False)
+    marker = MARKER.format("summary", f"{first:%Y-%m}")
+    link = f"[#{{0}}]({semver.SERVER}/{repo}/discussions/{{0}})"
+    post = next(posts_of(repo, category, me, marker), None)
+    if post:
+        up = link.format(int(post["number"]))
+        return "nothing to post", f"The summary of {name} is up already: {up}.", []
+    long_lived = {branch.strip() for branch in env["LONG_LIVED"].split(",") if branch.strip()}
+    month = Month(repo, first, after, long_lived)
+    if not month.worth_telling():
+        why = "no release, no change readers would notice and nobody else taking part"
+        return "nothing to post", f"{name} had {why}, so it gets no summary.", []
+    form, home = form_of(repo, slug, env["SCRIPT_REPOSITORY"])
+    title = f"🗓️ {name}: {month.sums()}"
+    for most in (20, 5):
+        headline, body = form.render(title, month.values(most))
+        if len(body) <= LIMIT:
+            break
+    body = finished(body, marker)
+    post, warnings = start(repo, repository, category, headline, body, form.labels)
+    facts += [("Month", name), ("Form", f"{code(slug)} of {code(home)}")]
+    lead = f"Posted the summary of {name}, {link.format(int(post['number']))}, in {code(slug)}."
+    return f"posted the summary of {name}", lead, form.warnings + warnings
+
+
 def announce(repo, tag, env, facts):
     """Posts a release, unless its post is up. Returns the outcome, a sentence on it, and the
     warnings, and adds to FACTS what the summary shows. Raises Skipped."""
@@ -705,7 +998,8 @@ def announce(repo, tag, env, facts):
         kind = "draft" if release["draft"] else "pre-release"
         raise Skipped(f"{code(tag)} is a {kind}, and only a full release gets a post", warns=False)
     slug = env["ANNOUNCEMENTS_CATEGORY"]
-    repository, category, me = forum(repo, slug)
+    repository, categories, me = forum(repo)
+    category = named(categories, slug)
     marker = MARKER.format("release", tag)
     link = f"[#{{0}}]({semver.SERVER}/{repo}/discussions/{{0}})"
     post = next(posts_of(repo, category, me, marker), None)
@@ -732,29 +1026,32 @@ def announce(repo, tag, env, facts):
     title, body = form.render(told.headline(), told.values(), reply=bool(talk))
     if len(body) > LIMIT:
         title, body = form.render(told.headline(), told.values(brief=True), reply=bool(talk))
-    # Text the post copies brings no marker of its own.
-    body = body.replace("<!-- discussion-posts:", "<!-- discussion-posts\u200b:")
+    body = finished(body, marker)
     if talk:
-        comment(talk["id"], f"{body}\n\n{marker}")
+        comment(talk["id"], body)
         lead = f"Replied on {link.format(int(talk['number']))}, which the release links."
         return "posted the release", lead, form.warnings
-    post, warnings = start(repo, repository, category, title, f"{body}\n\n{marker}", form.labels)
+    post, warnings = start(repo, repository, category, title, body, form.labels)
     lead = f"Posted {link.format(int(post['number']))} in {code(slug)}."
     return "posted the release", lead, form.warnings + warnings
 
 
 def sweep(repo, env, facts):
     """Closes each post that has been quiet long enough. Returns what announce() does. A repository
-    with no category has no post either, so it needs no warning each day."""
+    with neither category has no post either, so it needs no warning each day."""
     days = int(float(env["CLOSE_AFTER_DAYS"]))
     if days < 0:
         return "nothing to close", f"{code('close-after-days')} is below 0, so no post closes.", []
-    try:
-        _, category, me = forum(repo, env["ANNOUNCEMENTS_CATEGORY"])
-    except Skipped as skipped:
-        raise Skipped(str(skipped), warns=False) from None
-    # Closing one moves the pages, so the list is read to its end first.
-    posts = list(posts_of(repo, category, me, "<!-- discussion-posts: release ", still_open=True))
+    _, categories, me = forum(repo)
+    # Closing one moves the pages, so each list is read to its end first.
+    posts = []
+    for kind, slug in (
+        ("release", env["ANNOUNCEMENTS_CATEGORY"]),
+        ("summary", env["GENERAL_CATEGORY"]),
+    ):
+        if slug in categories:
+            marker = f"<!-- discussion-posts: {kind} "
+            posts += posts_of(repo, categories[slug], me, marker, still_open=True)
     done = [post for post in posts if quiet_days(post) >= days]
     for post in done:
         # The note comes second. A run cut short between the two leaves the post closed without it,
@@ -762,7 +1059,7 @@ def sweep(repo, env, facts):
         close(post["id"])
         comment(
             post["id"],
-            f"This announcement has had no new comment or reply for {plural(days, 'day')}, so it "
+            f"This post has had no new comment or reply for {plural(days, 'day')}, so it "
             "is closed to keep the open discussions current. You can still reply here with a "
             "question about it.",
         )
@@ -776,18 +1073,32 @@ def sweep(repo, env, facts):
     return f"closed {plural(len(done), 'post')}", f"Closed {listed(shown[:SHOWN])}{more}.", []
 
 
+def daily(repo, env, facts):
+    """Closes what is done, then sums up the month. Returns what announce() does, for both."""
+    outcomes = []
+    for work, done in ((sweep, "closed"), (summarize, "posted")):
+        try:
+            outcomes.append(work(repo, env, facts))
+        except Skipped as skipped:
+            lead = skipped.said(done)
+            outcomes.append((f"nothing {done}", lead, [lead] if skipped.warns else []))
+    did = [outcome for outcome, _, _ in outcomes if not outcome.startswith("nothing")]
+    leads = dict.fromkeys(lead for _, lead, _ in outcomes)
+    warnings = [warning for _, _, found in outcomes for warning in found]
+    return listed(did) if did else "nothing to post or close", " ".join(leads), warnings
+
+
 def main():
     env = os.environ
     repo, tag = env["REPOSITORY"], env["TAG"]
     facts = [("Release", code(tag))] if tag else []
     try:
         outcome, lead, warnings = (
-            announce(repo, tag, env, facts) if tag else sweep(repo, env, facts)
+            announce(repo, tag, env, facts) if tag else daily(repo, env, facts)
         )
         icon = "⚠️" if warnings else "➖" if outcome.startswith("nothing") else "✅"
     except Skipped as skipped:
-        why, done = str(skipped), "posted" if tag else "closed"
-        outcome, lead = f"nothing {done}", f"{why[0].upper()}{why[1:]}, so nothing was {done}."
+        outcome, lead = "nothing posted", skipped.said("posted")
         icon, warnings = ("⚠️", [lead]) if skipped.warns else ("➖", [])
     except semver.Unreadable as e:
         path, reason = e.args

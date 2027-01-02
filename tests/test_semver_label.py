@@ -503,12 +503,17 @@ def pull(number, title="fix(x): 🐛 a", head="fix/x", labels=(), repo="owner/re
     }
 
 
+NOTHING = "Users must change: nothing.\n"
+
+
 @needs_yq
 class Breaks(Step):
     """A pull request that takes something from the users of the last release: what counts, what it
     needs from v1.0.0 on, and what it only warns of before."""
 
-    def change(self, release, base, files, body="", chosen=None, tag="v1.2.0", latest=None, **env):
+    def change(
+        self, release, base, files, body=NOTHING, chosen=None, tag="v1.2.0", latest=None, **env
+    ):
         """Runs the job's step for a pull request that changes FILES, {path: text, or None for one
         it removes}, where the last release held RELEASE and the pull request's base adds BASE.
         TAG is that release's tag, and LATEST the one GitHub names, where that is another."""
@@ -589,16 +594,17 @@ class Breaks(Step):
     def test_from_v1_a_break_needs_an_answer(self):
         release, files = {SHARED: CALLED}, {SHARED: self.RENAMED}
         reason = "Why.\n\n## ✅ Validation\n\nNot breaking: no caller sets it.\n"
+        why = f"Why.\n\n{NOTHING}"
         footer = "Why.\n\nBREAKING CHANGE: size is now width\n"
         fix, bang = "fix(x): 🐛 a", "fix(x)!: 🐛 a"
         feat = {"TITLE": "feat(x): ✨ a"}
         for name, body, title, chosen, code, says in (
-            ("no answer", "Why.", feat["TITLE"], None, 1, "start a line of the description's"),
-            ("a patch by hand", "Why.", feat["TITLE"], "patch", 1, "has to set 'semver: major'"),
+            ("no answer", why, feat["TITLE"], None, 1, "start a line of the description's"),
+            ("a patch by hand", why, feat["TITLE"], "patch", 1, "has to set 'semver: major'"),
             ("a reason", reason, feat["TITLE"], None, 0, "**Not breaking:** `no caller sets it.`"),
             ("its own mark", footer, "feat(x)!: ✨ a", None, 1, "also takes no breaking mark"),
             ("a mark and a reason", reason, "feat(x)!: ✨ a", None, 1, "takes no breaking mark"),
-            ("a major, not said", "Why.", feat["TITLE"], "major", 1, "does not say so"),
+            ("a major, not said", why, feat["TITLE"], "major", 1, "does not say so"),
             (
                 "a major",
                 footer,
@@ -630,6 +636,55 @@ class Breaks(Step):
                 self.assertEqual(result.code, code, result.log)
                 expected = "minor" if code else "none" if path == "docs/a.md" else "patch"
                 self.assertEqual(label, expected)
+
+    def test_what_ships_says_what_its_users_must_change(self):
+        ships, docs = {"src/a.js": "b"}, {"docs/a.md": "b"}
+        docs_title, bang = "docs: 📝 a", "fix(x)!: 🐛 a"
+        reason = "## Validation\n\nNot breaking: no caller sets it."
+        asks, more = "what the users of v1.2.0 must change. Start a line", "**Users must change:**"
+        for name, files, body, env, code, label, says in (
+            ("no line", ships, "Why.", {}, 1, "patch", asks),
+            ("an empty one", ships, "Users must change:\n\n## Footers", {}, 1, "patch", asks),
+            ("nothing", ships, "- Users must change: nothing", {}, 0, "patch", f"{more} `nothing`"),
+            ("no line, none needed", docs, "Why.", {"TITLE": docs_title}, 0, "none", "ships"),
+            ("something", ships, "Users must change: a", {}, 1, "minor", f"{more} `a`"),
+            (
+                "something, and nothing ships",
+                docs,
+                "Users must change: a",
+                {"TITLE": docs_title},
+                0,
+                "none",
+                "ships",
+            ),
+            ("a mark", ships, "BREAKING CHANGE: a", {"TITLE": bang}, 1, "minor", "a major version"),
+            ("a reason", ships, reason, {}, 0, "patch", "### ✅"),
+            ("a bot", ships, "Users must change: a", {"AUTHOR_TYPE": "Bot"}, 0, "patch", "### ✅"),
+        ):
+            with self.subTest(name):
+                result, got = self.change({}, {}, files, body, **env)
+                self.assertEqual((result.code, got), (code, label), result.log)
+                self.assertIn(says, result.summary)
+                self.assertEqual(asks in result.summary, says == asks)
+        # Before v1.0.0 the line is asked for too, and a break it names only warns.
+        early = self.change({}, {}, ships, "Why.", tag="v0.9.0")[0]
+        self.assertEqual(early.code, 1, early.log)
+        self.assertIn("### ❌ Semver label: what its users must change is not said", early.summary)
+        told, got = self.change({}, {}, ships, "Users must change: a", tag="v0.9.0")
+        self.assertEqual((told.code, got), (0, "minor"), told.log)
+        self.assertIn("since it says that its users must change something", told.summary)
+        # Untrusted text stays code.
+        said = self.change({}, {}, ships, f"Users must change: {HOSTILE}")[0]
+        self.assertNotIn("\n::error::", said.summary)
+
+    def test_an_administrator_s_major_still_needs_its_marks(self):
+        ships, asks = {"src/a.js": "b"}, "Users must change: a"
+        result, _ = self.change({}, {}, ships, asks, "major")
+        self.assertEqual(result.code, 1, result.log)
+        self.assertIn("the description does not say so", result.summary)
+        marked = f"{asks}\n\nBREAKING CHANGE: a"
+        result, _ = self.change({}, {}, ships, marked, "major", TITLE="fix(x)!: 🐛 a")
+        self.assertEqual(result.code, 0, result.log)
 
     def test_before_v1_it_only_warns(self):
         for tag, code in (("v0.9.12", 0), ("0.1.0", 0), ("v10.0.1", 1), ("spring", 1)):

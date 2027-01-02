@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fake_gh import git
+from fake_gh import git, route
 
 LONG_LIVED = "Experimental, Development, Preview, Release"
 SETTINGS = {"not-shipped": ["docs/*", ".github/*"], "offers": ["forms/*"]}
@@ -49,6 +49,7 @@ class Repository:
     def merged(self, commit, title, label, base="Development", head="feat/x"):
         """Records the pull request that left this commit, and returns its number."""
         number = len(self.pulls) + 1
+        sha = self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{head}").strip()
         when = int(self.git("log", "-1", "--format=%ct", commit))
         self.pulls.append(
             {
@@ -57,14 +58,28 @@ class Repository:
                 "body": None,
                 "user": {"login": "ada", "type": "User"},
                 "base": {"ref": base},
-                "head": {"ref": head, "repo": {"full_name": "owner/repo"}},
+                "head": {"ref": head, "sha": sha, "repo": {"full_name": "owner/repo"}},
                 "labels": [{"name": f"semver: {label}"}] if label else [],
                 "merge_commit_sha": commit,
                 "merged_at": date(when),
                 "updated_at": date(when),
             }
         )
+        # Only an administrator can choose a major.
+        self.events[number] = [("owner", "major")] if label == "major" else []
         return number
+
+    def label_events(self):
+        """What GitHub answers for who set which semver label, in turn. Owner administers."""
+        for number, events in self.events.items():
+            told = [
+                {"event": "labeled", "actor": {"login": who}, "label": {"name": f"semver: {label}"}}
+                for who, label in events
+            ]
+            yield route(rf"/issues/{number}/events", [told])
+        yield route(r"/issues/\d+/events", [[]])
+        yield route(r"/collaborators/owner/permission$", {"permission": "admin"})
+        yield route(r"/collaborators/writer/permission$", {"permission": "write"})
 
     def topic(self, label, title="fix(x): 🐛 a", files=None, base="Development"):
         """Squash-merges a topic pull request, which changes a file that ships."""
