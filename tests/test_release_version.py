@@ -321,6 +321,50 @@ class Job(Repository, unittest.TestCase):
         self.merged(self.git("rev-parse", "feat/x").strip(), "fix: 🐛 e", "patch", base="feat/x")
         self.assertIn("- **Changes:** 2, in", self.leads_to("v0.1.0-rc.1").summary)
 
+    def squash(self, head, base):
+        """Merges a promotion or a back-merge with a squash, which is a mistake."""
+        self.git("switch", "-q", base)
+        self.git("merge", "-q", "--squash", head)
+        commit = self.commit("chore: 🚀 promote", {})
+        self.merged(commit, "chore: 🚀 promote", None, base, head)
+
+    def test_a_squashed_promotion_counts_until_a_merge_brings_its_changes(self):
+        self.git("branch", "Experimental", "Development")
+        self.topic("minor", "feat(x): ✨ a", base="Experimental")
+        self.topic("patch", "fix(x): 🐛 b", {"src/b.js": "b"}, base="Experimental")
+        self.squash("Experimental", "Development")
+        row = "| #3 `chore: 🚀 promote` | `patch`, by its files, since a squash lost the changes it"
+        self.assertIn(row, self.leads_to("v0.0.1-rc.1").summary)
+        # A promotion of the same branch, merged as it should be, brings them one by one.
+        self.topic("patch", "fix(x): 🐛 c", {"src/c.js": "c"}, base="Experimental")
+        self.merge("Experimental", "Development")
+        result = self.leads_to("v0.1.2-rc.1")
+        self.assertNotIn("a squash lost", result.summary)
+        self.assertIn("- **Changes:** 3, in", result.summary)
+
+    def test_a_back_merge_squashed_after_the_release_is_no_change(self):
+        self.topic("patch")
+        self.merge("Development", "Preview")
+        self.merge("Preview", "Release")
+        self.tag("v0.0.1")
+        self.topic("patch", "fix(x): 🐛 urgent", {"src/b.js": "b"}, base="Release")
+        self.tag("v0.0.2")
+        self.squash("Release", "Development")
+        self.merge("Release", "Development")
+        self.leads_to(None)
+
+    def test_two_changes_of_one_second_count_in_the_order_git_has_them(self):
+        # The numbers alone would count the fix first, which a feature after it sets back to 0.
+        self.topic("patch", "fix(x): 🐛 a")
+        self.topic("minor", "feat(x): ✨ b")
+        fix, feature = self.pulls
+        fix["merged_at"] = feature["merged_at"]
+        fix["merge_commit_sha"], feature["merge_commit_sha"] = (
+            feature["merge_commit_sha"],
+            fix["merge_commit_sha"],
+        )
+        self.leads_to("v0.1.1-rc.1")
+
     def test_tags_of_another_style_ask_where_to_start(self):
         self.topic("minor", "feat(x): ✨ a")
         self.merge("Development", "Preview")

@@ -92,7 +92,9 @@ def landed(repo, commit, branch, branches):
         # Merged by hand: only a promotion brings a candidate.
         promoted = any(tag.candidate for tag in tags_of("--points-at", parents[1]))
     head, tip = (prerelease, parents[1]) if promoted and not to_candidate else ("", commit)
-    label = version.label_of(label["name"] for label in (pull or {"labels": []})["labels"])
+    label = "patch"
+    if branch == release and not promoted:
+        label = version.hotfix_label(repo, pull, commit, settings)
     merged = version.Pull(0, branch, head, tip, label, commit if branch == release else "")
     tag, last, changes = version.lead_to(repo, merged, branches, settings)
     if wanted:
