@@ -220,7 +220,8 @@ Signed-off-by: Your Name <ID+USERNAME@users.noreply.github.com>
   [pull request template](https://github.com/tannergolden/.github/blob/HEAD/.github/pull_request_template.md)
   in full.** The title follows the commit format, within 65 characters up to pull request 999 and
   one fewer for each digit past three. The body says what changed and why, how it was tested, the
-  risk, and the issues it closes, such as `Closes: #123`. One with no description may be closed.
+  risk, what users must change, and the issues it closes, such as `Closes: #123`. One with no
+  description may be closed.
 - **Sign off every commit.** A `Signed-off-by:` line certifies the Developer Certificate of
   Origin: that you wrote the change or have the right to submit it. Git adds it from your git
   identity, so set `git config user.email` to your ID-based GitHub no-reply address,

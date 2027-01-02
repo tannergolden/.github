@@ -395,7 +395,36 @@ class DescriptionRule(unittest.TestCase):
     def test_the_unedited_template_says_nothing(self):
         # Its Validation section names the line only in a comment that asks for one.
         template = ROOT / ".github" / "pull_request_template.md"
-        self.assertIsNone(wi.not_breaking(template.read_text(encoding="utf-8")))
+        text = template.read_text(encoding="utf-8")
+        self.assertIsNone(wi.not_breaking(text))
+        self.assertIsNone(wi.users_change(text))
+        filled = text.replace("\nUsers must change:\n", "\nUsers must change: nothing.\n")
+        self.assertEqual(wi.users_change(filled), "")
+
+    def test_what_users_must_change_is_read_from_its_line(self):
+        for line, said in (
+            ("Users must change: nothing", ""),
+            ("Users must change: Nothing.", ""),
+            ("- Users must change: `nothing`, since the input keeps its default.", ""),
+            ("Users must change: none (only the log differs)", ""),
+            ("Users must change: nothing but the name of an input", None),
+            ("* Users must change: the input `size`, now `width`", None),
+            ("Users must change: nonetheless, the input", None),
+        ):
+            with self.subTest(line=line):
+                expected = line.split(": ", 1)[1] if said is None else said
+                self.assertEqual(wi.users_change(f"Why.\r\n\r\n{line}\r\nMore."), expected)
+        for body in (
+            None,
+            "",
+            "Users must change:",
+            "Users must change:\n\nnothing",
+            "What users must change: nothing",
+            "<!-- a\nUsers must change: nothing\n-->",
+            "```\nUsers must change: nothing\n```",
+        ):
+            with self.subTest(body=body):
+                self.assertIsNone(wi.users_change(body))
 
     def test_a_not_breaking_line_must_start_a_line_of_its_own(self):
         # As the template asks: a list item, or a sentence that holds the words, says nothing.
