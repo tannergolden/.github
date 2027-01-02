@@ -366,14 +366,31 @@ after all.
 
 ### What Each Pull Request Leads To
 
-- **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its number
-  never goes below an earlier candidate's. Where the number stays the same, the next `-rc.N` follows.
+- **A promotion into `prerelease-branch`** leads to a candidate, such as `v0.6.3-rc.1`. Its version
+  never goes below an earlier candidate's. [Which Candidate It Is](#which-candidate-it-is) tells how
+  `-rc.N` counts.
 - **A promotion into `release-branch`** leads to the version of the published candidate it holds. The
   check fails where a person [skipped](Release-Suggestion.md#skipping-a-candidate) that one.
 - **A hotfix** leads to the next patch no tag has taken, a candidate's included. Where the release
   branch holds a promotion whose release failed, the hotfix counts from that one's version, and
   releases both. One that ships nothing itself then goes out under that version.
 - **Where every change counts as nothing**, it leads to no release, and the check passes.
+
+### Which Candidate It Is
+
+`-rc.N` counts the candidates of one minor version, the one that waits for its full release. So a
+patch raises both the version and `N`, and a minor starts `N` at 1 again. After `v0.58.0-rc.1`:
+
+| What merged since   | Next candidate | Its full release |
+| ------------------- | -------------- | ---------------- |
+| One `semver: patch` | `v0.58.1-rc.2` | `v0.58.1`        |
+| Two `semver: patch` | `v0.58.2-rc.2` | `v0.58.2`        |
+| Only `semver: none` | `v0.58.0-rc.2` | `v0.58.0`        |
+| One `semver: minor` | `v0.59.0-rc.1` | `v0.59.0`        |
+| One `semver: major` | `v1.0.0-rc.1`  | `v1.0.0`         |
+
+A full release starts `N` at 1 again too, a hotfix of the same minor version included. So after
+`v0.58.2`, a patch leads to `v0.58.3-rc.1`.
 
 ### Labels It Checks Again
 
