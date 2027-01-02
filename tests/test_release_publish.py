@@ -97,6 +97,7 @@ class Job(Repository, unittest.TestCase):
                 route(r"/git/tags/a1$", {"verification": answer}),
                 route(r"/releases/7$", {**self.release, "draft": False}, method="PATCH"),
                 route(r"/releases/7$", self.release),
+                route(r"/releases/latest$", **NOT_FOUND),
             ],
             cwd=clone,
         )
@@ -157,6 +158,22 @@ class Job(Repository, unittest.TestCase):
         self.assertEqual(result.code, 0, result.log)
         self.assertEqual(self.sent(result)["make_latest"], "true")
         self.assertFalse(self.sent(result)["prerelease"])
+
+    def test_one_finished_after_a_higher_one_is_not_the_latest(self):
+        self.tag("v0.0.9-rc.1")
+        self.merge("Preview", "Release")
+        self.release["tag_name"] = "v0.0.9"
+        for other, expected in (
+            ("v0.0.10", "false"),
+            ("v0.0.8", "true"),
+            # A style that gives no number to compare.
+            ("2026.12.1", "true"),
+        ):
+            with self.subTest(other):
+                out = route(r"/releases/latest$", {"tag_name": other})
+                result = self.run_job(out, tag="v0.0.9", branch="Release")
+                self.assertEqual(result.code, 0, result.log)
+                self.assertEqual(self.sent(result)["make_latest"], expected)
 
     def test_a_run_started_again_carries_on(self):
         # The tag is there, and the release still a draft: no key is needed, and no second tag made.

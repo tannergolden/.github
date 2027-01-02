@@ -94,14 +94,22 @@ def verified(repo, name):
     return answer["verified"], answer["reason"]
 
 
-def publish(repo, number, name, prerelease):
+def latest(repo, name):
+    """Whether this version is the latest release once it is out: a full one, with none higher out
+    already, as there is where a release that failed is finished after a later one."""
+    tag = release.version.parse(name)
+    found = None if tag.candidate else gh(f"repos/{repo}/releases/latest", absent=True)
+    other = release.version.parse(json.loads(found)["tag_name"]) if found else None
+    return not tag.candidate and not (other and other.core > tag.core)
+
+
+def publish(repo, number, name):
     """Publishes the draft and returns the release. The tag is there, so GitHub makes none."""
     fields = {
         "tag_name": name,
         "draft": False,
-        "prerelease": prerelease,
-        # A full release always moves the release branch on, so it is the latest one.
-        "make_latest": "false" if prerelease else "true",
+        "prerelease": "-" in name,
+        "make_latest": "true" if latest(repo, name) else "false",
     }
     r = subprocess.run(
         ["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{number}", "--input", "-"],
@@ -167,7 +175,7 @@ def main():
             )
         done = "published already"
         if found["draft"]:
-            found, done = publish(repo, found["id"], name, "-" in name), "published"
+            found, done = publish(repo, found["id"], name), "published"
     except Refused as refused:
         print(f"::error title={semver.JOB}::{semver.escaped(refused)}")
         semver.summary(
